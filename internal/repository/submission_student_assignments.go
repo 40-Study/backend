@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,7 +27,7 @@ type StudentAssignmentStats struct {
 	PendingReview int64
 	NeedsRetry    int64
 	NotStarted    int64
-	Overdue    int64
+	Overdue       int64
 }
 
 // studentClassAssignments: bài tập đã xuất bản của mọi lớp (chưa xoá) mà học sinh đang là thành viên active.
@@ -40,9 +42,63 @@ func (r *SubmissionRepository) studentClassAssignments(ctx context.Context, stud
 		Where("assignments.class_id IN (?)", activeClassIDs)
 }
 
-// ListStudentClassAssignments trả một trang bài tập (hạn nộp mới nhất trước, bài không hạn cuối) kèm lớp.
-func (r *SubmissionRepository) ListStudentClassAssignments(ctx context.Context, studentID uuid.UUID, page, pageSize int) ([]model.Assignment, int64, error) {
+// Giá trị lọc `status` của danh sách bài tập phụ huynh — đúng các trạng thái buildChildAssignmentDto trả.
+const (
+	StudentAssignmentNotStarted = "not_started"
+	StudentAssignmentInProgress = "in_progress"
+	StudentAssignmentCompleted  = "completed"
+	StudentAssignmentOverdue    = "overdue"
+)
+
+// studentAssignmentStatusWhere: điều kiện SQL (trên alias `s` của studentSubmissionSummary) cho từng trạng thái.
+// PHẢI cùng quy tắc với buildChildAssignmentDto và StudentClassAssignmentStats, nếu không bài lọc ra sẽ hiện trạng
+// thái khác với bộ lọc đã chọn.
+// Mỗi điều kiện có đúng 0 hoặc 1 tham số `?` là thời điểm `now`.
+var studentAssignmentStatusWhere = map[string]struct {
+	sql     string
+	usesNow bool
+}{
+	StudentAssignmentCompleted:  {"s.accepted", false},
+	StudentAssignmentInProgress: {"s.assignment_id IS NOT NULL AND NOT s.accepted", false},
+	StudentAssignmentNotStarted: {"s.assignment_id IS NULL AND (assignments.end_time IS NULL OR assignments.end_time >= ?)", true},
+	StudentAssignmentOverdue:    {"s.assignment_id IS NULL AND assignments.end_time < ?", true},
+}
+
+// IsStudentAssignmentStatus báo `status` có phải giá trị lọc hợp lệ không (service trả 400 nếu không).
+func IsStudentAssignmentStatus(status string) bool {
+	_, ok := studentAssignmentStatusWhere[status]
+	return ok
+}
+
+// studentSubmissionSummary: mỗi bài tập học sinh đã nộp một dòng — có bài accepted chưa, và verdict của bài nộp "tốt
+// nhất" (nhiều test qua nhất, hoà thì mới nhất), cùng quy tắc buildChildAssignmentDto.
+func (r *SubmissionRepository) studentSubmissionSummary(studentID uuid.UUID) *gorm.DB {
+	return r.db.Table("submissions s0").
+		Select(`s0.assignment_id,
+			BOOL_OR(s0.verdict = ?) AS accepted,
+			(SELECT b.verdict FROM submissions b WHERE b.assignment_id = s0.assignment_id AND b.user_id = s0.user_id AND b.deleted_at IS NULL
+			 ORDER BY b.test_cases_passed DESC, b.created_at DESC LIMIT 1) AS best_verdict`, model.VerdictAccepted).
+		Where("s0.user_id = ? AND s0.deleted_at IS NULL", studentID).
+		Group("s0.assignment_id, s0.user_id")
+}
+
+// ListStudentClassAssignments trả một trang bài tập (hạn nộp mới nhất trước, bài không hạn cuối) kèm lớp. `status`
+// rỗng = mọi bài; khác rỗng thì lọc bằng SQL TRƯỚC khi đếm và phân trang, nên total là tổng SAU lọc (lọc ở Go sau khi
+// lấy trang sẽ làm total và số trang sai).
+func (r *SubmissionRepository) ListStudentClassAssignments(ctx context.Context, studentID uuid.UUID, status string, now time.Time, page, pageSize int) ([]model.Assignment, int64, error) {
 	query := r.studentClassAssignments(ctx, studentID)
+	if status != "" {
+		where, ok := studentAssignmentStatusWhere[status]
+		if !ok {
+			return nil, 0, fmt.Errorf("unknown assignment status %q", status)
+		}
+		var args []interface{}
+		if where.usesNow {
+			args = append(args, now)
+		}
+		query = query.Joins("LEFT JOIN (?) s ON s.assignment_id = assignments.id", r.studentSubmissionSummary(studentID)).
+			Where(where.sql, args...)
+	}
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -50,11 +106,31 @@ func (r *SubmissionRepository) ListStudentClassAssignments(ctx context.Context, 
 	}
 
 	var assignments []model.Assignment
+	// Select("assignments.*") chỉ đặt SAU Count: khi có JOIN, cột của `s` không được lẫn vào model bài tập.
 	err := utils.ApplyPagination(query, page, pageSize).
+		Select("assignments.*").
 		Preload("Class").
 		Order("assignments.end_time DESC NULLS LAST, assignments.created_at DESC, assignments.id").
 		Find(&assignments).Error
 	return assignments, total, err
+}
+
+// FindStudentClassAssignment: một bài tập trong ĐÚNG phạm vi của danh sách (đã xuất bản, thuộc lớp học sinh đang học,
+// chưa xoá) kèm lớp; nil nếu ngoài phạm vi — bản nháp hay bài của lớp khác đều là "không thấy" (404), không lộ việc
+// bài đó có tồn tại.
+func (r *SubmissionRepository) FindStudentClassAssignment(ctx context.Context, studentID, assignmentID uuid.UUID) (*model.Assignment, error) {
+	var a model.Assignment
+	err := r.studentClassAssignments(ctx, studentID).
+		Where("assignments.id = ?", assignmentID).
+		Preload("Class").
+		First(&a).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
 }
 
 // ListUserSubmissionsForAssignments trả mọi bài nộp của userID cho các bài tập đã cho (mới nhất trước).
@@ -74,19 +150,11 @@ func (r *SubmissionRepository) ListUserSubmissionsForAssignments(ctx context.Con
 // accepted; chưa nộp thì overdue khi quá hạn (end_time < now), còn lại not_started. Cùng quy tắc với
 // ParentDashboardService.childAssignmentStatus.
 func (r *SubmissionRepository) StudentClassAssignmentStats(ctx context.Context, studentID uuid.UUID, now time.Time) (StudentAssignmentStats, error) {
-	// best_verdict: verdict của bài nộp "tốt nhất" (nhiều test qua nhất, hoà thì mới nhất) — cùng quy tắc
-	// buildChildAssignmentDto, để ô thống kê khớp trạng thái từng dòng.
-	submitted := r.db.Table("submissions s0").
-		Select(`s0.assignment_id,
-			BOOL_OR(s0.verdict = ?) AS accepted,
-			(SELECT b.verdict FROM submissions b WHERE b.assignment_id = s0.assignment_id AND b.user_id = s0.user_id AND b.deleted_at IS NULL
-			 ORDER BY b.test_cases_passed DESC, b.created_at DESC LIMIT 1) AS best_verdict`, model.VerdictAccepted).
-		Where("s0.user_id = ? AND s0.deleted_at IS NULL", studentID).
-		Group("s0.assignment_id, s0.user_id")
-
+	// best_verdict lấy từ studentSubmissionSummary — cùng quy tắc buildChildAssignmentDto, để ô thống kê khớp trạng
+	// thái từng dòng.
 	var out StudentAssignmentStats
 	err := r.studentClassAssignments(ctx, studentID).
-		Joins("LEFT JOIN (?) s ON s.assignment_id = assignments.id", submitted).
+		Joins("LEFT JOIN (?) s ON s.assignment_id = assignments.id", r.studentSubmissionSummary(studentID)).
 		Select(`COUNT(*) AS total,
 			COUNT(*) FILTER (WHERE s.accepted) AS completed,
 			COUNT(*) FILTER (WHERE s.assignment_id IS NOT NULL AND NOT s.accepted) AS in_progress,

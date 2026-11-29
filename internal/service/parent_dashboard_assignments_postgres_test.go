@@ -90,7 +90,7 @@ func TestParentDashboard_ChildAssignments_ListsUnsubmittedAndOverdue(t *testing.
 	f.submit(other.ID, overdue, model.VerdictAccepted, 4, 4) // bài nộp của HỌC SINH KHÁC không làm bài của con hết hạn
 
 	ctx := context.Background()
-	got, err := svc.GetChildAssignments(ctx, parent.ID, child.ID, 1, 20)
+	got, err := svc.GetChildAssignments(ctx, parent.ID, child.ID, "", 1, 20)
 	if err != nil {
 		t.Fatalf("GetChildAssignments: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestParentDashboard_ChildAssignments_ListsUnsubmittedAndOverdue(t *testing.
 	// Phân trang theo BÀI TẬP: 3 trang cỡ 2 phủ đúng 5 bài, không trùng, không sót, stats vẫn là của toàn bộ.
 	seen := map[string]bool{}
 	for page := 1; page <= 3; page++ {
-		res, err := svc.GetChildAssignments(ctx, parent.ID, child.ID, page, 2)
+		res, err := svc.GetChildAssignments(ctx, parent.ID, child.ID, "", page, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func TestParentDashboard_ChildAssignments_NoClasses(t *testing.T) {
 	}
 	svc := NewParentDashboardService(repository.NewParentStudentRepository(pf.db), repository.NewUserRepository(pf.db),
 		repository.NewEnrollmentRepository(pf.db), nil, nil, repository.NewSubmissionRepository(pf.db), nil)
-	got, err := svc.GetChildAssignments(context.Background(), parent.ID, child.ID, 1, 20)
+	got, err := svc.GetChildAssignments(context.Background(), parent.ID, child.ID, "", 1, 20)
 	if err != nil {
 		t.Fatal(err)
 	}

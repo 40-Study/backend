@@ -130,7 +130,7 @@ func TestQA5_ParentAssignmentStats_SplitPendingReviewFromNeedsRetry(t *testing.T
 	f.submit(child.ID, mixed, model.VerdictPending, 0, 4)
 	f.submit(child.ID, done, model.VerdictAccepted, 4, 4)
 
-	got, err := svc.GetChildAssignments(context.Background(), parent.ID, child.ID, 1, 20)
+	got, err := svc.GetChildAssignments(context.Background(), parent.ID, child.ID, "", 1, 20)
 	qa5Must(t, err)
 	s := got.Stats
 	if s.InProgress != 3 || s.PendingReview != 1 || s.NeedsRetry != 2 || s.PendingReview+s.NeedsRetry != s.InProgress {

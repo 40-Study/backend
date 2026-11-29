@@ -221,7 +221,7 @@ func InitHandlers(services *Services, repos *Repositories, minioClient *storage.
 		ParentInvitation: handler.NewParentInvitationHandler(services.ParentInvitation),
 
 		// ===== Parent Dashboard =====
-		ParentDashboard: handler.NewParentDashboardHandler(services.ParentDashboard),
+		ParentDashboard: handler.NewParentDashboardHandler(services.ParentDashboard).WithChildService(services.ParentChild),
 		ParentLink:      handler.NewParentLinkHandler(services.ParentLink),
 
 		// ===== Schedule =====

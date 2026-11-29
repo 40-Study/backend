@@ -21,7 +21,8 @@ type ParentDashboardServiceInterface interface {
 	GetChildSchedule(ctx context.Context, parentID, childID uuid.UUID) (*dto.ChildScheduleResponseDto, error)
 	GetChildTimetable(ctx context.Context, parentID, childID uuid.UUID) (*dto.TimetableResponseDTO, error)
 	GetChildAttendance(ctx context.Context, parentID, childID uuid.UUID, page, pageSize int) (*dto.ChildAttendanceResponseDto, error)
-	GetChildAssignments(ctx context.Context, parentID, childID uuid.UUID, page, pageSize int) (*dto.ChildAssignmentsResponseDto, error)
+	// status rỗng = mọi bài; khác rỗng phải là một trạng thái của ChildAssignmentDto (sai -> 400).
+	GetChildAssignments(ctx context.Context, parentID, childID uuid.UUID, status string, page, pageSize int) (*dto.ChildAssignmentsResponseDto, error)
 }
 
 type ParentDashboardService struct {
@@ -71,7 +72,13 @@ func childPermissionDenied(message string) error {
 }
 
 func (s *ParentDashboardService) verifyParentChildRelation(ctx context.Context, parentID, childID uuid.UUID) (*model.ParentStudentRelation, error) {
-	relation, err := s.parentStudentRepo.FindByParentAndStudent(ctx, parentID, childID)
+	return verifyParentChildRelation(ctx, s.parentStudentRepo, parentID, childID)
+}
+
+// verifyParentChildRelation: MỘT chỗ kiểm liên kết phụ huynh-con cho mọi route /parent/children/:id/* (cả
+// ParentChildService), để các route không lệch nhau về mã lỗi.
+func verifyParentChildRelation(ctx context.Context, repo repository.ParentStudentRepositoryInterface, parentID, childID uuid.UUID) (*model.ParentStudentRelation, error) {
+	relation, err := repo.FindByParentAndStudent(ctx, parentID, childID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to verify relation: %w", err)
 	}
@@ -537,7 +544,11 @@ func attendanceStatsFromCounts(counts map[model.AttendanceStatus]int) dto.ChildA
 	return stats
 }
 
-func (s *ParentDashboardService) GetChildAssignments(ctx context.Context, parentID, childID uuid.UUID, page, pageSize int) (*dto.ChildAssignmentsResponseDto, error) {
+func (s *ParentDashboardService) GetChildAssignments(ctx context.Context, parentID, childID uuid.UUID, status string, page, pageSize int) (*dto.ChildAssignmentsResponseDto, error) {
+	// Kiểm status TRƯỚC quyền: tham số sai là lỗi của request, như id không phải UUID.
+	if status != "" && !repository.IsStudentAssignmentStatus(status) {
+		return nil, apperr.BadRequestCode("ERR_INVALID_STATUS", "Trạng thái lọc không hợp lệ. Dùng một trong: not_started, in_progress, completed, overdue.")
+	}
 	relation, err := s.verifyParentChildRelation(ctx, parentID, childID)
 	if err != nil {
 		return nil, err
@@ -555,8 +566,10 @@ func (s *ParentDashboardService) GetChildAssignments(ctx context.Context, parent
 
 	// Danh sách dựng từ bài tập của các lớp học sinh đang theo học (LEFT JOIN bài nộp của em), không từ bài đã nộp:
 	// bài quá hạn mà chưa nộp lần nào phải hiện ra với phụ huynh (QA3 P-01). Phân trang theo bài tập; thống kê
-	// đếm trên toàn bộ bài tập chứ không chỉ trang này.
-	assignments, total, err := s.submissionRepo.ListStudentClassAssignments(ctx, childID, page, pageSize)
+	// đếm trên toàn bộ bài tập chứ không chỉ trang này (KHÔNG theo bộ lọc status: ô thống kê là bức tranh chung,
+	// còn total là tổng sau lọc để phân trang đúng).
+	now := time.Now()
+	assignments, total, err := s.submissionRepo.ListStudentClassAssignments(ctx, childID, status, now, page, pageSize)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get assignments: %w", err)
 	}
@@ -574,7 +587,6 @@ func (s *ParentDashboardService) GetChildAssignments(ctx context.Context, parent
 		subsByAssignment[sub.AssignmentID] = append(subsByAssignment[sub.AssignmentID], sub)
 	}
 
-	now := time.Now()
 	items := make([]dto.ChildAssignmentDto, 0, len(assignments))
 	for _, a := range assignments {
 		items = append(items, buildChildAssignmentDto(a, subsByAssignment[a.ID], now))

@@ -20,4 +20,9 @@ func SetupParentDashboardRoutes(api fiber.Router, cfg *config.Config, h *handler
 	children.Get("/timetable", h.GetChildTimetable)
 	children.Get("/attendance", h.GetChildAttendance)
 	children.Get("/assignments", h.GetChildAssignments)
+	children.Get("/assignments/:assignmentId", h.GetChildAssignment)
+	children.Get("/classes", h.GetChildClasses)
+	children.Get("/classes/:classId", h.GetChildClass)
+	children.Get("/insights", h.GetChildInsights)
+	children.Get("/recommended-courses", h.GetChildRecommendedCourses)
 }

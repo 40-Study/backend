@@ -17,7 +17,8 @@ type SubmissionRepositoryInterface interface {
 	GetByAssignment(ctx context.Context, assignmentID uuid.UUID, page, pageSize int) ([]model.Submission, int64, error)
 	GetByUser(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]model.Submission, int64, error)
 	// Bài tập của MỌI lớp học sinh đang theo học (kể cả bài chưa nộp): xem submission_student_assignments.go.
-	ListStudentClassAssignments(ctx context.Context, studentID uuid.UUID, page, pageSize int) ([]model.Assignment, int64, error)
+	ListStudentClassAssignments(ctx context.Context, studentID uuid.UUID, status string, now time.Time, page, pageSize int) ([]model.Assignment, int64, error)
+	FindStudentClassAssignment(ctx context.Context, studentID, assignmentID uuid.UUID) (*model.Assignment, error)
 	ListUserSubmissionsForAssignments(ctx context.Context, userID uuid.UUID, assignmentIDs []uuid.UUID) ([]model.Submission, error)
 	StudentClassAssignmentStats(ctx context.Context, studentID uuid.UUID, now time.Time) (StudentAssignmentStats, error)
 	// ListMySubmissionSummaries (QA5 S5-02, contract C1): bài nộp mới nhất + điểm của người gọi cho mỗi bài tập.
