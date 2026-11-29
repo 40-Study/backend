@@ -69,14 +69,6 @@ func (f *tuitionFx) orderFor(owner model.User) *dto.OrderResponse {
 	return o
 }
 
-func wantKnown(t *testing.T, err error, status int, code string) {
-	t.Helper()
-	var known *apperr.KnownError
-	if !errors.As(err, &known) || known.Status != status || known.Code != code {
-		t.Fatalf("lỗi = %v (%#v), muốn %d %s", err, known, status, code)
-	}
-}
-
 func TestParentTuition_LinkCheckedBeforeOrder(t *testing.T) {
 	f := newTuitionFx(t)
 	ctx := context.Background()

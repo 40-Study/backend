@@ -19,20 +19,7 @@ func NewParentTuitionHandler(svc service.ParentTuitionServiceInterface) *ParentT
 	return &ParentTuitionHandler{svc: svc}
 }
 
-// parentChildIDs đọc id phụ huynh (token) và id con trên URL. ok=false: đã trả lỗi.
-func parentChildIDs(c *fiber.Ctx) (parentID, childID uuid.UUID, ok bool, err error) {
-	parentID, isUser := c.Locals("user_id").(uuid.UUID)
-	if !isUser || parentID == uuid.Nil {
-		return uuid.Nil, uuid.Nil, false, c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"code": "ERR_UNAUTHORIZED", "message": "Vui lòng đăng nhập để tiếp tục."})
-	}
-	childID, perr := uuid.Parse(c.Params("id"))
-	if perr != nil {
-		return uuid.Nil, uuid.Nil, false, invalidIDResponse(c, "ID học sinh không hợp lệ.")
-	}
-	return parentID, childID, true, nil
-}
-
-// parentOrderIDs = parentChildIDs + :orderId.
+// parentOrderIDs = parentChildIDs (parent_child_handler.go) + :orderId.
 func parentOrderIDs(c *fiber.Ctx) (parentID, childID, orderID uuid.UUID, ok bool, err error) {
 	parentID, childID, ok, err = parentChildIDs(c)
 	if !ok {
