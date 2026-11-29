@@ -63,7 +63,7 @@ func TestRender_IsReadablePDF(t *testing.T) {
 	}
 }
 
-// TestRender_WritesVietnameseCodepoints: font UTF-8 của fpdf ghi chữ dạng UTF-16BE; mọi câu tiếng Việt phải nằm
+// TestRender_WritesVietnameseCodepoints: font UTF-8 của fpdf ghi chữ dạng UTF-16BE (dấu ngoặc bị escape nên chuỗi tìm không chứa ngoặc); mọi câu tiếng Việt phải nằm
 // nguyên trong luồng chữ (không bị thay bằng '?' hay bỏ dấu).
 func TestRender_WritesVietnameseCodepoints(t *testing.T) {
 	out, err := render(sampleData(), false)
@@ -71,7 +71,7 @@ func TestRender_WritesVietnameseCodepoints(t *testing.T) {
 		t.Fatalf("render: %v", err)
 	}
 	for _, want := range []string{"BIÊN LAI THANH TOÁN HỌC PHÍ", "Nguyễn Thị Ánh", "Trần Văn Bố", "Lập trình Python cơ bản",
-		"Chuyển khoản qua mã QR", "Tổng đã thanh toán", "Người thanh toán", "Trần Văn Bố (phụ huynh)"} {
+		"Chuyển khoản qua mã QR", "Tổng đã thanh toán", "Người thanh toán", "phụ huynh"} {
 		if !bytes.Contains(out, utf16BE(want)) {
 			t.Errorf("luồng chữ không chứa %q", want)
 		}
