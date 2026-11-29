@@ -40,7 +40,7 @@ func NewCoinRewardService(db *gorm.DB, vouchers voucherGranter) *CoinRewardServi
 }
 
 func toCoinRewardResponse(r *model.CoinReward) dto.CoinRewardResponse {
-	return dto.CoinRewardResponse{ID: r.ID, VoucherID: r.VoucherID, Title: r.Title, Description: r.Description, CoinCost: r.CoinCost, Stock: r.Stock}
+	return dto.CoinRewardResponse{ID: r.ID, VoucherID: r.VoucherID, Title: r.Title, Description: r.Description, CoinCost: r.CoinCost, Stock: r.Stock, IsActive: r.IsActive}
 }
 
 // List: phần thưởng đang bật (gồm cả món stock = 0 để web hiện "hết hàng"), rẻ trước. activeOnly=false cho admin.

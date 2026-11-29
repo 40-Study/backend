@@ -1282,7 +1282,7 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
   bắt đầu lại từ 1. Cùng ngày nhiều bài chỉ tính 1.
 
 **Đổi xu lấy voucher.** Cần đăng nhập, phụ huynh `403 COIN_WALLET_NOT_FOR_PARENT`.
-- `GET /api/coins/rewards` -> `[ { id, voucher_id, title, description, coin_cost, stock|null } ]` (đang bật, rẻ trước;
+- `GET /api/coins/rewards` -> `[ { id, voucher_id, title, description, coin_cost, stock|null, is_active } ]` (đang bật nên `is_active` luôn `true`, rẻ trước;
   `stock: null` = không giới hạn, `0` = hết hàng).
 - `POST /api/coins/rewards/:id/redeem` (header `Idempotency-Key` khuyến nghị) -> `{ user_voucher_id, voucher_code, coin_balance }`.
   Một transaction: khoá dòng phần thưởng, trừ xu (ledger `SPEND_REWARD_REDEEM`), giảm stock, cấp `user_vouchers`
@@ -1294,7 +1294,8 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
 - Admin (`SYSTEM_SETTINGS_MANAGE`): `GET /api/admin/coin-rewards` (cả món đang tắt), `POST /api/admin/coin-rewards`
   `{ voucher_id, title, description?, coin_cost (>0), stock?|null }` -> 201, `PATCH /api/admin/coin-rewards/:id`
   `{ title?, description?, coin_cost?, stock?, clear_stock?, is_active? }` (`clear_stock: true` = bỏ giới hạn kho),
-  `DELETE /api/admin/coin-rewards/:id` (xoá mềm). Voucher không tồn tại `400 ERR_VALIDATION`.
+  `DELETE /api/admin/coin-rewards/:id` (xoá mềm). Voucher không tồn tại `400 ERR_VALIDATION`. GET/POST/PATCH admin trả cùng
+  shape với danh sách công khai, `is_active` cho biết món đang bật hay tắt.
 
 ### Learning sessions, điểm tập trung, báo cáo phụ huynh, heatmap (contract C1 — plan 261129 web-gap-fill)
 
