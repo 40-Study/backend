@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -665,8 +666,53 @@ func (s *ClassService) RemoveTeacherFromClass(ctx context.Context, classID, teac
 	if !exists {
 		return errors.New("teacher is not assigned to this class")
 	}
+	if err := s.ensureTeacherRemovable(ctx, classID, teacherID, actorUserID, isAdmin); err != nil {
+		return err
+	}
 
 	return s.classRepo.RemoveTeacher(ctx, classID, teacherID)
+}
+
+// Discord #5: lỗi chặn gỡ giảng viên. 409 vì đây là xung đột trạng thái lớp (người gọi CÓ quyền quản lý lớp, đã qua
+// ensureOwnerWritable), không phải thiếu quyền.
+var (
+	ErrClassTeacherCannotRemoveSelf = apperr.ConflictCode("CLASS_TEACHER_CANNOT_REMOVE_SELF",
+		"Bạn không thể tự gỡ mình khỏi lớp")
+	ErrClassOwnerCannotBeRemoved = apperr.ConflictCode("CLASS_OWNER_CANNOT_BE_REMOVED",
+		"Không thể gỡ người tạo lớp khỏi lớp")
+)
+
+// ensureTeacherRemovable (Discord #5): trước đây chủ lớp cá nhân tự gỡ được chính mình và chủ khoá gỡ được người tạo
+// lớp, lớp còn lại không giảng viên chính. Luật:
+//   - không ai tự gỡ chính mình (kể cả admin): rời lớp phải do người quản lý khác thực hiện;
+//   - người tạo lớp chỉ admin hệ thống / người quản lý tổ chức của lớp (accessAsAdmin) gỡ được, và chỉ khi lớp còn
+//     ít nhất một giảng viên chính khác, để lớp không bao giờ bị bỏ trống giảng viên chính.
+func (s *ClassService) ensureTeacherRemovable(ctx context.Context, classID, teacherID, actorUserID uuid.UUID, isAdmin bool) error {
+	if teacherID == actorUserID {
+		return ErrClassTeacherCannotRemoveSelf
+	}
+	class, err := s.classRepo.GetByID(ctx, classID)
+	if err != nil {
+		return err
+	}
+	if class == nil || class.CreatedBy == nil || *class.CreatedBy != teacherID {
+		return nil
+	}
+	elevated, err := s.accessAsAdmin(ctx, classID, actorUserID, isAdmin)
+	if err != nil {
+		return err
+	}
+	if !elevated {
+		return ErrClassOwnerCannotBeRemoved
+	}
+	others, err := s.classRepo.CountPrimaryTeachersExcept(ctx, classID, teacherID)
+	if err != nil {
+		return err
+	}
+	if others == 0 {
+		return ErrClassOwnerCannotBeRemoved
+	}
+	return nil
 }
 
 func (s *ClassService) GetTeachersByClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, page, pageSize int) (*dto.TeacherClassListResponseDTO, error) {
