@@ -137,4 +137,5 @@ func TestLearningSessionRoutes_BeaconFlow(t *testing.T) {
 	must(db.Model(&model.LearningSessionEvent{}).Count(&count).Error)
 	if count != 4 {
 		t.Fatalf("muốn 4 sự kiện (2 lô hợp lệ), có %d", count)
-	}}
+	}
+}
