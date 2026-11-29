@@ -21,6 +21,9 @@ type StreakService struct {
 	db         *gorm.DB
 	freezeCost int64
 	now        func() time.Time
+
+	// milestoneNotice (lane BE-TRACK): báo phụ huynh khi chạm mốc chuỗi — streak_milestone_notice.go.
+	milestoneNotice achievementNoticeSender
 }
 
 func NewStreakService(db *gorm.DB, freezePriceCoins int64) *StreakService {
@@ -106,7 +109,8 @@ func lockStreakTx(tx *gorm.DB, userID uuid.UUID) (*model.UserStreak, error) {
 // RecordActivity ghi nhận một hoạt động học lúc at (vd hoàn thành bài). Idempotent trong cùng ngày VN.
 func (s *StreakService) RecordActivity(ctx context.Context, userID uuid.UUID, at time.Time) error {
 	today := vnDay(at)
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	reached := 0 // chuỗi mới sau khi ghi; 0 = không đổi
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		st, err := lockStreakTx(tx, userID)
 		if err != nil {
 			return err
@@ -119,6 +123,7 @@ func (s *StreakService) RecordActivity(ctx context.Context, userID uuid.UUID, at
 		if current > longest {
 			longest = current
 		}
+		reached = current
 		return tx.Model(&model.UserStreak{}).Where("id = ?", st.ID).Updates(map[string]interface{}{
 			"current_streak":    current,
 			"longest_streak":    longest,
@@ -128,6 +133,10 @@ func (s *StreakService) RecordActivity(ctx context.Context, userID uuid.UUID, at
 			"updated_at":        s.now(),
 		}).Error
 	})
+	if err == nil && reached > 0 {
+		s.notifyStreakMilestone(ctx, userID, reached)
+	}
+	return err
 }
 
 // OnLessonCompleted: hook cho EnrollmentService. Lỗi streak không được làm hỏng việc lưu tiến độ bài học -> chỉ log.

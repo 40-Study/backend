@@ -166,3 +166,33 @@ func TestParentNotices_AbsentLateAchievement(t *testing.T) {
 		}
 	}
 }
+
+// Mốc chuỗi ngày học: StreakService (lane BE-LIVE-GAME) báo phụ huynh SAU khi ghi chuỗi; chỉ đúng mốc (3 ngày) mới gửi.
+func TestParentNotices_StreakMilestone(t *testing.T) {
+	w := newLearningWorld(t)
+	ctx := context.Background()
+	w.link(true, true)
+	notifier := NewParentActivityNotifier(repository.NewParentStudentRepository(w.db), repository.NewUserRepository(w.db),
+		NewNotificationService(repository.NewNotificationRepository(w.db), socket.NewNotifier(socket.NewHub())))
+	streaks := NewStreakService(w.db, 50).WithMilestoneNotifier(notifier)
+	day1 := time.Date(2026, 11, 20, 9, 0, 0, 0, sessionDayZone)
+	for i, at := range []time.Time{day1, day1.Add(2 * time.Hour), day1.AddDate(0, 0, 1)} {
+		if err := streaks.RecordActivity(ctx, w.child.ID, at); err != nil {
+			t.Fatalf("hoạt động %d: %v", i, err)
+		}
+	}
+	if n := w.noticesOf(w.parent.ID); len(n) != 0 {
+		t.Fatalf("chuỗi 2 ngày chưa phải mốc: %+v", n)
+	}
+	w.must(streaks.RecordActivity(ctx, w.child.ID, day1.AddDate(0, 0, 2)))
+	w.must(streaks.RecordActivity(ctx, w.child.ID, day1.AddDate(0, 0, 2).Add(time.Hour))) // cùng ngày: không đổi, không gửi lại
+	n := w.noticesOf(w.parent.ID)
+	if len(n) != 1 || n[0].NotificationType != model.NotificationTypeChildAchievement {
+		t.Fatalf("mốc 3 ngày phải gửi đúng 1 child_achievement, nhận %+v", n)
+	}
+	var data map[string]interface{}
+	w.must(json.Unmarshal(n[0].Data, &data))
+	if data["achievement_name"] != "Chuỗi 3 ngày học liên tục" || data["child_id"] != w.child.ID.String() {
+		t.Errorf("payload: %v", data)
+	}
+}

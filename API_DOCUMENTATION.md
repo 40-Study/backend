@@ -1360,8 +1360,7 @@ Mọi kết quả chấm điểm đều **rule-based** (không AI), field `sourc
 `absent`/`late` khi tạo hoặc khi sửa đổi trạng thái; cần `can_view_attendance`), `child_achievement` (con nhận huy hiệu;
 cần `can_view_progress`). `reference_type: "user"`, `reference_id` = id con. Dữ liệu kèm ở field mới `data` (có ở
 `GET /api/notifications` và payload websocket, vắng mặt với loại cũ): `{ child_id, child_name, session_id?, late_minutes?,
-achievement_id?, achievement_name? }`. Mốc streak: chưa có logic streak ở backend; `ParentActivityNotifier.NotifyAchievement`
-để lane gamification gọi cùng đường.
+achievement_id?, achievement_name? }`. Mốc chuỗi ngày học: `StreakService.RecordActivity` (C3) gửi `child_achievement` sau khi ghi chuỗi khi chạm mốc 3, 7, 14, 30, 60, 100, 365 ngày (`achievement_id` vắng, `achievement_name` = "Chuỗi N ngày học liên tục").
 
 ---
 

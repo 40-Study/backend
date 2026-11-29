@@ -19,7 +19,14 @@ func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *R
 	router.SetupLearningSessionRoutes(fiberApp.Group("/api"), res.Config, handler.NewLearningSessionHandler(svc, permChecker),
 		handler.NewQuizQuestionStatsHandler(quizStats, permChecker), res.Redis)
 
-	parentNotice := service.NewParentActivityNotifier(repos.ParentStudent, repos.User, services.Notification)
+	parentNotice := newParentActivityNotifier(res, services)
 	services.Schedule.WithParentNotifier(parentNotice)
 	services.Achievement.WithParentNotifier(parentNotice)
+}
+
+// newParentActivityNotifier: notifier không giữ trạng thái nên mỗi nơi nối (điểm danh, huy hiệu, mốc chuỗi ở
+// live_game_routes.go) dựng được một bản mà không phải truyền qua Services.
+func newParentActivityNotifier(res *Resources, services *Services) *service.ParentActivityNotifier {
+	return service.NewParentActivityNotifier(repository.NewParentStudentRepository(res.DB), repository.NewUserRepository(res.DB),
+		services.Notification)
 }
