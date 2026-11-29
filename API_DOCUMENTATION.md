@@ -973,6 +973,36 @@ sau `AuthMiddleware` — **cần token hợp lệ** (đổi từ public sang yê
 
 ---
 
+### 23. Trợ lý AI (lane BE-AI, contract C2 — 2026-11-29)
+
+Backend gọi service AI (repo `40-Study/AI`, `proto/ai_service.proto`, gRPC `ai.AIService`) qua `AI_SERVICE_ADDR`
+(mặc định `localhost:50052`; rỗng = tắt AI). Code sinh ở `internal/grpc/ai` (cách sinh lại: README trong thư mục đó).
+Mọi route cần đăng nhập. AI chưa cấu hình / không kết nối được / quá giờ / tự báo lỗi → **503**
+`{ "message", "code": "ai_unavailable", "error": "ai_unavailable" }` (gửi cả `code` lẫn `error`, cùng giá trị).
+
+| Method | Path | Quyền / hạn mức | Mô tả |
+|--------|------|-----------------|-------|
+| GET | `/api/ai/health` | đăng nhập | `{ data: { healthy, models_status: {tên: trạng thái} } }`. AI tắt → **200** `healthy:false`, `models_status:{}` |
+| POST | `/api/ai/chat` | 20 lượt/phút/user (chung với stream) | Body `{ session_id?, message (1..4000 ký tự), context? (≤8000) }` → `{ data: { session_id, response, tokens_used } }`. Không gửi `session_id` thì backend cấp mới |
+| POST | `/api/ai/chat/stream` | như chat | Cùng body. `text/event-stream`, mỗi event `data: {"chunk": string, "is_final": bool}`; lỗi giữa chừng `data: {"error":"ai_unavailable"}`. AI không kết nối được ngay từ đầu → 503 JSON (không mở SSE) |
+| POST | `/api/ai/code-hint` | 10 lượt/phút/user | Xem dưới |
+| POST | `/api/ai/quiz/generate` | `COURSES_CREATE` (giảng viên; admin qua `*`), 5 lượt/phút/user | Body `{ content (1..20000), num_questions (1..20), difficulty: easy\|medium\|hard, language: vi\|en }` → `{ data: { questions: [ { type, question, choices: [], correct_answer, explanation } ] } }`. Chỉ trả câu hỏi nháp, không lưu |
+
+**POST `/api/ai/code-hint`** — body `{ assignment_id? | lesson_content_id? (đúng MỘT trong hai), language, source_code (1..20000), last_submission_id?, hint_level: 1|2|3 }`
+→ `{ data: { hint, error_category, hint_level } }`.
+
+- Quyền: `assignment_id` dùng luật xem/nộp bài của assignment (`AssignmentService.CanView`); `lesson_content_id` phải là nội dung
+  `exercise` trong bài người gọi xem được (khoá bài → 403 `LESSON_LOCKED`; không thấy → 404 `ERR_NOT_FOUND`).
+  `last_submission_id` phải là bài nộp CỦA người gọi cho đúng bài tập, không thì 404. Body sai → 400 `ERR_VALIDATION`.
+- `error_category` (rule-based, không cần AI) lấy từ bài nộp đã chấm gần nhất (hoặc `last_submission_id`): compilation_error → `syntax`,
+  runtime_error → `runtime`, memory_limit(_exceeded) → `mle`, time_limit(_exceeded) → `tle`, wrong_answer → `wrong_answer`;
+  chưa nộp / accepted / đang chấm → `null`.
+- AI tắt → 503 như trên, body có thêm `error_category` và `hint_level`.
+- Prompt: system prompt tiếng Việt cấm đưa lời giải hoàn chỉnh; mức 1 = một hướng tư duy, 2 = chỉ chỗ sai, 3 = giả mã từng bước.
+  Chỉ gửi đề, tối đa 3 test CÔNG KHAI, kết quả chấm và code hiện tại; **không bao giờ gửi test ẩn**. Không trừ xu.
+
+---
+
 ## Thay đổi hợp đồng QA3 (2026-11-04)
 
 ### Chính sách mật khẩu mới (P-04)

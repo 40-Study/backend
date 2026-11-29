@@ -1,0 +1,161 @@
+package service
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
+	"study.com/v1/internal/dto"
+	grpcclient "study.com/v1/internal/grpc"
+	"study.com/v1/internal/grpc/ai"
+)
+
+// AIBackend là seam tới service AI (repo 40-Study/AI): *grpc.AIClient thật, fake trong test. nil = chưa cấu hình.
+type AIBackend interface {
+	Health(ctx context.Context) (*ai.HealthResponse, error)
+	Chat(ctx context.Context, req *ai.ChatRequest) (*ai.ChatResponse, error)
+	ChatStream(ctx context.Context, req *ai.ChatRequest) (grpcclient.AIChatStream, error)
+	GenerateQuiz(ctx context.Context, req *ai.GenerateQuizRequest) (*ai.GenerateQuizResponse, error)
+}
+
+// AIUnavailableCode: mã lỗi ổn định (contract C2) khi service AI chưa cấu hình, không kết nối được, quá giờ
+// hoặc tự báo thất bại (success=false). Web hiện "Trợ lý AI tạm không khả dụng" + nút thử lại.
+const AIUnavailableCode = "ai_unavailable"
+
+// ErrAIUnavailable -> 503 ai_unavailable. Không bao giờ lộ lỗi gRPC/Python ra client (chỉ log).
+var ErrAIUnavailable = &apperr.KnownError{Status: http.StatusServiceUnavailable, Code: AIUnavailableCode, Message: "Trợ lý AI tạm không khả dụng, vui lòng thử lại sau."}
+
+const (
+	aiHealthTimeout = 3 * time.Second
+	// Qwen 3B chạy CPU trả lời chậm: 60 s cho một câu trả lời trọn, 120 s cho cả luồng stream / tạo quiz.
+	aiChatTimeout   = 60 * time.Second
+	aiStreamTimeout = 120 * time.Second
+	aiQuizTimeout   = 120 * time.Second
+
+	aiMessageMaxRunes = 4000
+	aiContextMaxRunes = 8000
+	aiSessionIDMaxLen = 100
+	aiQuizContentMax  = 20000
+)
+
+// aiChatSystemPrompt: vai trò mặc định của trợ lý học tập. Người dùng KHÔNG gửi được system_prompt (contract
+// không có trường đó) để không ai tự gỡ giới hạn của trợ lý.
+const aiChatSystemPrompt = "Bạn là trợ lý học tập của nền tảng 40Study. Trả lời bằng tiếng Việt (trừ khi người học hỏi bằng ngôn ngữ khác), " +
+	"ngắn gọn, đúng trọng tâm, giải thích từng bước để người học tự hiểu. Không bịa thông tin; không chắc thì nói rõ."
+
+// AIAssistantService: chat, stream, health, tạo quiz và gợi ý code (ai_code_hint.go) qua AIBackend.
+type AIAssistantService struct {
+	backend AIBackend
+	hints   CodeHintContextSource
+}
+
+// NewAIAssistantService: backend nil = AI chưa cấu hình (mọi route trừ health trả 503 ai_unavailable).
+func NewAIAssistantService(backend AIBackend, hints CodeHintContextSource) *AIAssistantService {
+	return &AIAssistantService{backend: backend, hints: hints}
+}
+
+// logAIError ghi lỗi gốc từ AI để debug; client chỉ nhận ErrAIUnavailable.
+func logAIError(op string, err error) error {
+	log.Printf("[AI] %s: %v", op, err)
+	return ErrAIUnavailable
+}
+
+// Health: AI tắt/chưa cấu hình -> healthy:false (200, không 503) để web hiển thị trạng thái thay vì lỗi.
+func (s *AIAssistantService) Health(ctx context.Context) dto.AIHealthResponse {
+	out := dto.AIHealthResponse{Healthy: false, ModelsStatus: map[string]string{}}
+	if s.backend == nil {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, aiHealthTimeout)
+	defer cancel()
+	resp, err := s.backend.Health(ctx)
+	if err != nil || resp == nil {
+		if err != nil {
+			log.Printf("[AI] health: %v", err)
+		}
+		return out
+	}
+	out.Healthy = resp.GetHealthy()
+	for k, v := range resp.GetModelsStatus() {
+		out.ModelsStatus[k] = v
+	}
+	return out
+}
+
+// validateChat chuẩn hoá và kiểm body chat (dùng chung cho chat thường và stream).
+func validateChat(req *dto.AIChatRequest) error {
+	req.Message = strings.TrimSpace(req.Message)
+	n := utf8.RuneCountInString(req.Message)
+	if n == 0 || n > aiMessageMaxRunes {
+		return aiInvalid("Tin nhắn phải từ 1 đến 4000 ký tự.")
+	}
+	if utf8.RuneCountInString(req.Context) > aiContextMaxRunes {
+		return aiInvalid("Ngữ cảnh tối đa 8000 ký tự.")
+	}
+	req.SessionID = strings.TrimSpace(req.SessionID)
+	if len(req.SessionID) > aiSessionIDMaxLen {
+		return aiInvalid("session_id tối đa 100 ký tự.")
+	}
+	return nil
+}
+
+func chatRequest(userID uuid.UUID, req dto.AIChatRequest) *ai.ChatRequest {
+	sessionID := req.SessionID
+	if sessionID == "" {
+		// Phiên mới: backend tự cấp id để client gửi lại ở lượt sau (AI lưu lịch sử theo session_id).
+		sessionID = uuid.NewString()
+	}
+	return &ai.ChatRequest{SessionId: sessionID, UserId: userID.String(), Message: req.Message, Context: req.Context, SystemPrompt: aiChatSystemPrompt}
+}
+
+// Chat: một câu hỏi -> một câu trả lời trọn.
+func (s *AIAssistantService) Chat(ctx context.Context, userID uuid.UUID, req dto.AIChatRequest) (*dto.AIChatResponse, error) {
+	if err := validateChat(&req); err != nil {
+		return nil, err
+	}
+	if s.backend == nil {
+		return nil, ErrAIUnavailable
+	}
+	in := chatRequest(userID, req)
+	ctx, cancel := context.WithTimeout(ctx, aiChatTimeout)
+	defer cancel()
+	resp, err := s.backend.Chat(ctx, in)
+	if err != nil {
+		return nil, logAIError("chat", err)
+	}
+	if !resp.GetSuccess() {
+		return nil, logAIError("chat", errString(resp.GetError()))
+	}
+	sessionID := resp.GetSessionId()
+	if sessionID == "" {
+		sessionID = in.SessionId
+	}
+	return &dto.AIChatResponse{SessionID: sessionID, Response: resp.GetResponse(), TokensUsed: int(resp.GetTokensUsed())}, nil
+}
+
+// OpenChatStream kiểm body rồi mở luồng với ctx riêng (stream sống tới khi handler ghi xong, sau khi handler
+// Fiber đã return). Người gọi PHẢI gọi cancel khi kết thúc.
+func (s *AIAssistantService) OpenChatStream(userID uuid.UUID, req dto.AIChatRequest) (grpcclient.AIChatStream, context.CancelFunc, error) {
+	if err := validateChat(&req); err != nil {
+		return nil, nil, err
+	}
+	if s.backend == nil {
+		return nil, nil, ErrAIUnavailable
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), aiStreamTimeout)
+	stream, err := s.backend.ChatStream(ctx, chatRequest(userID, req))
+	if err != nil {
+		cancel()
+		return nil, nil, logAIError("chat stream", err)
+	}
+	return stream, cancel, nil
+}
+
+type errString string
+
+func (e errString) Error() string { return "ai reported failure: " + string(e) }
