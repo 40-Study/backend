@@ -1061,6 +1061,8 @@ lỗi giống **C17**: id con sai `400 ERR_INVALID_ID`, chưa liên kết / liê
 tắt quyền xem tiến độ (`can_view_progress=false`) `403 ERR_CHILD_PERMISSION_DENIED`; tài nguyên không thuộc con (lớp con
 không học, bài của lớp khác, bài nháp, id không phải UUID) `404 ERR_NOT_FOUND`. Điểm chỉ trả khi `can_view_grades`,
 điểm danh chỉ khi `can_view_attendance` (thiếu quyền: mảng rỗng / số 0 / `null`, không 403 cả màn).
+Lưu ý: bản contract đầu tiên ghi "con không liên kết -> 404"; đã chốt giữ `403 ERR_CHILD_NOT_LINKED` cho khớp 7 route cũ
+(C17) để mobile xử lý một kiểu lỗi; chỉ tài nguyên không thuộc con mới là `404`.
 
 - `GET /assignments?status=&page=&page_size=` (#13): `status` ∈ `not_started`, `in_progress`, `completed`, `overdue` (đúng giá
   trị `status` của từng dòng); lọc bằng SQL trước khi đếm nên `total` là tổng **sau lọc**; `stats` vẫn là của toàn bộ bài.
