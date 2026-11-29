@@ -151,7 +151,7 @@ func TestParentNotices_AbsentLateAchievement(t *testing.T) {
 	}
 
 	// Huy hiệu: cả hai phụ huynh (đều có quyền xem tiến độ) nhận child_achievement.
-	ach := model.Achievement{Name: "Chăm chỉ", Slug: "be-track-" + uuid.NewString()[:8]}
+	ach := model.Achievement{Name: "Chăm chỉ", Slug: "be-track-" + uuid.NewString()[:8], Category: "learning"}
 	w.must(db.Create(&ach).Error)
 	achievements := NewAchievementService(repository.NewAchievementRepository(db)).WithParentNotifier(notifier)
 	if _, err := achievements.UnlockAchievement(ctx, w.child.ID, ach.ID); err != nil {
