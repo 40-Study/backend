@@ -113,6 +113,8 @@ type Config struct {
 	// TransactionServiceToken (S6): secret dùng chung với service Python — gửi trong metadata gRPC
 	// "x-transaction-token". Rỗng = không gửi (tương thích service chưa bật xác thực).
 	TransactionServiceToken string `mapstructure:"TRANSACTION_SERVICE_TOKEN"`
+	// AIServiceAddr (lane BE-AI): host:port gRPC của ai.AIService (repo 40-Study/AI). Rỗng = tắt AI (route AI 503).
+	AIServiceAddr string `mapstructure:"AI_SERVICE_ADDR"`
 	// PaymentReconcileIntervalMinutes (L6 mục 5): chu kỳ (phút) của job nền đối chiếu ngân hàng cho đơn
 	// chờ và đơn vừa hoàn tất. Mặc định 10; hợp lệ 1-59 (cron theo phút), ngoài khoảng thì
 	// LoadConfig báo lỗi lúc khởi động thay vì lặng lẽ đổi giá trị.
@@ -247,6 +249,7 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("TRANSACTION_SERVICE_HOST", "localhost")
 	viper.SetDefault("TRANSACTION_SERVICE_PORT", "50051")
 	viper.SetDefault("TRANSACTION_SERVICE_TOKEN", "")
+	viper.SetDefault("AI_SERVICE_ADDR", "localhost:50052")
 	viper.SetDefault("PAYMENT_RECONCILE_INTERVAL_MINUTES", DefaultPaymentReconcileIntervalMinutes)
 	viper.SetDefault("MIGRATE_LOCK_TIMEOUT_MINUTES", DefaultMigrateLockTimeoutMinutes)
 

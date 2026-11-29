@@ -1,0 +1,109 @@
+package handler
+
+import (
+	"errors"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
+	"study.com/v1/internal/dto"
+	"study.com/v1/internal/middleware"
+	"study.com/v1/internal/service"
+)
+
+// AIHandler: /api/ai/* (contract C2). Mọi route đứng sau AuthMiddleware; quiz/generate gác thêm ở router.
+type AIHandler struct {
+	svc         *service.AIAssistantService
+	permChecker *middleware.PermissionChecker
+}
+
+func NewAIHandler(svc *service.AIAssistantService, permChecker *middleware.PermissionChecker) *AIHandler {
+	return &AIHandler{svc: svc, permChecker: permChecker}
+}
+
+// aiUnavailableBody: 503 ai_unavailable. Repo trả mã ở "code", contract C2 ghi "error": gửi cả hai cùng giá trị
+// để web đọc theo trường nào cũng được.
+func aiUnavailableBody() fiber.Map {
+	return fiber.Map{"message": service.ErrAIUnavailable.Message, "code": service.AIUnavailableCode, "error": service.AIUnavailableCode}
+}
+
+func respondAIError(c *fiber.Ctx, err error) error {
+	var hint *service.AIHintUnavailableError
+	if errors.As(err, &hint) {
+		body := aiUnavailableBody()
+		body["error_category"] = hint.ErrorCategory
+		body["hint_level"] = hint.HintLevel
+		return c.Status(fiber.StatusServiceUnavailable).JSON(body)
+	}
+	if errors.Is(err, service.ErrAIUnavailable) {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(aiUnavailableBody())
+	}
+	return RespondServiceError(c, err, internalErrorMessage)
+}
+
+func aiUserID(c *fiber.Ctx) (uuid.UUID, bool) {
+	id, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok || id == uuid.Nil {
+		_ = c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"message": "Unauthorized"})
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+func aiBadBody(c *fiber.Ctx) error {
+	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_VALIDATION", "message": "Dữ liệu gửi lên không hợp lệ."})
+}
+
+// Health handles GET /api/ai/health — luôn 200; AI tắt thì healthy:false.
+func (h *AIHandler) Health(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"message": "success", "data": h.svc.Health(c.Context())})
+}
+
+// Chat handles POST /api/ai/chat
+func (h *AIHandler) Chat(c *fiber.Ctx) error {
+	userID, ok := aiUserID(c)
+	if !ok {
+		return nil
+	}
+	var req dto.AIChatRequest
+	if err := c.BodyParser(&req); err != nil {
+		return aiBadBody(c)
+	}
+	out, err := h.svc.Chat(c.Context(), userID, req)
+	if err != nil {
+		return respondAIError(c, err)
+	}
+	return c.JSON(fiber.Map{"message": "success", "data": out})
+}
+
+// CodeHint handles POST /api/ai/code-hint
+func (h *AIHandler) CodeHint(c *fiber.Ctx) error {
+	userID, ok := aiUserID(c)
+	if !ok {
+		return nil
+	}
+	var req dto.AICodeHintRequest
+	if err := c.BodyParser(&req); err != nil {
+		return aiBadBody(c)
+	}
+	out, err := h.svc.CodeHint(c.Context(), userID, isAdminActor(c, h.permChecker, userID), req)
+	if err != nil {
+		return respondAIError(c, err)
+	}
+	return c.JSON(fiber.Map{"message": "success", "data": out})
+}
+
+// GenerateQuiz handles POST /api/ai/quiz/generate (COURSES_CREATE: giảng viên, admin qua "*").
+func (h *AIHandler) GenerateQuiz(c *fiber.Ctx) error {
+	if _, ok := aiUserID(c); !ok {
+		return nil
+	}
+	var req dto.AIQuizGenerateRequest
+	if err := c.BodyParser(&req); err != nil {
+		return aiBadBody(c)
+	}
+	out, err := h.svc.GenerateQuiz(c.Context(), req)
+	if err != nil {
+		return respondAIError(c, err)
+	}
+	return c.JSON(fiber.Map{"message": "success", "data": out})
+}

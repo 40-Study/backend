@@ -1,0 +1,106 @@
+package handler
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+
+	"github.com/gofiber/fiber/v2"
+	"study.com/v1/internal/dto"
+	"study.com/v1/internal/grpc/ai"
+	"study.com/v1/internal/service"
+)
+
+// sseUnavailable: event lỗi giữa chừng theo contract C2.
+var sseUnavailable = []byte(`{"error":"ai_unavailable"}`)
+
+func writeSSE(w *bufio.Writer, payload []byte) error {
+	if _, err := w.WriteString("data: "); err != nil {
+		return err
+	}
+	if _, err := w.Write(payload); err != nil {
+		return err
+	}
+	if _, err := w.WriteString("\n\n"); err != nil {
+		return err
+	}
+	return w.Flush()
+}
+
+// ChatStream handles POST /api/ai/chat/stream (SSE, mỗi event `data: {"chunk","is_final"}`).
+//
+// Chunk ĐẦU được đọc TRƯỚC khi chuyển sang text/event-stream: gRPC chỉ lộ "AI không kết nối được" ở Recv đầu
+// tiên, nên đọc trước thì AI tắt vẫn trả 503 JSON đúng contract thay vì một luồng SSE 200 rỗng. Sau khi đã gửi
+// header 200, lỗi chỉ còn báo được bằng event {"error":"ai_unavailable"}.
+func (h *AIHandler) ChatStream(c *fiber.Ctx) error {
+	userID, ok := aiUserID(c)
+	if !ok {
+		return nil
+	}
+	var req dto.AIChatRequest
+	if err := c.BodyParser(&req); err != nil {
+		return aiBadBody(c)
+	}
+	stream, cancel, err := h.svc.OpenChatStream(userID, req)
+	if err != nil {
+		return respondAIError(c, err)
+	}
+	first, err := stream.Recv()
+	if err != nil && !errors.Is(err, io.EOF) {
+		cancel()
+		log.Printf("[AI] chat stream first chunk: %v", err)
+		return respondAIError(c, service.ErrAIUnavailable)
+	}
+	if first != nil && first.GetError() != "" {
+		cancel()
+		log.Printf("[AI] chat stream first chunk reported: %s", first.GetError())
+		return respondAIError(c, service.ErrAIUnavailable)
+	}
+
+	c.Set(fiber.HeaderContentType, "text/event-stream; charset=utf-8")
+	c.Set(fiber.HeaderCacheControl, "no-cache")
+	c.Set(fiber.HeaderConnection, "keep-alive")
+	c.Set("X-Accel-Buffering", "no") // nginx không gom buffer, chunk tới trình duyệt ngay
+	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+		// Writer chạy SAU khi handler return: cancel đóng luồng gRPC khi xong, khi client ngắt (Flush lỗi) hoặc hết giờ.
+		defer cancel()
+		pumpChatStream(w, stream, first)
+	})
+	return nil
+}
+
+// pumpChatStream chép từng chunk ra SSE tới khi gặp is_final, EOF, lỗi AI hoặc client ngắt.
+func pumpChatStream(w *bufio.Writer, stream interface {
+	Recv() (*ai.ChatStreamResponse, error)
+}, ev *ai.ChatStreamResponse) {
+	for {
+		if ev == nil {
+			// AI đóng luồng mà không gửi chunk cuối: vẫn báo kết thúc để client thôi chờ.
+			payload, _ := json.Marshal(dto.AIChatStreamEvent{IsFinal: true})
+			_ = writeSSE(w, payload)
+			return
+		}
+		if ev.GetError() != "" {
+			log.Printf("[AI] chat stream reported: %s", ev.GetError())
+			_ = writeSSE(w, sseUnavailable)
+			return
+		}
+		payload, _ := json.Marshal(dto.AIChatStreamEvent{Chunk: ev.GetChunk(), IsFinal: ev.GetIsFinal()})
+		if err := writeSSE(w, payload); err != nil || ev.GetIsFinal() {
+			return
+		}
+		next, err := stream.Recv()
+		switch {
+		case errors.Is(err, io.EOF):
+			ev = nil
+		case err != nil:
+			log.Printf("[AI] chat stream recv: %v", err)
+			_ = writeSSE(w, sseUnavailable)
+			return
+		default:
+			ev = next
+		}
+	}
+}

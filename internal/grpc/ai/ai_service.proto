@@ -1,0 +1,166 @@
+// =============================================================================
+// AI Service Protocol Buffer Definition
+// =============================================================================
+// File này định nghĩa gRPC interface để Go backend gọi các AI services.
+//
+// Cách sử dụng:
+// 1. Chạy: python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. proto/ai_service.proto
+// 2. Import generated code: from proto import ai_service_pb2, ai_service_pb2_grpc
+//
+// Thêm service mới:
+// 1. Định nghĩa message Request/Response
+// 2. Thêm rpc method vào service
+// 3. Re-generate code
+// 4. Implement servicer trong src/grpc/servicers.py
+// =============================================================================
+
+syntax = "proto3";
+
+package ai;
+
+option go_package = "github.com/40-Study/backend/gen/ai";
+
+// =============================================================================
+// MAIN SERVICE - Entry point cho tất cả AI tasks
+// =============================================================================
+service AIService {
+  // Health check
+  rpc Health(HealthRequest) returns (HealthResponse);
+
+  // Chatbot
+  rpc Chat(ChatRequest) returns (ChatResponse);
+  rpc ChatStream(ChatRequest) returns (stream ChatStreamResponse);
+
+  // Quiz Generation
+  rpc GenerateQuiz(GenerateQuizRequest) returns (GenerateQuizResponse);
+
+  // OCR
+  rpc ExtractText(OCRRequest) returns (OCRResponse);
+
+  // Speech to Text
+  rpc Transcribe(TranscribeRequest) returns (TranscribeResponse);
+}
+
+// =============================================================================
+// COMMON MESSAGES
+// =============================================================================
+message HealthRequest {}
+
+message HealthResponse {
+  bool healthy = 1;
+  string message = 2;
+  map<string, string> models_status = 3;  // model_name -> "loaded" | "not_loaded"
+}
+
+// =============================================================================
+// CHATBOT
+// =============================================================================
+message ChatRequest {
+  string session_id = 1;      // ID phiên chat (để lưu history)
+  string user_id = 2;         // ID user
+  string message = 3;         // Tin nhắn của user
+  string context = 4;         // Context bổ sung (nội dung bài học, etc.)
+  string system_prompt = 5;   // System prompt tùy chỉnh
+
+  // Config
+  string model = 6;           // Model name (default: config)
+  float temperature = 7;      // 0.0 - 1.0 (default: 0.7)
+  int32 max_tokens = 8;       // Max tokens to generate (default: 512)
+}
+
+message ChatResponse {
+  bool success = 1;
+  string response = 2;        // AI response
+  string session_id = 3;
+  int32 tokens_used = 4;
+  float latency_ms = 5;
+  string error = 6;
+}
+
+message ChatStreamResponse {
+  string chunk = 1;           // Từng phần response
+  bool is_final = 2;          // True nếu là chunk cuối
+  string error = 3;
+}
+
+// =============================================================================
+// QUIZ GENERATION
+// =============================================================================
+message GenerateQuizRequest {
+  string content = 1;         // Nội dung để tạo quiz (text, transcript)
+  int32 num_questions = 2;    // Số câu hỏi (default: 5)
+  string difficulty = 3;      // "easy" | "medium" | "hard" (default: "medium")
+  string language = 4;        // "vi" | "en" (default: "vi")
+  repeated string types = 5;  // ["multiple_choice", "true_false", "fill_blank"]
+}
+
+message GenerateQuizResponse {
+  bool success = 1;
+  repeated Question questions = 2;
+  string error = 3;
+}
+
+message Question {
+  string id = 1;
+  string type = 2;            // "multiple_choice" | "true_false" | "fill_blank"
+  string question = 3;
+  repeated string choices = 4;
+  string correct_answer = 5;
+  string explanation = 6;
+}
+
+// =============================================================================
+// OCR
+// =============================================================================
+message OCRRequest {
+  bytes image_data = 1;       // Image bytes
+  string image_url = 2;       // Hoặc URL
+  string minio_path = 3;      // Hoặc MinIO path
+  string language = 4;        // "vi" | "en" | "vi+en" (default: "vi+en")
+}
+
+message OCRResponse {
+  bool success = 1;
+  string text = 2;            // Extracted text
+  repeated TextBlock blocks = 3;
+  string error = 4;
+}
+
+message TextBlock {
+  string text = 1;
+  float confidence = 2;
+  BoundingBox bbox = 3;
+}
+
+message BoundingBox {
+  float x1 = 1;
+  float y1 = 2;
+  float x2 = 3;
+  float y2 = 4;
+}
+
+// =============================================================================
+// SPEECH TO TEXT
+// =============================================================================
+message TranscribeRequest {
+  bytes audio_data = 1;       // Audio bytes
+  string audio_url = 2;       // Hoặc URL
+  string minio_path = 3;      // Hoặc MinIO path
+  string language = 4;        // "vi" | "en" | "auto" (default: "vi")
+  bool timestamps = 5;        // Return timestamps (default: false)
+}
+
+message TranscribeResponse {
+  bool success = 1;
+  string text = 2;            // Full transcript
+  repeated Segment segments = 3;
+  string detected_language = 4;
+  float duration_seconds = 5;
+  string error = 6;
+}
+
+message Segment {
+  string text = 1;
+  float start = 2;            // Start time (seconds)
+  float end = 3;              // End time (seconds)
+}
