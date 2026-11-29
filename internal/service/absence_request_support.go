@@ -14,6 +14,19 @@ import (
 
 // Phần phụ của AbsenceRequestService: ánh xạ lỗi quyền lớp, thông báo, dựng DTO.
 
+// activeRequestConflict: INSERT bị unique index từ chối -> đã có đơn còn hiệu lực. Chỉ đọc để chọn mã lỗi; lỗi đọc thì
+// trả mã trùng chung (vẫn là 409 đúng nghĩa).
+func (s *AbsenceRequestService) activeRequestConflict(ctx context.Context, childID, sessionID uuid.UUID) error {
+	approved, err := s.repo(s.db).HasRequestWithStatus(ctx, childID, sessionID, model.AbsenceRequestApproved)
+	if err != nil {
+		log.Printf("[AbsenceRequest] đọc đơn đã duyệt của %s / buổi %s: %v", childID, sessionID, err)
+	}
+	if approved {
+		return apperr.ConflictCode(ErrAbsenceAlreadyApprovedCode, "Buổi học này đã được giảng viên cho phép vắng.")
+	}
+	return errAbsenceDuplicate
+}
+
 // classAccessErr: lỗi quyền lớp (sentinel của class_access.go) -> KnownError để handler trả đúng mã.
 func classAccessErr(err error) error {
 	switch {

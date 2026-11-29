@@ -5,6 +5,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -218,5 +219,37 @@ func TestAbsenceRequest_RejectCreatesNoAttendance(t *testing.T) {
 	}
 	if att := f.attendance(); att == nil || att.Status != model.AttendanceExcused {
 		t.Fatalf("duyệt khi chưa điểm danh: %+v", att)
+	}
+}
+
+// Buổi bị huỷ sau khi phụ huynh gửi đơn: duyệt bị 409 ERR_SESSION_CANCELLED, không ghi điểm danh; từ chối vẫn được.
+// Chống trùng nằm ở DB: index partial phủ cả đơn pending lẫn approved.
+func TestAbsenceRequest_CancelledSessionCannotBeApproved(t *testing.T) {
+	f := newAbsenceFx(t)
+	req, err := f.create(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Model(&model.ClassSession{}).Where("id = ?", f.session.ID).Update("status", model.SessionCancelled).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.svc.Review(f.ctx, f.teacher.ID, false, req.ID, true, "")
+	wantKnown(t, err, 409, ErrSessionCancelledCode)
+	if att := f.attendance(); att != nil {
+		t.Fatalf("buổi huỷ mà vẫn ghi điểm danh: %+v", att)
+	}
+	var st string
+	f.db.Model(&model.AbsenceRequest{}).Where("id = ?", req.ID).Pluck("status", &st)
+	if st != model.AbsenceRequestPending {
+		t.Fatalf("duyệt bị chặn mà đơn đổi thành %q", st)
+	}
+	if out, err := f.svc.Review(f.ctx, f.teacher.ID, false, req.ID, false, "Buổi đã huỷ"); err != nil || out.Status != model.AbsenceRequestRejected {
+		t.Fatalf("từ chối đơn của buổi đã huỷ: %+v, %v", out, err)
+	}
+
+	var def string
+	f.db.Raw("SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_absence_requests_active' AND schemaname = current_schema()").Scan(&def)
+	if !strings.Contains(def, "UNIQUE") || !strings.Contains(def, "rejected") || !strings.Contains(def, "cancelled") {
+		t.Fatalf("index chống trùng = %q, muốn UNIQUE partial loại rejected/cancelled", def)
 	}
 }

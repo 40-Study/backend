@@ -1066,6 +1066,8 @@ Envelope thành công `{ "message": "success", "data": ... }`. Thứ tự kiểm
 | POST | `/:orderId/check-payment` | Phụ huynh bấm "Tôi đã chuyển khoản" (ghi nhận `transfer_reported_at` như chủ đơn) + `payment_state` |
 | GET | `/:orderId/receipt` | Biên lai PDF (`application/pdf`, `Content-Disposition: attachment; filename="bien-lai-<order_number>.pdf"`). Đơn chưa `completed` (kể cả đã hoàn tiền): `409 ERR_RECEIPT_NOT_AVAILABLE` |
 
+Biên lai chỉ ghi **Người thanh toán: <tên> (phụ huynh)** khi hệ thống đã ghi nhận một phụ huynh là người trả đơn: phụ huynh đó cấp mã chuyển khoản (gọi payment-intent lúc đơn còn pending) hoặc bấm check-payment. Ghi nhận lưu ở order_status_histories (	o_status = 'parent_payer', ctor = id phụ huynh). Không có ghi nhận (con tự cấp mã và tự trả) thì biên lai chỉ in **Người tải biên lai: <tên>**, không khẳng định ai đã trả.
+
 `payment_state`: `pending` (chưa thanh toán / đang chờ chuyển khoản), `success` (đã thanh toán; đơn hoàn tiền sau đó vẫn
 `success`, xem `status`), `failed` (huỷ, hết hạn, thất bại), `unknown` (chưa đối soát được: ở danh sách/chi tiết là đơn
 `processing` có mã đã quá hạn và đang trong ân hạn đối soát; ở `payment-status`/`check-payment` là `reconciling` hoặc
@@ -1105,8 +1107,8 @@ Một đơn (`data`, danh sách là `data.items[]` kèm `total`, `page`, `page_s
 ```
 
 Lỗi: chưa liên kết `403 ERR_CHILD_NOT_LINKED`; buổi không tồn tại hoặc không thuộc lớp con đang học (kể cả lớp đã rời)
-`404 ERR_NOT_FOUND`; buổi đã huỷ `409 ERR_SESSION_CANCELLED`; đã có đơn chờ duyệt cho con + buổi đó (kể cả do phụ huynh khác
-gửi) `409 ERR_ABSENCE_REQUEST_DUPLICATE`; buổi đã được cho phép `409 ERR_ABSENCE_ALREADY_APPROVED`; huỷ/duyệt đơn đã xử lý
+`404 ERR_NOT_FOUND`; buổi đã huỷ `409 ERR_SESSION_CANCELLED` (cả lúc gửi lẫn lúc duyệt: buổi bị huỷ sau khi gửi thì không duyệt được, chỉ từ chối); đã có đơn chờ duyệt cho con + buổi đó (kể cả do phụ huynh khác
+gửi) `409 ERR_ABSENCE_REQUEST_DUPLICATE`; buổi đã được cho phép `409 ERR_ABSENCE_ALREADY_APPROVED` (hai lỗi này do unique partial index trên đơn `pending`/`approved` chặn ở DB, an toàn khi gửi đồng thời); huỷ/duyệt đơn đã xử lý
 `409 ERR_ABSENCE_REQUEST_NOT_PENDING`; `status` lọc sai `400 ERR_INVALID_STATUS`. Duyệt/từ chối dùng đúng quyền ghi điểm danh
 buổi: thành viên lớp không quản lý `403 ERR_FORBIDDEN`, người không thấy lớp `404 ERR_NOT_FOUND`, lớp đã lưu trữ
 `409 ERR_CLASS_ARCHIVED`.

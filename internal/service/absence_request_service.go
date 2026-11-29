@@ -118,19 +118,13 @@ func (s *AbsenceRequestService) Create(ctx context.Context, parentID, childID uu
 		return nil, apperr.ConflictCode(ErrSessionCancelledCode, "Buổi học đã bị huỷ, không cần xin phép.")
 	}
 	repo := s.repo(s.db)
-	approved, err := repo.HasRequestWithStatus(ctx, childID, sessionID, model.AbsenceRequestApproved)
-	if err != nil {
-		return nil, fmt.Errorf("check approved request: %w", err)
-	}
-	if approved {
-		return nil, apperr.ConflictCode(ErrAbsenceAlreadyApprovedCode, "Buổi học này đã được giảng viên cho phép vắng.")
-	}
-
 	row := &model.AbsenceRequest{ParentUserID: parentID, StudentUserID: childID, SessionID: sessionID, Reason: reason, Status: model.AbsenceRequestPending}
-	// Chống trùng dựa vào unique partial index (an toàn khi hai phụ huynh cùng gửi), không kiểm-rồi-ghi.
+	// Ràng buộc nằm ở DB (unique partial index trên đơn pending/approved, xem model.AbsenceRequest), không kiểm-rồi-ghi:
+	// hai phụ huynh gửi cùng lúc, hoặc gửi đúng lúc giảng viên vừa duyệt, thì INSERT sau bị DB từ chối. Chỉ SAU khi bị từ
+	// chối mới đọc để chọn mã lỗi đúng (đã duyệt hay đang chờ).
 	if err := repo.Create(ctx, row); err != nil {
 		if isUniqueViolation(err) {
-			return nil, errAbsenceDuplicate
+			return nil, s.activeRequestConflict(ctx, childID, sessionID)
 		}
 		return nil, fmt.Errorf("create absence request: %w", err)
 	}
@@ -258,6 +252,17 @@ func (s *AbsenceRequestService) Review(ctx context.Context, actorID uuid.UUID, i
 	now := time.Now()
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.repo(tx)
+		if approve {
+			// Buổi đã huỷ thì không có buổi để vắng: không duyệt (từ chối vẫn được, để đóng đơn). Đọc trạng thái buổi
+			// với FOR SHARE trong cùng transaction, nên lệnh huỷ buổi chạy đồng thời phải chờ transaction này xong.
+			sessionStatus, err := repo.SessionStatusForShare(ctx, row.SessionID)
+			if err != nil {
+				return err
+			}
+			if sessionStatus == string(model.SessionCancelled) {
+				return apperr.ConflictCode(ErrSessionCancelledCode, "Buổi học đã bị huỷ nên không duyệt được đơn xin phép. Hãy từ chối đơn này.")
+			}
+		}
 		ok, err := repo.TransitionFromPending(ctx, requestID, status, &actorID, notePtr, now)
 		if err != nil {
 			return err

@@ -34,13 +34,15 @@ type Line struct {
 	Amount decimal.Decimal
 }
 
-// Data — nội dung biên lai. ParentName rỗng = không in dòng "Phụ huynh" (biên lai không khẳng định ai là người chuyển tiền: hệ thống chỉ biết mã của đơn đã được trả).
+// Data — nội dung biên lai. PayerName: phụ huynh đã được ghi nhận là người trả đơn (cấp mã chuyển khoản hoặc báo đã
+// chuyển khoản); rỗng = không biết ai trả, biên lai KHÔNG khẳng định người trả mà chỉ in DownloadedBy (người tải).
 type Data struct {
 	OrderNumber   string
 	PaidAt        time.Time
 	StudentName   string
 	StudentEmail  string
-	ParentName    string
+	PayerName     string
+	DownloadedBy  string
 	PaymentMethod string
 	Items         []Line
 	Subtotal      decimal.Decimal
@@ -75,8 +77,10 @@ func render(d Data, compress bool) ([]byte, error) {
 		{"Thời gian thanh toán", d.PaidAt.In(displayZone).Format("15:04 02/01/2006")},
 		{"Học viên", joinNonEmpty(d.StudentName, d.StudentEmail)},
 	}
-	if d.ParentName != "" {
-		info = append(info, [2]string{"Phụ huynh", d.ParentName})
+	if d.PayerName != "" {
+		info = append(info, [2]string{"Người thanh toán", d.PayerName + " (phụ huynh)"})
+	} else if d.DownloadedBy != "" {
+		info = append(info, [2]string{"Người tải biên lai", d.DownloadedBy})
 	}
 	if d.PaymentMethod != "" {
 		info = append(info, [2]string{"Phương thức", paymentMethodLabel(d.PaymentMethod)})

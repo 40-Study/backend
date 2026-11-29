@@ -35,7 +35,7 @@ func newTuitionFx(t *testing.T) *tuitionFx {
 	payments := NewPaymentService(repository.NewOrderRepository(db), repository.NewOrderStatusHistoryRepository(db),
 		repository.NewEnrollmentRepository(db), nil, nil, nil)
 	f := &tuitionFx{parentLinkFixture: pf, orders: orders,
-		svc:    NewParentTuitionService(repository.NewParentStudentRepository(db), repository.NewUserRepository(db), orders, payments),
+		svc:    NewParentTuitionService(repository.NewParentStudentRepository(db), repository.NewUserRepository(db), orders, payments, repository.NewOrderStatusHistoryRepository(db)),
 		parent: pf.user("p", "PARENT"), child: pf.user("c", "STUDENT")}
 	f.link(f.parent, f.child, true)
 	return f
@@ -216,5 +216,48 @@ func TestPaymentStateMapping(t *testing.T) {
 		if got := statusPaymentState(&c.in); got != c.want {
 			t.Errorf("status %+v = %s, muốn %s", c.in, got, c.want)
 		}
+	}
+}
+
+// Biên lai chỉ ghi phụ huynh là người trả khi phụ huynh cấp mã chuyển khoản hoặc báo đã chuyển khoản. Con tự cấp mã
+// rồi phụ huynh mở lại (nhận mã cũ) thì KHÔNG ghi; phụ huynh báo chuyển khoản sau đó thì ghi.
+func TestParentTuition_PayerRecordedOnlyWhenParentActs(t *testing.T) {
+	f := newTuitionFx(t)
+	ctx := context.Background()
+	history := repository.NewOrderStatusHistoryRepository(f.db)
+
+	byParent := f.orderFor(f.child)
+	if _, err := f.svc.CreatePaymentIntent(ctx, f.parent.ID, f.child.ID, byParent.ID, "qr_transfer"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CreatePaymentIntent(ctx, f.parent.ID, f.child.ID, byParent.ID, "qr_transfer"); err != nil {
+		t.Fatal(err)
+	}
+	payer, found, err := parentPayerOf(history, byParent.ID, nil)
+	if err != nil || !found || payer != f.parent.ID {
+		t.Fatalf("PH cấp mã: payer=%s found=%v err=%v, muốn đúng phụ huynh", payer, found, err)
+	}
+	var markers int64
+	f.db.Model(&model.OrderStatusHistory{}).Where("order_id = ? AND to_status = ?", byParent.ID, parentPayerHistoryStatus).Count(&markers)
+	if markers != 1 {
+		t.Fatalf("mở lại phiên ghi thêm marker: %d dòng, muốn 1", markers)
+	}
+
+	byChild := f.orderFor(f.child)
+	payments := NewPaymentService(repository.NewOrderRepository(f.db), history, repository.NewEnrollmentRepository(f.db), nil, nil, nil)
+	if _, err := payments.CreatePaymentIntent(ctx, f.child.ID, byChild.ID, false, "qr_transfer"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CreatePaymentIntent(ctx, f.parent.ID, f.child.ID, byChild.ID, "qr_transfer"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := parentPayerOf(history, byChild.ID, nil); found {
+		t.Fatal("con tự cấp mã mà biên lai lại ghi phụ huynh là người trả")
+	}
+	if _, err := f.svc.ConfirmTransfer(ctx, f.parent.ID, f.child.ID, byChild.ID); err != nil {
+		t.Fatalf("ConfirmTransfer: %v", err)
+	}
+	if payer, found, _ := parentPayerOf(history, byChild.ID, nil); !found || payer != f.parent.ID {
+		t.Fatal("phụ huynh báo đã chuyển khoản mà không được ghi là người trả")
 	}
 }

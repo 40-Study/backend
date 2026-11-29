@@ -11,7 +11,7 @@ import (
 // registerParentTuitionAbsenceRoutes (Discord #8 học phí phụ huynh, #6 xin phép vắng): dựng service/handler tại chỗ,
 // cùng lý do registerLessonAttachmentRoutes — không sửa Repositories/Services/Handlers mà các lane khác đang đụng.
 func registerParentTuitionAbsenceRoutes(fiberApp *fiber.App, res *Resources, repos *Repositories, services *Services, permChecker *middleware.PermissionChecker) {
-	tuition := service.NewParentTuitionService(repos.ParentStudent, repos.User, services.Order, services.Payment)
+	tuition := service.NewParentTuitionService(repos.ParentStudent, repos.User, services.Order, services.Payment, repos.OrderStatusHistory)
 	router.SetupParentTuitionRoutes(fiberApp.Group("/api"), res.Config, handler.NewParentTuitionHandler(tuition), res.Redis)
 
 	absence := service.NewAbsenceRequestService(res.DB, repos.ParentStudent, repos.Schedule, repos.Class, repos.Course, permChecker, services.Notification)

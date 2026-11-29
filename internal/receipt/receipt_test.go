@@ -24,7 +24,7 @@ func TestFormatMoney(t *testing.T) {
 func sampleData() Data {
 	return Data{
 		OrderNumber: "ORD-TEST-1", PaidAt: time.Date(2026, 11, 29, 3, 5, 0, 0, time.UTC),
-		StudentName: "Nguyễn Thị Ánh", StudentEmail: "anh@example.com", ParentName: "Trần Văn Bố",
+		StudentName: "Nguyễn Thị Ánh", StudentEmail: "anh@example.com", PayerName: "Trần Văn Bố",
 		PaymentMethod: "qr_transfer",
 		Items:         []Line{{Title: "Lập trình Python cơ bản", Amount: decimal.NewFromInt(1250000)}},
 		Subtotal:      decimal.NewFromInt(1250000), Discount: decimal.NewFromInt(250000), Total: decimal.NewFromInt(1000000),
@@ -71,7 +71,7 @@ func TestRender_WritesVietnameseCodepoints(t *testing.T) {
 		t.Fatalf("render: %v", err)
 	}
 	for _, want := range []string{"BIÊN LAI THANH TOÁN HỌC PHÍ", "Nguyễn Thị Ánh", "Trần Văn Bố", "Lập trình Python cơ bản",
-		"Chuyển khoản qua mã QR", "Tổng đã thanh toán", "Phụ huynh"} {
+		"Chuyển khoản qua mã QR", "Tổng đã thanh toán", "Người thanh toán", "Trần Văn Bố (phụ huynh)"} {
 		if !bytes.Contains(out, utf16BE(want)) {
 			t.Errorf("luồng chữ không chứa %q", want)
 		}
@@ -144,5 +144,21 @@ func bmpCmap(t *testing.T, font []byte) func(rune) bool {
 			return g != 0
 		}
 		return false
+	}
+}
+
+// TestRender_UnknownPayerShowsDownloaderOnly: không biết ai trả thì in người tải biên lai, không có dòng "Người thanh toán".
+func TestRender_UnknownPayerShowsDownloaderOnly(t *testing.T) {
+	d := sampleData()
+	d.PayerName, d.DownloadedBy = "", "Lê Thị Mẹ"
+	out, err := render(d, false)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !bytes.Contains(out, utf16BE("Người tải biên lai")) || !bytes.Contains(out, utf16BE("Lê Thị Mẹ")) {
+		t.Fatal("thiếu dòng người tải biên lai")
+	}
+	if bytes.Contains(out, utf16BE("Người thanh toán")) {
+		t.Fatal("không biết người trả mà vẫn in dòng Người thanh toán")
 	}
 }

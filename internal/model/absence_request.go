@@ -22,13 +22,15 @@ var AbsenceRequestStatuses = []string{
 // AbsenceRequest — phụ huynh xin phép cho con vắng MỘT buổi học của lớp con đang học; giảng viên lớp duyệt/từ chối.
 // Duyệt thì điểm danh buổi đó của con thành "excused". Lớp của đơn suy ra từ buổi học (không lưu class_id: SSOT).
 //
-// Chống trùng: unique partial index (student_user_id, session_id) WHERE status = 'pending' — mỗi con chỉ có một đơn
-// đang chờ cho một buổi (hai phụ huynh cùng gửi thì người sau nhận 409). Đơn đã xử lý không chặn đơn mới.
+// Chống trùng bằng DB, không kiểm-rồi-ghi: unique partial index (student_user_id, session_id) WHERE status <> 'rejected' AND
+// status <> 'cancelled' (theo CHECK tức là pending/approved; viết phủ định vì tag index của GORM tách option theo dấu phẩy) — mỗi con có tối đa MỘT đơn còn hiệu lực (đang chờ hoặc đã duyệt) cho một buổi, kể cả khi hai
+// phụ huynh gửi cùng lúc. Đơn bị từ chối/đã huỷ không chặn đơn mới. Duyệt (pending -> approved) giữ nguyên dòng nên
+// không đụng index.
 type AbsenceRequest struct {
 	ID            uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	ParentUserID  uuid.UUID  `gorm:"type:uuid;not null;index" json:"parent_user_id"`
-	StudentUserID uuid.UUID  `gorm:"type:uuid;not null;index;uniqueIndex:uq_absence_requests_pending,where:status = 'pending'" json:"student_user_id"`
-	SessionID     uuid.UUID  `gorm:"type:uuid;not null;index;uniqueIndex:uq_absence_requests_pending" json:"session_id"`
+	StudentUserID uuid.UUID  `gorm:"type:uuid;not null;index;uniqueIndex:uq_absence_requests_active,where:status <> 'rejected' AND status <> 'cancelled'" json:"student_user_id"`
+	SessionID     uuid.UUID  `gorm:"type:uuid;not null;index;uniqueIndex:uq_absence_requests_active" json:"session_id"`
 	Reason        string     `gorm:"type:text;not null" json:"reason"`
 	Status        string     `gorm:"type:varchar(20);not null;default:'pending';index;check:status IN ('pending', 'approved', 'rejected', 'cancelled')" json:"status"`
 	ReviewedBy    *uuid.UUID `gorm:"type:uuid" json:"reviewed_by,omitempty"`

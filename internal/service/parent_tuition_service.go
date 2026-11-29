@@ -44,12 +44,13 @@ type ParentTuitionService struct {
 	users    repository.UserRepositoryInterface
 	orders   OrderServiceInterface
 	payments PaymentServiceInterface
+	history  repository.OrderStatusHistoryRepositoryInterface // người trả đơn cho biên lai (parent_tuition_payer.go)
 	now      func() time.Time
 }
 
 func NewParentTuitionService(links repository.ParentStudentRepositoryInterface, users repository.UserRepositoryInterface,
-	orders OrderServiceInterface, payments PaymentServiceInterface) *ParentTuitionService {
-	return &ParentTuitionService{links: links, users: users, orders: orders, payments: payments, now: time.Now}
+	orders OrderServiceInterface, payments PaymentServiceInterface, history repository.OrderStatusHistoryRepositoryInterface) *ParentTuitionService {
+	return &ParentTuitionService{links: links, users: users, orders: orders, payments: payments, history: history, now: time.Now}
 }
 
 // requirePayer: liên kết active VÀ con cho phép phụ huynh thanh toán (can_make_payments, mặc định bật).
@@ -120,12 +121,17 @@ func (s *ParentTuitionService) GetChildOrder(ctx context.Context, parentID, chil
 // CreatePaymentIntent mở (hoặc trả lại, nếu mã cũ còn hạn) phiên chuyển khoản cho đơn của con. Chống bấm đúp/gửi lại
 // nằm ở route (Idempotency-Key bắt buộc); bản thân PaymentService cũng trả lại cùng mã khi đơn đang processing còn hạn.
 func (s *ParentTuitionService) CreatePaymentIntent(ctx context.Context, parentID, childID, orderID uuid.UUID, paymentMethod string) (*dto.PaymentIntentResponse, error) {
-	if err := s.requirePayer(ctx, parentID, childID); err != nil {
+	before, err := s.childOrder(ctx, parentID, childID, orderID)
+	if err != nil {
 		return nil, err
 	}
 	intent, err := s.payments.CreatePaymentIntent(ctx, childID, orderID, false, paymentMethod)
 	if err != nil {
 		return nil, childOrderErr(err)
+	}
+	// Đơn còn pending trước lần gọi này = mã chuyển khoản do CHÍNH phụ huynh cấp (lần mở lại trả mã cũ không tính).
+	if before.Status == "pending" {
+		recordParentPayer(s.history, orderID, parentID, "processing", "issued the transfer code")
 	}
 	return intent, nil
 }
@@ -150,6 +156,9 @@ func (s *ParentTuitionService) ConfirmTransfer(ctx context.Context, parentID, ch
 	st, err := s.payments.ConfirmTransferAndCheck(ctx, orderID, childID, false)
 	if err != nil {
 		return nil, childOrderErr(err)
+	}
+	if st.Status == "processing" || st.Status == "completed" {
+		recordParentPayer(s.history, orderID, parentID, st.Status, "reported the bank transfer")
 	}
 	return &dto.ParentPaymentStatusDTO{PaymentStatusResponse: *st, PaymentState: statusPaymentState(st)}, nil
 }
@@ -180,14 +189,16 @@ func (s *ParentTuitionService) Receipt(ctx context.Context, parentID, childID, o
 	if order.Buyer != nil {
 		data.StudentName, data.StudentEmail = order.Buyer.FullName, order.Buyer.Email
 	}
-	if parent, err := s.users.FindUserByID(ctx, parentID); err == nil && parent != nil {
-		data.ParentName = parent.UserName
-		if parent.FullName != nil && *parent.FullName != "" {
-			data.ParentName = *parent.FullName
-		}
-	} else if err != nil {
-		log.Printf("[ParentTuition] không đọc được tên phụ huynh %s cho biên lai: %v", parentID, err)
+	// Chỉ in "Người thanh toán" khi đã ghi nhận phụ huynh trả đơn (parent_tuition_payer.go); không thì chỉ in người tải
+	// biên lai, không gán nhầm người đang tải là người đã trả.
+	payerID, paidByParent, err := parentPayerOf(s.history, order.ID, nil)
+	if err != nil {
+		log.Printf("[ParentTuition] đọc người trả đơn %s cho biên lai: %v", order.ID, err)
 	}
+	if paidByParent {
+		data.PayerName = s.userName(ctx, payerID)
+	}
+	data.DownloadedBy = s.userName(ctx, parentID)
 	for _, it := range order.Items {
 		data.Items = append(data.Items, receipt.Line{Title: it.CourseName, Amount: it.FinalPrice})
 	}
@@ -197,4 +208,16 @@ func (s *ParentTuitionService) Receipt(ctx context.Context, parentID, childID, o
 		return nil, err
 	}
 	return &ReceiptFile{Filename: "bien-lai-" + order.OrderNumber + ".pdf", Content: content}, nil
+}
+
+// userName: tên hiển thị (full_name, không có thì user_name); lỗi đọc thì rỗng và log.
+func (s *ParentTuitionService) userName(ctx context.Context, id uuid.UUID) string {
+	u, err := s.users.FindUserByID(ctx, id)
+	if err != nil || u == nil {
+		if err != nil {
+			log.Printf("[ParentTuition] không đọc được tên người dùng %s cho biên lai: %v", id, err)
+		}
+		return ""
+	}
+	return absenceUserName(*u)
 }

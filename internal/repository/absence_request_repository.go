@@ -105,6 +105,14 @@ SET status = EXCLUDED.status, verified_by = EXCLUDED.verified_by,
 		sessionID, studentID, string(model.AttendanceExcused), verifiedBy, note).Error
 }
 
+// SessionStatusForShare đọc trạng thái buổi và giữ khoá FOR SHARE tới hết transaction của r.db (gọi trong transaction).
+// Buổi đã xoá mềm vẫn đọc được: đơn của buổi đó vẫn cần xử lý.
+func (r *AbsenceRequestRepository) SessionStatusForShare(ctx context.Context, sessionID uuid.UUID) (string, error) {
+	var status string
+	err := r.db.WithContext(ctx).Raw("SELECT status FROM class_sessions WHERE id = ? FOR SHARE", sessionID).Scan(&status).Error
+	return status, err
+}
+
 // ClassTeacherIDs: giảng viên được phân công vào lớp (teacher_classes) — người nhận thông báo đơn mới.
 func (r *AbsenceRequestRepository) ClassTeacherIDs(ctx context.Context, classID uuid.UUID) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
