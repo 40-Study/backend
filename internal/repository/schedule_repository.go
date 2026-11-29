@@ -350,10 +350,13 @@ func (r *ScheduleRepository) CountStudentAttendanceByStatus(ctx context.Context,
 		Status model.AttendanceStatus
 		N      int
 	}
+	// LOW-1 (review 261129): cùng JOIN với GetStudentAttendanceHistory, để thống kê (stats.total_sessions) khớp tổng
+	// phân trang. Không JOIN thì điểm danh của buổi đã bị xoá cứng vẫn được đếm ở đây mà không có trong danh sách.
 	err := r.db.WithContext(ctx).Model(&model.SessionAttendance{}).
-		Select("status, COUNT(*) AS n").
-		Where("student_id = ?", studentID).
-		Group("status").
+		Joins("JOIN class_sessions cs ON cs.id = session_attendances.session_id").
+		Select("session_attendances.status, COUNT(*) AS n").
+		Where("session_attendances.student_id = ?", studentID).
+		Group("session_attendances.status").
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err
