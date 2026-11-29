@@ -73,7 +73,7 @@ func New() (*App, error) {
 		_, err := services.Livestream.StartAsSystem(ctx, sessionID)
 		return err
 	}
-	asynq_queue.RegisterTasks(resources.Queue, notifier, repos.Class, repos.Enrollment, resources.Redis, livestreamStarter)
+	asynq_queue.RegisterTasks(resources.Queue, notifier, repos.Class, repos.Enrollment, resources.Redis, livestreamStarter, services.Notification)
 	reminderService := service.NewLessonReminderService(resources.DB, notifier)
 	if err := resources.Queue.Schedule("lesson_reminder_sweep", asynq_queue.EveryInterval(30*time.Second), func(ctx context.Context, _ []byte) error {
 		return reminderService.Sweep(ctx, time.Now())

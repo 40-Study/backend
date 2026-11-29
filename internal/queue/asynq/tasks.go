@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"study.com/v1/internal/dto"
+	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
 	"study.com/v1/internal/socket"
 )
@@ -75,7 +77,7 @@ type LivestreamStarter func(ctx context.Context, sessionID uuid.UUID) error
 
 // ===================== Register =====================
 
-func RegisterTasks(q *Queue, notifier *socket.Notifier, classRepo repository.ClassRepositoryInterface, enrollmentRepo repository.EnrollmentRepositoryInterface, redisClient *redis.Client, livestreamStarter LivestreamStarter) {
+func RegisterTasks(q *Queue, notifier *socket.Notifier, classRepo repository.ClassRepositoryInterface, enrollmentRepo repository.EnrollmentRepositoryInterface, redisClient *redis.Client, livestreamStarter LivestreamStarter, eventReminders EventReminderNotifier) {
 
 	q.Handle(TaskScheduleLivestreamRemind, func(ctx context.Context, payload []byte) error {
 		var p ScheduleLivestreamRemindPayload
@@ -132,27 +134,47 @@ func RegisterTasks(q *Queue, notifier *socket.Notifier, classRepo repository.Cla
 	})
 
 	// ===================== Event Reminder =====================
-	q.Handle(TaskEventReminder, func(ctx context.Context, payload []byte) error {
-		var p EventReminderPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
-			return fmt.Errorf("unmarshal event reminder: %w", err)
-		}
-
-		noti := socket.NotificationPayload{
-			ID:               uuid.New(),
-			Title:            "Nhắc nhở sự kiện",
-			Content:          fmt.Sprintf("Sự kiện \"%s\" sắp bắt đầu", p.Title),
-			NotificationType: "event_reminder",
-			CreatedAt:        time.Now().UTC().Format(time.RFC3339),
-		}
-
-		log.Printf("[task] Event reminder sent: event=%s user=%s title=%s", p.EventID, p.UserID, p.Title)
-		notifier.SendNotification(p.UserID, noti)
-		return nil
-	})
+	q.Handle(TaskEventReminder, HandleEventReminder(eventReminders))
 
 	// Drain legacy delayed tasks without emitting a second, stale socket-only reminder.
 	// The persistent sweep covers livestreams, concrete class sessions and weekly timetables.
 	q.Handle(TaskLessonReminder, func(ctx context.Context, payload []byte) error { return nil })
 
+}
+
+// EventReminderNotifier ghi thông báo vào DB rồi đẩy socket (NotificationService.SendNotification).
+type EventReminderNotifier interface {
+	SendNotification(req dto.CreateNotificationDTO) error
+}
+
+// HandleEventReminder (Discord #4b): trước đây task chỉ đẩy socket với một ID ngẫu nhiên, KHÔNG ghi DB, nên người
+// dùng offline không bao giờ thấy nhắc sự kiện và bấm vào thông báo realtime cũng không tìm được bản ghi. Giờ đi
+// qua NotificationService: lưu DB trước, rồi mới đẩy socket với đúng ID đã lưu. Lỗi lưu trả về để asynq retry
+// (có giới hạn số lần), không bỏ qua im lặng.
+func HandleEventReminder(store EventReminderNotifier) func(ctx context.Context, payload []byte) error {
+	return func(ctx context.Context, payload []byte) error {
+		var p EventReminderPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return fmt.Errorf("unmarshal event reminder: %w", err)
+		}
+		if store == nil {
+			return fmt.Errorf("event reminder: notification store unavailable")
+		}
+
+		refType := "personal_event"
+		eventID := p.EventID
+		if err := store.SendNotification(dto.CreateNotificationDTO{
+			UserIDs:          []uuid.UUID{p.UserID},
+			Title:            "Nhắc nhở sự kiện",
+			Content:          fmt.Sprintf("Sự kiện \"%s\" sắp bắt đầu", p.Title),
+			NotificationType: model.NotificationTypeEventReminder,
+			ReferenceType:    &refType,
+			ReferenceID:      &eventID,
+		}); err != nil {
+			return fmt.Errorf("save event reminder event=%s user=%s: %w", p.EventID, p.UserID, err)
+		}
+
+		log.Printf("[task] Event reminder sent: event=%s user=%s title=%s", p.EventID, p.UserID, p.Title)
+		return nil
+	}
 }

@@ -56,6 +56,11 @@ func (h *EnrollmentHandler) Enroll(c *fiber.Ctx) error {
 				"code": "COURSE_NOT_FOR_SALE", "message": service.ErrCourseNotForSale.Message,
 			})
 		}
+		// Discord #2: lỗi nghiệp vụ đã biết (vd ALREADY_ENROLLED -> 409) trả đúng status/code của nó trước
+		// nhánh 400 mặc định.
+		if handled, sendErr := respondIfKnownError(c, err); handled {
+			return sendErr
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to enroll", "error": err.Error(),
 		})

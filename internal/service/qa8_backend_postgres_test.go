@@ -243,7 +243,11 @@ func TestQA8_C19_RequestRegister_Reactivation_KeepsOwnName(t *testing.T) {
 	ctx := context.Background()
 	name := "Comeback-" + qa8Uniq()
 	email := "comeback-" + qa8Uniq() + "@demo.com"
-	e.legacyUser(t, email, name, false)
+	u := e.legacyUser(t, email, name, false)
+	// HIGH-1 (261129): chỉ tài khoản tự xoá (có dấu self_deleted_at) mới được tái kích hoạt.
+	if err := e.db.Model(&model.User{}).Where("id = ?", u.ID).Update("self_deleted_at", time.Now()).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := e.svc.RequestRegister(ctx, qa8RegisterReq(strings.ToUpper(email), strings.ToLower(name))); err != nil {
 		t.Fatalf("tái kích hoạt giữ tên cũ: %v", err)
 	}

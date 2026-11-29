@@ -88,7 +88,9 @@ func (r *ParentInvitationRepository) FindByStudentUserID(ctx context.Context, st
 
 func (r *ParentInvitationRepository) FindInvitedByEmail(ctx context.Context, email string) ([]model.ParentInvitation, error) {
 	var invitations []model.ParentInvitation
-	err := r.db.WithContext(ctx).Where("invitee_email = ? AND status IN ?", email, []string{model.ParentInvitationStatusInvited, model.ParentInvitationStatusPending}).Find(&invitations).Error
+	// LOW-4 (review 261129): lời mời tạo trước khi chuẩn hoá email (parent_invitation_service) còn lưu chữ hoa/thường lẫn
+	// lộn; so lower() hai phía để chúng vẫn liên kết được với tài khoản có email đã chuẩn hoá.
+	err := r.db.WithContext(ctx).Where("lower(invitee_email) = lower(?) AND status IN ?", email, []string{model.ParentInvitationStatusInvited, model.ParentInvitationStatusPending}).Find(&invitations).Error
 	return invitations, err
 }
 

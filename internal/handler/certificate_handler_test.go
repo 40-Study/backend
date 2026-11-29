@@ -24,6 +24,7 @@ type stubCertificateService struct {
 	getByIDFn func(ctx context.Context, id, viewerID uuid.UUID, isAdmin bool) (*dto.CertificateResponseDTO, error)
 	listFn    func(ctx context.Context, userID uuid.UUID, page, pageSize int) (*dto.CertificateListDTO, error)
 	verifyFn  func(ctx context.Context, number string) (*dto.VerifyCertificateResponseDTO, error)
+	issueFn   func(ctx context.Context, userID, courseID, enrollmentID uuid.UUID) (*dto.CertificateResponseDTO, error)
 
 	// Ghi lai tham so de assert phan trang
 	gotPage     int
@@ -31,6 +32,9 @@ type stubCertificateService struct {
 }
 
 func (s *stubCertificateService) IssueCertificate(ctx context.Context, userID, courseID, enrollmentID uuid.UUID) (*dto.CertificateResponseDTO, error) {
+	if s.issueFn != nil {
+		return s.issueFn(ctx, userID, courseID, enrollmentID)
+	}
 	return nil, errors.New("not used in these tests")
 }
 

@@ -1474,6 +1474,14 @@ func (s *QuizService) GetAttemptByID(ctx context.Context, attemptID, userID uuid
 	if err != nil || attempt == nil {
 		return nil, ErrQuizAttemptNotFound
 	}
+	// MEDIUM-2 (review 261129): quiz đã bị xoá mềm sau khi học viên làm bài. Mọi bước đọc quiz bên dưới (scoped) coi
+	// như quiz không tồn tại nên trước đây lịch sử bài làm cũ trả not found. Khi quiz không còn: vẫn trả bài làm
+	// nhưng ẩn đáp án (không đọc được show_correct_answers thì chọn hướng an toàn) và không bổ sung câu bỏ trống.
+	quizGone, err := s.isQuizGone(ctx, attempt.QuizID)
+	if err != nil {
+		return nil, err
+	}
+
 	if attempt.UserID != userID {
 		// S2: bài làm của người khác. "Không tồn tại" và "không được xem" cho CÙNG một lỗi (404), kể cả
 		// quiz gắn cuộc thi: nếu trả 403 cho attempt thật mà 404 cho id bịa thì dò được attempt có
@@ -1492,8 +1500,12 @@ func (s *QuizService) GetAttemptByID(ctx context.Context, attemptID, userID uuid
 		if err := s.checkContestAccess(ctx, attempt.QuizID, userID, isAdmin); err != nil {
 			return nil, err
 		}
-		if err := s.checkStandaloneQuizReader(ctx, attempt.QuizID, userID, isAdmin); err != nil {
-			return nil, err
+		// Quiz đã xoá: bỏ qua cổng đọc quiz lẻ (nó chỉ trả ErrQuizNotFound); đây là bài làm của chính người gọi và
+		// đáp án sẽ bị ẩn ở dưới nên không lộ gì mới.
+		if !quizGone {
+			if err := s.checkStandaloneQuizReader(ctx, attempt.QuizID, userID, isAdmin); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -1504,9 +1516,11 @@ func (s *QuizService) GetAttemptByID(ctx context.Context, attemptID, userID uuid
 
 	// QA6 (round 3, C10): quiz tắt show_correct_answers thì người xem không phải người quản lý quiz (học viên làm bài, phụ
 	// huynh) không nhận đáp án đúng/giải thích. Người quản lý (chủ quiz, giảng viên chủ khoá, admin) giữ nguyên.
-	hideAnswers, err := s.answersHiddenFrom(ctx, attempt.QuizID, userID, isAdmin)
-	if err != nil {
-		return nil, err
+	hideAnswers := true
+	if !quizGone {
+		if hideAnswers, err = s.answersHiddenFrom(ctx, attempt.QuizID, userID, isAdmin); err != nil {
+			return nil, err
+		}
 	}
 
 	answers := make([]dto.QuizAttemptAnswerDTO, len(attempt.Answers))
@@ -1538,7 +1552,7 @@ func (s *QuizService) GetAttemptByID(ctx context.Context, attemptID, userID uuid
 		}
 	}
 
-	if submitted {
+	if submitted && !quizGone {
 		// R1 (QA5 S5-11): câu bỏ trống không có dòng quiz_attempt_answers nên trước đây biến mất khỏi
 		// bài chữa; bổ sung đủ đề, mỗi câu kèm đáp án đúng như câu đã trả lời.
 		if answers, err = s.withUnansweredQuestions(ctx, attempt.QuizID, answers, hideAnswers); err != nil {
@@ -1551,6 +1565,15 @@ func (s *QuizService) GetAttemptByID(ctx context.Context, attemptID, userID uuid
 		Answers:                answers,
 		AnswersHidden:          hideAnswers,
 	}, nil
+}
+
+// isQuizGone: quiz của bài làm không còn đọc được qua repo (đã xoá mềm). Lỗi DB trả về, không coi là "đã xoá".
+func (s *QuizService) isQuizGone(ctx context.Context, quizID uuid.UUID) (bool, error) {
+	quiz, err := s.repo.GetQuizByID(ctx, quizID)
+	if err != nil {
+		return false, err
+	}
+	return quiz == nil, nil
 }
 
 // answersHiddenFrom: true khi quiz tắt show_correct_answers và người xem không quản lý quiz. Không đọc được quiz hay quyền

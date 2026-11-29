@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -665,8 +666,32 @@ func (s *ClassService) RemoveTeacherFromClass(ctx context.Context, classID, teac
 	if !exists {
 		return errors.New("teacher is not assigned to this class")
 	}
+	if err := s.ensureTeacherRemovable(ctx, classID, teacherID, actorUserID); err != nil {
+		return err
+	}
 
 	return s.classRepo.RemoveTeacher(ctx, classID, teacherID)
+}
+
+// ErrPersonalClassSelfRemoval (Discord #5): mã theo contract mobile (không tiền tố ERR_).
+var ErrPersonalClassSelfRemoval = apperr.ForbiddenCode("PERSONAL_CLASS_SELF_REMOVAL",
+	"Bạn không thể tự gỡ mình khỏi lớp cá nhân.")
+
+// ensureTeacherRemovable (Discord #5): lớp cá nhân (organization_id NULL) chỉ có giảng viên chủ, nên giảng viên tự gỡ
+// chính mình làm lớp mất giảng viên. Chặn đúng trường hợp đó. Lớp tổ chức không áp luật này: tổ chức còn người quản lý
+// gán lại giảng viên được.
+func (s *ClassService) ensureTeacherRemovable(ctx context.Context, classID, teacherID, actorUserID uuid.UUID) error {
+	if teacherID != actorUserID {
+		return nil
+	}
+	class, err := s.classRepo.GetByID(ctx, classID)
+	if err != nil {
+		return err
+	}
+	if class != nil && class.OrganizationID == nil {
+		return ErrPersonalClassSelfRemoval
+	}
+	return nil
 }
 
 func (s *ClassService) GetTeachersByClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, page, pageSize int) (*dto.TeacherClassListResponseDTO, error) {

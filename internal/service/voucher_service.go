@@ -515,7 +515,8 @@ func (vs *VoucherService) GetAllVouchers(ctx context.Context, req *dto.GetVouche
 
 	if req.StartTime != nil && req.EndTime != nil {
 		if req.StartTime.After(*req.EndTime) {
-			return nil, 0, errors.New("startTime must be <= endTime")
+			// MEDIUM-3 (review 261129): lỗi input của admin -> 400, không phải 500 ERR_INTERNAL.
+			return nil, 0, apperr.BadRequest("startTime must be <= endTime")
 		}
 	}
 

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/model"
 	"study.com/v1/internal/utils"
 )
 
@@ -130,11 +131,11 @@ func (w *InvitationWorker) handleSendInvitation(ctx context.Context, data []byte
 
 	// 2. Tạo notification cho student: "Đã gửi lời mời thành công"
 	refType := "parent_invitation"
-	w.notifier.SendNotification(dto.CreateNotificationDTO{
+	w.notify(dto.CreateNotificationDTO{
 		UserIDs:          []uuid.UUID{msg.StudentID},
 		Title:            "Lời mời phụ huynh đã được gửi",
 		Content:          fmt.Sprintf("Email mời %s (%s) đã được gửi tới %s", msg.Relationship, msg.InviteeEmail, msg.InviteeEmail),
-		NotificationType: "parent_invitation_sent",
+		NotificationType: model.NotificationTypeParentInvitationSent,
 		ReferenceType:    &refType,
 		ReferenceID:      &msg.InvitationID,
 	})
@@ -158,11 +159,11 @@ func (w *InvitationWorker) handleInvitationEvent(ctx context.Context, data []byt
 	switch msg.Action {
 	case "accepted":
 		// Noti cho student
-		w.notifier.SendNotification(dto.CreateNotificationDTO{
+		w.notify(dto.CreateNotificationDTO{
 			UserIDs:          []uuid.UUID{msg.StudentID},
 			Title:            "Phụ huynh đã chấp nhận lời mời!",
 			Content:          fmt.Sprintf("%s (%s) đã chấp nhận làm phụ huynh của bạn.", msg.ParentName, msg.ParentEmail),
-			NotificationType: "parent_invitation_accepted",
+			NotificationType: model.NotificationTypeParentInvitationAccepted,
 			ReferenceType:    &refType,
 			ReferenceID:      &msg.InvitationID,
 		})
@@ -171,11 +172,11 @@ func (w *InvitationWorker) handleInvitationEvent(ctx context.Context, data []byt
 		// utils.SendEmail(w.cfg, ...)
 
 	case "rejected":
-		w.notifier.SendNotification(dto.CreateNotificationDTO{
+		w.notify(dto.CreateNotificationDTO{
 			UserIDs:          []uuid.UUID{msg.StudentID},
 			Title:            "Phụ huynh đã từ chối lời mời",
 			Content:          fmt.Sprintf("%s đã từ chối lời mời phụ huynh.", msg.ParentEmail),
-			NotificationType: "parent_invitation_rejected",
+			NotificationType: model.NotificationTypeParentInvitationRejected,
 			ReferenceType:    &refType,
 			ReferenceID:      &msg.InvitationID,
 		})
@@ -183,4 +184,18 @@ func (w *InvitationWorker) handleInvitationEvent(ctx context.Context, data []byt
 
 	log.Printf("[InvitationWorker] Event processed: %s for invitation=%s", msg.Action, msg.InvitationID)
 	return nil
+}
+
+// notify (Discord #4): trước đây lỗi của SendNotification bị bỏ qua nên thông báo không lưu được (CHECK
+// constraint từ chối type) mà không ai biết. Chỉ log, KHÔNG trả lỗi lên consumer: ConsumeMessages Nack+requeue
+// không giới hạn số lần, nên trả lỗi ở đây sẽ (1) gửi lại email mời mỗi lần requeue và (2) lặp vô hạn khi lỗi
+// là cố định (vd constraint).
+func (w *InvitationWorker) notify(req dto.CreateNotificationDTO) {
+	if w.notifier == nil {
+		log.Printf("[InvitationWorker] notifier nil, bỏ thông báo %s", req.NotificationType)
+		return
+	}
+	if err := w.notifier.SendNotification(req); err != nil {
+		log.Printf("[InvitationWorker] FAILED save notification type=%s users=%v: %v", req.NotificationType, req.UserIDs, err)
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	asynq_queue "study.com/v1/internal/queue/asynq"
@@ -656,13 +657,15 @@ func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID
 	if err := s.requireClassWrite(ctx, actorID, isAdmin, classID); err != nil {
 		return nil, nil, err
 	}
+	// MEDIUM-3 (review 261129): lỗi input là KnownError 400 để handler nào chuyển sang RespondServiceError cũng không
+	// biến chúng thành 500 (scheduleFail hiện fallback 400 nên body không đổi).
 	startDate, err := time.Parse("2006-01-02", req.StartDate)
 	if err != nil {
-		return nil, nil, errors.New("invalid start_date format")
+		return nil, nil, apperr.BadRequest("invalid start_date format")
 	}
 	endDate, err := time.Parse("2006-01-02", req.EndDate)
 	if err != nil {
-		return nil, nil, errors.New("invalid end_date format")
+		return nil, nil, apperr.BadRequest("invalid end_date format")
 	}
 	if endDate.Sub(startDate) > maxGenerateSessionDays*24*time.Hour {
 		return nil, nil, ErrGenerateRangeTooLong
@@ -674,7 +677,7 @@ func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID
 	}
 
 	if len(schedules) == 0 {
-		return nil, nil, errors.New("no recurring schedules found for this class")
+		return nil, nil, apperr.BadRequest("no recurring schedules found for this class")
 	}
 
 	// W3-BE: buổi đã HUỶ của một lịch lặp không được sinh lại (huỷ có chủ ý, vd nghỉ lễ). Buổi huỷ không chiếm giờ
@@ -726,7 +729,7 @@ func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID
 			// Mọi ngày còn lại đều là buổi đã huỷ: không có gì mới để sinh (cùng nghĩa với sinh lại khoảng đã sinh).
 			return nil, sortSkippedSessions(skipped), ErrSessionOverlap
 		}
-		return nil, nil, errors.New("no sessions generated for the given date range")
+		return nil, nil, apperr.BadRequest("no sessions generated for the given date range")
 	}
 
 	nextNum, err := s.repo.GetNextSessionNumber(ctx, classID)

@@ -480,6 +480,10 @@ func (h *ClassHandler) RemoveTeacherFromClass(c *fiber.Ctx) error {
 		if status := classErrorStatus(err); status != 0 {
 			return c.Status(status).JSON(classErrorBody(err))
 		}
+		// Discord #5: tự gỡ mình khỏi lớp cá nhân là 403 PERSONAL_CLASS_SELF_REMOVAL.
+		if handled, sendErr := respondIfKnownError(c, err); handled {
+			return sendErr
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to remove teacher",
 			"error":   err.Error(),

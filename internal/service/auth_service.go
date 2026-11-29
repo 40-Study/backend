@@ -203,7 +203,10 @@ func (s *AuthService) RequestRegister(ctx context.Context, req dto.RegisterReque
 	var isReactivation bool
 	var existingUserID string
 	if existingUser != nil {
-		if existingUser.IsActive {
+		// HIGH-1 (review 261129): chỉ tài khoản do CHÍNH CHỦ xoá mới được tái kích hoạt. Trước đây mọi is_active=false
+		// đều được coi là "đã xoá", nên tài khoản bị admin khoá tự mở khoá được bằng cách đăng ký lại với mật khẩu mới.
+		// Tài khoản không hoạt động vì lý do khác trả cùng lỗi với email đang dùng (không mở đường đăng ký).
+		if existingUser.IsActive || !isSelfDeactivated(existingUser) {
 			return errors.New("email already registered")
 		}
 		// User đã xóa tài khoản → cho phép tái kích hoạt
@@ -326,6 +329,12 @@ func (s *AuthService) Register(ctx context.Context, req dto.VerifyOtpRequestDto)
 		}
 		if user == nil {
 			return nil, errors.New("existing user not found")
+		}
+		// HIGH-1: kiểm lại lúc xác thực OTP: admin có thể khoá tài khoản trong 5 phút chờ OTP (hoặc đăng ký chờ được
+		// tạo trước bản vá), nên không tin cờ IsReactivation đã lưu trong Redis.
+		if !isSelfDeactivated(user) {
+			_ = s.redisClient.Del(ctx, pendingKey).Err()
+			return nil, errors.New("email already registered")
 		}
 
 		// QA8 M2: kiểm tra tên + ghi trong cùng transaction giữ khoá theo tên, để hai lần xác thực đồng thời không cùng lọt.
