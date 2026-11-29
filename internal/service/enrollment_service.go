@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -18,6 +19,10 @@ import (
 // ErrPaymentRequired: C-06 (audit 260909) — trước đây Enroll ghi danh được khóa trả phí mà
 // không kiểm tra course.Price/IsFree hay đơn hàng đã thanh toán. Handler map lỗi này sang 402.
 var ErrPaymentRequired = errors.New("payment required for this course")
+
+// ErrEnrollmentAlreadyExists (Discord #2): ghi danh lại khoá đang ghi danh là xung đột trạng thái (409), cùng
+// nghĩa với đường giỏ hàng (cart_service AddToCart). Trước đây là errors.New nên handler trả 400.
+var ErrEnrollmentAlreadyExists = apperr.ConflictCode("ALREADY_ENROLLED", "Bạn đã đăng ký khoá học này")
 
 // lessonProgressStatusRank (HIGH-2, review 260915): status chỉ được đi LÊN, không bao giờ đi
 // LÙI. Beacon `POST /api/progress` (sendBeacon khi đóng tab) luôn gửi cứng "in_progress" —
@@ -134,7 +139,7 @@ func (s *EnrollmentService) Enroll(ctx context.Context, userID, courseID uuid.UU
 		return nil, err
 	}
 	if existing != nil && !existing.DeletedAt.Valid {
-		return nil, errors.New("already enrolled in this course")
+		return nil, ErrEnrollmentAlreadyExists
 	}
 
 	if existing != nil && existing.DeletedAt.Valid {

@@ -60,6 +60,17 @@ func (s *CertificateService) SetParentLinkChecker(c CertificateParentLinkChecker
 // thành MỘT lỗi 404 — không cho dò sự tồn tại chứng chỉ của người khác theo id.
 var ErrCertificateNotFound = apperr.NotFound("Certificate not found")
 
+// Lỗi nghiệp vụ của IssueCertificate (Discord #1): trước đây là errors.New thường nên handler trả 400 cho mọi
+// trường hợp, kể cả lỗi DB.
+var (
+	ErrCertificateEnrollmentNotFound = apperr.NotFound("Enrollment not found")
+	// Giữ nguyên câu cũ: web (lib/error-messages.ts) dịch theo đúng chuỗi này.
+	ErrCertificateCourseNotCompleted = apperr.ConflictCode("CERT_COURSE_NOT_COMPLETED",
+		"course must be completed before issuing a certificate")
+	ErrCertificateAlreadyIssued = apperr.ConflictCode("CERT_ALREADY_ISSUED",
+		"certificate already issued for this course")
+)
+
 func NewCertificateService(
 	repo repository.CertificateRepositoryInterface,
 	enrollmentRepo CertificateEnrollmentRepository,
@@ -99,11 +110,13 @@ func (s *CertificateService) IssueCertificate(ctx context.Context, userID, cours
 	if err != nil {
 		return nil, fmt.Errorf("get enrollment: %w", err)
 	}
+	// Discord #1: ghi danh không có và ghi danh của người khác/khoá khác gộp chung 404 (luật repo: không cho dò sự
+	// tồn tại ghi danh của người khác theo id). Lỗi DB ở trên giữ là lỗi thường -> handler trả 500 chung.
 	if enrollment == nil || enrollment.UserID != userID || enrollment.CourseID != courseID {
-		return nil, errors.New("enrollment does not match the authenticated user and course")
+		return nil, ErrCertificateEnrollmentNotFound
 	}
 	if enrollment.CompletedAt == nil {
-		return nil, errors.New("course must be completed before issuing a certificate")
+		return nil, ErrCertificateCourseNotCompleted
 	}
 
 	// The database also enforces this invariant to close concurrent request races.
@@ -121,7 +134,7 @@ func (s *CertificateService) IssueCertificate(ctx context.Context, userID, cours
 				return s.mapCertToDTO(loaded), nil
 			}
 		}
-		return nil, errors.New("certificate already issued for this course")
+		return nil, ErrCertificateAlreadyIssued
 	}
 
 	cert, err := s.createCertificate(ctx, userID, courseID, enrollmentID)

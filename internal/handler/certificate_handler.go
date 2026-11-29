@@ -58,10 +58,8 @@ func (h *CertificateHandler) IssueCertificate(c *fiber.Ctx) error {
 
 	certificate, err := h.service.IssueCertificate(c.Context(), userID, courseID, enrollmentID)
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Failed to issue certificate",
-			"error":   err.Error(),
-		})
+		// Discord #1: lỗi nghiệp vụ (404/409) giữ đúng status + code; lỗi khác (DB) là 500 chung, không lộ err.Error().
+		return RespondServiceError(c, err, "Failed to issue certificate")
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
