@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/utils"
 )
 
 // attendanceNoticeSender: phần ParentActivityNotifier mà ScheduleService cần (lane BE-TRACK, contract C1 child_absent/late).
@@ -26,4 +29,42 @@ func (s *ScheduleService) notifyParentsOfAttendance(ctx context.Context, att *mo
 		return
 	}
 	s.parentNotice.NotifyAttendance(ctx, att.StudentID, att.SessionID, att.Status, att.LateMinutes)
+}
+
+const (
+	// attendanceNoticeWorkers: số đợt gửi thông báo điểm danh hàng loạt chạy nền cùng lúc trên một tiến trình. Mỗi đợt tự
+	// tuần tự từng học sinh; 4 đợt song song đủ cho vài lớp điểm danh cùng giờ mà không dồn hàng trăm truy vấn vào pool DB.
+	attendanceNoticeWorkers = 4
+	// attendanceNoticeTimeout: một đợt gửi (cả lớp) tối đa 2 phút, quá thì bỏ phần còn lại (đã log từng lỗi).
+	attendanceNoticeTimeout = 2 * time.Minute
+)
+
+var (
+	attendanceNoticeSlots = make(chan struct{}, attendanceNoticeWorkers)
+	// attendanceNoticeWG: test đợi các đợt nền xong (waitAttendanceNotices) trước khi đọc bảng notifications.
+	attendanceNoticeWG sync.WaitGroup
+)
+
+// notifyParentsOfAttendanceAsync (BulkMarkAttendance): gửi thông báo PH ở nền để thời gian phản hồi không tăng theo số
+// học sinh. KHÔNG dùng ctx của request: fasthttp tái sử dụng RequestCtx sau khi trả response. Lỗi chỉ log (NotifyAttendance
+// đã nuốt lỗi), panic được SafeGo bắt.
+func (s *ScheduleService) notifyParentsOfAttendanceAsync(atts []model.SessionAttendance) {
+	if s.parentNotice == nil || len(atts) == 0 {
+		return
+	}
+	batch := append([]model.SessionAttendance(nil), atts...) // bản sao: caller còn dùng slice gốc để dựng response
+	attendanceNoticeWG.Add(1)
+	utils.SafeGo(func() {
+		defer attendanceNoticeWG.Done()
+		attendanceNoticeSlots <- struct{}{}
+		defer func() { <-attendanceNoticeSlots }()
+		ctx, cancel := context.WithTimeout(context.Background(), attendanceNoticeTimeout)
+		defer cancel()
+		for i := range batch {
+			if ctx.Err() != nil {
+				return
+			}
+			s.notifyParentsOfAttendance(ctx, &batch[i], "")
+		}
+	})
 }

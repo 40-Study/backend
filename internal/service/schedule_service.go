@@ -966,9 +966,9 @@ func (s *ScheduleService) BulkMarkAttendance(ctx context.Context, sessionID uuid
 
 	results := make([]dto.SessionAttendanceResponseDTO, len(attendances))
 	for i := range attendances {
-		s.notifyParentsOfAttendance(ctx, &attendances[i], "")
 		results[i] = *s.mapAttendanceToDTO(&attendances[i])
 	}
+	s.notifyParentsOfAttendanceAsync(attendances)
 	return results, nil
 }
 

@@ -96,6 +96,9 @@ type Config struct {
 	LivekitEgressS3Endpoint string `mapstructure:"LIVEKIT_EGRESS_S3_ENDPOINT"`
 	// StreakFreezePriceCoins: giá một lượt đóng băng chuỗi học (xu).
 	StreakFreezePriceCoins int64 `mapstructure:"STREAK_FREEZE_PRICE_COINS"`
+	// LearningEventRetentionDays (lane BE-TRACK): số ngày giữ sự kiện thô learning_session_events; phiên đã tổng hợp
+	// (learning_sessions) giữ mãi. <= 0 thì dùng mặc định.
+	LearningEventRetentionDays int `mapstructure:"LEARNING_EVENT_RETENTION_DAYS"`
 
 	// JWT Configuration
 	JWTSecret            string `mapstructure:"JWT_SECRET"`
@@ -157,6 +160,9 @@ const DefaultWithdrawalMinAmount = "100000"
 
 // DefaultStreakFreezePriceCoins — mặc định của STREAK_FREEZE_PRICE_COINS (lane BE-LIVE-GAME, C3).
 const DefaultStreakFreezePriceCoins = 50
+
+// DefaultLearningEventRetentionDays — mặc định của LEARNING_EVENT_RETENTION_DAYS (lane BE-TRACK).
+const DefaultLearningEventRetentionDays = 90
 
 // DefaultParentInvitationDailyLimit — mặc định của PARENT_INVITATION_DAILY_LIMIT khi biến thiếu hoặc không hợp lệ.
 const DefaultParentInvitationDailyLimit = 10
@@ -260,6 +266,7 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("LIVEKIT_EGRESS_S3_ENDPOINT", "")
 	// 50 xu ~ một bài học hoàn thành vài lần: đủ "đắt" để freeze là lựa chọn có cân nhắc, không rẻ tới mức mua tích trữ.
 	viper.SetDefault("STREAK_FREEZE_PRICE_COINS", DefaultStreakFreezePriceCoins)
+	viper.SetDefault("LEARNING_EVENT_RETENTION_DAYS", DefaultLearningEventRetentionDays)
 
 	// Transaction Service
 	viper.SetDefault("TRANSACTION_SERVICE_HOST", "localhost")
