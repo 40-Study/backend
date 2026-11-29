@@ -17,6 +17,7 @@ import (
 // Discord #1: POST /certificates trước đây trả 400 + err.Error() cho MỌI lỗi service (kể cả lỗi DB).
 // Revert certificate_handler.go về nhánh 400 cũ -> mọi case dưới đây ĐỎ.
 func TestIssueCertificate_MapsServiceErrorsToStatus(t *testing.T) {
+	existingCertID := uuid.New()
 	cases := []struct {
 		name     string
 		err      error
@@ -25,8 +26,8 @@ func TestIssueCertificate_MapsServiceErrorsToStatus(t *testing.T) {
 		mustHide string
 	}{
 		{"ghi danh khong khop", service.ErrCertificateEnrollmentNotFound, fiber.StatusNotFound, "ERR_NOT_FOUND", ""},
-		{"chua hoan thanh", service.ErrCertificateCourseNotCompleted, fiber.StatusConflict, "CERT_COURSE_NOT_COMPLETED", ""},
-		{"da cap", service.ErrCertificateAlreadyIssued, fiber.StatusConflict, "CERT_ALREADY_ISSUED", ""},
+		{"chua hoan thanh", service.ErrCertificateCourseNotCompleted, fiber.StatusBadRequest, "NOT_ELIGIBLE", ""},
+		{"da cap", &service.CertificateAlreadyIssuedError{CertificateID: existingCertID}, fiber.StatusConflict, "ALREADY_ISSUED", ""},
 		{"loi DB", errors.New("pq: relation certificates secret-host"), fiber.StatusInternalServerError, "ERR_INTERNAL", "secret-host"},
 	}
 	for _, tc := range cases {
@@ -56,6 +57,10 @@ func TestIssueCertificate_MapsServiceErrorsToStatus(t *testing.T) {
 			}
 			if tc.mustHide != "" && strings.Contains(string(raw), tc.mustHide) {
 				t.Errorf("response lo chi tiet loi noi bo: %s", raw)
+			}
+			// Contract mobile: 409 ALREADY_ISSUED kèm data.certificate_id của chứng chỉ đã có.
+			if tc.code == "ALREADY_ISSUED" && !strings.Contains(string(raw), `"certificate_id":"`+existingCertID.String()+`"`) {
+				t.Errorf("409 thieu data.certificate_id: %s", raw)
 			}
 		})
 	}

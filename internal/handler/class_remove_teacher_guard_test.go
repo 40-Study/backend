@@ -18,20 +18,18 @@ func (s removeTeacherGuardStub) RemoveTeacherFromClass(context.Context, uuid.UUI
 	return s.err
 }
 
-// Discord #5: chặn tự gỡ / gỡ người tạo lớp trả 409 kèm code. Bỏ respondIfKnownError khỏi handler -> nhận 400, ĐỎ.
-func TestRemoveTeacherFromClass_ChanGo_409CoCode(t *testing.T) {
-	for code, err := range map[string]error{
-		"CLASS_TEACHER_CANNOT_REMOVE_SELF": service.ErrClassTeacherCannotRemoveSelf,
-		"CLASS_OWNER_CANNOT_BE_REMOVED":    service.ErrClassOwnerCannotBeRemoved,
-	} {
-		user := uuid.New()
-		app := fiber.New()
-		app.Use(func(c *fiber.Ctx) error { c.Locals("user_id", user); return c.Next() })
-		app.Delete("/classes/:id/teachers/:teacherId", NewClassHandler(removeTeacherGuardStub{err: err}, nil).RemoveTeacherFromClass)
+// Discord #5 (contract mobile): tự gỡ mình khỏi lớp cá nhân trả 403 code PERSONAL_CLASS_SELF_REMOVAL kèm câu tiếng
+// Việt. Bỏ respondIfKnownError khỏi handler -> nhận 400, ĐỎ.
+func TestRemoveTeacherFromClass_TuGoLopCaNhan_403CoCode(t *testing.T) {
+	user := uuid.New()
+	app := fiber.New()
+	app.Use(func(c *fiber.Ctx) error { c.Locals("user_id", user); return c.Next() })
+	app.Delete("/classes/:id/teachers/:teacherId",
+		NewClassHandler(removeTeacherGuardStub{err: service.ErrPersonalClassSelfRemoval}, nil).RemoveTeacherFromClass)
 
-		status, out := doWishlist(t, app, "DELETE", "/classes/"+uuid.NewString()+"/teachers/"+uuid.NewString(), "")
-		if status != fiber.StatusConflict || out["code"] != code {
-			t.Errorf("%s: got %d %v, muon 409", code, status, out)
-		}
+	status, out := doWishlist(t, app, "DELETE", "/classes/"+uuid.NewString()+"/teachers/"+user.String(), "")
+	if status != fiber.StatusForbidden || out["code"] != "PERSONAL_CLASS_SELF_REMOVAL" ||
+		out["message"] != "Bạn không thể tự gỡ mình khỏi lớp cá nhân." {
+		t.Errorf("got %d %v, muon 403 PERSONAL_CLASS_SELF_REMOVAL", status, out)
 	}
 }

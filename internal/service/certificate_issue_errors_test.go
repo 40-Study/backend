@@ -29,9 +29,7 @@ func TestIssueCertificate_ReturnsKnownErrorStatus(t *testing.T) {
 		{"ghi danh cua nguoi khac", &model.Enrollment{UserID: uuid.New(), CourseID: courseID, CompletedAt: &done}, nil,
 			http.StatusNotFound, apperr.NotFoundCode},
 		{"chua hoan thanh", &model.Enrollment{UserID: userID, CourseID: courseID}, nil,
-			http.StatusConflict, "CERT_COURSE_NOT_COMPLETED"},
-		{"da cap", &model.Enrollment{UserID: userID, CourseID: courseID, CompletedAt: &done},
-			&model.Certificate{UserID: userID, CourseID: courseID}, http.StatusConflict, "CERT_ALREADY_ISSUED"},
+			http.StatusBadRequest, "NOT_ELIGIBLE"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -48,13 +46,25 @@ func TestIssueCertificate_ReturnsKnownErrorStatus(t *testing.T) {
 		})
 	}
 
+	// Đã cấp: lỗi riêng mang id chứng chỉ hiện có (handler trả 409 ALREADY_ISSUED + data.certificate_id).
+	certID := uuid.New()
+	existing := &model.Certificate{UserID: userID, CourseID: courseID}
+	existing.ID = certID
+	svcIssued := NewCertificateService(&certificateRepoStub{existing: existing},
+		&certificateEnrollmentRepoStub{enrollment: &model.Enrollment{UserID: userID, CourseID: courseID, CompletedAt: &done}}, nil, nil)
+	_, err := svcIssued.IssueCertificate(context.Background(), userID, courseID, enrollmentID)
+	var issued *CertificateAlreadyIssuedError
+	if !errors.As(err, &issued) || issued.CertificateID != certID {
+		t.Errorf("da cap: err=%v, muon CertificateAlreadyIssuedError{%s}", err, certID)
+	}
+
 	// Lỗi DB không được thành KnownError (handler sẽ trả 500 chung, không lộ chi tiết).
 	svc := NewCertificateService(&certificateRepoStub{lookupErr: errors.New("db down")},
 		&certificateEnrollmentRepoStub{enrollment: &model.Enrollment{UserID: userID, CourseID: courseID, CompletedAt: &done}},
 		nil, nil)
-	_, err := svc.IssueCertificate(context.Background(), userID, courseID, enrollmentID)
+	_, err = svc.IssueCertificate(context.Background(), userID, courseID, enrollmentID)
 	var known *apperr.KnownError
-	if err == nil || errors.As(err, &known) {
+	if err == nil || errors.As(err, &known) || errors.As(err, &issued) {
 		t.Errorf("loi DB phai la loi thuong, nhan %v", err)
 	}
 }

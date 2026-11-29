@@ -5,79 +5,51 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/uuid"
 	"study.com/v1/internal/model"
 )
 
-// Discord #5 (Postgres thật): giảng viên không tự gỡ được chính mình; người tạo lớp chỉ admin/quản lý tổ chức gỡ được
-// và chỉ khi lớp còn giảng viên chính khác. Bỏ ensureTeacherRemovable khỏi RemoveTeacherFromClass -> test ĐỎ.
-func TestRemoveTeacherFromClass_ChanTuGoVaGoNguoiTaoLop(t *testing.T) {
+// Discord #5 (Postgres thật, contract mobile): giảng viên tự gỡ chính mình khỏi LỚP CÁ NHÂN (organization_id NULL)
+// bị chặn 403 PERSONAL_CLASS_SELF_REMOVAL; lớp tổ chức và gỡ người khác không đổi. Bỏ ensureTeacherRemovable khỏi
+// RemoveTeacherFromClass -> ca chặn ĐỎ.
+func TestRemoveTeacherFromClass_ChanTuGoKhoiLopCaNhan(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("nguoi tao lop tu go chinh minh", func(t *testing.T) {
-		e := newS4ClassEnv(t)
+	t.Run("nguoi tao lop ca nhan tu go chinh minh", func(t *testing.T) {
+		e := newS4ClassEnv(t) // e.class không có organization_id: lớp cá nhân
 		if err := e.f.db.Create(&model.TeacherClass{TeacherID: e.creator.ID, ClassID: e.class.ID, Role: "primary"}).Error; err != nil {
 			t.Fatal(err)
 		}
 		err := e.svc.RemoveTeacherFromClass(ctx, e.class.ID, e.creator.ID, e.creator.ID, false)
-		if !errors.Is(err, ErrClassTeacherCannotRemoveSelf) {
-			t.Fatalf("err=%v, muon ErrClassTeacherCannotRemoveSelf", err)
+		if !errors.Is(err, ErrPersonalClassSelfRemoval) {
+			t.Fatalf("err=%v, muon ErrPersonalClassSelfRemoval", err)
 		}
 		if !e.isTeacherOf(t, e.creator) {
-			t.Error("nguoi tao lop da bi go")
+			t.Error("giang vien da bi go khoi lop ca nhan")
 		}
 	})
 
-	t.Run("admin tu go chinh minh", func(t *testing.T) {
+	t.Run("nguoi tao lop ca nhan go giang vien khac van duoc", func(t *testing.T) {
 		e := newS4ClassEnv(t)
-		if err := e.f.db.Create(&model.TeacherClass{TeacherID: e.admin.ID, ClassID: e.class.ID, Role: "assistant"}).Error; err != nil {
+		if err := e.svc.RemoveTeacherFromClass(ctx, e.class.ID, e.coTeacher.ID, e.creator.ID, false); err != nil {
+			t.Fatalf("go giang vien khac: %v", err)
+		}
+	})
+
+	t.Run("lop to chuc tu go chinh minh khong bi chan", func(t *testing.T) {
+		e := newS4ClassEnv(t)
+		org := model.Organization{Name: "BE-FIX-5 " + uuid.NewString()[:8]}
+		if err := e.f.db.Create(&org).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := e.svc.RemoveTeacherFromClass(ctx, e.class.ID, e.admin.ID, e.admin.ID, true); !errors.Is(err, ErrClassTeacherCannotRemoveSelf) {
-			t.Fatalf("err=%v, muon ErrClassTeacherCannotRemoveSelf", err)
-		}
-	})
-
-	t.Run("chu khoa go nguoi tao lop", func(t *testing.T) {
-		e := newS4ClassEnv(t)
-		if err := e.f.db.Create(&model.TeacherClass{TeacherID: e.creator.ID, ClassID: e.class.ID, Role: "primary"}).Error; err != nil {
-			t.Fatal(err)
-		}
-		err := e.svc.RemoveTeacherFromClass(ctx, e.class.ID, e.creator.ID, e.owner.ID, false)
-		if !errors.Is(err, ErrClassOwnerCannotBeRemoved) {
-			t.Fatalf("err=%v, muon ErrClassOwnerCannotBeRemoved", err)
-		}
-		if !e.isTeacherOf(t, e.creator) {
-			t.Error("nguoi tao lop da bi go")
-		}
-	})
-
-	t.Run("admin go nguoi tao lop khi con giang vien chinh khac", func(t *testing.T) {
-		e := newS4ClassEnv(t) // coTeacher là giảng viên chính khác
-		if err := e.f.db.Create(&model.TeacherClass{TeacherID: e.creator.ID, ClassID: e.class.ID, Role: "primary"}).Error; err != nil {
-			t.Fatal(err)
-		}
-		if err := e.svc.RemoveTeacherFromClass(ctx, e.class.ID, e.creator.ID, e.admin.ID, true); err != nil {
-			t.Fatalf("admin go nguoi tao lop (con GV chinh khac): %v", err)
-		}
-		if e.isTeacherOf(t, e.creator) {
-			t.Error("nguoi tao lop chua bi go")
-		}
-	})
-
-	t.Run("admin go nguoi tao lop la giang vien chinh duy nhat", func(t *testing.T) {
-		e := newS4ClassEnv(t)
-		if err := e.f.db.Where("class_id = ? AND teacher_id = ?", e.class.ID, e.coTeacher.ID).Delete(&model.TeacherClass{}).Error; err != nil {
+		if err := e.f.db.Model(&model.Class{}).Where("id = ?", e.class.ID).Update("organization_id", org.ID).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := e.f.db.Create(&model.TeacherClass{TeacherID: e.creator.ID, ClassID: e.class.ID, Role: "primary"}).Error; err != nil {
 			t.Fatal(err)
 		}
-		err := e.svc.RemoveTeacherFromClass(ctx, e.class.ID, e.creator.ID, e.admin.ID, true)
-		if !errors.Is(err, ErrClassOwnerCannotBeRemoved) {
-			t.Fatalf("err=%v, muon ErrClassOwnerCannotBeRemoved", err)
-		}
-		if !e.isTeacherOf(t, e.creator) {
-			t.Error("lop bi bo trong giang vien chinh")
+		if err := e.svc.RemoveTeacherFromClass(ctx, e.class.ID, e.creator.ID, e.creator.ID, false); errors.Is(err, ErrPersonalClassSelfRemoval) {
+			t.Fatalf("lop to chuc khong ap luat lop ca nhan, nhan %v", err)
 		}
 	})
 }

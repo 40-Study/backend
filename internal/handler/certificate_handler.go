@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/url"
 
 	"github.com/gofiber/fiber/v2"
@@ -58,7 +59,16 @@ func (h *CertificateHandler) IssueCertificate(c *fiber.Ctx) error {
 
 	certificate, err := h.service.IssueCertificate(c.Context(), userID, courseID, enrollmentID)
 	if err != nil {
-		// Discord #1: lỗi nghiệp vụ (404/409) giữ đúng status + code; lỗi khác (DB) là 500 chung, không lộ err.Error().
+		// Discord #1: đã cấp -> 409 ALREADY_ISSUED kèm id chứng chỉ có sẵn; lỗi nghiệp vụ khác (404/400) giữ đúng
+		// status + code; lỗi còn lại (DB) là 500 chung, không lộ err.Error().
+		var issued *service.CertificateAlreadyIssuedError
+		if errors.As(err, &issued) {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+				"code":    service.CertificateAlreadyIssuedCode,
+				"message": issued.Error(),
+				"data":    fiber.Map{"certificate_id": issued.CertificateID},
+			})
+		}
 		return RespondServiceError(c, err, "Failed to issue certificate")
 	}
 

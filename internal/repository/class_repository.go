@@ -30,8 +30,6 @@ type ClassRepositoryInterface interface {
 
 	// Class relationship checks
 	TeacherClassExists(ctx context.Context, classID, teacherID uuid.UUID) (bool, error)
-	// CountPrimaryTeachersExcept: số giảng viên vai 'primary' của lớp, không tính excludeTeacherID.
-	CountPrimaryTeachersExcept(ctx context.Context, classID, excludeTeacherID uuid.UUID) (int64, error)
 	StudentClassExists(ctx context.Context, classID, studentID uuid.UUID) (bool, error)
 	IsUserRelatedToClass(ctx context.Context, classID, userID uuid.UUID) (bool, error)
 	// ActiveOrgMemberExists / OrganizationExists: kiểm tra khi tạo lớp trong một tổ chức.
@@ -219,15 +217,6 @@ func (r *ClassRepository) TeacherClassExists(ctx context.Context, classID, teach
 		Where("class_id = ? AND teacher_id = ?", classID, teacherID).
 		Count(&count).Error
 	return count > 0, err
-}
-
-func (r *ClassRepository) CountPrimaryTeachersExcept(ctx context.Context, classID, excludeTeacherID uuid.UUID) (int64, error) {
-	var count int64
-	err := r.db.WithContext(ctx).
-		Model(&model.TeacherClass{}).
-		Where("class_id = ? AND teacher_id <> ? AND role = ?", classID, excludeTeacherID, "primary").
-		Count(&count).Error
-	return count, err
 }
 
 // StudentClassActiveCondition (D6, issue #58 review vòng 3): "thành viên lớp" (dùng để vào phiên

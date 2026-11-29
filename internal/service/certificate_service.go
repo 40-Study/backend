@@ -61,15 +61,27 @@ func (s *CertificateService) SetParentLinkChecker(c CertificateParentLinkChecker
 var ErrCertificateNotFound = apperr.NotFound("Certificate not found")
 
 // Lỗi nghiệp vụ của IssueCertificate (Discord #1): trước đây là errors.New thường nên handler trả 400 cho mọi
-// trường hợp, kể cả lỗi DB.
+// trường hợp, kể cả lỗi DB. Mã lỗi theo contract mobile (NOT_ELIGIBLE / ALREADY_ISSUED, không tiền tố ERR_).
+// Chưa đủ điều kiện dùng 400, không 422: web (api-client) bỏ code/message của 422.
 var (
 	ErrCertificateEnrollmentNotFound = apperr.NotFound("Enrollment not found")
 	// Giữ nguyên câu cũ: web (lib/error-messages.ts) dịch theo đúng chuỗi này.
-	ErrCertificateCourseNotCompleted = apperr.ConflictCode("CERT_COURSE_NOT_COMPLETED",
+	ErrCertificateCourseNotCompleted = apperr.BadRequestCode("NOT_ELIGIBLE",
 		"course must be completed before issuing a certificate")
-	ErrCertificateAlreadyIssued = apperr.ConflictCode("CERT_ALREADY_ISSUED",
-		"certificate already issued for this course")
 )
+
+// CertificateAlreadyIssuedCode: mã 409 khi khoá đã có chứng chỉ; response kèm data.certificate_id.
+const CertificateAlreadyIssuedCode = "ALREADY_ISSUED"
+
+// CertificateAlreadyIssuedError: khoá đã có chứng chỉ (409). Mang id chứng chỉ hiện có để client mở luôn chứng chỉ đó
+// (contract mobile), nên không dùng được KnownError trơn (không có chỗ cho data).
+type CertificateAlreadyIssuedError struct {
+	CertificateID uuid.UUID
+}
+
+func (e *CertificateAlreadyIssuedError) Error() string {
+	return "certificate already issued for this course"
+}
 
 func NewCertificateService(
 	repo repository.CertificateRepositoryInterface,
@@ -134,7 +146,7 @@ func (s *CertificateService) IssueCertificate(ctx context.Context, userID, cours
 				return s.mapCertToDTO(loaded), nil
 			}
 		}
-		return nil, ErrCertificateAlreadyIssued
+		return nil, &CertificateAlreadyIssuedError{CertificateID: existing.ID}
 	}
 
 	cert, err := s.createCertificate(ctx, userID, courseID, enrollmentID)
