@@ -19,7 +19,7 @@ var (
 	// ErrRewardAlreadyOwned: ví đã có voucher này; đổi lần nữa chỉ mất xu vì GrantVoucherTx dùng lại dòng cũ.
 	ErrRewardAlreadyOwned = apperr.ConflictCode("VOUCHER_ALREADY_OWNED", "Bạn đã có voucher này trong ví.")
 	// ErrRewardUnavailable: voucher gốc đang tắt/hết hạn/hết lượt nên không cấp được.
-	ErrRewardUnavailable = apperr.ConflictCode("REWARD_UNAVAILABLE", "Phần thưởng tạm thời không đổi được.")
+	ErrRewardUnavailable    = apperr.ConflictCode("REWARD_UNAVAILABLE", "Phần thưởng tạm thời không đổi được.")
 	ErrRewardVoucherMissing = apperr.BadRequestCode("ERR_VALIDATION", "Voucher không tồn tại.")
 )
 

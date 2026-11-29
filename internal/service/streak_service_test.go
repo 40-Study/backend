@@ -29,11 +29,11 @@ func TestVNDay_BoundaryIsVietnamMidnightNotUTC(t *testing.T) {
 
 func TestNextStreak_Rules(t *testing.T) {
 	cases := []struct {
-		name                     string
-		current, freezes         int
-		last, today              string
-		wantCur, wantFrz         int
-		wantChanged              bool
+		name             string
+		current, freezes int
+		last, today      string
+		wantCur, wantFrz int
+		wantChanged      bool
 	}{
 		{"lần đầu", 0, 0, "", "2026-11-29", 1, 0, true},
 		{"cùng ngày", 5, 1, "2026-11-29", "2026-11-29", 5, 1, false},
