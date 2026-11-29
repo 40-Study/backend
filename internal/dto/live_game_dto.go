@@ -46,6 +46,9 @@ type CoinRewardResponse struct {
 	Description string    `json:"description"`
 	CoinCost    int64     `json:"coin_cost"`
 	Stock       *int      `json:"stock"`
+	// IsActive: admin cần biết món nào đang tắt (GET /api/admin/coin-rewards trả cả món tắt). Danh sách công khai chỉ
+	// có món đang bật nên ở đó luôn true, không lộ gì thêm; dùng chung DTO thay vì tách bản admin.
+	IsActive bool `json:"is_active"`
 }
 
 // CoinRewardRedeemResponse: POST /api/coins/rewards/:id/redeem.
