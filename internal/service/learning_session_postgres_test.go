@@ -119,15 +119,34 @@ func TestLearningSession_EventsOwnershipLimitsAndIdempotentEnd(t *testing.T) {
 		t.Errorf("active_seconds = %d, muốn ~1140", first.ActiveSeconds)
 	}
 
-	// Sau end: sự kiện mới -> 409 SESSION_ENDED; end lần 2 trả ĐÚNG kết quả cũ dù thời gian đã trôi.
-	wantKnown(t, w.ls.AddEvents(ctx, id, w.child.ID, ok), 409, "SESSION_ENDED")
-	w.must(w.db.Exec("UPDATE learning_sessions SET created_at = ? WHERE id = ?", time.Now().Add(-90*time.Minute), id).Error)
+	// end lần 2 (không có lô mới) trả ĐÚNG kết quả cũ.
 	second, err := w.ls.End(ctx, id, w.child.ID)
 	if err != nil || *second.FocusScore != *first.FocusScore || second.ActiveSeconds != first.ActiveSeconds || *second.Label != *first.Label {
 		t.Fatalf("end lần 2 phải giống lần 1: %+v vs %+v (%v)", second, first, err)
 	}
-}
 
+	// Lô beacon tới SAU end nhưng trong ân hạn 60 s: nhận (không 409), lần end kế tiếp tính lại với cùng ended_at.
+	// Thêm 10 phút ẩn tab: active = 1140 − 600 = 540 -> A = 0.45; 2 lần chuyển / 20 phút -> D = 1 − 1/6;
+	// round(100 × (0.27 + 0.2083 + 0.15)) = 63.
+	late := dto.LearningEventsDTO{Events: []dto.LearningEventDTO{
+		{Type: model.LearningEventTabHidden, AtMs: at(600)}, {Type: model.LearningEventTabVisible, AtMs: at(1200)},
+	}}
+	if err := w.ls.AddEvents(ctx, id, w.child.ID, late); err != nil {
+		t.Fatalf("lô trong ân hạn phải được nhận: %v", err)
+	}
+	third, err := w.ls.End(ctx, id, w.child.ID)
+	if err != nil || *third.FocusScore != 63 || third.ActiveSeconds < 540 || third.ActiveSeconds > 541 {
+		t.Fatalf("tính lại sau lô muộn: %+v (%v)", third, err)
+	}
+
+	// Ngoài ân hạn -> 409 SESSION_ENDED; kết quả giữ nguyên.
+	w.must(w.db.Exec("UPDATE learning_sessions SET ended_at = ? WHERE id = ?", time.Now().Add(-2*time.Minute), id).Error)
+	wantKnown(t, w.ls.AddEvents(ctx, id, w.child.ID, ok), 409, "SESSION_ENDED")
+	fourth, err := w.ls.End(ctx, id, w.child.ID)
+	if err != nil || *fourth.FocusScore != 63 || fourth.ActiveSeconds != third.ActiveSeconds {
+		t.Fatalf("end sau 409 phải giữ kết quả: %+v (%v)", fourth, err)
+	}
+}
 func TestLearningSession_ShortSessionIsNullAndEventCap(t *testing.T) {
 	w := newLearningWorld(t)
 	ctx := context.Background()

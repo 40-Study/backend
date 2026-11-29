@@ -26,6 +26,9 @@ const (
 	learningMaxEventAtMs = 24 * 60 * 60 * 1000
 	// learningClientClockSkew: client_started_at lệch quá 24 giờ so với server thì coi là sai, dùng giờ server.
 	learningClientClockSkew = 24 * time.Hour
+	// LearningEndedGrace: lô sự kiện tới trong 60 giây sau end vẫn nhận (contract C1 bổ sung 29/11): web gửi lô cuối bằng
+	// sendBeacon và end bằng fetch keepalive, hai request có thể tới đảo thứ tự. Ngoài ân hạn mới 409 SESSION_ENDED.
+	LearningEndedGrace = 60 * time.Second
 )
 
 var (
@@ -114,6 +117,10 @@ func (s *LearningSessionService) Create(ctx context.Context, userID uuid.UUID, i
 	if d := s.now().Sub(started); d > learningClientClockSkew || d < -learningClientClockSkew {
 		started = s.now().UTC()
 	}
+	// Mở phiên mới là lúc tự nhiên để đóng các phiên cũ bỏ treo của chính học viên (cùng luật với series phụ huynh).
+	if err := s.settleSessions(ctx, userID, time.Time{}, s.now()); err != nil {
+		return nil, err
+	}
 	sess := &model.LearningSession{UserID: userID, LessonID: lessonID, ClientStartedAt: started}
 	if err := s.repo.Create(ctx, sess); err != nil {
 		return nil, fmt.Errorf("create learning session: %w", err)
@@ -138,7 +145,7 @@ func (s *LearningSessionService) AddEvents(ctx context.Context, sessionID, userI
 	if err != nil {
 		return err
 	}
-	if sess.EndedAt != nil {
+	if sess.EndedAt != nil && s.now().Sub(*sess.EndedAt) > LearningEndedGrace {
 		return errLearningSessionEnded
 	}
 	events, err := toLearningEvents(sessionID, req.Events)
@@ -148,7 +155,7 @@ func (s *LearningSessionService) AddEvents(ctx context.Context, sessionID, userI
 	if len(events) == 0 {
 		return nil
 	}
-	err = s.repo.AppendEvents(ctx, sessionID, events, LearningSessionMaxEvents)
+	err = s.repo.AppendEvents(ctx, sessionID, events, LearningSessionMaxEvents, LearningEndedGrace)
 	switch {
 	case errors.Is(err, repository.ErrLearningSessionEnded):
 		return errLearningSessionEnded
@@ -185,13 +192,14 @@ func toLearningEvents(sessionID uuid.UUID, in []dto.LearningEventDTO) ([]model.L
 	return out, nil
 }
 
-// End chốt phiên. Gọi lại trả ĐÚNG kết quả đã lưu (idempotent), không tính lại.
+// End chốt phiên. Gọi lại trả kết quả đã lưu (idempotent); chỉ khi có lô sự kiện tới muộn trong ân hạn thì lần gọi kế
+// tiếp tính lại MỘT lần (cùng ended_at), sau đó lại ổn định.
 func (s *LearningSessionService) End(ctx context.Context, sessionID, userID uuid.UUID) (*dto.LearningSessionResultDTO, error) {
 	sess, err := s.ownSession(ctx, sessionID, userID)
 	if err != nil {
 		return nil, err
 	}
-	if sess.EndedAt == nil {
+	if sess.EndedAt == nil || sess.RecomputePending {
 		if err := s.finalize(ctx, sess, s.now()); err != nil {
 			return nil, err
 		}
@@ -202,9 +210,14 @@ func (s *LearningSessionService) End(ctx context.Context, sessionID, userID uuid
 	return toLearningResultDTO(sess), nil
 }
 
-// finalize tính kết quả rồi ghi một lần (Finalize chỉ ghi khi ended_at còn NULL nên hai request end song song không ghi đè
-// nhau). endAt là lúc phiên kết thúc theo giờ server; độ dài phiên = endAt − created_at.
+// finalize tính kết quả rồi ghi. Phiên chưa chốt: ghi một lần (Finalize chỉ ghi khi ended_at còn NULL nên hai request end
+// song song không ghi đè nhau), endAt là lúc kết thúc theo giờ server, độ dài phiên = endAt − created_at. Phiên đã chốt có
+// recompute_pending: giữ ended_at cũ, tính lại với cả lô tới muộn (Refinalize).
 func (s *LearningSessionService) finalize(ctx context.Context, sess *model.LearningSession, endAt time.Time) error {
+	alreadyEnded := sess.EndedAt != nil
+	if alreadyEnded {
+		endAt = *sess.EndedAt
+	}
 	events, err := s.repo.ListEvents(ctx, sess.ID)
 	if err != nil {
 		return err
@@ -222,6 +235,9 @@ func (s *LearningSessionService) finalize(ctx context.Context, sess *model.Learn
 	}
 	sess.EndedAt, sess.FocusScore, sess.Label = &endAt, res.score, res.label
 	sess.ActiveSeconds, sess.Suggestions = res.activeSeconds, datatypes.JSON(raw)
+	if alreadyEnded {
+		return s.repo.Refinalize(ctx, sess)
+	}
 	_, err = s.repo.Finalize(ctx, sess)
 	return err
 }

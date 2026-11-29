@@ -12,6 +12,9 @@ import (
 // Dòng thời gian: đi qua sự kiện theo at_ms, giữ 4 cờ trạng thái (tab ẩn, cửa sổ mất focus, idle, đang phát). Một khoảng
 // thời gian là ACTIVE khi tab hiện + cửa sổ có focus + không idle. Không đòi "đang phát": bài đọc/bài tập không có video,
 // còn ngồi nhìn video đã dừng quá lâu thì client tự bắn idle_start.
+//
+// Ngưỡng phía web (lane A, contract C1 bổ sung 29/11): idle_start sau 60 giây không thao tác khi video chạy, interaction
+// tối đa 1 lần/10 giây. Idle tính từ at_ms của idle_start (60 giây chờ trước đó vẫn là active); interaction chỉ kết thúc idle.
 
 const (
 	// focusMinSessionMs: phiên dưới 60 giây trả focus_score/label = null (contract) — quá ít dữ liệu để chấm.

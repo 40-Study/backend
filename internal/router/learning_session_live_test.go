@@ -125,12 +125,16 @@ func TestLearningSessionRoutes_BeaconFlow(t *testing.T) {
 	if code, second := send("student", testAllowedOrigin, base+"/end", ""); code != fiber.StatusOK || second != first {
 		t.Fatalf("end lần 2 phải trả y hệt: %d\n%s\n%s", code, first, second)
 	}
+	// Beacon tới sau end trong ân hạn 60 s (end bằng fetch keepalive có thể tới trước): 204; ngoài ân hạn: 409.
+	if code, body := send("student", testAllowedOrigin, base+"/events", events); code != fiber.StatusNoContent {
+		t.Fatalf("lô trong ân hạn sau end: %d %s", code, body)
+	}
+	must(db.Exec("UPDATE learning_sessions SET ended_at = ? WHERE id = ?", time.Now().Add(-2*time.Minute), created.Data.SessionID).Error)
 	if code, body := send("student", testAllowedOrigin, base+"/events", events); code != fiber.StatusConflict || !strings.Contains(body, "SESSION_ENDED") {
-		t.Fatalf("sau end: %d %s", code, body)
+		t.Fatalf("ngoài ân hạn: %d %s", code, body)
 	}
 	var count int64
 	must(db.Model(&model.LearningSessionEvent{}).Count(&count).Error)
-	if count != 2 {
-		t.Fatalf("chỉ lô hợp lệ đầu tiên được ghi: có %d sự kiện", count)
-	}
-}
+	if count != 4 {
+		t.Fatalf("muốn 4 sự kiện (2 lô hợp lệ), có %d", count)
+	}}

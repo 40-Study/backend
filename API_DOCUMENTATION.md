@@ -1308,14 +1308,20 @@ Mọi kết quả chấm điểm đều **rule-based** (không AI), field `sourc
   -> `204`. `type` ∈ `pause, play, seek, rate_change, tab_hidden, tab_visible, window_blur, window_focus, idle_start,
   idle_end, interaction`; `at_ms` 0..86 400 000 (ms từ `client_started_at`). Tối đa 200 sự kiện/lần (`400 TOO_MANY_EVENTS`),
   5000 sự kiện/phiên (`409 SESSION_EVENT_LIMIT`), giá trị sai `400 ERR_INVALID_EVENT`, body không phải JSON `400 ERR_INVALID_BODY`.
-  Phiên của người khác `404`, phiên đã end `409 SESSION_ENDED`.
+  Phiên của người khác `404`. Lô tới trong **60 giây sau end** vẫn nhận (`204`; web gửi lô cuối bằng sendBeacon và end bằng fetch
+  keepalive nên hai request có thể đảo thứ tự) và đánh dấu phiên cần tính lại; quá 60 giây `409 SESSION_ENDED`.
 - `POST /api/learning-sessions/:id/end` (body rỗng được) -> `200 { data: { session_id, focus_score, label, active_seconds,
-  suggestions: [ { type, from_seconds?, to_seconds?, text } ], source } }`. Gọi lại trả **đúng** kết quả đã lưu (idempotent).
+  suggestions: [ { type, from_seconds?, to_seconds?, text } ], source } }`. Gọi lại trả **đúng** kết quả đã lưu (idempotent),
+  trừ khi có lô tới muộn trong ân hạn: lần đọc kế tiếp (end hoặc series/báo cáo phụ huynh) tính lại một lần với cùng `ended_at`.
   Phiên < 60 giây: `focus_score`, `label` = `null`, `suggestions` rỗng.
 - **sendBeacon**: `events` và `end` (cả `create`) đọc body thô nên nhận `Content-Type: text/plain;charset=UTF-8`; xác thực
   bằng cookie `accessToken` như `POST /api/progress`, có `SameOriginRequired` trước auth (Origin/Referer phải thuộc
   `ALLOWED_ORIGINS` khi dùng cookie; client Bearer không bị ảnh hưởng).
-- Phiên mở mà 30 phút không có sự kiện được chốt hộ khi phụ huynh đọc series/báo cáo (ended_at = lần hoạt động cuối).
+- Phiên bỏ treo (mở, 30 phút không có sự kiện) được chốt hộ, `ended_at` = lần hoạt động cuối: khi học viên mở phiên mới và
+  khi phụ huynh đọc series/báo cáo.
+- Ngưỡng phía web (lane A): `idle_start` sau 60 giây không thao tác khi video đang chạy, `idle_end`/`interaction` khi thao tác
+  lại; `interaction` gửi tối đa 1 lần/10 giây. Backend tính idle từ `at_ms` của `idle_start` (60 giây chờ trước đó vẫn là active)
+  và mọi ngưỡng bên dưới dựa trên tín hiệu đó; `interaction` chỉ dùng để kết thúc idle, không cộng điểm.
 
 **Công thức điểm tập trung** (`internal/service/learning_focus_rules.go`). Dòng thời gian đi theo `at_ms`; một khoảng là
 *active* khi tab hiện + cửa sổ có focus + không idle. Độ dài phiên T = giờ server lúc end − lúc tạo (sự kiện muộn hơn thì kéo dài).

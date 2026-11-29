@@ -43,13 +43,15 @@ func (r *LearningSessionRepository) GetByID(ctx context.Context, id uuid.UUID) (
 
 // AppendEvents ghi một lô sự kiện trong MỘT transaction có khoá dòng phiên (FOR UPDATE): lô song song (heartbeat + beacon lúc
 // đóng tab) không cùng vượt giới hạn, và lô tới sau khi end không lọt vào phiên đã chốt.
-func (r *LearningSessionRepository) AppendEvents(ctx context.Context, sessionID uuid.UUID, events []model.LearningSessionEvent, maxEvents int) error {
+// endedGrace: lô tới sau end nhưng trong khoảng này vẫn được ghi và đánh cờ recompute_pending (xem model).
+func (r *LearningSessionRepository) AppendEvents(ctx context.Context, sessionID uuid.UUID, events []model.LearningSessionEvent, maxEvents int, endedGrace time.Duration) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var s model.LearningSession
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", sessionID).First(&s).Error; err != nil {
 			return err
 		}
-		if s.EndedAt != nil {
+		lateAfterEnd := s.EndedAt != nil
+		if lateAfterEnd && time.Since(*s.EndedAt) > endedGrace {
 			return ErrLearningSessionEnded
 		}
 		if s.EventCount+len(events) > maxEvents {
@@ -58,10 +60,29 @@ func (r *LearningSessionRepository) AppendEvents(ctx context.Context, sessionID 
 		if err := tx.CreateInBatches(events, 200).Error; err != nil {
 			return err
 		}
-		now := time.Now()
-		return tx.Model(&model.LearningSession{}).Where("id = ?", sessionID).
-			Updates(map[string]interface{}{"event_count": gorm.Expr("event_count + ?", len(events)), "last_event_at": now}).Error
+		updates := map[string]interface{}{"event_count": gorm.Expr("event_count + ?", len(events)), "last_event_at": time.Now()}
+		if lateAfterEnd {
+			updates["recompute_pending"] = true
+		}
+		return tx.Model(&model.LearningSession{}).Where("id = ?", sessionID).Updates(updates).Error
 	})
+}
+
+// Refinalize ghi lại kết quả của phiên ĐÃ chốt có recompute_pending, giữ nguyên ended_at, rồi xoá cờ. Điều kiện
+// recompute_pending = true trong WHERE: hai lần đọc song song chỉ một lần ghi.
+func (r *LearningSessionRepository) Refinalize(ctx context.Context, s *model.LearningSession) error {
+	return r.db.WithContext(ctx).Model(&model.LearningSession{}).Where("id = ? AND recompute_pending", s.ID).
+		Updates(map[string]interface{}{"focus_score": s.FocusScore, "label": s.Label, "active_seconds": s.ActiveSeconds,
+			"suggestions": s.Suggestions, "recompute_pending": false}).Error
+}
+
+// ListPendingRecompute: phiên đã chốt của user trong [from, to) còn lô sự kiện tới muộn chưa tính.
+func (r *LearningSessionRepository) ListPendingRecompute(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]model.LearningSession, error) {
+	var out []model.LearningSession
+	err := r.db.WithContext(ctx).
+		Where("user_id = ? AND created_at >= ? AND created_at < ? AND ended_at IS NOT NULL AND recompute_pending", userID, from, to).
+		Find(&out).Error
+	return out, err
 }
 
 func (r *LearningSessionRepository) ListEvents(ctx context.Context, sessionID uuid.UUID) ([]model.LearningSessionEvent, error) {

@@ -58,6 +58,9 @@ type LearningSession struct {
 	Label         *string        `gorm:"type:varchar(20);check:label IS NULL OR label IN ('effective','distracted','superficial','abandoned')" json:"label"`
 	ActiveSeconds int            `gorm:"not null;default:0" json:"active_seconds"`
 	Suggestions   datatypes.JSON `gorm:"type:jsonb" json:"suggestions"`
+	// RecomputePending: có lô sự kiện tới TRONG ân hạn sau end (web gửi events bằng sendBeacon và end bằng fetch keepalive,
+	// hai request có thể đảo thứ tự). Lần đọc kết quả kế tiếp tính lại một lần rồi xoá cờ.
+	RecomputePending bool `gorm:"not null;default:false" json:"-"`
 
 	User   User   `gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE" json:"-"`
 	Lesson Lesson `gorm:"foreignKey:LessonID;constraint:OnDelete:CASCADE" json:"-"`

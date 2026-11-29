@@ -19,11 +19,19 @@ func errInvalidInsightPeriod() error {
 	return apperr.BadRequestCode("ERR_INVALID_PERIOD", "Kỳ thống kê không hợp lệ. Dùng week hoặc month.")
 }
 
-// endedSessions: phiên đã chốt của con trong [from, to), sau khi chốt hộ phiên bỏ dở.
+// endedSessions: phiên đã chốt của con trong [from, to), sau khi chốt hộ phiên bỏ dở / tính lại phiên có lô tới muộn.
 func (s *LearningSessionService) endedSessions(ctx context.Context, childID uuid.UUID, from, to time.Time) ([]model.LearningSession, error) {
+	if err := s.settleSessions(ctx, childID, from, to); err != nil {
+		return nil, err
+	}
+	return s.repo.ListEnded(ctx, childID, from, to)
+}
+
+// settleSessions: chốt hộ phiên bỏ treo (> 30 phút không sự kiện) và tính lại phiên có recompute_pending trong [from, to).
+func (s *LearningSessionService) settleSessions(ctx context.Context, childID uuid.UUID, from, to time.Time) error {
 	stale, err := s.repo.ListStaleOpen(ctx, childID, from, to, s.now().Add(-learningStaleAfter))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for i := range stale {
 		endAt := stale[i].CreatedAt
@@ -31,10 +39,20 @@ func (s *LearningSessionService) endedSessions(ctx context.Context, childID uuid
 			endAt = *stale[i].LastEventAt
 		}
 		if err := s.finalize(ctx, &stale[i], endAt); err != nil {
-			return nil, fmt.Errorf("finalize stale learning session: %w", err)
+			return fmt.Errorf("finalize stale learning session: %w", err)
 		}
 	}
-	return s.repo.ListEnded(ctx, childID, from, to)
+	// Phiên có lô sự kiện tới muộn (trong ân hạn sau end) mà học viên chưa gọi end lại: tính lại ở đây.
+	pending, err := s.repo.ListPendingRecompute(ctx, childID, from, to)
+	if err != nil {
+		return err
+	}
+	for i := range pending {
+		if err := s.finalize(ctx, &pending[i], *pending[i].EndedAt); err != nil {
+			return fmt.Errorf("recompute learning session: %w", err)
+		}
+	}
+	return nil
 }
 
 // sessionAggregate: điểm tập trung trung bình (phiên có điểm) + tổng phút active + đếm nhãn, trên các phiên trong [from, to).
