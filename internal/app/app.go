@@ -290,6 +290,8 @@ func New() (*App, error) {
 	router.SetupAdminSettingsRoutes(fiberApp.Group("/api"), resources.Config, handlers.AdminSettings, resources.Redis, permChecker)
 	// QA vòng 2 261013 lane BE3 (wishlist, hành động kiểm duyệt, hồ sơ giáo viên công khai) - xem qa2_be3_routes.go.
 	registerQA2BE3Routes(fiberApp, resources, repos, services, handlers, permChecker)
+	// Discord #9 tài liệu đính kèm bài học - xem lesson_attachment_routes.go.
+	registerLessonAttachmentRoutes(fiberApp, resources, services, permChecker)
 
 	return &App{
 		Resources: resources,

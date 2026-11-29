@@ -193,6 +193,12 @@ nên client phải đọc `contents?.length ?? 0`; bài mở trả `contents` đ
 Chủ khoá (`instructor_id` trùng người gọi) và admin hệ thống không bao giờ bị khoá. HTTP vẫn 200
 khi bài bị khoá, không phải 403 — client đọc `locked`/`lock_reason` để dựng danh sách khoá.
 
+**Discord #3 — trạng thái ghi danh của người xem:** `GET /api/courses/slug/:slug` (OptionalAuth) và
+`GET /api/courses/:id` (auth) luôn trả thêm `is_enrolled: bool` và `enrollment_id: string(uuid)|null`.
+Khách (không gửi token) nhận `false` / `null`. "Đã ghi danh" = có bản ghi ghi danh chưa huỷ (huỷ là
+soft-delete) — đúng nguồn mà luật khoá bài dùng, nên `is_enrolled: true` nghĩa là vào học được. Không
+lọc `expires_at` vì đường học bài cũng chưa lọc. Danh sách `GET /api/courses` KHÔNG có hai trường này.
+
 **Request DTO (CreateCourseDTO):**
 ```json
 {
@@ -292,6 +298,54 @@ phụ đề đang có. Bài **chưa có** content type=`video` nào thì trả *
 | PUT | `/api/lessons/:lesson_id/contents/reorder` | ReorderContents | Sắp xếp lại contents |
 | PUT | `/api/lessons/:lesson_id/contents/:id` | UpdateContent | Cập nhật content (nhận `subtitle_url`) |
 | DELETE | `/api/lessons/:lesson_id/contents/:id` | DeleteContent | Xóa content |
+
+#### 4.4b Lesson Attachments (Discord #9)
+
+| Method | Path | Quyền | Mô tả |
+|--------|------|-------|-------|
+| GET | `/api/lessons/:lessonId/attachments` | Người xem được bài | Danh sách tài liệu, kèm URL tải có hạn |
+| POST | `/api/lessons/:lessonId/attachments` | Chủ khoá / admin | Upload (multipart, field `file`) |
+| DELETE | `/api/lessons/:lessonId/attachments/:attachmentId` | Chủ khoá / admin | Xoá bản ghi + object |
+
+Mọi route cần đăng nhập (401 nếu thiếu token).
+
+- **GET** `200 {"message", "data": {"items": [Attachment]}}`, thứ tự cũ trước mới sau.
+- **POST** `201 {"message", "data": Attachment}`.
+- **DELETE** `200 {"message"}`.
+
+```json
+{
+  "id": "uuid",
+  "file_name": "de-cuong.pdf",
+  "file_size": 12345,
+  "mime_type": "application/pdf",
+  "url": "https://<MINIO_PUBLIC_ENDPOINT>/<bucket>/lesson-attachments/...?X-Amz-...",
+  "url_expires_at": "2026-11-29T10:15:00Z",
+  "created_at": "2026-11-29T10:00:00Z"
+}
+```
+
+`url` là presigned GET MinIO, hạn **15 phút** (`url_expires_at`, UTC). Hết hạn thì gọi lại GET danh sách;
+không lưu `url` lâu dài. File nằm ở bucket private `MINIO_BUCKET_NAME`, URL công khai trực tiếp không tải được.
+
+Quyền xem dùng lại luật của `GET /api/lessons/:lesson_id/contents`: học viên đã ghi danh, bài
+`is_preview` của khoá đã publish (mọi người đã đăng nhập), chủ khoá, admin hệ thống. Ghi/xoá dùng luật
+của nội dung bài (chủ khoá hoặc admin).
+
+| Tình huống | HTTP | Body |
+|---|---|---|
+| Bài không tồn tại / id sai định dạng / khoá chưa publish mà không được xem | 404 | `{"code": "ERR_NOT_FOUND", "message"}` |
+| Thấy bài nhưng bài đang khoá với người xem (chưa ghi danh, học tuần tự) | 403 | `{"code": "LESSON_LOCKED", "message": "LESSON_LOCKED"}` |
+| POST/DELETE bởi người không phải chủ khoá/admin | 403 | `{"code": "NOT_COURSE_OWNER", "message"}` |
+| POST/DELETE khi khoá đang chờ duyệt | 409 | `COURSE_PENDING_REVIEW` (như sửa nội dung bài) |
+| Thiếu file / file rỗng | 400 | `{"code": "ATTACHMENT_FILE_REQUIRED"}` |
+| Loại file không cho phép | 400 | `{"code": "ATTACHMENT_TYPE_NOT_ALLOWED"}` |
+| File > 4 MB | 413 | `{"code": "ATTACHMENT_TOO_LARGE"}` (body > 4 MiB bị Fiber chặn 413 trước) |
+| `attachmentId` không thuộc bài này | 404 | `{"code": "ERR_NOT_FOUND"}` |
+
+Loại file nhận: `pdf`, `docx`, `xlsx`, `pptx`, `zip`, `txt`, `png`, `jpg`/`jpeg`. Kiểm cả đuôi file lẫn nội dung
+(magic bytes): đổi tên `.html` thành `.pdf` vẫn bị từ chối. Office cũ (`.doc`, `.ppt`, `.xls`) không nhận.
+Xoá: bản ghi xoá trước, object MinIO xoá sau; lỗi xoá object chỉ ghi log, request vẫn `200`.
 
 #### 4.5 Categories & Tags
 
