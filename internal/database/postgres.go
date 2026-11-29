@@ -249,6 +249,10 @@ func Migrate(db *gorm.DB) error {
 		// ===== 28. Friends (phụ thuộc User) =====
 		&model.Friendship{},
 		&model.UserBlock{},
+
+		// ===== 29. Lane BE-LIVE-GAME (C3): ghi hình live, đổi xu lấy voucher =====
+		&model.LivestreamRecording{},
+		&model.CoinReward{},
 	); err != nil {
 		return err
 	}

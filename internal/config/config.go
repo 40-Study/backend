@@ -89,6 +89,14 @@ type Config struct {
 	LivekitAPISecret string `mapstructure:"LIVEKIT_API_SECRET"`
 	LivekitURL       string `mapstructure:"LIVEKIT_URL"`
 
+	// Lane BE-LIVE-GAME (C3). LivekitEgressEnabled: có service livekit/egress chạy cạnh LiveKit hay không — tắt thì
+	// ghi hình trả 503 RECORDING_UNAVAILABLE thay vì gọi một Egress không tồn tại rồi treo. LivekitEgressS3Endpoint:
+	// địa chỉ MinIO mà CONTAINER egress tới được (vd http://minio:9000); rỗng = http(s)://MINIO_HOST:MINIO_PORT.
+	LivekitEgressEnabled    bool   `mapstructure:"LIVEKIT_EGRESS_ENABLED"`
+	LivekitEgressS3Endpoint string `mapstructure:"LIVEKIT_EGRESS_S3_ENDPOINT"`
+	// StreakFreezePriceCoins: giá một lượt đóng băng chuỗi học (xu).
+	StreakFreezePriceCoins int64 `mapstructure:"STREAK_FREEZE_PRICE_COINS"`
+
 	// JWT Configuration
 	JWTSecret            string `mapstructure:"JWT_SECRET"`
 	JWTAccessExpiration  time.Duration
@@ -146,6 +154,9 @@ type Config struct {
 
 // DefaultWithdrawalMinAmount — mặc định của WITHDRAWAL_MIN_AMOUNT (VND).
 const DefaultWithdrawalMinAmount = "100000"
+
+// DefaultStreakFreezePriceCoins — mặc định của STREAK_FREEZE_PRICE_COINS (lane BE-LIVE-GAME, C3).
+const DefaultStreakFreezePriceCoins = 50
 
 // DefaultParentInvitationDailyLimit — mặc định của PARENT_INVITATION_DAILY_LIMIT khi biến thiếu hoặc không hợp lệ.
 const DefaultParentInvitationDailyLimit = 10
@@ -244,6 +255,11 @@ func LoadConfig() (*Config, error) {
 	// QA-B-02: phải có default thì viper.Unmarshal mới thấy biến môi trường MINIO_PUBLIC_ENDPOINT khi file .env
 	// không khai báo khoá này (AutomaticEnv chỉ áp cho khoá viper đã biết). Rỗng = giữ URL nội bộ như cũ.
 	viper.SetDefault("MINIO_PUBLIC_ENDPOINT", "")
+	// Lane BE-LIVE-GAME (C3): default để Unmarshal thấy biến môi trường (cùng lý do QA-B-02 ở trên).
+	viper.SetDefault("LIVEKIT_EGRESS_ENABLED", false)
+	viper.SetDefault("LIVEKIT_EGRESS_S3_ENDPOINT", "")
+	// 50 xu ~ một bài học hoàn thành vài lần: đủ "đắt" để freeze là lựa chọn có cân nhắc, không rẻ tới mức mua tích trữ.
+	viper.SetDefault("STREAK_FREEZE_PRICE_COINS", DefaultStreakFreezePriceCoins)
 
 	// Transaction Service
 	viper.SetDefault("TRANSACTION_SERVICE_HOST", "localhost")

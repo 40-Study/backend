@@ -438,6 +438,8 @@ func RunPostMigrations(db *gorm.DB) error {
 		},
 	}
 	statements = append(statements, contestPostMigrations()...)
+	// Lane BE-LIVE-GAME (C3): ghi hình live + đổi xu lấy voucher, xem migrations_live_game.go.
+	statements = append(statements, liveGamePostMigrations()...)
 
 	for _, stmt := range statements {
 		if err := db.Exec(stmt.sql).Error; err != nil {

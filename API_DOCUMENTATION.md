@@ -1176,6 +1176,55 @@ Lưu ý: bản contract đầu tiên ghi "con không liên kết -> 404"; đã c
   Khoá đã xuất bản, chưa xoá, con chưa ghi danh; ưu tiên cùng danh mục với khoá con đang/đã học (qua ghi danh hoặc lớp),
   xếp theo số học viên rồi điểm đánh giá; thiếu thì bù khoá phổ biến nhất còn lại. `reason` tiếng Việt.
 
+### Ghi hình live, đóng băng chuỗi học, đổi xu lấy voucher (contract C3, 29/11)
+
+Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message", "code", "error" }` (`code` = `error` = mã
+ổn định). Thời gian ISO-8601 UTC.
+
+**Ghi hình (LiveKit Egress -> MP4 trên MinIO).** Cần đăng nhập.
+- `POST /api/livestream/:id/recording/start` -> `{ recording_id, status: "starting"|"active" }`. Chỉ host / GV lớp /
+  instructor khoá / admin (luật như `/end`, khác: `403 NOT_SESSION_HOST`). Phiên phải đang `live` (khác:
+  `409 LIVESTREAM_STATE_CONFLICT`). Đang có bản ghi chưa xong: `409 RECORDING_ACTIVE` (chặn ở DB bằng partial unique index,
+  hai request song song chỉ một cái thắng). Egress chưa cấu hình hoặc không trả lời: `503 RECORDING_UNAVAILABLE`.
+- `POST /api/livestream/:id/recording/stop` -> `{ recording_id, status: "stopping"|"completed" }` (`failed` nếu Egress
+  báo lỗi). Không có bản ghi đang chạy: `404 ERR_NOT_FOUND`. Quyền và 503 như start.
+- `GET /api/livestream/:id/recordings` -> `[ { id, status: "active"|"completed"|"failed", started_at, ended_at|null,
+  duration_seconds|null, playback_url|null } ]`, mới nhất trước. Người xem được phiên (như `GET /livestream/:id`; người lạ
+  `403 NOT_SESSION_MEMBER`, phiên không có `404`). `playback_url` là presigned MinIO hạn 1 giờ, chỉ có khi `completed`.
+  Vẫn đọc được khi Egress tắt.
+- Trạng thái: repo chưa có webhook LiveKit nên bản ghi được chốt khi stop và được đồng bộ (Egress `ListEgress`) mỗi lần
+  liệt kê / bắt đầu lại; egress chết mà DB chưa biết không khoá phiên. `GET /livestream/:id` có `active_recording = true`
+  khi phòng LiveKit đang ghi HOẶC có bản ghi chưa xong trong DB.
+- File: `MINIO_BUCKET_NAME` (bucket private), key `recordings/<session_id>/<recording_id>.mp4`.
+- Cấu hình: `LIVEKIT_EGRESS_ENABLED=true`, service `livekit_egress` trong `docker-compose.yaml` (dùng chung Redis với
+  LiveKit; nặng ~2-4 GB RAM, `docker compose up -d livekit_egress` khi cần), `LIVEKIT_EGRESS_S3_ENDPOINT` = địa chỉ MinIO
+  mà container egress tới được (compose: `http://minio:9000`; rỗng = `http://MINIO_HOST:MINIO_PORT`). Thiếu cấu hình thì
+  khởi động API ghi log `[RECORDING] Egress chưa cấu hình` và chỉ các route ghi hình trả 503.
+
+**Chuỗi ngày học + đóng băng.** Cần đăng nhập; phụ huynh bị chặn ở route mua (`403 COIN_WALLET_NOT_FOR_PARENT`).
+- `GET /api/gamification/streak/me` -> `{ current_streak, longest_streak, freeze_count, freeze_price_coins }`.
+  `current_streak` là chuỗi còn hiệu lực hôm nay (đã đứt thì `0` dù DB còn số cũ).
+- `POST /api/gamification/streak/freeze/purchase` (header `Idempotency-Key` khuyến nghị) -> `{ freeze_count, coin_balance }`.
+  Trừ `STREAK_FREEZE_PRICE_COINS` xu (mặc định 50), ledger `SPEND_STREAK_FREEZE`. Thiếu xu `409 INSUFFICIENT_COINS`.
+- Luật chuỗi (ngày theo **giờ Việt Nam**): một ngày có học = lưu tiến độ một bài ở trạng thái `completed`. Ngày kế tiếp
+  +1; lỡ **đúng 1 ngày** mà còn freeze thì tự tiêu 1 freeze và chuỗi tiếp tục; lỡ 1 ngày hết freeze hoặc lỡ >= 2 ngày thì
+  bắt đầu lại từ 1. Cùng ngày nhiều bài chỉ tính 1.
+
+**Đổi xu lấy voucher.** Cần đăng nhập, phụ huynh `403 COIN_WALLET_NOT_FOR_PARENT`.
+- `GET /api/coins/rewards` -> `[ { id, voucher_id, title, description, coin_cost, stock|null } ]` (đang bật, rẻ trước;
+  `stock: null` = không giới hạn, `0` = hết hàng).
+- `POST /api/coins/rewards/:id/redeem` (header `Idempotency-Key` khuyến nghị) -> `{ user_voucher_id, voucher_code, coin_balance }`.
+  Một transaction: khoá dòng phần thưởng, trừ xu (ledger `SPEND_REWARD_REDEEM`), giảm stock, cấp `user_vouchers`
+  (`source = coin_redeem`, luật như phát giải cuộc thi). Lỗi: hết hàng `409 OUT_OF_STOCK`, thiếu xu `409 INSUFFICIENT_COINS`,
+  đã có voucher này trong ví `409 VOUCHER_ALREADY_OWNED`, voucher gốc tắt/hết hạn/hết lượt `409 REWARD_UNAVAILABLE`,
+  không có / đang tắt `404 ERR_NOT_FOUND`. Lỗi nào cũng không trừ xu.
+- Idempotency-Key: cùng key trong 24 giờ trả lại kết quả lần đầu (`Idempotent-Replay: true`); chỉ phản hồi 2xx được lưu,
+  409 không lưu nên thử lại cùng key sau khi nạp xu được.
+- Admin (`SYSTEM_SETTINGS_MANAGE`): `GET /api/admin/coin-rewards` (cả món đang tắt), `POST /api/admin/coin-rewards`
+  `{ voucher_id, title, description?, coin_cost (>0), stock?|null }` -> 201, `PATCH /api/admin/coin-rewards/:id`
+  `{ title?, description?, coin_cost?, stock?, clear_stock?, is_active? }` (`clear_stock: true` = bỏ giới hạn kho),
+  `DELETE /api/admin/coin-rewards/:id` (xoá mềm). Voucher không tồn tại `400 ERR_VALIDATION`.
+
 ---
 
 ## Phân tích tính năng còn thiếu

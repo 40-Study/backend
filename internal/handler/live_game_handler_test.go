@@ -1,0 +1,84 @@
+package handler
+
+// Lane BE-LIVE-GAME (C3): mã lỗi của contract (503 RECORDING_UNAVAILABLE, 409 RECORDING_ACTIVE, 409 INSUFFICIENT_COINS,
+// 409 OUT_OF_STOCK) phải nằm ở cả "code" lẫn "error", và lỗi hạ tầng không lộ chuỗi gốc.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
+	"study.com/v1/internal/model"
+	"study.com/v1/internal/service"
+)
+
+type stubRecAccess struct{ session *model.LivestreamSession }
+
+func (s stubRecAccess) ManageableSession(context.Context, uuid.UUID, bool, uuid.UUID) (*model.LivestreamSession, error) {
+	return s.session, nil
+}
+func (s stubRecAccess) ViewableSession(context.Context, uuid.UUID, bool, uuid.UUID) (*model.LivestreamSession, error) {
+	return s.session, nil
+}
+
+func liveGameCall(t *testing.T, h fiber.Handler, method string) (int, map[string]interface{}) {
+	t.Helper()
+	app := fiber.New()
+	uid := uuid.New()
+	app.Add(method, "/x/:id", func(c *fiber.Ctx) error { c.Locals("user_id", uid); return c.Next() }, h)
+	resp, err := app.Test(httptest.NewRequest(method, "/x/"+uuid.NewString(), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	var body map[string]interface{}
+	_ = json.Unmarshal(raw, &body)
+	return resp.StatusCode, body
+}
+
+func TestLiveGame_RecordingUnavailable503(t *testing.T) {
+	recs := service.NewLivestreamRecordingService(stubRecAccess{&model.LivestreamSession{Status: model.LivestreamStatusLive}}, nil, nil, nil, "videos")
+	h := NewLiveGameHandler(recs, nil, nil, nil)
+	for name, fn := range map[string]fiber.Handler{"start": h.StartRecording, "stop": h.StopRecording} {
+		status, body := liveGameCall(t, fn, fiber.MethodPost)
+		if status != fiber.StatusServiceUnavailable || body["code"] != "RECORDING_UNAVAILABLE" || body["error"] != "RECORDING_UNAVAILABLE" {
+			t.Fatalf("%s: %d %v", name, status, body)
+		}
+	}
+}
+
+func TestLiveGame_ErrorMapping(t *testing.T) {
+	cases := []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{service.ErrRecordingActive, 409, "RECORDING_ACTIVE"},
+		{service.ErrInsufficientCoins, 409, "INSUFFICIENT_COINS"},
+		{service.ErrRewardOutOfStock, 409, "OUT_OF_STOCK"},
+		{service.ErrCoinRewardNotFound, 404, "ERR_NOT_FOUND"},
+		{service.ErrNotSessionMember, 403, "NOT_SESSION_MEMBER"},
+		{service.ErrSessionNotFound, 404, "ERR_NOT_FOUND"},
+		{errors.New("pq: relation coin_rewards does not exist"), 500, "ERR_INTERNAL"},
+	}
+	for _, c := range cases {
+		app := fiber.New()
+		app.Get("/", func(ctx *fiber.Ctx) error { return respondLiveGameError(ctx, c.err) })
+		resp, _ := app.Test(httptest.NewRequest("GET", "/", nil))
+		raw, _ := io.ReadAll(resp.Body)
+		var body map[string]interface{}
+		_ = json.Unmarshal(raw, &body)
+		if resp.StatusCode != c.status || body["code"] != c.code || body["error"] != c.code {
+			t.Errorf("%v: %d %v, muốn %d %s", c.err, resp.StatusCode, body, c.status, c.code)
+		}
+		if strings.Contains(string(raw), "relation") {
+			t.Errorf("lộ lỗi hạ tầng: %s", raw)
+		}
+	}
+}
