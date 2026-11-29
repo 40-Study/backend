@@ -8,10 +8,19 @@ import (
 
 type ParentDashboardHandler struct {
 	svc service.ParentDashboardServiceInterface
+	// child: các route chỉ-đọc mới (lớp, chi tiết bài tập, insight, gợi ý khoá) — parent_child_handler.go.
+	child service.ParentChildServiceInterface
 }
 
 func NewParentDashboardHandler(svc service.ParentDashboardServiceInterface) *ParentDashboardHandler {
 	return &ParentDashboardHandler{svc: svc}
+}
+
+// WithChildService gắn service cho các route ở parent_child_handler.go. Dùng setter thay vì đổi chữ ký constructor để
+// không phải sửa mọi chỗ (và test) đang tạo handler chỉ với dashboard service.
+func (h *ParentDashboardHandler) WithChildService(child service.ParentChildServiceInterface) *ParentDashboardHandler {
+	h.child = child
+	return h
 }
 
 // GetChildOverview GET /parent/children/:id/overview
@@ -173,7 +182,8 @@ func (h *ParentDashboardHandler) GetChildAssignments(c *fiber.Ctx) error {
 	page := c.QueryInt("page", 1)
 	pageSize := c.QueryInt("page_size", 20)
 
-	assignments, err := h.svc.GetChildAssignments(c.Context(), parentID, childID, page, pageSize)
+	// ?status= (#13): lọc theo trạng thái dòng; service trả 400 nếu giá trị lạ.
+	assignments, err := h.svc.GetChildAssignments(c.Context(), parentID, childID, c.Query("status"), page, pageSize)
 	if err != nil {
 		return RespondServiceError(c, err, internalErrorMessage)
 	}

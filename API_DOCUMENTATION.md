@@ -1054,6 +1054,42 @@ Cả hai lỗi trả `{ "code": ..., "message": <câu tiếng Việt> }`.
 `LIVEKIT_NODE_IP` hoặc `LIVEKIT_NODE_PORT` trả `503` với `{ "code": "ERR_LIVE_UNAVAILABLE", "message": "Dịch vụ học trực tuyến hiện chưa sẵn sàng. ..." }`
 (không còn `500` "missing API key"). Khởi động API ghi log `[LIVEKIT] CHƯA CẤU HÌNH, thiếu: ...`.
 
+### Phụ huynh xem lớp, bài tập, insight, gợi ý khoá (QA Discord 29/11: #7, #10-#14)
+
+Chung cho 6 route dưới (prefix `/api/parent/children/:id`, cần đăng nhập): envelope `{ "message": "success", "data": ... }`;
+lỗi giống **C17**: id con sai `400 ERR_INVALID_ID`, chưa liên kết / liên kết chưa kích hoạt `403 ERR_CHILD_NOT_LINKED`,
+tắt quyền xem tiến độ (`can_view_progress=false`) `403 ERR_CHILD_PERMISSION_DENIED`; tài nguyên không thuộc con (lớp con
+không học, bài của lớp khác, bài nháp, id không phải UUID) `404 ERR_NOT_FOUND`. Điểm chỉ trả khi `can_view_grades`,
+điểm danh chỉ khi `can_view_attendance` (thiếu quyền: mảng rỗng / số 0 / `null`, không 403 cả màn).
+
+- `GET /assignments?status=&page=&page_size=` (#13): `status` ∈ `not_started`, `in_progress`, `completed`, `overdue` (đúng giá
+  trị `status` của từng dòng); lọc bằng SQL trước khi đếm nên `total` là tổng **sau lọc**; `stats` vẫn là của toàn bộ bài.
+  Giá trị khác: `400 ERR_INVALID_STATUS`. Không truyền: như cũ.
+- `GET /classes?page=&page_size=` (#12): lớp con đang học hoặc đã hoàn thành (bỏ lớp đã rời), vào gần nhất trước.
+  `items[]`: `{ id, name, course_id|null, teacher_name, instructor_id, schedule_summary, status }`; `schedule_summary` gộp lịch
+  lặp tuần đang hiệu lực theo khung giờ, vd `"T2, T4 · 19:00–20:30"` (nhiều khung nối bằng `"; "`), rỗng nếu không có lịch.
+  Kèm `total, page, page_size` (`page_size` 1-50, mặc định 20).
+- `GET /classes/:classId` (#11): `{ id, name, course_id, status, teacher: { instructor_id, name, avatar_url }|null,
+  sessions: [{ id, title, start_time, end_time, status, attendance_status }], grades: [{ assignment_id|null, title, score,
+  max_score, graded_at }], attendance: { total_sessions, present, absent, late, excused } }`. `title` buổi = chủ đề, không có
+  thì "Buổi N"; giờ buổi theo giờ Việt Nam; `attendance_status` ∈ `present|absent|late|excused|null` (chỉ của con);
+  `total_sessions` = số buổi đã có bản ghi điểm danh (như `/attendance`).
+- `GET /assignments/:assignmentId` (#14): `{ id, title, description, due_date, attachments: [], class_id, class_name,
+  teacher_name, status, submission: { status, submitted_at, score, max_score, feedback, graded_at }|null }`. Phạm vi như danh
+  sách (bài đã xuất bản của lớp con đang học). `submission` = bài nộp mới nhất (`status` là verdict: `pending`, `accepted`,
+  `wrong_answer`, ...) + lần chấm mới nhất; chưa chấm thì các trường điểm `null`. KHÔNG trả test case (kể cả công khai),
+  `expected_output`, `starter_code`, code bài nộp. `attachments` hiện luôn rỗng (bài tập chưa có đính kèm trong model).
+- `GET /insights?period=week|month` (#10, mặc định `week`, khác `400 ERR_INVALID_PERIOD`): `{ period, range: { from, to },
+  previous_range: { from, to }, metrics: { average_score, submitted_count, overdue_count, attendance_rate }, series: [{
+  bucket_start, average_score, submitted_count }], notes: [string] }`. Giờ Việt Nam; kỳ kết thúc cuối hôm nay. `week` = 7
+  ngày gần nhất, `series` theo ngày (7 mốc); `month` = 4 tuần gần nhất (28 ngày), `series` theo tuần (4 mốc). Chỉ số có
+  `formula` tiếng Việt; `average_score`/`attendance_rate` có `value`, `previous` (`null` = kỳ đó không có dữ liệu) và `trend`
+  `up|down|flat` (chênh dưới 1 điểm % là `flat`). `notes` sinh theo luật (không AI): điểm TB giảm/tăng > 10% so với kỳ
+  trước, có bài quá hạn chưa nộp, chuyên cần < 80%, không nộp bài nào.
+- `GET /recommended-courses?limit=` (#7, mặc định 10, tối đa 20): `{ items: [ <CourseResponseDTO như GET /courses> + reason ] }`.
+  Khoá đã xuất bản, chưa xoá, con chưa ghi danh; ưu tiên cùng danh mục với khoá con đang/đã học (qua ghi danh hoặc lớp),
+  xếp theo số học viên rồi điểm đánh giá; thiếu thì bù khoá phổ biến nhất còn lại. `reason` tiếng Việt.
+
 ---
 
 ## Phân tích tính năng còn thiếu

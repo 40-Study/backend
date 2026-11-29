@@ -91,6 +91,8 @@ type Services struct {
 	ParentInvitation *service.ParentInvitationService
 	// ===== Parent Dashboard =====
 	ParentDashboard *service.ParentDashboardService
+	// ParentChild: route chỉ-đọc lớp / chi tiết bài tập / insight / gợi ý khoá của con (QA Discord #7, #10-#14).
+	ParentChild *service.ParentChildService
 	// ===== Parent Link Request (QA vòng 2 lane E: phụ huynh gửi, con xác nhận) =====
 	ParentLink *service.ParentLinkService
 	// ===== Discussion Forum =====
@@ -373,7 +375,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 			repos.Submission,
 			repos.UserStats,
 		),
-		ParentLink: service.NewParentLinkService(resources.DB),
+		ParentChild: service.NewParentChildService(repos.ParentStudent, repos.ParentChildRead, repos.Submission),
+		ParentLink:  service.NewParentLinkService(resources.DB),
 
 		// ===== Role =====
 		Role:       service.NewRoleService(repos.Role, repos.Permission),

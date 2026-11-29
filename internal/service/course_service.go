@@ -579,6 +579,12 @@ func (s *CourseService) DeleteCourse(ctx context.Context, id, actorUserID uuid.U
 }
 
 func (s *CourseService) toCourseResponseDTO(course *model.Course) *dto.CourseResponseDTO {
+	return courseResponseDTO(course)
+}
+
+// courseResponseDTO: DTO khoá học của danh sách công khai GET /courses. Hàm tự do (không cần CourseService) để route
+// gợi ý khoá cho phụ huynh trả ĐÚNG cùng hình dạng mà không chép lại phép ánh xạ.
+func courseResponseDTO(course *model.Course) *dto.CourseResponseDTO {
 	resp := &dto.CourseResponseDTO{
 		ID:                course.ID,
 		InstructorID:      course.InstructorID,
