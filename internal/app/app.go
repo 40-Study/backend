@@ -296,6 +296,8 @@ func New() (*App, error) {
 	registerAIRoutes(fiberApp, resources, services, permChecker)
 	// Lane BE-LIVE-GAME (C3): ghi hình live, streak freeze, đổi xu lấy voucher - xem live_game_routes.go.
 	registerLiveGameRoutes(fiberApp, resources, services, permChecker)
+	// Discord #8 học phí phụ huynh + #6 xin phép vắng - xem parent_tuition_absence_routes.go.
+	registerParentTuitionAbsenceRoutes(fiberApp, resources, repos, services, permChecker)
 
 	return &App{
 		Resources: resources,
