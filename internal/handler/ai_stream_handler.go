@@ -43,7 +43,7 @@ func (h *AIHandler) ChatStream(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return aiBadBody(c)
 	}
-	stream, cancel, err := h.svc.OpenChatStream(userID, req)
+	stream, sessionID, cancel, err := h.svc.OpenChatStream(userID, req)
 	if err != nil {
 		return respondAIError(c, err)
 	}
@@ -63,10 +63,12 @@ func (h *AIHandler) ChatStream(c *fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-cache")
 	c.Set(fiber.HeaderConnection, "keep-alive")
 	c.Set("X-Accel-Buffering", "no") // nginx không gom buffer, chunk tới trình duyệt ngay
+	// Header gửi trước chunk đầu: client biết session_id ngay cả khi luồng đứt trước event cuối.
+	c.Set("X-AI-Session-Id", sessionID)
 	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
 		// Writer chạy SAU khi handler return: cancel đóng luồng gRPC khi xong, khi client ngắt (Flush lỗi) hoặc hết giờ.
 		defer cancel()
-		pumpChatStream(w, stream, first)
+		pumpChatStream(w, stream, first, sessionID)
 	})
 	return nil
 }
@@ -74,11 +76,11 @@ func (h *AIHandler) ChatStream(c *fiber.Ctx) error {
 // pumpChatStream chép từng chunk ra SSE tới khi gặp is_final, EOF, lỗi AI hoặc client ngắt.
 func pumpChatStream(w *bufio.Writer, stream interface {
 	Recv() (*ai.ChatStreamResponse, error)
-}, ev *ai.ChatStreamResponse) {
+}, ev *ai.ChatStreamResponse, sessionID string) {
 	for {
 		if ev == nil {
 			// AI đóng luồng mà không gửi chunk cuối: vẫn báo kết thúc để client thôi chờ.
-			payload, _ := json.Marshal(dto.AIChatStreamEvent{IsFinal: true})
+			payload, _ := json.Marshal(dto.AIChatStreamEvent{IsFinal: true, SessionID: sessionID})
 			_ = writeSSE(w, payload)
 			return
 		}
@@ -87,7 +89,11 @@ func pumpChatStream(w *bufio.Writer, stream interface {
 			_ = writeSSE(w, sseUnavailable)
 			return
 		}
-		payload, _ := json.Marshal(dto.AIChatStreamEvent{Chunk: ev.GetChunk(), IsFinal: ev.GetIsFinal()})
+		out := dto.AIChatStreamEvent{Chunk: ev.GetChunk(), IsFinal: ev.GetIsFinal()}
+		if out.IsFinal {
+			out.SessionID = sessionID
+		}
+		payload, _ := json.Marshal(out)
 		if err := writeSSE(w, payload); err != nil || ev.GetIsFinal() {
 			return
 		}

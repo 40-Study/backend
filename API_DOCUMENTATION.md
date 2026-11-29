@@ -983,8 +983,8 @@ Mọi route cần đăng nhập. AI chưa cấu hình / không kết nối đư�
 | Method | Path | Quyền / hạn mức | Mô tả |
 |--------|------|-----------------|-------|
 | GET | `/api/ai/health` | đăng nhập | `{ data: { healthy, models_status: {tên: trạng thái} } }`. AI tắt → **200** `healthy:false`, `models_status:{}` |
-| POST | `/api/ai/chat` | 20 lượt/phút/user (chung với stream) | Body `{ session_id?, message (1..4000 ký tự), context? (≤8000) }` → `{ data: { session_id, response, tokens_used } }`. Không gửi `session_id` thì backend cấp mới |
-| POST | `/api/ai/chat/stream` | như chat | Cùng body. `text/event-stream`, mỗi event `data: {"chunk": string, "is_final": bool}`; lỗi giữa chừng `data: {"error":"ai_unavailable"}`. AI không kết nối được ngay từ đầu → 503 JSON (không mở SSE) |
+| POST | `/api/ai/chat` | 20 lượt/phút/user (chung với stream) | Body `{ session_id?, message (1..4000 ký tự), context? (≤8000) }` → `{ data: { session_id, response, tokens_used } }`. Không gửi `session_id` thì backend cấp mới. `session_id` được phạm vi theo user: backend gửi sang AI `"<user_id>:<session_id>"` nên hai tài khoản trùng `session_id` không dùng chung lịch sử; client luôn nhận lại id gốc |
+| POST | `/api/ai/chat/stream` | như chat | Cùng body. `text/event-stream`, mỗi event `data: {"chunk": string, "is_final": bool}`, event cuối (`is_final: true`) có thêm `session_id` (id gốc); header `X-AI-Session-Id` mang cùng id ngay từ đầu luồng; lỗi giữa chừng `data: {"error":"ai_unavailable"}`. AI không kết nối được ngay từ đầu → 503 JSON (không mở SSE) |
 | POST | `/api/ai/code-hint` | 10 lượt/phút/user | Xem dưới |
 | POST | `/api/ai/quiz/generate` | `COURSES_CREATE` (giảng viên; admin qua `*`), 5 lượt/phút/user | Body `{ content (1..20000), num_questions (1..20), difficulty: easy\|medium\|hard, language: vi\|en }` → `{ data: { questions: [ { type, question, choices: [], correct_answer, explanation } ] } }`. Chỉ trả câu hỏi nháp, không lưu |
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -115,6 +116,12 @@ func newAIEnv(t *testing.T, backend service.AIBackend) *aiEnv {
 
 func (e *aiEnv) do(t *testing.T, method, path, token string, body interface{}) (int, string, []byte) {
 	t.Helper()
+	code, h, raw := e.doH(t, method, path, token, body)
+	return code, h.Get("Content-Type"), raw
+}
+
+func (e *aiEnv) doH(t *testing.T, method, path, token string, body interface{}) (int, http.Header, []byte) {
+	t.Helper()
 	var r io.Reader
 	if body != nil {
 		raw, _ := json.Marshal(body)
@@ -130,7 +137,7 @@ func (e *aiEnv) do(t *testing.T, method, path, token string, body interface{}) (
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	raw, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, resp.Header.Get("Content-Type"), raw
+	return resp.StatusCode, resp.Header, raw
 }
 
 func decodeMap(t *testing.T, raw []byte) map[string]interface{} {
@@ -220,13 +227,19 @@ func sseEvents(t *testing.T, raw []byte) []map[string]interface{} {
 
 func TestAIRoutes_ChatStream(t *testing.T) {
 	env := newAIEnv(t, &aiFakeBackend{stream: &aiFakeStream{events: []*ai.ChatStreamResponse{{Chunk: "Xin "}, {Chunk: "chào", IsFinal: true}}}})
-	code, ctype, raw := env.do(t, "POST", "/api/ai/chat/stream", env.studentTok, map[string]string{"message": "hi"})
-	if code != 200 || !strings.HasPrefix(ctype, "text/event-stream") {
-		t.Fatalf("stream -> %d %q %s", code, ctype, raw)
+	code, hdr, raw := env.doH(t, "POST", "/api/ai/chat/stream", env.studentTok, map[string]string{"message": "hi", "session_id": "s-42"})
+	if code != 200 || !strings.HasPrefix(hdr.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("stream -> %d %q %s", code, hdr.Get("Content-Type"), raw)
+	}
+	if hdr.Get("X-AI-Session-Id") != "s-42" {
+		t.Fatalf("X-AI-Session-Id = %q, muốn id gốc s-42", hdr.Get("X-AI-Session-Id"))
 	}
 	evs := sseEvents(t, raw)
 	if len(evs) != 2 || evs[0]["chunk"] != "Xin " || evs[0]["is_final"] != false || evs[1]["chunk"] != "chào" || evs[1]["is_final"] != true {
 		t.Fatalf("events = %v", evs)
+	}
+	if _, has := evs[0]["session_id"]; has || evs[1]["session_id"] != "s-42" {
+		t.Fatalf("session_id chỉ được có ở event cuối và là id gốc: %v", evs)
 	}
 
 	// Lỗi giữa chừng (sau chunk đầu): header 200 đã gửi, lỗi báo bằng event {"error":"ai_unavailable"}.
@@ -239,7 +252,7 @@ func TestAIRoutes_ChatStream(t *testing.T) {
 
 	// AI không kết nối được ngay từ chunk đầu: 503 JSON, không phải SSE rỗng.
 	env = newAIEnv(t, &aiFakeBackend{stream: &aiFakeStream{tail: errors.New("rpc Unavailable")}})
-	code, ctype, raw = env.do(t, "POST", "/api/ai/chat/stream", env.studentTok, map[string]string{"message": "hi"})
+	code, ctype, raw := env.do(t, "POST", "/api/ai/chat/stream", env.studentTok, map[string]string{"message": "hi"})
 	if code != 503 || strings.HasPrefix(ctype, "text/event-stream") {
 		t.Fatalf("chunk đầu lỗi -> %d %q %s", code, ctype, raw)
 	}

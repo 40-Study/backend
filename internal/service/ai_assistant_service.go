@@ -104,13 +104,22 @@ func validateChat(req *dto.AIChatRequest) error {
 	return nil
 }
 
-func chatRequest(userID uuid.UUID, req dto.AIChatRequest) *ai.ChatRequest {
+// scopedAISessionID: id phiên gửi sang AI = "<user_id>:<session_id của client>". Service AI lưu lịch sử chat theo
+// session_id; nếu chuyển nguyên id client thì hai tài khoản gửi cùng session_id sẽ đọc chung lịch sử của nhau.
+// Client chỉ thấy id gốc của nó, không bao giờ thấy id đã ghép.
+func scopedAISessionID(userID uuid.UUID, clientSessionID string) string {
+	return userID.String() + ":" + clientSessionID
+}
+
+// chatRequest trả request gửi AI và session_id của client (cấp mới nếu client không gửi).
+func chatRequest(userID uuid.UUID, req dto.AIChatRequest) (*ai.ChatRequest, string) {
 	sessionID := req.SessionID
 	if sessionID == "" {
-		// Phiên mới: backend tự cấp id để client gửi lại ở lượt sau (AI lưu lịch sử theo session_id).
+		// Phiên mới: backend tự cấp id để client gửi lại ở lượt sau.
 		sessionID = uuid.NewString()
 	}
-	return &ai.ChatRequest{SessionId: sessionID, UserId: userID.String(), Message: req.Message, Context: req.Context, SystemPrompt: aiChatSystemPrompt}
+	in := &ai.ChatRequest{SessionId: scopedAISessionID(userID, sessionID), UserId: userID.String(), Message: req.Message, Context: req.Context, SystemPrompt: aiChatSystemPrompt}
+	return in, sessionID
 }
 
 // Chat: một câu hỏi -> một câu trả lời trọn.
@@ -121,7 +130,7 @@ func (s *AIAssistantService) Chat(ctx context.Context, userID uuid.UUID, req dto
 	if s.backend == nil {
 		return nil, ErrAIUnavailable
 	}
-	in := chatRequest(userID, req)
+	in, sessionID := chatRequest(userID, req)
 	ctx, cancel := context.WithTimeout(ctx, aiChatTimeout)
 	defer cancel()
 	resp, err := s.backend.Chat(ctx, in)
@@ -131,29 +140,28 @@ func (s *AIAssistantService) Chat(ctx context.Context, userID uuid.UUID, req dto
 	if !resp.GetSuccess() {
 		return nil, logAIError("chat", errString(resp.GetError()))
 	}
-	sessionID := resp.GetSessionId()
-	if sessionID == "" {
-		sessionID = in.SessionId
-	}
+	// Không dùng session_id AI trả về: đó là id đã ghép user, client chỉ được nhận id gốc của nó.
 	return &dto.AIChatResponse{SessionID: sessionID, Response: resp.GetResponse(), TokensUsed: int(resp.GetTokensUsed())}, nil
 }
 
 // OpenChatStream kiểm body rồi mở luồng với ctx riêng (stream sống tới khi handler ghi xong, sau khi handler
-// Fiber đã return). Người gọi PHẢI gọi cancel khi kết thúc.
-func (s *AIAssistantService) OpenChatStream(userID uuid.UUID, req dto.AIChatRequest) (grpcclient.AIChatStream, context.CancelFunc, error) {
+// Fiber đã return). Người gọi PHẢI gọi cancel khi kết thúc. Trả kèm session_id gốc của client (header
+// X-AI-Session-Id + event cuối).
+func (s *AIAssistantService) OpenChatStream(userID uuid.UUID, req dto.AIChatRequest) (grpcclient.AIChatStream, string, context.CancelFunc, error) {
 	if err := validateChat(&req); err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
 	if s.backend == nil {
-		return nil, nil, ErrAIUnavailable
+		return nil, "", nil, ErrAIUnavailable
 	}
+	in, sessionID := chatRequest(userID, req)
 	ctx, cancel := context.WithTimeout(context.Background(), aiStreamTimeout)
-	stream, err := s.backend.ChatStream(ctx, chatRequest(userID, req))
+	stream, err := s.backend.ChatStream(ctx, in)
 	if err != nil {
 		cancel()
-		return nil, nil, logAIError("chat stream", err)
+		return nil, "", nil, logAIError("chat stream", err)
 	}
-	return stream, cancel, nil
+	return stream, sessionID, cancel, nil
 }
 
 type errString string
