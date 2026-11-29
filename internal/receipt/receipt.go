@@ -40,7 +40,7 @@ type Data struct {
 	PaidAt        time.Time
 	StudentName   string
 	StudentEmail  string
-	ParentName     string
+	ParentName    string
 	PaymentMethod string
 	Items         []Line
 	Subtotal      decimal.Decimal
