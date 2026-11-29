@@ -110,6 +110,11 @@ type CourseInstructorDTO struct {
 type CourseDetailDTO struct {
 	CourseResponseDTO
 	Sections []SectionResponseDTO `json:"sections,omitempty"`
+	// Discord #3: app mobile cần biết ngay ở trang chi tiết người xem đã ghi danh chưa (nút "Vào học"
+	// hay "Đăng ký") mà không phải tải cả danh sách ghi danh. Không omitempty: khách luôn nhận
+	// is_enrolled=false, enrollment_id=null để client không phải phân biệt "thiếu trường" với "false".
+	IsEnrolled   bool       `json:"is_enrolled"`
+	EnrollmentID *uuid.UUID `json:"enrollment_id"`
 }
 
 type CourseListResponseDTO struct {

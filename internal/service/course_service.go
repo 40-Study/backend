@@ -307,6 +307,8 @@ func (s *CourseService) GetCourseByID(ctx context.Context, id, userID uuid.UUID,
 
 	detail := &dto.CourseDetailDTO{
 		CourseResponseDTO: *s.toCourseResponseDTO(course),
+		IsEnrolled:        lockInput.Enrolled,
+		EnrollmentID:      lockInput.EnrollmentID,
 	}
 
 	viewer := videoViewer{userID: userID, original: bypass}
@@ -355,19 +357,20 @@ func (s *CourseService) GetCourseBySlug(ctx context.Context, slug string, viewer
 	}
 	// Khoá published: ai cũng xem. Khoá nháp/chờ duyệt/bị từ chối/archived: chỉ chủ khoá, admin và người ĐÃ ghi danh
 	// (cùng canViewCourse với mọi đường đọc khác); người khác nhận 404 như khoá không tồn tại.
-	if course.Status != model.CourseStatusPublished {
-		enrolled, err := isEnrolledInCourse(ctx, s.enrollmentRepo, viewerID, course.ID)
-		if err != nil {
-			return nil, err
-		}
-		if !canViewCourse(course, viewerID, isAdmin, enrolled) {
-			return nil, ErrCourseHidden
-		}
+	// Discord #3: tra enrollment cho MỌI khoá (không chỉ khoá riêng tư) vì response cần is_enrolled;
+	// vẫn đúng một truy vấn, và khách (uuid.Nil) không chạm DB.
+	enrollment, err := viewerEnrollment(ctx, s.enrollmentRepo, viewerID, course.ID)
+	if err != nil {
+		return nil, err
+	}
+	if course.Status != model.CourseStatusPublished && !canViewCourse(course, viewerID, isAdmin, enrollment != nil) {
+		return nil, ErrCourseHidden
 	}
 
 	detail := &dto.CourseDetailDTO{
 		CourseResponseDTO: *s.toCourseResponseDTO(course),
 	}
+	applyViewerEnrollment(detail, enrollment)
 
 	sections := make([]dto.SectionResponseDTO, len(course.Sections))
 	for i, sec := range course.Sections {

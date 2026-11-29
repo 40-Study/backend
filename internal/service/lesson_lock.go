@@ -52,6 +52,9 @@ func EnsureLessonInCourse(lessonID uuid.UUID, order []repository.LessonOrderInfo
 type LessonLockInput struct {
 	// Enrolled: nguoi dung hien tai co ban ghi enrollment con hieu luc cho khoa nay khong.
 	Enrolled bool
+	// EnrollmentID: id của chính bản ghi đó (nil khi Enrolled=false). Giữ lại để GET /courses/:id
+	// trả enrollment_id mà không phải tra enrollment lần thứ hai (Discord #3).
+	EnrollmentID *uuid.UUID
 	// Sequential: course.Sequential — khoa co bat che do hoc tuan tu khong.
 	Sequential bool
 	// LessonOrder: id + is_preview cua TOAN BO bai trong khoa, DUNG THU TU hien thi
@@ -169,18 +172,22 @@ func gatherLessonLockInput(
 	}
 
 	progress := map[uuid.UUID]*model.LessonProgress{}
+	var enrollmentID *uuid.UUID
 	if enrollment != nil {
 		progress, err = enrollmentRepo.GetLessonProgressMapByUserAndCourse(ctx, userID, courseID)
 		if err != nil {
 			return LessonLockInput{}, err
 		}
+		id := enrollment.ID
+		enrollmentID = &id
 	}
 
 	return LessonLockInput{
-		Enrolled:    enrollment != nil,
-		Sequential:  sequential,
-		LessonOrder: order,
-		Progress:    progress,
-		BypassLock:  bypassLock,
+		Enrolled:     enrollment != nil,
+		EnrollmentID: enrollmentID,
+		Sequential:   sequential,
+		LessonOrder:  order,
+		Progress:     progress,
+		BypassLock:   bypassLock,
 	}, nil
 }
