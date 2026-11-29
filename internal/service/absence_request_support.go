@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -61,7 +62,7 @@ func (s *AbsenceRequestService) notifyTeachers(ctx context.Context, r *dto.Absen
 		Title:            "Đơn xin phép vắng mới",
 		Content:          fmt.Sprintf("Phụ huynh %s xin phép cho %s vắng %s (Buổi %d, %s).", r.ParentName, r.StudentName, r.ClassName, r.SessionNumber, r.SessionDate),
 		NotificationType: model.NotificationTypeAbsenceRequestCreated,
-		ReferenceType:    absenceRef(), ReferenceID: &r.ID, UserIDs: teachers,
+		ReferenceType:    absenceRef(), ReferenceID: &r.ID, UserIDs: teachers, Data: absenceNoticeData(r),
 	})
 	if err != nil {
 		log.Printf("[AbsenceRequest] gửi thông báo đơn %s cho giảng viên: %v", r.ID, err)
@@ -82,11 +83,27 @@ func (s *AbsenceRequestService) notifyParent(r *dto.AbsenceRequestDTO, approved 
 	}
 	err := s.notifier.SendNotification(dto.CreateNotificationDTO{
 		Title: title, Content: content, NotificationType: typ,
-		ReferenceType: absenceRef(), ReferenceID: &r.ID, UserIDs: []uuid.UUID{r.ParentID},
+		ReferenceType: absenceRef(), ReferenceID: &r.ID, UserIDs: []uuid.UUID{r.ParentID}, Data: absenceNoticeData(r),
 	})
 	if err != nil {
 		log.Printf("[AbsenceRequest] gửi thông báo đơn %s cho phụ huynh: %v", r.ID, err)
 	}
+}
+
+// absenceNoticeData (lane BE-TRACK, cột notifications.data): client dựng link tới con / buổi học / đơn mà không phải parse
+// Content. Marshal struct cố định không thể lỗi; lỡ lỗi thì gửi thông báo không kèm data thay vì bỏ thông báo.
+func absenceNoticeData(r *dto.AbsenceRequestDTO) json.RawMessage {
+	raw, err := json.Marshal(struct {
+		ChildID   uuid.UUID `json:"child_id"`
+		ChildName string    `json:"child_name"`
+		SessionID uuid.UUID `json:"session_id"`
+		RequestID uuid.UUID `json:"request_id"`
+	}{r.StudentID, r.StudentName, r.SessionID, r.ID})
+	if err != nil {
+		log.Printf("[AbsenceRequest] marshal data đơn %s: %v", r.ID, err)
+		return nil
+	}
+	return raw
 }
 
 func absenceUserName(u model.User) string {
