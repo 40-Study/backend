@@ -21,6 +21,11 @@ const (
 	NotificationTypeParentInvitationSent     = "parent_invitation_sent"
 	NotificationTypeParentInvitationAccepted = "parent_invitation_accepted"
 	NotificationTypeParentInvitationRejected = "parent_invitation_rejected"
+
+	// Discord #6 xin phép vắng: giảng viên nhận khi có đơn mới, phụ huynh nhận khi đơn được duyệt/từ chối.
+	NotificationTypeAbsenceRequestCreated  = "absence_request_created"
+	NotificationTypeAbsenceRequestApproved = "absence_request_approved"
+	NotificationTypeAbsenceRequestRejected = "absence_request_rejected"
 )
 
 // ResolvedFriendRequestNoticeSQL (QA hồi quy A-14): điều kiện WHERE (trên bảng notifications, không alias) chọn thông
@@ -36,7 +41,8 @@ var NotificationTypes = []string{
 	"payment_failed", "promotion", "system", "achievement", "streak", "point_earned",
 	NotificationTypeFriendRequest, NotificationTypeFriendAccepted, NotificationTypeGroupAdded, "lesson_reminder",
 	NotificationTypeEventReminder, NotificationTypeParentInvitationSent, NotificationTypeParentInvitationAccepted,
-	NotificationTypeParentInvitationRejected,
+	NotificationTypeParentInvitationRejected, NotificationTypeAbsenceRequestCreated,
+	NotificationTypeAbsenceRequestApproved, NotificationTypeAbsenceRequestRejected,
 }
 
 type Notification struct {
@@ -45,7 +51,7 @@ type Notification struct {
 	UserID           uuid.UUID  `gorm:"type:uuid;not null;index" json:"user_id"`
 	Title            string     `gorm:"type:varchar(255);not null" json:"title"`
 	Content          string     `gorm:"type:text;not null" json:"content"`
-	NotificationType string     `gorm:"type:varchar(30);not null;check:notification_type IN ('course_update', 'new_lesson', 'quiz_reminder', 'certificate_earned', 'payment_success', 'payment_failed', 'promotion', 'system', 'achievement', 'streak', 'point_earned', 'friend_request', 'friend_accepted', 'group_added', 'lesson_reminder', 'event_reminder', 'parent_invitation_sent', 'parent_invitation_accepted', 'parent_invitation_rejected')" json:"notification_type"`
+	NotificationType string     `gorm:"type:varchar(30);not null;check:notification_type IN ('course_update', 'new_lesson', 'quiz_reminder', 'certificate_earned', 'payment_success', 'payment_failed', 'promotion', 'system', 'achievement', 'streak', 'point_earned', 'friend_request', 'friend_accepted', 'group_added', 'lesson_reminder', 'event_reminder', 'parent_invitation_sent', 'parent_invitation_accepted', 'parent_invitation_rejected', 'absence_request_created', 'absence_request_approved', 'absence_request_rejected')" json:"notification_type"`
 	ReferenceType    *string    `gorm:"type:varchar(30)" json:"reference_type,omitempty"`
 	ReferenceID      *uuid.UUID `gorm:"type:uuid;index" json:"reference_id,omitempty"`
 	IsRead           bool       `gorm:"default:false;index" json:"is_read"`

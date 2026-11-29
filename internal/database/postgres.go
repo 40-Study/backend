@@ -207,6 +207,8 @@ func Migrate(db *gorm.DB) error {
 		&model.SessionAttendance{},
 		&model.ReminderSetting{},
 		&model.ExtensionRequest{},
+		// Discord #6: đơn xin phép vắng của phụ huynh (phụ thuộc User, ClassSession).
+		&model.AbsenceRequest{},
 
 		// ===== 22. Grades =====
 		&model.GradeColumn{},
