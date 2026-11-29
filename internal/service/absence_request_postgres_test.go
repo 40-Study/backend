@@ -122,6 +122,7 @@ func TestAbsenceRequest_DuplicatePendingRejectedButNewAfterCancel(t *testing.T) 
 	if len(f.notes.sent) != 1 || f.notes.sent[0].UserIDs[0] != f.teacher.ID || f.notes.sent[0].NotificationType != model.NotificationTypeAbsenceRequestCreated {
 		t.Fatalf("thông báo đơn mới cho giảng viên: %+v", f.notes.sent)
 	}
+	wantAbsenceData(t, f.notes.sent[0], first)
 
 	// Phụ huynh thứ hai của cùng con cũng không gửi trùng được (unique partial index).
 	second := f.user("p2", "PARENT")
@@ -182,6 +183,7 @@ func TestAbsenceRequest_ApproveMarksExcused(t *testing.T) {
 	if last.NotificationType != model.NotificationTypeAbsenceRequestApproved || last.UserIDs[0] != f.parent.ID {
 		t.Fatalf("thông báo cho phụ huynh: %+v", last)
 	}
+	wantAbsenceData(t, last, approved)
 
 	_, err = f.svc.Review(f.ctx, f.teacher.ID, false, req.ID, false, "")
 	wantKnown(t, err, 409, ErrAbsenceRequestNotPendingCode)

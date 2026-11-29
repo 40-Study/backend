@@ -63,6 +63,8 @@ type ScheduleService struct {
 	redis      *redis.Client
 	queue      *asynq_queue.Queue
 	authz      ClassAuthorizer
+	// parentNotice (lane BE-TRACK): báo phụ huynh khi con vắng/muộn — schedule_parent_notice.go.
+	parentNotice attendanceNoticeSender
 }
 
 func NewScheduleService(
@@ -907,6 +909,7 @@ func (s *ScheduleService) MarkAttendance(ctx context.Context, sessionID uuid.UUI
 	if err := s.repo.CreateAttendance(ctx, att); err != nil {
 		return nil, err
 	}
+	s.notifyParentsOfAttendance(ctx, att, "")
 
 	created, _ := s.repo.GetAttendanceByID(ctx, att.ID)
 	if created != nil {
@@ -963,6 +966,7 @@ func (s *ScheduleService) BulkMarkAttendance(ctx context.Context, sessionID uuid
 
 	results := make([]dto.SessionAttendanceResponseDTO, len(attendances))
 	for i := range attendances {
+		s.notifyParentsOfAttendance(ctx, &attendances[i], "")
 		results[i] = *s.mapAttendanceToDTO(&attendances[i])
 	}
 	return results, nil
@@ -986,6 +990,7 @@ func (s *ScheduleService) UpdateAttendance(ctx context.Context, sessionID, id uu
 		return nil, errors.New("attendance does not belong to this session")
 	}
 
+	prevStatus := att.Status
 	if req.Status != nil {
 		att.Status = model.AttendanceStatus(*req.Status)
 	}
@@ -999,6 +1004,7 @@ func (s *ScheduleService) UpdateAttendance(ctx context.Context, sessionID, id uu
 	if err := s.repo.UpdateAttendance(ctx, att); err != nil {
 		return nil, err
 	}
+	s.notifyParentsOfAttendance(ctx, att, prevStatus)
 	return s.mapAttendanceToDTO(att), nil
 }
 

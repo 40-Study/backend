@@ -298,6 +298,8 @@ func New() (*App, error) {
 	registerLiveGameRoutes(fiberApp, resources, services, permChecker)
 	// Discord #8 học phí phụ huynh + #6 xin phép vắng - xem parent_tuition_absence_routes.go.
 	registerParentTuitionAbsenceRoutes(fiberApp, resources, repos, services, permChecker)
+	// Lane BE-TRACK (contract C1) phiên học, focus, báo cáo phụ huynh, heatmap - xem learning_session_routes.go.
+	registerLearningSessionRoutes(fiberApp, resources, repos, services, permChecker)
 
 	return &App{
 		Resources: resources,

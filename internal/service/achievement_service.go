@@ -18,10 +18,22 @@ type AchievementServiceInterface interface {
 
 type AchievementService struct {
 	repo *repository.AchievementRepository
+	// parentNotice (lane BE-TRACK): báo phụ huynh khi con nhận huy hiệu; nil = không gửi.
+	parentNotice achievementNoticeSender
+}
+
+type achievementNoticeSender interface {
+	NotifyAchievement(ctx context.Context, childID uuid.UUID, achievementID *uuid.UUID, achievementName string)
 }
 
 func NewAchievementService(repo *repository.AchievementRepository) *AchievementService {
 	return &AchievementService{repo: repo}
+}
+
+// WithParentNotifier: setter để không đổi chữ ký constructor (lane BE-TRACK).
+func (s *AchievementService) WithParentNotifier(n achievementNoticeSender) *AchievementService {
+	s.parentNotice = n
+	return s
 }
 
 func (s *AchievementService) ListAchievements(ctx context.Context) ([]dto.AchievementDTO, error) {
@@ -89,6 +101,9 @@ func (s *AchievementService) UnlockAchievement(ctx context.Context, userID, achi
 	ua, err := s.repo.UnlockAchievement(ctx, userID, achievementID)
 	if err != nil {
 		return nil, err
+	}
+	if s.parentNotice != nil {
+		s.parentNotice.NotifyAchievement(ctx, userID, &achievementID, achievement.Name)
 	}
 
 	return &dto.UnlockAchievementResponse{

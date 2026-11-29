@@ -30,7 +30,8 @@ func registerLiveGameRoutes(fiberApp *fiber.App, res *Resources, services *Servi
 	)
 	services.Livestream.SetRecordingActiveSource(recordings.IsActive)
 
-	streaks := service.NewStreakService(res.DB, res.Config.StreakFreezePriceCoins)
+	streaks := service.NewStreakService(res.DB, res.Config.StreakFreezePriceCoins).
+		WithMilestoneNotifier(newParentActivityNotifier(res, services)) // lane BE-TRACK: báo PH mốc chuỗi (child_achievement)
 	services.Enrollment.SetLessonCompletedHook(streaks.OnLessonCompleted)
 
 	rewards := service.NewCoinRewardService(res.DB, services.Voucher)

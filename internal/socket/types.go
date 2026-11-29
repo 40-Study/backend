@@ -60,6 +60,8 @@ type NotificationPayload struct {
 	ReferenceType    *string    `json:"reference_type,omitempty"`
 	ReferenceID      *uuid.UUID `json:"reference_id,omitempty"`
 	CreatedAt        string     `json:"created_at"`
+	// Data (lane BE-TRACK): cùng cột notifications.data; vắng mặt với các loại thông báo không có dữ liệu kèm.
+	Data json.RawMessage `json:"data,omitempty"`
 }
 
 // ChatMessagePayload represents a chat message payload
