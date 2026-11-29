@@ -16,13 +16,14 @@ import (
 
 // fakeAIBackend ghi lại request cuối để test soi prompt; err != nil giả lập AI tắt / gRPC Unavailable.
 type fakeAIBackend struct {
-	err       error
-	health    *ai.HealthResponse
-	chat      *ai.ChatResponse
-	quiz      *ai.GenerateQuizResponse
-	lastChat  *ai.ChatRequest
-	lastQuiz  *ai.GenerateQuizRequest
-	chatCalls int
+	err        error
+	health     *ai.HealthResponse
+	chat       *ai.ChatResponse
+	quiz       *ai.GenerateQuizResponse
+	lastChat   *ai.ChatRequest
+	lastStream *ai.ChatRequest
+	lastQuiz   *ai.GenerateQuizRequest
+	chatCalls  int
 }
 
 func (f *fakeAIBackend) Health(context.Context) (*ai.HealthResponse, error) { return f.health, f.err }
@@ -31,7 +32,8 @@ func (f *fakeAIBackend) Chat(_ context.Context, r *ai.ChatRequest) (*ai.ChatResp
 	f.lastChat = r
 	return f.chat, f.err
 }
-func (f *fakeAIBackend) ChatStream(context.Context, *ai.ChatRequest) (grpcclient.AIChatStream, error) {
+func (f *fakeAIBackend) ChatStream(_ context.Context, r *ai.ChatRequest) (grpcclient.AIChatStream, error) {
+	f.lastStream = r
 	return nil, f.err
 }
 func (f *fakeAIBackend) GenerateQuiz(_ context.Context, r *ai.GenerateQuizRequest) (*ai.GenerateQuizResponse, error) {
@@ -80,9 +82,40 @@ func TestAIChat_Success_SendsUserAndSystemPrompt(t *testing.T) {
 	if b.lastChat.UserId != user.String() || b.lastChat.Message != "chào" || b.lastChat.Context != "bài 1" || b.lastChat.SystemPrompt == "" {
 		t.Fatalf("request gửi AI = %+v", b.lastChat)
 	}
-	// Phiên mới được cấp id và id đó phải trả về cho client khi AI không echo lại.
-	if out.SessionID != b.lastChat.SessionId {
-		t.Fatalf("session_id trả về %q khác id đã gửi %q", out.SessionID, b.lastChat.SessionId)
+	// Phiên mới: client nhận id gốc, AI nhận id đã ghép user.
+	if b.lastChat.SessionId != user.String()+":"+out.SessionID {
+		t.Fatalf("AI nhận session %q, client nhận %q", b.lastChat.SessionId, out.SessionID)
+	}
+}
+
+// Bảo mật: hai tài khoản gửi CÙNG session_id không được dùng chung lịch sử phía AI, và mỗi bên chỉ nhận lại id
+// gốc của mình (kể cả khi AI echo id đã ghép).
+func TestAIChat_SameSessionIDTwoUsers_IsolatedAtAI(t *testing.T) {
+	alice, bob := uuid.New(), uuid.New()
+	var sent []string
+	for _, u := range []uuid.UUID{alice, bob} {
+		b := &fakeAIBackend{chat: &ai.ChatResponse{Success: true, SessionId: u.String() + ":shared"}}
+		out, err := NewAIAssistantService(b, nil).Chat(context.Background(), u, dto.AIChatRequest{Message: "hi", SessionID: "shared"})
+		if err != nil {
+			t.Fatalf("Chat: %v", err)
+		}
+		if out.SessionID != "shared" {
+			t.Fatalf("client nhận session %q, muốn id gốc \"shared\"", out.SessionID)
+		}
+		sent = append(sent, b.lastChat.SessionId)
+
+		sb := &fakeAIBackend{}
+		_, sid, cancel, err := NewAIAssistantService(sb, nil).OpenChatStream(u, dto.AIChatRequest{Message: "hi", SessionID: "shared"})
+		if err != nil {
+			t.Fatalf("OpenChatStream: %v", err)
+		}
+		cancel()
+		if sid != "shared" || sb.lastStream.SessionId != u.String()+":shared" {
+			t.Fatalf("stream: client %q, AI %q", sid, sb.lastStream.SessionId)
+		}
+	}
+	if sent[0] == sent[1] {
+		t.Fatalf("hai user cùng session_id gửi AI cùng id %q", sent[0])
 	}
 }
 

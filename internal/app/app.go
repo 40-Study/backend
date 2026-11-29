@@ -27,6 +27,8 @@ type App struct {
 	Services  *Services
 	Handlers  *Handlers
 	Fiber     *fiber.App
+	// closeAI (lane BE-AI): đóng kết nối gRPC tới service AI khi server dừng; không bao giờ nil.
+	closeAI func()
 }
 
 func New() (*App, error) {
@@ -293,7 +295,7 @@ func New() (*App, error) {
 	// Discord #9 tài liệu đính kèm bài học - xem lesson_attachment_routes.go.
 	registerLessonAttachmentRoutes(fiberApp, resources, services, permChecker)
 	// Lane BE-AI (contract C2): trợ lý AI qua gRPC ai.AIService - xem ai_routes.go.
-	registerAIRoutes(fiberApp, resources, services, permChecker)
+	closeAI := registerAIRoutes(fiberApp, resources, services, permChecker)
 	// Lane BE-LIVE-GAME (C3): ghi hình live, streak freeze, đổi xu lấy voucher - xem live_game_routes.go.
 	registerLiveGameRoutes(fiberApp, resources, services, permChecker)
 	// Discord #8 học phí phụ huynh + #6 xin phép vắng - xem parent_tuition_absence_routes.go.
@@ -307,11 +309,15 @@ func New() (*App, error) {
 		Services:  services,
 		Handlers:  handlers,
 		Fiber:     fiberApp,
+		closeAI:   closeAI,
 	}, nil
 }
 
 func (a *App) Run() error {
 	defer func() {
+		if a.closeAI != nil {
+			a.closeAI()
+		}
 		if err := a.Resources.Close(); err != nil {
 			log.Printf("Error closing resources: %v", err)
 		}

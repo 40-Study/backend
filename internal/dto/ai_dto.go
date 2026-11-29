@@ -21,9 +21,11 @@ type AIChatResponse struct {
 }
 
 // AIChatStreamEvent: một event SSE `data: {...}`. Error chỉ có khi luồng hỏng giữa chừng ("ai_unavailable").
+// SessionID chỉ có ở event cuối (is_final=true): id phiên gốc để client gửi lại ở lượt sau.
 type AIChatStreamEvent struct {
-	Chunk   string `json:"chunk"`
-	IsFinal bool   `json:"is_final"`
+	Chunk     string `json:"chunk"`
+	IsFinal   bool   `json:"is_final"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // AICodeHintRequest: assignment_id (bài tập lớp/phiên) HOẶC lesson_content_id (bài tập trong bài học).
