@@ -1,9 +1,12 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
@@ -96,6 +99,9 @@ func (s *NotificationService) SendNotification(req dto.CreateNotificationDTO) er
 			ReferenceType:    req.ReferenceType,
 			ReferenceID:      req.ReferenceID,
 		}
+		if len(req.Data) > 0 {
+			notifications[i].Data = datatypes.JSON(req.Data)
+		}
 	}
 
 	if err := s.repo.CreateBatch(notifications); err != nil {
@@ -104,6 +110,13 @@ func (s *NotificationService) SendNotification(req dto.CreateNotificationDTO) er
 
 	// Send via WebSocket to each user
 	for _, n := range notifications {
+		if len(n.Data) > 0 {
+			// Lane BE-TRACK: loại có dữ liệu kèm đi thẳng payload đầy đủ; NotifyNewNotification giữ chữ ký cũ cho mọi caller khác.
+			s.notifier.SendNotification(n.UserID, socket.NotificationPayload{ID: n.ID, Title: n.Title, Content: n.Content,
+				NotificationType: n.NotificationType, ReferenceType: n.ReferenceType, ReferenceID: n.ReferenceID,
+				CreatedAt: time.Now().UTC().Format(time.RFC3339), Data: json.RawMessage(n.Data)})
+			continue
+		}
 		s.notifier.NotifyNewNotification(
 			n.UserID,
 			n.ID,
@@ -208,6 +221,7 @@ func mapNotificationToDTO(n model.Notification) dto.NotificationResponseDTO {
 		NotificationType: n.NotificationType,
 		ReferenceType:    n.ReferenceType,
 		ReferenceID:      n.ReferenceID,
+		Data:             json.RawMessage(n.Data),
 		IsRead:           n.IsRead,
 		ReadAt:           n.ReadAt,
 		CreatedAt:        n.CreatedAt,

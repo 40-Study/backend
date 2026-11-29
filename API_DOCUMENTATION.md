@@ -1296,6 +1296,73 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
   `{ title?, description?, coin_cost?, stock?, clear_stock?, is_active? }` (`clear_stock: true` = bỏ giới hạn kho),
   `DELETE /api/admin/coin-rewards/:id` (xoá mềm). Voucher không tồn tại `400 ERR_VALIDATION`.
 
+### Learning sessions, điểm tập trung, báo cáo phụ huynh, heatmap (contract C1 — plan 261129 web-gap-fill)
+
+Mọi kết quả chấm điểm đều **rule-based** (không AI), field `source: "rule_based"`. Lỗi theo `apperr`: `{ message, code }`.
+
+**Phiên học** (cần đăng nhập):
+- `POST /api/learning-sessions` body `{ lesson_id, client_started_at }` -> `201 { data: { session_id } }`. Cùng luật xem bài
+  với `GET /lessons/:id/contents`: bài/khoá không thấy `404 ERR_NOT_FOUND`, bài khoá (chưa ghi danh, học tuần tự)
+  `403 LESSON_LOCKED` (bài preview mở; chủ khoá/admin bypass). `client_started_at` lệch > 24 giờ so với server thì dùng giờ server.
+- `POST /api/learning-sessions/:id/events` body `{ events: [ { type, at_ms, position_seconds?, from_seconds?, to_seconds?, rate? } ] }`
+  -> `204`. `type` ∈ `pause, play, seek, rate_change, tab_hidden, tab_visible, window_blur, window_focus, idle_start,
+  idle_end, interaction`; `at_ms` 0..86 400 000 (ms từ `client_started_at`). Tối đa 200 sự kiện/lần (`400 TOO_MANY_EVENTS`),
+  5000 sự kiện/phiên (`409 SESSION_EVENT_LIMIT`), giá trị sai `400 ERR_INVALID_EVENT`, body không phải JSON `400 ERR_INVALID_BODY`.
+  Phiên của người khác `404`, phiên đã end `409 SESSION_ENDED`.
+- `POST /api/learning-sessions/:id/end` (body rỗng được) -> `200 { data: { session_id, focus_score, label, active_seconds,
+  suggestions: [ { type, from_seconds?, to_seconds?, text } ], source } }`. Gọi lại trả **đúng** kết quả đã lưu (idempotent).
+  Phiên < 60 giây: `focus_score`, `label` = `null`, `suggestions` rỗng.
+- **sendBeacon**: `events` và `end` (cả `create`) đọc body thô nên nhận `Content-Type: text/plain;charset=UTF-8`; xác thực
+  bằng cookie `accessToken` như `POST /api/progress`, có `SameOriginRequired` trước auth (Origin/Referer phải thuộc
+  `ALLOWED_ORIGINS` khi dùng cookie; client Bearer không bị ảnh hưởng).
+- Phiên mở mà 30 phút không có sự kiện được chốt hộ khi phụ huynh đọc series/báo cáo (ended_at = lần hoạt động cuối).
+
+**Công thức điểm tập trung** (`internal/service/learning_focus_rules.go`). Dòng thời gian đi theo `at_ms`; một khoảng là
+*active* khi tab hiện + cửa sổ có focus + không idle. Độ dài phiên T = giờ server lúc end − lúc tạo (sự kiện muộn hơn thì kéo dài).
+- `focus_score = round(100 × (0.6·A + 0.25·D + 0.15·P))`, kẹp 0..100.
+- `A` = thời gian active / T (tín hiệu chính, 0.6).
+- `D` = 1 − min(1, số lần chuyển tab-cửa sổ mỗi 10 phút / 6) (0.25). Một lần rời = `tab_hidden` hoặc `window_blur` khi đang
+  nhìn bài (ẩn tab kéo theo blur chỉ tính 1). 6 lần/10 phút = mất tập trung hoàn toàn.
+- `P` = max(0, hệ số tốc độ − 0.1 × số lần tua tới ≥ 10 giây) (0.15); hệ số tốc độ = 1 khi tốc độ phát trung bình (theo thời
+  gian phát) ≤ 1.25x, giảm tuyến tính về 0 ở 2x.
+- `label` theo thứ tự: `abandoned` (rời trong 10 phút đầu và xem < 25% video; bài không có video: active < 2 phút) >
+  `superficial` (tốc độ TB > 1.5x **và** ≥ 3 lần tua tới) > `distracted` (điểm < 60) > `effective`.
+- `suggestions`: `take_break` khi active > 45 phút, hoặc ≥ 3 lần idle mà 3 lần cuối dài dần và lần cuối ≥ 1 phút;
+  `rewatch` cho đoạn 10 giây bị các lần tua lùi trong phiên phủ qua ≥ 2 lần (gộp đoạn liền nhau, tối đa 3 đoạn). Lần tua lùi
+  dài hơn 5 phút (phát lại từ đầu) bị bỏ qua.
+
+**Phụ huynh** (liên kết + quyền như mục trên: `403 ERR_CHILD_NOT_LINKED`, `403 ERR_CHILD_PERMISSION_DENIED` khi tắt
+`can_view_progress`, `400 ERR_INVALID_PERIOD`; kỳ giống `/insights`):
+- `GET /api/parent/children/:id/focus?period=week|month` -> `{ period, series: [ { bucket_start: "YYYY-MM-DD" (giờ VN),
+  focus_score: TB điểm các phiên có điểm | null, study_minutes: tổng active_seconds / 60 } ] }`.
+- `GET /api/parent/children/:id/ai-report?period=week|month` -> `{ summary, attendance, attitude, focus, progress_vs_goal
+  (mỗi mục { value: number|null, text }), risk_level, generated_at, source }`. `attendance.value` = tỉ lệ chuyên cần của
+  `/insights` (null khi không có buổi hoặc không có quyền); `attitude.value` = % phiên nhãn `effective`; `focus.value` = TB
+  điểm tập trung; `progress_vs_goal.value` = phút học / (30 phút × số ngày kỳ) × 100 (chưa có mục tiêu do phụ huynh đặt nên
+  dùng mặc định 30 phút/ngày). `risk_level`: đếm tín hiệu — (1) không học ≥ 3 ngày liên tiếp tính tới hôm nay hoặc chưa từng
+  học (hoạt động = mở phiên, ghi tiến độ bài, nộp bài, làm quiz), (2) điểm tập trung TB giảm ≥ 10 điểm so với kỳ trước,
+  (3) số bài quá hạn tăng so với kỳ trước, (4) chuyên cần < 80%, (5) điểm TB giảm > 10% tương đối. 0 = `low`, 1 = `medium`,
+  ≥ 2 = `high`; không học ≥ 7 ngày = `high`. `summary` là câu tiếng Việt ghép theo mẫu, nêu lý do.
+
+**Giảng viên**:
+- `GET /api/teacher/courses/:courseId/rewind-heatmap?lesson_id=` -> `{ lesson_id, duration_seconds, buckets: [ { from_seconds,
+  to_seconds, rewind_count } ] }`. Chủ khoá / admin; khoá không thấy `404`, thấy mà không phải chủ `403 ERR_NOT_COURSE_OWNER`,
+  bài không thuộc khoá `404`. Rewind = `seek` có `to_seconds < from_seconds` (bỏ lần dài > 5 phút); mỗi ô đếm số lần tua lùi có
+  đoạn [to, from] phủ qua ô. Ô 10 giây; video > 20 phút thì ô nới (bội số 5 giây) để ≤ 120 ô. `duration_seconds` = độ dài video
+  thật (như tiến độ xem), không có thì vị trí xa nhất từng ghi nhận; 0 thì `buckets` rỗng.
+- `GET /api/quizzes/:id/question-stats` -> `{ items: [ { question_id, content, attempts, wrong_rate, first_try_correct_rate,
+  avg_think_seconds } ] }`, cùng quyền với `GET /quizzes/:id/statistics` (người tạo quiz, giảng viên chủ khoá, admin; còn lại
+  `404`). Chỉ tính lượt đã nộp. `attempts` = số câu trả lời đã ghi; `wrong_rate` = sai / đã chấm (câu tự luận chưa chấm
+  không vào mẫu số); `first_try_correct_rate` = đúng ở lượt nộp sớm nhất của mỗi học viên / số học viên có lượt đầu đã chấm;
+  mẫu số 0 -> 0. `avg_think_seconds` luôn `null`: hệ thống chỉ lưu thời gian của cả lượt làm, không lưu theo câu.
+
+**Thông báo phụ huynh** (`notification_type` mới, CHECK là tập cha): `child_absent`, `child_late` (điểm danh buổi học ghi
+`absent`/`late` khi tạo hoặc khi sửa đổi trạng thái; cần `can_view_attendance`), `child_achievement` (con nhận huy hiệu;
+cần `can_view_progress`). `reference_type: "user"`, `reference_id` = id con. Dữ liệu kèm ở field mới `data` (có ở
+`GET /api/notifications` và payload websocket, vắng mặt với loại cũ): `{ child_id, child_name, session_id?, late_minutes?,
+achievement_id?, achievement_name? }`. Mốc streak: chưa có logic streak ở backend; `ParentActivityNotifier.NotifyAchievement`
+để lane gamification gọi cùng đường.
+
 ---
 
 ## Phân tích tính năng còn thiếu

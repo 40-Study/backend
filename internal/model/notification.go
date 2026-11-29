@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/datatypes"
 )
 
 // Các loại thông báo. SSOT cho CHECK chk_notifications_notification_type: tag `check:` của
@@ -28,6 +29,14 @@ const (
 	NotificationTypeAbsenceRequestRejected = "absence_request_rejected"
 )
 
+// Lane BE-TRACK (contract C1): phụ huynh nhận khi con vắng/đi muộn một buổi học hoặc nhận huy hiệu. Dữ liệu kèm
+// (child_id, child_name, session_id, late_minutes, achievement_id, achievement_name) nằm ở cột Data.
+const (
+	NotificationTypeChildAbsent      = "child_absent"
+	NotificationTypeChildLate        = "child_late"
+	NotificationTypeChildAchievement = "child_achievement"
+)
+
 // ResolvedFriendRequestNoticeSQL (QA hồi quy A-14): điều kiện WHERE (trên bảng notifications, không alias) chọn thông
 // báo "lời mời kết bạn" ĐÃ HẾT HIỆU LỰC: lời mời đã bị huỷ/từ chối/chấp nhận/chặn nên không còn dòng PENDING nào
 // gửi tới đúng người nhận thông báo. Bấm vào thông báo như vậy dẫn tới tab Lời mời trống. SSOT cho cả đường xoá
@@ -43,6 +52,8 @@ var NotificationTypes = []string{
 	NotificationTypeEventReminder, NotificationTypeParentInvitationSent, NotificationTypeParentInvitationAccepted,
 	NotificationTypeParentInvitationRejected, NotificationTypeAbsenceRequestCreated,
 	NotificationTypeAbsenceRequestApproved, NotificationTypeAbsenceRequestRejected,
+	// Lane BE-TRACK.
+	NotificationTypeChildAbsent, NotificationTypeChildLate, NotificationTypeChildAchievement,
 }
 
 type Notification struct {
@@ -51,11 +62,15 @@ type Notification struct {
 	UserID           uuid.UUID  `gorm:"type:uuid;not null;index" json:"user_id"`
 	Title            string     `gorm:"type:varchar(255);not null" json:"title"`
 	Content          string     `gorm:"type:text;not null" json:"content"`
-	NotificationType string     `gorm:"type:varchar(30);not null;check:notification_type IN ('course_update', 'new_lesson', 'quiz_reminder', 'certificate_earned', 'payment_success', 'payment_failed', 'promotion', 'system', 'achievement', 'streak', 'point_earned', 'friend_request', 'friend_accepted', 'group_added', 'lesson_reminder', 'event_reminder', 'parent_invitation_sent', 'parent_invitation_accepted', 'parent_invitation_rejected', 'absence_request_created', 'absence_request_approved', 'absence_request_rejected')" json:"notification_type"`
+	NotificationType string     `gorm:"type:varchar(30);not null;check:notification_type IN ('course_update', 'new_lesson', 'quiz_reminder', 'certificate_earned', 'payment_success', 'payment_failed', 'promotion', 'system', 'achievement', 'streak', 'point_earned', 'friend_request', 'friend_accepted', 'group_added', 'lesson_reminder', 'event_reminder', 'parent_invitation_sent', 'parent_invitation_accepted', 'parent_invitation_rejected', 'absence_request_created', 'absence_request_approved', 'absence_request_rejected', 'child_absent', 'child_late', 'child_achievement')" json:"notification_type"`
 	ReferenceType    *string    `gorm:"type:varchar(30)" json:"reference_type,omitempty"`
 	ReferenceID      *uuid.UUID `gorm:"type:uuid;index" json:"reference_id,omitempty"`
 	IsRead           bool       `gorm:"default:false;index" json:"is_read"`
 	ReadAt           *time.Time `json:"read_at,omitempty"`
+
+	// Data (lane BE-TRACK): dữ liệu có cấu trúc kèm thông báo cho client dựng link/nhãn mà không phải parse Content.
+	// NULL với mọi loại cũ; hiện chỉ child_absent/child_late/child_achievement ghi.
+	Data datatypes.JSON `gorm:"type:jsonb" json:"data,omitempty"`
 
 	// Relationships
 	User User `gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE" json:"-"`

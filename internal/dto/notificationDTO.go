@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +17,9 @@ type NotificationResponseDTO struct {
 	IsRead           bool       `json:"is_read"`
 	ReadAt           *time.Time `json:"read_at,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
+
+	// Data (lane BE-TRACK): dữ liệu kèm của child_absent/child_late/child_achievement; vắng mặt với loại khác.
+	Data json.RawMessage `json:"data,omitempty"`
 }
 
 type NotificationListResponseDTO struct {
@@ -33,6 +37,8 @@ type CreateNotificationDTO struct {
 	ReferenceType    *string     `json:"reference_type,omitempty"`
 	ReferenceID      *uuid.UUID  `json:"reference_id,omitempty"`
 	UserIDs          []uuid.UUID `json:"user_ids" validate:"required,min=1"`
+	// Data: chỉ đường gửi nội bộ (service) đặt; route admin tạo thông báo không nhận field này.
+	Data json.RawMessage `json:"-"`
 }
 
 type NotificationSettingsResponseDTO struct {
