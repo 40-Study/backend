@@ -1,0 +1,190 @@
+package handler
+
+import (
+	"github.com/gofiber/fiber/v2"
+	"study.com/v1/internal/dto"
+	"study.com/v1/internal/middleware"
+	"study.com/v1/internal/service"
+	"study.com/v1/internal/utils"
+)
+
+// LiveGameHandler (lane BE-LIVE-GAME, C3): ghi hình live, chuỗi ngày học + freeze, đổi xu lấy voucher.
+type LiveGameHandler struct {
+	recordings  *service.LivestreamRecordingService
+	streaks     *service.StreakService
+	rewards     *service.CoinRewardService
+	permChecker *middleware.PermissionChecker
+}
+
+func NewLiveGameHandler(recordings *service.LivestreamRecordingService, streaks *service.StreakService, rewards *service.CoinRewardService, permChecker *middleware.PermissionChecker) *LiveGameHandler {
+	return &LiveGameHandler{recordings: recordings, streaks: streaks, rewards: rewards, permChecker: permChecker}
+}
+
+const sessionNotFoundMsg = "Không tìm thấy buổi học."
+
+// StartRecording handles POST /api/livestream/:id/recording/start
+func (h *LiveGameHandler) StartRecording(c *fiber.Ctx) error {
+	userID, ok := liveGameUser(c)
+	if !ok {
+		return nil
+	}
+	sessionID, ok := liveGameParamID(c, "id", sessionNotFoundMsg)
+	if !ok {
+		return nil
+	}
+	res, err := h.recordings.Start(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return liveGameOK(c, res)
+}
+
+// StopRecording handles POST /api/livestream/:id/recording/stop
+func (h *LiveGameHandler) StopRecording(c *fiber.Ctx) error {
+	userID, ok := liveGameUser(c)
+	if !ok {
+		return nil
+	}
+	sessionID, ok := liveGameParamID(c, "id", sessionNotFoundMsg)
+	if !ok {
+		return nil
+	}
+	res, err := h.recordings.Stop(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return liveGameOK(c, res)
+}
+
+// ListRecordings handles GET /api/livestream/:id/recordings
+func (h *LiveGameHandler) ListRecordings(c *fiber.Ctx) error {
+	userID, ok := liveGameUser(c)
+	if !ok {
+		return nil
+	}
+	sessionID, ok := liveGameParamID(c, "id", sessionNotFoundMsg)
+	if !ok {
+		return nil
+	}
+	items, err := h.recordings.List(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return liveGameOK(c, items)
+}
+
+// GetMyStreak handles GET /api/gamification/streak/me
+func (h *LiveGameHandler) GetMyStreak(c *fiber.Ctx) error {
+	userID, ok := liveGameUser(c)
+	if !ok {
+		return nil
+	}
+	res, err := h.streaks.GetMine(c.Context(), userID)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return liveGameOK(c, res)
+}
+
+// PurchaseStreakFreeze handles POST /api/gamification/streak/freeze/purchase (Idempotency-Key ở router)
+func (h *LiveGameHandler) PurchaseStreakFreeze(c *fiber.Ctx) error {
+	userID, ok := liveGameUser(c)
+	if !ok {
+		return nil
+	}
+	res, err := h.streaks.PurchaseFreeze(c.Context(), userID)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return liveGameOK(c, res)
+}
+
+// ListRewards handles GET /api/coins/rewards
+func (h *LiveGameHandler) ListRewards(c *fiber.Ctx) error {
+	items, err := h.rewards.List(c.Context(), true)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return liveGameOK(c, items)
+}
+
+// RedeemReward handles POST /api/coins/rewards/:id/redeem (Idempotency-Key ở router)
+func (h *LiveGameHandler) RedeemReward(c *fiber.Ctx) error {
+	userID, ok := liveGameUser(c)
+	if !ok {
+		return nil
+	}
+	rewardID, ok := liveGameParamID(c, "id", service.ErrCoinRewardNotFound.Message)
+	if !ok {
+		return nil
+	}
+	res, err := h.rewards.Redeem(c.Context(), userID, rewardID)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return liveGameOK(c, res)
+}
+
+// AdminListRewards handles GET /api/admin/coin-rewards (cả món đang tắt)
+func (h *LiveGameHandler) AdminListRewards(c *fiber.Ctx) error {
+	items, err := h.rewards.List(c.Context(), false)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return liveGameOK(c, items)
+}
+
+// AdminCreateReward handles POST /api/admin/coin-rewards
+func (h *LiveGameHandler) AdminCreateReward(c *fiber.Ctx) error {
+	var req dto.CreateCoinRewardRequest
+	if !h.parseAndValidate(c, &req) {
+		return nil
+	}
+	res, err := h.rewards.Create(c.Context(), req)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"message": "success", "data": res})
+}
+
+// AdminUpdateReward handles PATCH /api/admin/coin-rewards/:id
+func (h *LiveGameHandler) AdminUpdateReward(c *fiber.Ctx) error {
+	id, ok := liveGameParamID(c, "id", service.ErrCoinRewardNotFound.Message)
+	if !ok {
+		return nil
+	}
+	var req dto.UpdateCoinRewardRequest
+	if !h.parseAndValidate(c, &req) {
+		return nil
+	}
+	res, err := h.rewards.Update(c.Context(), id, req)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return liveGameOK(c, res)
+}
+
+// AdminDeleteReward handles DELETE /api/admin/coin-rewards/:id
+func (h *LiveGameHandler) AdminDeleteReward(c *fiber.Ctx) error {
+	id, ok := liveGameParamID(c, "id", service.ErrCoinRewardNotFound.Message)
+	if !ok {
+		return nil
+	}
+	if err := h.rewards.Delete(c.Context(), id); err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return c.JSON(fiber.Map{"message": "success"})
+}
+
+// parseAndValidate: body sai JSON hoặc vi phạm validate -> 400 ERR_VALIDATION; ok=false nghĩa là đã ghi response.
+func (h *LiveGameHandler) parseAndValidate(c *fiber.Ctx, out interface{}) bool {
+	if err := c.BodyParser(out); err != nil {
+		_ = liveGameFail(c, fiber.StatusBadRequest, "ERR_VALIDATION", "Dữ liệu gửi lên không hợp lệ.")
+		return false
+	}
+	if errs := utils.ValidateStruct(out); len(errs) > 0 {
+		_ = c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": errs[0].Message, "code": "ERR_VALIDATION", "error": "ERR_VALIDATION", "errors": errs})
+		return false
+	}
+	return true
+}

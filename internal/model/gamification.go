@@ -97,6 +97,9 @@ type UserStreak struct {
 	LongestStreak   int        `gorm:"default:0" json:"longest_streak"` // Streak dài nhất từng đạt
 	LastCheckinDate *time.Time `gorm:"type:date" json:"last_checkin_date,omitempty"`
 	TotalCheckins   int        `gorm:"default:0" json:"total_checkins"`
+	// FreezeCount (C3): số lượt đóng băng chuỗi học đã mua, tự tiêu 1 khi học viên lỡ ĐÚNG 1 ngày (StreakService).
+	// not null default 0 nên AutoMigrate thêm cột vào bảng cũ mà dòng cũ có giá trị 0.
+	FreezeCount int `gorm:"not null;default:0;check:chk_user_streak_freeze_nonneg,freeze_count >= 0" json:"freeze_count"`
 
 	// Relationships
 	User User `gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE" json:"-"`

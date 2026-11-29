@@ -73,6 +73,8 @@ type LivestreamService struct {
 	livekitSvc     LivekitServiceInterface
 	q              *asynq_queue.Queue
 	cfg            *config.Config
+	// recordingActive (lane BE-LIVE-GAME, C3): xem SetRecordingActiveSource.
+	recordingActive func(ctx context.Context, sessionID uuid.UUID) bool
 }
 
 func NewLivestreamService(
@@ -434,6 +436,10 @@ func (s *LivestreamService) GetByID(ctx context.Context, userID uuid.UUID, isAdm
 				})
 			}
 		}
+	}
+	// C3: bản ghi Egress đang mở trong DB cũng tính là "đang ghi" (LiveKit chỉ báo khi GetRoom thành công).
+	if !detail.ActiveRecording && s.recordingActive != nil && s.recordingActive(ctx, session.ID) {
+		detail.ActiveRecording = true
 	}
 
 	return detail, nil

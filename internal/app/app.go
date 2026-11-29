@@ -294,6 +294,8 @@ func New() (*App, error) {
 	registerLessonAttachmentRoutes(fiberApp, resources, services, permChecker)
 	// Lane BE-AI (contract C2): trợ lý AI qua gRPC ai.AIService - xem ai_routes.go.
 	registerAIRoutes(fiberApp, resources, services, permChecker)
+	// Lane BE-LIVE-GAME (C3): ghi hình live, streak freeze, đổi xu lấy voucher - xem live_game_routes.go.
+	registerLiveGameRoutes(fiberApp, resources, services, permChecker)
 
 	return &App{
 		Resources: resources,

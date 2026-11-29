@@ -85,6 +85,8 @@ type EnrollmentService struct {
 	// chấp nhận ở tầng thân hàm (đường chữa tự tắt), nhưng vẫn là tham số bắt buộc của
 	// constructor để nơi gọi phải ý thức được sự phụ thuộc này.
 	videoUploadRepo repository.VideoUploadRepositoryInterface
+	// onLessonCompleted (lane BE-LIVE-GAME, C3): xem SetLessonCompletedHook (enrollment_lesson_completed_hook.go).
+	onLessonCompleted LessonCompletedHook
 }
 
 func NewEnrollmentService(
@@ -410,6 +412,7 @@ func (s *EnrollmentService) UpdateLessonProgress(ctx context.Context, userID, le
 	if err = retryOnLessonProgressInsertRace(write); err != nil {
 		return nil, err
 	}
+	s.notifyLessonCompleted(ctx, userID, saved, now)
 	return s.finishLessonProgressStateUpdate(ctx, enrollment, saved, nextLessonUnlocked(lessonOrder, lessonID, sequential, saved.Status))
 }
 
