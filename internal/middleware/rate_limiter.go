@@ -35,6 +35,9 @@ type RateLimitConfig struct {
 	// ClientIPFromXFF (client_ip.go) cho lý do đầy đủ. nil/rỗng -> không IP nào được coi là
 	// proxy đáng tin, mọi request dùng thẳng TCP peer, bỏ qua X-Forwarded-For hoàn toàn.
 	TrustedProxies *TrustedProxySet
+	// OnLimited (nil = body mặc định {"error", "retry_after"}): tự trả response 429 khi vượt hạn mức — cho route mới
+	// muốn shape lỗi apperr {message, code}. Header Retry-After / X-RateLimit-* vẫn được đặt trước khi gọi.
+	OnLimited func(c *fiber.Ctx, retryAfterSeconds int) error
 }
 
 // RateLimiter creates a rate limiting middleware using Redis
@@ -97,6 +100,9 @@ func RateLimiter(rdb *redis.Client, config RateLimitConfig) fiber.Handler {
 		// Check if limit exceeded
 		if int(count) > config.Max {
 			c.Set("Retry-After", fmt.Sprintf("%d", int(ttl.Seconds())))
+			if config.OnLimited != nil {
+				return config.OnLimited(c, int(ttl.Seconds()))
+			}
 			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 				"error":       config.Message,
 				"retry_after": int(ttl.Seconds()),

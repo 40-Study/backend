@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/constants"
 	"study.com/v1/internal/database"
@@ -29,7 +30,14 @@ import (
 	"study.com/v1/internal/utils"
 )
 
-func TestLearningSessionRoutes_BeaconFlow(t *testing.T) {
+// learningRouteEnv: route THẬT trên schema Postgres tạm + miniredis; send mô phỏng sendBeacon (text/plain + cookie + Origin).
+type learningRouteEnv struct {
+	db     *gorm.DB
+	lesson model.Lesson
+	send   func(who, origin, path, body string) (int, string)
+}
+
+func newLearningRouteEnv(t *testing.T) *learningRouteEnv {
 	db := pgtest.IsolatedSchema(t, database.Migrate)
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
@@ -89,7 +97,18 @@ func TestLearningSessionRoutes_BeaconFlow(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
+	return &learningRouteEnv{db: db, lesson: lesson, send: send}
+}
 
+func TestLearningSessionRoutes_BeaconFlow(t *testing.T) {
+	env := newLearningRouteEnv(t)
+	db, lesson, send := env.db, env.lesson, env.send
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	code, body := send("student", testAllowedOrigin, "/api/learning-sessions",
 		`{"lesson_id":"`+lesson.ID.String()+`","client_started_at":"`+time.Now().UTC().Format(time.RFC3339)+`"}`)
 	if code != fiber.StatusCreated {
@@ -137,5 +156,37 @@ func TestLearningSessionRoutes_BeaconFlow(t *testing.T) {
 	must(db.Model(&model.LearningSessionEvent{}).Count(&count).Error)
 	if count != 4 {
 		t.Fatalf("muốn 4 sự kiện (2 lô hợp lệ), có %d", count)
+	}
+}
+
+func createBody(lessonID uuid.UUID) string {
+	return `{"lesson_id":"` + lessonID.String() + `","client_started_at":"` + time.Now().UTC().Format(time.RFC3339) + `"}`
+}
+
+// Tạo phiên giới hạn 30 lần/phút mỗi user: lần 31 -> 429 {code: RATE_LIMITED}; user khác không bị ảnh hưởng.
+func TestLearningSessionRoutes_CreateRateLimitedPerUser(t *testing.T) {
+	env := newLearningRouteEnv(t)
+	for i := 0; i < LearningSessionCreatePerMinute; i++ {
+		if code, body := env.send("student", testAllowedOrigin, "/api/learning-sessions", createBody(env.lesson.ID)); code != fiber.StatusCreated {
+			t.Fatalf("lần %d: %d %s", i+1, code, body)
+		}
+	}
+	code, body := env.send("student", testAllowedOrigin, "/api/learning-sessions", createBody(env.lesson.ID))
+	if code != fiber.StatusTooManyRequests || !strings.Contains(body, `"code":"RATE_LIMITED"`) || !strings.Contains(body, `"message"`) {
+		t.Fatalf("lần %d phải 429 RATE_LIMITED: %d %s", LearningSessionCreatePerMinute+1, code, body)
+	}
+	// Người lạ chưa ghi danh: không bị hạn mức của học viên kia (vẫn tới service, nhận 403 LESSON_LOCKED).
+	if code, _ := env.send("stranger", testAllowedOrigin, "/api/learning-sessions", createBody(env.lesson.ID)); code != fiber.StatusForbidden {
+		t.Fatalf("hạn mức phải theo user, người khác nhận %d", code)
+	}
+}
+
+// Lô sự kiện > 64 KB -> 413 PAYLOAD_TOO_LARGE trước khi chạm auth/handler (token sai vẫn 413, không phải 401).
+func TestLearningSessionRoutes_EventsBodyLimit(t *testing.T) {
+	env := newLearningRouteEnv(t)
+	big := `{"events":[` + strings.Repeat(`{"type":"interaction","at_ms":1},`, LearningEventsMaxBodyBytes/30) + `{"type":"play","at_ms":2}]}`
+	code, body := env.send("nobody", testAllowedOrigin, "/api/learning-sessions/"+uuid.NewString()+"/events", big)
+	if code != fiber.StatusRequestEntityTooLarge || !strings.Contains(body, "PAYLOAD_TOO_LARGE") {
+		t.Fatalf("muốn 413, nhận %d %s", code, body)
 	}
 }

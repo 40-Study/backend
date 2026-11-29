@@ -1,9 +1,13 @@
 package app
 
 import (
+	"context"
+	"log"
+
 	"github.com/gofiber/fiber/v2"
 	"study.com/v1/internal/handler"
 	"study.com/v1/internal/middleware"
+	asynq_queue "study.com/v1/internal/queue/asynq"
 	"study.com/v1/internal/repository"
 	"study.com/v1/internal/router"
 	"study.com/v1/internal/service"
@@ -22,6 +26,18 @@ func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *R
 	parentNotice := newParentActivityNotifier(res, services)
 	services.Schedule.WithParentNotifier(parentNotice)
 	services.Achievement.WithParentNotifier(parentNotice)
+
+	// Dọn sự kiện thô cũ (fix/learning-sessions-hardening): 03:00 hằng ngày, queue "low" như job đối chiếu thanh toán —
+	// giờ ít người học nên không tranh khoá với lô sự kiện đang ghi. Lỗi đăng ký chỉ log: thiếu job thì bảng lớn dần,
+	// không phải lý do chặn khởi động API.
+	if res.Queue != nil {
+		days := res.Config.LearningEventRetentionDays
+		if err := res.Queue.Schedule("learning_event_retention", asynq_queue.DailyAt(3, 0), func(ctx context.Context, _ []byte) error {
+			return svc.RunEventRetention(ctx, days)
+		}, "low"); err != nil {
+			log.Printf("Warning: register learning event retention job: %v", err)
+		}
+	}
 }
 
 // newParentActivityNotifier: notifier không giữ trạng thái nên mỗi nơi nối (điểm danh, huy hiệu, mốc chuỗi ở

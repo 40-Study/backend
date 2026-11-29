@@ -1304,10 +1304,11 @@ Mọi kết quả chấm điểm đều **rule-based** (không AI), field `sourc
 - `POST /api/learning-sessions` body `{ lesson_id, client_started_at }` -> `201 { data: { session_id } }`. Cùng luật xem bài
   với `GET /lessons/:id/contents`: bài/khoá không thấy `404 ERR_NOT_FOUND`, bài khoá (chưa ghi danh, học tuần tự)
   `403 LESSON_LOCKED` (bài preview mở; chủ khoá/admin bypass). `client_started_at` lệch > 24 giờ so với server thì dùng giờ server.
+  Giới hạn **30 lần/phút mỗi user** -> `429 { code: "RATE_LIMITED", message, retry_after }` (header `Retry-After`).
 - `POST /api/learning-sessions/:id/events` body `{ events: [ { type, at_ms, position_seconds?, from_seconds?, to_seconds?, rate? } ] }`
   -> `204`. `type` ∈ `pause, play, seek, rate_change, tab_hidden, tab_visible, window_blur, window_focus, idle_start,
   idle_end, interaction`; `at_ms` 0..86 400 000 (ms từ `client_started_at`). Tối đa 200 sự kiện/lần (`400 TOO_MANY_EVENTS`),
-  5000 sự kiện/phiên (`409 SESSION_EVENT_LIMIT`), giá trị sai `400 ERR_INVALID_EVENT`, body không phải JSON `400 ERR_INVALID_BODY`.
+  5000 sự kiện/phiên (`409 SESSION_EVENT_LIMIT`), body > 64 KB `413 PAYLOAD_TOO_LARGE` (kiểm trước auth), giá trị sai `400 ERR_INVALID_EVENT`, body không phải JSON `400 ERR_INVALID_BODY`.
   Phiên của người khác `404`. Lô tới trong **60 giây sau end** vẫn nhận (`204`; web gửi lô cuối bằng sendBeacon và end bằng fetch
   keepalive nên hai request có thể đảo thứ tự) và đánh dấu phiên cần tính lại; quá 60 giây `409 SESSION_ENDED`.
 - `POST /api/learning-sessions/:id/end` (body rỗng được) -> `200 { data: { session_id, focus_score, label, active_seconds,
@@ -1317,6 +1318,9 @@ Mọi kết quả chấm điểm đều **rule-based** (không AI), field `sourc
 - **sendBeacon**: `events` và `end` (cả `create`) đọc body thô nên nhận `Content-Type: text/plain;charset=UTF-8`; xác thực
   bằng cookie `accessToken` như `POST /api/progress`, có `SameOriginRequired` trước auth (Origin/Referer phải thuộc
   `ALLOWED_ORIGINS` khi dùng cookie; client Bearer không bị ảnh hưởng).
+- Dọn dữ liệu: job asynq `learning_event_retention` (03:00 hằng ngày, queue `low`) xoá sự kiện thô cũ hơn
+  `LEARNING_EVENT_RETENTION_DAYS` ngày (mặc định 90) của phiên đã chốt và không chờ tính lại. `learning_sessions` (điểm, nhãn,
+  `active_seconds`) giữ nguyên nên series/báo cáo phụ huynh không đổi; heatmap tua lại chỉ phản ánh khoảng giữ sự kiện.
 - Phiên bỏ treo (mở, 30 phút không có sự kiện) được chốt hộ, `ended_at` = lần hoạt động cuối: khi học viên mở phiên mới và
   khi phụ huynh đọc series/báo cáo.
 - Ngưỡng phía web (lane A): `idle_start` sau 60 giây không thao tác khi video đang chạy, `idle_end`/`interaction` khi thao tác
@@ -1363,7 +1367,7 @@ Mọi kết quả chấm điểm đều **rule-based** (không AI), field `sourc
   mẫu số 0 -> 0. `avg_think_seconds` luôn `null`: hệ thống chỉ lưu thời gian của cả lượt làm, không lưu theo câu.
 
 **Thông báo phụ huynh** (`notification_type` mới, CHECK là tập cha): `child_absent`, `child_late` (điểm danh buổi học ghi
-`absent`/`late` khi tạo hoặc khi sửa đổi trạng thái; cần `can_view_attendance`), `child_achievement` (con nhận huy hiệu;
+`absent`/`late` khi tạo hoặc khi sửa đổi trạng thái; cần `can_view_attendance`; điểm danh hàng loạt gửi ở nền, tối đa 4 đợt song song, lỗi chỉ log), `child_achievement` (con nhận huy hiệu;
 cần `can_view_progress`). `reference_type: "user"`, `reference_id` = id con. Dữ liệu kèm ở field mới `data` (có ở
 `GET /api/notifications` và payload websocket, vắng mặt với loại cũ): `{ child_id, child_name, session_id?, late_minutes?,
 achievement_id?, achievement_name? }`. Mốc chuỗi ngày học: `StreakService.RecordActivity` (C3) gửi `child_achievement` sau khi ghi chuỗi khi chạm mốc 3, 7, 14, 30, 60, 100, 365 ngày (`achievement_id` vắng, `achievement_name` = "Chuỗi N ngày học liên tục").
