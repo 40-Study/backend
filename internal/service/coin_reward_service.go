@@ -77,6 +77,12 @@ func (s *CoinRewardService) Redeem(ctx context.Context, userID, rewardID uuid.UU
 		if reward.Stock != nil && *reward.Stock <= 0 {
 			return ErrRewardOutOfStock
 		}
+		// Khoá ví của user TRƯỚC khi kiểm "đã sở hữu": hai phần thưởng KHÁC nhau cùng trỏ một voucher không chung
+		// dòng reward để khoá, nên nếu không tuần tự hoá theo user thì cả hai cùng thấy owned = 0 và trừ xu hai lần.
+		// Thứ tự khoá reward -> ví thống nhất mọi nhánh đổi thưởng nên không deadlock.
+		if _, err := lockOrCreateWalletTx(tx, userID); err != nil {
+			return err
+		}
 		var owned int64
 		if err := tx.Model(&model.UserVoucher{}).Where("user_id = ? AND voucher_id = ?", userID, reward.VoucherID).
 			Count(&owned).Error; err != nil {

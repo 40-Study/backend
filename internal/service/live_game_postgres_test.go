@@ -185,6 +185,56 @@ func TestCoinRewardRedeem_Postgres_InsufficientCoinsAndOwned(t *testing.T) {
 	}
 }
 
+// Review #165 (3): hai phần thưởng KHÁC nhau cùng trỏ một voucher, cùng một user đổi song song: chỉ được trừ xu một
+// lần (lần kia VOUCHER_ALREADY_OWNED), ví chỉ có một user_voucher.
+func TestCoinRewardRedeem_Postgres_SameVoucherTwoRewardsConcurrent(t *testing.T) {
+	f := newContestFixture(t)
+	ctx := context.Background()
+	v := liveGameVoucher(t, f.db)
+	r1 := model.CoinReward{VoucherID: v.ID, Title: "Gói A", CoinCost: 100, IsActive: true}
+	r2 := model.CoinReward{VoucherID: v.ID, Title: "Gói B", CoinCost: 120, IsActive: true}
+	for _, r := range []*model.CoinReward{&r1, &r2} {
+		if err := f.db.Omit("Voucher").Create(r).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewCoinRewardService(f.db, NewVoucherService(repository.NewVoucherRepository(f.db), repository.NewUserRepository(f.db)))
+	u := f.user("redeem-same-voucher")
+	liveGameTopUp(t, f.db, u, 1000)
+
+	for round := 0; round < 3; round++ {
+		f.db.Unscoped().Where("user_id = ?", u).Delete(&model.UserVoucher{})
+		f.db.Model(&model.UserCoinWallet{}).Where("user_id = ?", u).Update("balance", 1000)
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i, id := range []uuid.UUID{r1.ID, r2.ID} {
+			wg.Add(1)
+			go func(i int, id uuid.UUID) {
+				defer wg.Done()
+				_, errs[i] = svc.Redeem(ctx, u, id)
+			}(i, id)
+		}
+		wg.Wait()
+		okCount, owned := 0, 0
+		for _, err := range errs {
+			switch {
+			case err == nil:
+				okCount++
+			case errors.Is(err, ErrRewardAlreadyOwned):
+				owned++
+			default:
+				t.Fatalf("vòng %d lỗi lạ: %v", round, err)
+			}
+		}
+		bal := liveGameBalance(t, f.db, u)
+		var uv int64
+		f.db.Model(&model.UserVoucher{}).Where("user_id = ? AND voucher_id = ?", u, v.ID).Count(&uv)
+		if okCount != 1 || owned != 1 || uv != 1 || (bal != 900 && bal != 880) {
+			t.Fatalf("vòng %d: ok=%d owned=%d user_vouchers=%d balance=%d (muốn trừ đúng một lần)", round, okCount, owned, uv, bal)
+		}
+	}
+}
+
 func TestLivestreamRecording_Postgres_OneOpenPerSession(t *testing.T) {
 	f := newContestFixture(t)
 	ctx := context.Background()

@@ -58,12 +58,14 @@ func NewLivestreamRecordingService(access recordingSessionAccess, store recordin
 }
 
 func (s *LivestreamRecordingService) Start(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID uuid.UUID) (*dto.RecordingActionResponse, error) {
-	if s.egress == nil {
-		return nil, ErrRecordingUnavailable
-	}
+	// Quyền TRƯỚC, cấu hình sau: người lạ phải nhận 403/404 như mọi route phiên live, không được biết qua 503 rằng
+	// máy chủ chưa bật Egress.
 	session, err := s.access.ManageableSession(ctx, userID, isAdmin, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	if s.egress == nil {
+		return nil, ErrRecordingUnavailable
 	}
 	if session.Status != model.LivestreamStatusLive {
 		return nil, fmt.Errorf("%w: chỉ ghi hình được khi buổi học đang diễn ra", ErrLivestreamStateConflict)
@@ -107,11 +109,11 @@ func (s *LivestreamRecordingService) Start(ctx context.Context, userID uuid.UUID
 }
 
 func (s *LivestreamRecordingService) Stop(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID uuid.UUID) (*dto.RecordingActionResponse, error) {
-	if s.egress == nil {
-		return nil, ErrRecordingUnavailable
-	}
 	if _, err := s.access.ManageableSession(ctx, userID, isAdmin, sessionID); err != nil {
 		return nil, err
+	}
+	if s.egress == nil {
+		return nil, ErrRecordingUnavailable
 	}
 	rec, err := s.store.FindOpen(ctx, sessionID)
 	if err != nil {

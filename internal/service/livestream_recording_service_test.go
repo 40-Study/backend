@@ -272,6 +272,56 @@ func TestRecording_StopWithoutOpen_AndStopAfterEgressEnded(t *testing.T) {
 	}
 }
 
+func TestRecording_PermissionCheckedBeforeEgressConfig(t *testing.T) {
+	access := &fakeRecAccess{session: &model.LivestreamSession{Status: model.LivestreamStatusLive}, manageErr: ErrNotSessionMember}
+	svc := NewLivestreamRecordingService(access, newFakeRecStore(), nil, nil, "videos")
+	ctx := context.Background()
+	if _, err := svc.Start(ctx, uuid.New(), false, uuid.New()); !errors.Is(err, ErrNotSessionMember) {
+		t.Fatalf("người lạ + egress tắt khi start: %v, muốn lỗi quyền chứ không phải 503", err)
+	}
+	if _, err := svc.Stop(ctx, uuid.New(), false, uuid.New()); !errors.Is(err, ErrNotSessionMember) {
+		t.Fatalf("người lạ + egress tắt khi stop: %v, muốn lỗi quyền chứ không phải 503", err)
+	}
+}
+
+func TestRecording_StaleReservationWithoutEgressID(t *testing.T) {
+	svc, access, store, _ := newRecFixture(model.LivestreamStatusLive)
+	ctx, sid := context.Background(), access.session.ID
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+	reserve := func(age time.Duration) uuid.UUID {
+		r := &model.LivestreamRecording{LivestreamSessionID: sid, Status: model.RecordingStatusStarting, StartedAt: now.Add(-age)}
+		r.ID = uuid.New()
+		store.rows[r.ID] = r
+		return r.ID
+	}
+	// Mới giữ chỗ 30 giây (Start khác đang gọi Egress): vẫn là đang ghi.
+	fresh := reserve(30 * time.Second)
+	if _, err := svc.Start(ctx, uuid.New(), false, sid); !errors.Is(err, ErrRecordingActive) {
+		t.Fatalf("giữ chỗ còn mới: %v, muốn ErrRecordingActive", err)
+	}
+	// Quá 2 phút chưa có egress_id: tiến trình đã chết, phải mở khoá phiên.
+	store.rows[fresh].StartedAt = now.Add(-3 * time.Minute)
+	if _, err := svc.Start(ctx, uuid.New(), false, sid); err != nil {
+		t.Fatalf("giữ chỗ chết quá hạn vẫn khoá start: %v", err)
+	}
+	if store.rows[fresh].Status != model.RecordingStatusFailed || store.rows[fresh].EndedAt == nil {
+		t.Fatalf("giữ chỗ chết phải chốt failed: %+v", store.rows[fresh])
+	}
+	// Danh sách cũng hiện failed cho dòng giữ chỗ chết (không treo "active").
+	reserve(10 * time.Minute)
+	items, _ := svc.List(ctx, uuid.New(), false, sid)
+	failed := 0
+	for _, it := range items {
+		if it.Status == "failed" {
+			failed++
+		}
+	}
+	if failed != 2 {
+		t.Fatalf("số dòng failed trong danh sách = %d, muốn 2: %+v", failed, items)
+	}
+}
+
 func TestRecording_ListRequiresViewer(t *testing.T) {
 	svc, access, _, _ := newRecFixture(model.LivestreamStatusLive)
 	access.viewErr = ErrNotSessionMember

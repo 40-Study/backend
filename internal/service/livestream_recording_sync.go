@@ -3,16 +3,31 @@ package service
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 )
 
+// recordingReservationTTL: một lần gọi StartRoomCompositeEgress trả lời trong vài giây; 2 phút chưa có egress_id
+// nghĩa là request Start đã chết giữa chừng.
+const recordingReservationTTL = 2 * time.Minute
+
 // refresh hỏi Egress trạng thái thật của một bản ghi đang mở và lưu lại; trả trạng thái sau đồng bộ. Egress không trả
 // lời thì giữ nguyên (không đoán là đã xong).
 func (s *LivestreamRecordingService) refresh(ctx context.Context, rec *model.LivestreamRecording) model.LivestreamRecordingStatus {
-	if s.egress == nil || rec.EgressID == nil {
+	if rec.EgressID == nil {
+		// Dòng giữ chỗ chưa có egress_id: Start đang gọi Egress, hoặc tiến trình đã chết giữa chừng. Quá
+		// recordingReservationTTL thì coi là hỏng, nếu không index "một bản ghi đang mở" khoá ghi hình của phiên mãi mãi.
+		if rec.Status.IsOpen() && s.now().Sub(rec.StartedAt) > recordingReservationTTL {
+			ended := s.now().UTC()
+			rec.Status, rec.EndedAt = model.RecordingStatusFailed, &ended
+			s.update(ctx, rec.ID, map[string]interface{}{"status": rec.Status, "ended_at": ended})
+		}
+		return rec.Status
+	}
+	if s.egress == nil {
 		return rec.Status
 	}
 	snap, err := s.egress.Get(ctx, *rec.EgressID)
