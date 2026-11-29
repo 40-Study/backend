@@ -1046,6 +1046,75 @@ mức mua tối thiểu và phương thức thanh toán không nằm trong `elig
 
 Cả hai lỗi trả `{ "code": ..., "message": <câu tiếng Việt> }`.
 
+### Học phí phụ huynh: trả hộ đơn của con (Discord #8)
+
+Phụ huynh **không tạo đơn** và vẫn bị `403 ERR_PARENT_CANNOT_PURCHASE` ở mọi route `/api/orders` (C6). Con tạo đơn như
+thường; phụ huynh xem và thanh toán hộ qua các route dưới (prefix `/api/parent/children/:id/orders`, cần đăng nhập). Không
+có luồng thanh toán riêng: các route gọi đúng logic `/orders/:id/payment-intent|payment-status|check-payment` với chủ đơn là
+con, nên mã chuyển khoản, hạn giữ đơn, đối soát ngân hàng và cấp quyền học khi khớp tiền giữ nguyên.
+
+Envelope thành công `{ "message": "success", "data": ... }`. Thứ tự kiểm (C17): id sai `400 ERR_INVALID_ID`; chưa liên kết
+/ liên kết chưa kích hoạt `403 ERR_CHILD_NOT_LINKED`; con tắt `can_make_payments` `403 ERR_CHILD_PERMISSION_DENIED`; sau đó
+đơn không tồn tại hoặc không phải của con `404 ERR_NOT_FOUND`.
+
+| Method | Path | Mô tả |
+|---|---|---|
+| GET | `/` `?status=&page=&limit=` | Đơn của con, mới nhất trước (`limit` tối đa 50). `data` cùng dạng `GET /orders/me` (`orders[]`, `total_count`, `page`, `limit`, `total_pages`), mỗi đơn thêm `payment_state` |
+| GET | `/:orderId` | Chi tiết đơn (như `GET /orders/:id`) + `payment_state` |
+| POST | `/:orderId/payment-intent` | Header **`Idempotency-Key` bắt buộc**; body `{ "payment_method": "qr_transfer" \| "bank_transfer" }`; `data` như `POST /orders/:id/payment-intent` (`payment_code`, `qr_content`, `bank_transfer_info`, `amount`, `expired_at`) |
+| GET | `/:orderId/payment-status` | Kiểm tra thanh toán (như `GET /orders/:id/payment-status`) + `payment_state` |
+| POST | `/:orderId/check-payment` | Phụ huynh bấm "Tôi đã chuyển khoản" (ghi nhận `transfer_reported_at` như chủ đơn) + `payment_state` |
+| GET | `/:orderId/receipt` | Biên lai PDF (`application/pdf`, `Content-Disposition: attachment; filename="bien-lai-<order_number>.pdf"`). Đơn chưa `completed` (kể cả đã hoàn tiền): `409 ERR_RECEIPT_NOT_AVAILABLE` |
+
+`payment_state`: `pending` (chưa thanh toán / đang chờ chuyển khoản), `success` (đã thanh toán; đơn hoàn tiền sau đó vẫn
+`success`, xem `status`), `failed` (huỷ, hết hạn, thất bại), `unknown` (chưa đối soát được: ở danh sách/chi tiết là đơn
+`processing` có mã đã quá hạn và đang trong ân hạn đối soát; ở `payment-status`/`check-payment` là `reconciling` hoặc
+`bank_unavailable`).
+
+Idempotency (`payment-intent`): thiếu header `400 ERR_IDEMPOTENCY_KEY_REQUIRED`. Cùng key, cùng phụ huynh, cùng đơn trong
+24 giờ trả lại nguyên phản hồi lần đầu kèm header `Idempotent-Replay: true` (không chạy lại). Chỉ phản hồi `2xx` được lưu: lỗi
+nghiệp vụ nhả key để gửi lại sau. Đang chạy dở `409 IDEMPOTENCY_IN_PROGRESS`; cùng key khác body `422 IDEMPOTENCY_KEY_REUSED`;
+Redis lỗi `503 IDEMPOTENCY_UNAVAILABLE`. Key quá 128 ký tự `400 IDEMPOTENCY_KEY_INVALID`.
+
+Lỗi thanh toán giống `/orders`: `409 ERR_ORDER_EXPIRED`, `409 ERR_ORDER_ALREADY_PAID`, `409 ERR_PAYMENT_VERIFYING`
+(có thể kèm `retry_after_at`), `409 COURSE_NOT_FOR_SALE`, voucher đơn đầu tiên; thêm `409 ERR_ORDER_NOT_PAYABLE` (đơn đã
+huỷ/không ở trạng thái chờ) và `503 ERR_PAYMENT_PROVIDER_UNAVAILABLE`.
+
+### Xin phép vắng (Discord #6)
+
+Phụ huynh xin phép cho con vắng **một buổi học** (`class_sessions`) của lớp con đang học; giảng viên lớp duyệt hoặc từ chối.
+Duyệt thì điểm danh buổi đó của con thành `excused` (tạo dòng nếu chưa điểm danh, đổi trạng thái nếu đã có; ghi chú cũ giữ
+nguyên) trong cùng transaction. Trạng thái đơn: `pending`, `approved`, `rejected`, `cancelled` (phụ huynh huỷ khi còn chờ).
+
+| Method | Path | Ai | Body / query | Thành công |
+|---|---|---|---|---|
+| POST | `/api/parent/children/:id/absence-requests` | Phụ huynh đã liên kết | `{ "session_id": "<uuid>", "reason": "..." }` (reason bắt buộc, ≤ 1000) | `201` |
+| GET | `/api/parent/children/:id/absence-requests` | Phụ huynh đã liên kết | `?status=&page=&page_size=` | `200` |
+| POST | `/api/parent/children/:id/absence-requests/:requestId/cancel` | Phụ huynh đã liên kết | | `200` |
+| GET | `/api/absence-requests` | Giảng viên | `?class_id=&status=&page=&page_size=`; không có `class_id` = mọi lớp mình được phân công | `200` |
+| POST | `/api/absence-requests/:requestId/approve` | Người quản lý lớp | `{ "note": "..." }` tuỳ chọn | `200` |
+| POST | `/api/absence-requests/:requestId/reject` | Người quản lý lớp | `{ "note": "..." }` tuỳ chọn | `200` |
+
+Một đơn (`data`, danh sách là `data.items[]` kèm `total`, `page`, `page_size`; `page_size` tối đa 50):
+
+```json
+{ "id": "uuid", "student_id": "uuid", "student_name": "Nguyễn An", "parent_id": "uuid", "parent_name": "Nguyễn Bình",
+  "session_id": "uuid", "class_id": "uuid", "class_name": "Toán 9A", "session_number": 3, "session_date": "2026-12-02",
+  "start_time": "08:00", "end_time": "09:30", "reason": "Con bị sốt", "status": "approved",
+  "review_note": "Đã nhận", "reviewed_by": "uuid", "reviewed_at": "2026-11-29T10:00:00+07:00", "created_at": "..." }
+```
+
+Lỗi: chưa liên kết `403 ERR_CHILD_NOT_LINKED`; buổi không tồn tại hoặc không thuộc lớp con đang học (kể cả lớp đã rời)
+`404 ERR_NOT_FOUND`; buổi đã huỷ `409 ERR_SESSION_CANCELLED`; đã có đơn chờ duyệt cho con + buổi đó (kể cả do phụ huynh khác
+gửi) `409 ERR_ABSENCE_REQUEST_DUPLICATE`; buổi đã được cho phép `409 ERR_ABSENCE_ALREADY_APPROVED`; huỷ/duyệt đơn đã xử lý
+`409 ERR_ABSENCE_REQUEST_NOT_PENDING`; `status` lọc sai `400 ERR_INVALID_STATUS`. Duyệt/từ chối dùng đúng quyền ghi điểm danh
+buổi: thành viên lớp không quản lý `403 ERR_FORBIDDEN`, người không thấy lớp `404 ERR_NOT_FOUND`, lớp đã lưu trữ
+`409 ERR_CLASS_ARCHIVED`.
+
+Thông báo (`notification_type` mới): `absence_request_created` cho giảng viên được phân công vào lớp khi có đơn mới;
+`absence_request_approved` / `absence_request_rejected` cho phụ huynh gửi đơn. `reference_type = "absence_request"`,
+`reference_id` = id đơn.
+
 ### QA5 contract notes (backend-qa5)
 
 - **C1** `GET /api/assignments?session_id=` và `GET /api/classes/:classId/assignments`: mỗi bài có `my_submission: null | { id, status, score, max_score, submitted_at }` (bài nộp mới nhất của người gọi). `status` = `graded` khi đã có điểm (`score`/`max_score` là số), `submitted` khi đã nộp mà chưa chấm (`score`/`max_score` null).
