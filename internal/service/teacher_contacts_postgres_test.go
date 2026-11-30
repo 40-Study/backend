@@ -24,8 +24,9 @@ type reachFixture struct {
 	classOnly, archived, enrolled, blocked, other uuid.UUID // học viên
 	parentOK, parentNoContact                     uuid.UUID // phụ huynh
 	stranger                                      uuid.UUID
-	classID, archivedClassID                      uuid.UUID
-	courseID                                      uuid.UUID
+	personal, personalParent                      uuid.UUID // học viên + phụ huynh chỉ gắn với lớp cá nhân (không khoá, không tổ chức)
+	classID, archivedClassID, personalClassID     uuid.UUID
+	courseID, orgID                               uuid.UUID
 }
 
 func (f *reachFixture) named(tag, fullName string) uuid.UUID {
@@ -44,8 +45,20 @@ func (f *reachFixture) course(instructor uuid.UUID) uuid.UUID {
 	return c.ID
 }
 
-func (f *reachFixture) class(name, status string, createdBy uuid.UUID, members ...uuid.UUID) uuid.UUID {
-	cl := model.Class{Name: name, Status: status, CreatedBy: &createdBy}
+// org tạo một tổ chức còn sống.
+func (f *reachFixture) org() uuid.UUID {
+	o := model.Organization{Name: "Tổ chức " + uuid.NewString()[:8], Status: "active"}
+	if err := f.db.Create(&o).Error; err != nil {
+		f.t.Fatalf("tạo tổ chức: %v", err)
+	}
+	return o.ID
+}
+
+// classOpts: gắn lớp với khoá và/hoặc tổ chức; để trống = lớp cá nhân (không cấp quyền nhắn).
+type classOpts struct{ course, org *uuid.UUID }
+
+func (f *reachFixture) class(name, status string, createdBy uuid.UUID, o classOpts, members ...uuid.UUID) uuid.UUID {
+	cl := model.Class{Name: name, Status: status, CreatedBy: &createdBy, CourseID: o.course, OrganizationID: o.org}
 	if err := f.db.Create(&cl).Error; err != nil {
 		f.t.Fatalf("tạo lớp: %v", err)
 	}
@@ -65,9 +78,14 @@ func newReachFixture(t *testing.T) *reachFixture {
 	f.enrolled, f.blocked, f.other = f.named("ren", "Đỗ Thị Bình"), f.named("rbl", "Học Viên Đã Chặn"), f.named("rot", "Học Viên Của Thầy Khánh")
 	f.parentOK, f.parentNoContact = f.named("rp1", "Phụ Huynh Của Ân"), f.named("rp2", "Phụ Huynh Ẩn")
 	f.stranger = f.named("rst", "Người Lạ")
+	f.personal, f.personalParent = f.named("rpe", "Học Viên Lớp Cá Nhân"), f.named("rpp", "Phụ Huynh Lớp Cá Nhân")
 
-	f.classID = f.class("10A1", "active", f.teacher, f.classOnly)            // chỉ học trong lớp, không ghi danh khoá
-	f.archivedClassID = f.class("9A9 cũ", "archived", f.teacher, f.archived) // lớp đã lưu trữ
+	f.orgID = f.org()
+	org := classOpts{org: &f.orgID}
+	f.classID = f.class("10A1", "active", f.teacher, org, f.classOnly)            // lớp tổ chức, chỉ học trong lớp, không ghi danh khoá
+	f.archivedClassID = f.class("9A9 cũ", "archived", f.teacher, org, f.archived) // lớp đã lưu trữ
+	// B1: giáo viên tự tạo lớp cá nhân (không khoá, không tổ chức) rồi thêm một học viên bất kỳ: KHÔNG cấp quyền nhắn.
+	f.personalClassID = f.class("Lớp cá nhân", "active", f.teacher, classOpts{}, f.personal)
 	f.courseID = f.course(f.teacher)
 	for _, s := range []uuid.UUID{f.enrolled, f.blocked} {
 		if err := f.db.Create(&model.Enrollment{UserID: s, CourseID: f.courseID}).Error; err != nil {
@@ -85,6 +103,7 @@ func newReachFixture(t *testing.T) *reachFixture {
 		Update("can_contact_teachers", false).Error; err != nil {
 		t.Fatalf("tắt liên hệ giáo viên: %v", err)
 	}
+	guardParentChild(t, f.db, f.personalParent, f.personal, model.ParentStudentStatusActive)
 	guardBlock(t, f.db, f.blocked, f.teacher) // học viên chặn giáo viên
 	return f
 }
@@ -124,6 +143,8 @@ func TestTeacherReach_Guard_BangKichBan(t *testing.T) {
 		{"học viên đã chặn giáo viên", f.blocked, false},
 		{"học viên của giáo viên khác", f.other, false},
 		{"người lạ", f.stranger, false},
+		{"học viên chỉ nằm trong lớp cá nhân không khoá không tổ chức (B1)", f.personal, false},
+		{"phụ huynh của học viên lớp cá nhân (B1)", f.personalParent, false},
 	}
 	for _, tc := range cases {
 		for dir, pair := range map[string][2]uuid.UUID{"gv->người": {f.teacher, tc.other}, "người->gv": {tc.other, f.teacher}} {
@@ -162,7 +183,8 @@ func TestTeacherContacts_DanhBa_DungNguoi_VaCoLap(t *testing.T) {
 		}
 	}
 	for name, id := range map[string]uuid.UUID{"lớp đã lưu trữ": f.archived, "phụ huynh tắt liên hệ": f.parentNoContact,
-		"học viên của giáo viên khác": f.other, "người lạ": f.stranger, "chính giáo viên": f.teacher} {
+		"học viên của giáo viên khác": f.other, "người lạ": f.stranger, "chính giáo viên": f.teacher,
+		"học viên lớp cá nhân (B1)": f.personal, "phụ huynh học viên lớp cá nhân (B1)": f.personalParent} {
 		if _, ok := got[id]; ok {
 			t.Errorf("danh bạ KHÔNG được có %s", name)
 		}
@@ -195,20 +217,43 @@ func TestTeacherContacts_DanhBa_DungNguoi_VaCoLap(t *testing.T) {
 	}
 }
 
-// Bất biến chống lệch: mọi người trong danh bạ đều qua guard (trừ người đã chặn giáo viên). Bỏ nhánh lớp khỏi
-// TeacherReach (chỉ còn nhánh ghi danh) thì học viên chỉ học lớp rớt guard và test này ĐỎ.
-func TestTeacherContacts_BatBien_MoiNguoiTrongDanhBaQuaGuard(t *testing.T) {
+// Bất biến hai chiều giữa danh bạ (ListContacts) và guard (CanStartDirectConversation), trên MỘT tập kỳ vọng cố định.
+//
+// Thành thật về phạm vi: cả hai cùng đọc mảnh CTE teacherTaughtStudentsCTE, nên bỏ nhánh lớp khỏi CTE làm danh bạ và guard
+// co lại CÙNG LÚC; sự đổi đó bị bắt bởi phép so bằng tập CHÍNH XÁC ở đây (và TestTeacherReach_Guard_BangKichBan), không phải
+// bởi phép "mọi người trong danh bạ qua guard". Phép so guard bắt kiểu lệch khác: IsStudentOfTeacher/IsParentOfTaughtStudent
+// và collectStudents/collectParents (hai đường SQL đọc cùng CTE) tách nhau ra. Hai chiều: danh bạ ⊆ guard cho phép
+// (trừ người đã chặn) và guard cho phép ⊆ danh bạ (không ai nhắn được mà không có trong danh bạ).
+func TestTeacherContacts_BatBien_DanhBaVaGuardKhopTapChinhXac(t *testing.T) {
 	f := newReachFixture(t)
 	svc := newConversationServiceWithFriends(f.db)
 	res := f.contacts(f.teacher, "", "", nil, nil, 0)
-	if len(res.Contacts) < 4 {
-		t.Fatalf("fixture phải cho ≥4 người trong danh bạ, có %d", len(res.Contacts))
+
+	wantContacts := map[uuid.UUID]string{f.classOnly: "học viên lớp tổ chức", f.enrolled: "học viên ghi danh",
+		f.blocked: "học viên đã chặn", f.parentOK: "phụ huynh cho phép"}
+	got := contactIDs(res)
+	for id, name := range wantContacts {
+		if _, ok := got[id]; !ok {
+			t.Errorf("danh bạ thiếu %s", name)
+		}
 	}
-	for _, c := range res.Contacts {
-		ok, err := svc.CanStartDirectConversation(t.Context(), f.teacher, c.UserID)
-		want := c.UserID != f.blocked
+	for id, c := range got {
+		if _, ok := wantContacts[id]; !ok {
+			t.Errorf("danh bạ thừa %s (%s)", c.Name, c.Kind)
+		}
+	}
+	if res.Total != len(wantContacts) {
+		t.Errorf("total = %d, muốn %d", res.Total, len(wantContacts))
+	}
+
+	everyone := []uuid.UUID{f.classOnly, f.archived, f.enrolled, f.blocked, f.other, f.parentOK, f.parentNoContact, f.stranger,
+		f.personal, f.personalParent, f.otherTeacher}
+	for _, id := range everyone {
+		_, listed := got[id]
+		want := listed && id != f.blocked
+		ok, err := svc.CanStartDirectConversation(t.Context(), f.teacher, id)
 		if err != nil || ok != want {
-			t.Errorf("%s (%s): guard = %v, muốn %v (lỗi %v)", c.Name, c.Kind, ok, want, err)
+			t.Errorf("%s: guard = %v, muốn %v (trong danh bạ: %v, lỗi %v)", f.nameOf(id), ok, want, listed, err)
 		}
 	}
 }
@@ -272,4 +317,15 @@ func TestTeacherContacts_GopKhoaVaLop_MotNguCanh(t *testing.T) {
 	if len(c.Contexts) != 1 || c.Contexts[0].CourseID == nil || c.Contexts[0].ClassName == nil || *c.Contexts[0].ClassName != "Lớp Khoá Bình" {
 		t.Errorf("muốn 1 ngữ cảnh gộp khoá+lớp, nhận %+v", c.Contexts)
 	}
+}
+
+func (f *reachFixture) nameOf(id uuid.UUID) string {
+	var u model.User
+	if err := f.db.First(&u, "id = ?", id).Error; err != nil {
+		return id.String()
+	}
+	if u.FullName != nil {
+		return *u.FullName
+	}
+	return u.UserName
 }

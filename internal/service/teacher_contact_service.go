@@ -73,17 +73,28 @@ func (s *TeacherContactService) ListContacts(ctx context.Context, teacherID uuid
 	for _, row := range res.Rows {
 		contacts = append(contacts, s.toDTO(row))
 	}
-	sort.SliceStable(contacts, func(i, j int) bool {
-		a, b := contacts[i], contacts[j]
+	// Gấp tên MỘT lần mỗi dòng rồi mới sắp (không gấp trong hàm so sánh).
+	type keyed struct {
+		dto.TeacherContactDTO
+		fold string
+	}
+	keyedContacts := make([]keyed, len(contacts))
+	for i, c := range contacts {
+		keyedContacts[i] = keyed{TeacherContactDTO: c, fold: utils.FoldVietnamese(c.Name)}
+	}
+	sort.SliceStable(keyedContacts, func(i, j int) bool {
+		a, b := keyedContacts[i], keyedContacts[j]
 		if a.IsOnline != b.IsOnline {
 			return a.IsOnline
 		}
-		an, bn := utils.FoldVietnamese(a.Name), utils.FoldVietnamese(b.Name)
-		if an != bn {
-			return an < bn
+		if a.fold != b.fold {
+			return a.fold < b.fold
 		}
 		return a.UserID.String() < b.UserID.String()
 	})
+	for i, k := range keyedContacts {
+		contacts[i] = k.TeacherContactDTO
+	}
 	total := len(contacts)
 	if total > limit {
 		contacts = contacts[:limit]

@@ -27,7 +27,9 @@ func NewTeacherReachRepository(db *gorm.DB) *TeacherReachRepository {
 // học viên đó. Hai nguồn:
 //   - ghi danh (chưa xoá mềm) một khoá có instructor_id = @teacher (đã học xong vẫn tính: guard cũ không lọc theo trạng thái);
 //   - thành viên ĐANG HỌC (StudentClassActiveCondition) của lớp chưa xoá mềm, chưa lưu trữ, mà @teacher tạo, là chủ khoá
-//     của lớp, hoặc được gán dạy (teacher_classes). Cùng định nghĩa với roster /teachers/me/students.
+//     của lớp, hoặc được gán dạy (teacher_classes), VÀ lớp đó gắn với một khoá còn sống (course_id, chưa xoá mềm) hoặc một
+//     tổ chức còn sống (organization_id, chưa xoá mềm). Lớp cá nhân không khoá không tổ chức KHÔNG cấp quyền nhắn:
+//     giáo viên tự thêm học viên bất kỳ vào lớp đó mà học viên không đồng ý (review PR #171, B1).
 //
 // Hằng số, không nhận dữ liệu người dùng; mọi tham số đi qua @teacher.
 var teacherTaughtStudentsCTE = `
@@ -38,13 +40,15 @@ var teacherTaughtStudentsCTE = `
 		JOIN courses co ON co.id = e.course_id
 		WHERE co.instructor_id = @teacher AND e.deleted_at IS NULL AND co.deleted_at IS NULL
 		UNION ALL
-		SELECT sc.student_id, cl.course_id, cl.id, false
+		SELECT sc.student_id, co.id, cl.id, false
 		FROM (SELECT * FROM student_classes WHERE ` + StudentClassActiveCondition + `) sc
 		JOIN classes cl ON cl.id = sc.class_id AND cl.deleted_at IS NULL AND cl.status <> 'archived'
-		LEFT JOIN courses co ON co.id = cl.course_id
-		WHERE cl.created_by = @teacher
-			OR co.instructor_id = @teacher
-			OR EXISTS (SELECT 1 FROM teacher_classes tc WHERE tc.class_id = cl.id AND tc.teacher_id = @teacher)
+		LEFT JOIN courses co ON co.id = cl.course_id AND co.deleted_at IS NULL
+		LEFT JOIN organizations org ON org.id = cl.organization_id AND org.deleted_at IS NULL
+		WHERE (co.id IS NOT NULL OR org.id IS NOT NULL)
+			AND (cl.created_by = @teacher
+				OR co.instructor_id = @teacher
+				OR EXISTS (SELECT 1 FROM teacher_classes tc WHERE tc.class_id = cl.id AND tc.teacher_id = @teacher))
 	)`
 
 // IsStudentOfTeacher: studentID có một ngữ cảnh học với teacherID không (khoá hoặc lớp). Chính giáo viên không tính.
@@ -70,7 +74,7 @@ func (r *TeacherReachRepository) IsParentOfTaughtStudent(ctx context.Context, te
 		SELECT EXISTS (
 			SELECT 1 FROM parent_student_relations psr
 			WHERE psr.parent_user_id = @parent AND psr.status = @active AND psr.can_contact_teachers = TRUE
-			  AND psr.student_user_id IN (SELECT student_id FROM taught))`,
+			  AND EXISTS (SELECT 1 FROM taught t WHERE t.student_id = psr.student_user_id))`,
 		map[string]any{"teacher": teacherID, "parent": parentID, "active": model.ParentStudentStatusActive}).Scan(&ok).Error
 	return ok, err
 }
@@ -235,7 +239,7 @@ func (r *TeacherReachRepository) collectStudents(ctx context.Context, teacherID 
 			t.course_id, co.title AS course_name, t.class_id, cl.name AS class_name, t.completed
 		FROM taught t
 		JOIN users u ON u.id = t.student_id AND u.deleted_at IS NULL
-		LEFT JOIN courses co ON co.id = t.course_id
+		LEFT JOIN courses co ON co.id = t.course_id AND co.deleted_at IS NULL
 		LEFT JOIN classes cl ON cl.id = t.class_id
 		WHERE t.student_id <> @teacher AND t.student_id IN (` + scopeSQL + `)`
 	var recs []contactStudentRecord
@@ -243,7 +247,7 @@ func (r *TeacherReachRepository) collectStudents(ctx context.Context, teacherID 
 	db := r.db.WithContext(ctx)
 	if f.Query != "" {
 		sub := utils.ApplyAccentInsensitiveKeywordSearch(db.Table("users AS qu").Select("qu.id"), f.Query,
-			"qu.full_name", "qu.user_name", "qu.email")
+			"qu.full_name", "qu.user_name")
 		q += " AND t.student_id IN (@kw)"
 		params["kw"] = sub
 	}
@@ -291,9 +295,10 @@ func (r *TeacherReachRepository) collectParents(ctx context.Context, teacherID u
 			AND psr.student_user_id IN (` + scopeSQL + `)`
 	db := r.db.WithContext(ctx)
 	if f.Query != "" {
-		// Khớp tên/tài khoản/email của phụ huynh HOẶC tên của con (tìm "An" ra phụ huynh của An).
+		// Khớp tên/tài khoản của phụ huynh HOẶC tên của con (tìm "An" ra phụ huynh của An). Không tìm theo email: tìm theo
+		// tiền tố cho phép dựng lại email người chưa đồng ý chia sẻ (review PR #171, S1).
 		pSub := utils.ApplyAccentInsensitiveKeywordSearch(db.Table("users AS qp").Select("qp.id"), f.Query,
-			"qp.full_name", "qp.user_name", "qp.email")
+			"qp.full_name", "qp.user_name")
 		cSub := utils.ApplyAccentInsensitiveKeywordSearch(db.Table("users AS qc").Select("qc.id"), f.Query,
 			"qc.full_name", "qc.user_name")
 		q += " AND (psr.parent_user_id IN (@kwparent) OR psr.student_user_id IN (@kwchild))"
@@ -325,10 +330,10 @@ func (r *TeacherReachRepository) filterOptions(ctx context.Context, teacherID uu
 	}
 	var recs []optRec
 	err = r.db.WithContext(ctx).Raw(teacherTaughtStudentsCTE+`
-		SELECT DISTINCT t.course_id, co.title AS course_name, t.class_id, cl.name AS class_name, cl.course_id AS class_course_id
+		SELECT DISTINCT t.course_id, co.title AS course_name, t.class_id, cl.name AS class_name, t.course_id AS class_course_id
 		FROM taught t
 		JOIN users u ON u.id = t.student_id AND u.deleted_at IS NULL
-		LEFT JOIN courses co ON co.id = t.course_id
+		LEFT JOIN courses co ON co.id = t.course_id AND co.deleted_at IS NULL
 		LEFT JOIN classes cl ON cl.id = t.class_id
 		WHERE t.student_id <> @teacher`, map[string]any{"teacher": teacherID}).Scan(&recs).Error
 	if err != nil {
@@ -345,27 +350,59 @@ func (r *TeacherReachRepository) filterOptions(ctx context.Context, teacherID uu
 			classes = append(classes, TeacherContactOption{ID: *rec.ClassID, Name: *rec.ClassName, CourseID: rec.ClassCourse})
 		}
 	}
-	sort.Slice(courses, func(i, j int) bool {
-		return utils.FoldVietnamese(courses[i].Name) < utils.FoldVietnamese(courses[j].Name)
-	})
-	sort.Slice(classes, func(i, j int) bool {
-		return utils.FoldVietnamese(classes[i].Name) < utils.FoldVietnamese(classes[j].Name)
-	})
+	sortOptionsByName(courses)
+	sortOptionsByName(classes)
 	return courses, classes, nil
 }
 
-// sortContactRow sắp ngữ cảnh/con theo tên để kết quả ổn định giữa các lần gọi.
+// sortOptionsByName sắp mục bộ lọc theo tên không dấu; gấp tên MỘT lần cho mỗi phần tử (không gấp trong hàm so sánh).
+func sortOptionsByName(opts []TeacherContactOption) {
+	keys := make([]string, len(opts))
+	for i, o := range opts {
+		keys[i] = utils.FoldVietnamese(o.Name)
+	}
+	sort.Sort(&byKey[TeacherContactOption]{items: opts, keys: keys})
+}
+
+// sortContactRow sắp ngữ cảnh/con theo tên để kết quả ổn định giữa các lần gọi. Tên gấp sẵn một lần mỗi phần tử.
 func sortContactRow(row *TeacherContactRow) {
-	sort.SliceStable(row.Contexts, func(i, j int) bool {
-		a, b := row.Contexts[i], row.Contexts[j]
-		if a.Completed != b.Completed {
-			return !a.Completed
+	ctxKeys := make([]string, len(row.Contexts))
+	for i, c := range row.Contexts {
+		ctxKeys[i] = utils.FoldVietnamese(ctxLabel(c))
+	}
+	sort.Stable(&byKey[TeacherContactContext]{items: row.Contexts, keys: ctxKeys,
+		primary: func(a, b TeacherContactContext) (less, decided bool) {
+			if a.Completed != b.Completed {
+				return !a.Completed, true
+			}
+			return false, false
+		}})
+	childKeys := make([]string, len(row.Children))
+	for i, c := range row.Children {
+		childKeys[i] = utils.FoldVietnamese(c.Name)
+	}
+	sort.Stable(&byKey[TeacherContactChild]{items: row.Children, keys: childKeys})
+}
+
+// byKey sắp items song song với keys đã tính sẵn (Swap đổi cả hai). primary, nếu có, quyết định trước khi so keys.
+type byKey[T any] struct {
+	items   []T
+	keys    []string
+	primary func(a, b T) (less, decided bool)
+}
+
+func (b *byKey[T]) Len() int { return len(b.items) }
+func (b *byKey[T]) Swap(i, j int) {
+	b.items[i], b.items[j] = b.items[j], b.items[i]
+	b.keys[i], b.keys[j] = b.keys[j], b.keys[i]
+}
+func (b *byKey[T]) Less(i, j int) bool {
+	if b.primary != nil {
+		if less, decided := b.primary(b.items[i], b.items[j]); decided {
+			return less
 		}
-		return utils.FoldVietnamese(ctxLabel(a)) < utils.FoldVietnamese(ctxLabel(b))
-	})
-	sort.SliceStable(row.Children, func(i, j int) bool {
-		return utils.FoldVietnamese(row.Children[i].Name) < utils.FoldVietnamese(row.Children[j].Name)
-	})
+	}
+	return b.keys[i] < b.keys[j]
 }
 
 func ctxLabel(c TeacherContactContext) string {

@@ -29,7 +29,7 @@ func newConversationServiceForTest(db *gorm.DB) *ConversationService {
 		repository.NewParentStudentRepository(db),
 		repository.NewUserSystemRoleRepository(db),
 	)
-	// Nối như app/services.go: không nối thì nhánh giảng viên<->học viên đóng (xem TestGuard_ChuaNoiTeacherReach).
+	// Nối như app/services.go: không nối thì nhánh giảng viên<->học viên đóng (xem TestTeacherReach_Guard_ChuaNoiTeacherReach_Dong).
 	svc.SetTeacherReach(repository.NewTeacherReachRepository(db))
 	return svc
 }

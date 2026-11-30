@@ -147,12 +147,15 @@ func (s *Seeder) upsertTeacherProfile(userID uuid.UUID, spec demoUserSpec) error
 	return nil
 }
 
+// demoPrimaryOrgName: tổ chức demo thứ nhất; SeedDemoTeacherContacts gắn lớp danh bạ vào đây (cùng khoá tự nhiên: tên).
+const demoPrimaryOrgName = "Trung tâm Lập trình ABC"
+
 // SeedDemoOrganizations tạo các tổ chức/trung tâm demo.
 func (s *Seeder) SeedDemoOrganizations() error {
 	log.Println("Seeding demo organizations...")
 
 	orgs := []model.Organization{
-		{Name: "Trung tâm Lập trình ABC", Description: nullStr("Trung tâm đào tạo lập trình thực chiến."), Status: "active"},
+		{Name: demoPrimaryOrgName, Description: nullStr("Trung tâm đào tạo lập trình thực chiến."), Status: "active"},
 		{Name: "Học viện CNTT XYZ", Description: nullStr("Học viện công nghệ thông tin đa ngành."), Status: "active"},
 	}
 

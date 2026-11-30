@@ -44,16 +44,16 @@ func TestSeedDemoTeacherContacts_Postgres_IdempotentVaDungCaDanhBa(t *testing.T)
 		}
 	}
 
-	var teacher, s6, s7, s8, p2, p3 model.User
+	var teacher, s6, s7, s8, s9, p2, p3 model.User
 	for email, dst := range map[string]*model.User{"teacher1@demo.com": &teacher, "student6@demo.com": &s6, "student7@demo.com": &s7,
-		"student8@demo.com": &s8, "parent2@demo.com": &p2, "parent3@demo.com": &p3} {
+		"student8@demo.com": &s8, "student9@demo.com": &s9, "parent2@demo.com": &p2, "parent3@demo.com": &p3} {
 		if err := db.Where("email = ?", email).First(dst).Error; err != nil {
 			t.Fatalf("thiếu %s: %v", email, err)
 		}
 	}
 	// Không ai trong ba học viên này ghi danh khoá nào: chỉ học lớp (đúng ca trước đây guard từ chối).
 	var enrolled int64
-	db.Model(&model.Enrollment{}).Where("user_id IN ?", []any{s6.ID, s7.ID, s8.ID}).Count(&enrolled)
+	db.Model(&model.Enrollment{}).Where("user_id IN ?", []any{s6.ID, s7.ID, s8.ID, s9.ID}).Count(&enrolled)
 	if enrolled != 0 {
 		t.Errorf("student6/7/8 phải chỉ học lớp, nhưng có %d lượt ghi danh khoá", enrolled)
 	}
@@ -71,6 +71,32 @@ func TestSeedDemoTeacherContacts_Postgres_IdempotentVaDungCaDanhBa(t *testing.T)
 		if !got[name] {
 			t.Errorf("danh bạ teacher1 phải có %s", name)
 		}
+	}
+	if got["student9"] {
+		t.Error("student9 chỉ ở lớp cá nhân không khoá không tổ chức: không được hiện trong danh bạ")
+	}
+	if ok, err := reach.IsStudentOfTeacher(t.Context(), teacher.ID, s9.ID); err != nil || ok {
+		t.Errorf("guard: student9 (lớp cá nhân) phải bị từ chối, nhận %v (lỗi %v)", ok, err)
+	}
+	if ok, err := reach.IsStudentOfTeacher(t.Context(), teacher.ID, s6.ID); err != nil || !ok {
+		t.Errorf("guard: student6 (lớp tổ chức) phải được phép, nhận %v (lỗi %v)", ok, err)
+	}
+	// QA-B-10: mọi lớp gắn khoá của teacher1 không được chứa student6..9 (họ không ghi danh khoá nào).
+	var inCourseClass int64
+	db.Table("student_classes sc").Joins("JOIN classes cl ON cl.id = sc.class_id").
+		Where("sc.student_id IN ? AND cl.course_id IS NOT NULL", []any{s6.ID, s7.ID, s8.ID, s9.ID}).Count(&inCourseClass)
+	if inCourseClass != 0 {
+		t.Errorf("student6..9 không được nằm trong lớp gắn khoá, có %d dòng", inCourseClass)
+	}
+	// Chạy lại phải khôi phục thành viên QA đã đổi tay về active (không idempotent nếu bỏ qua).
+	if err := db.Model(&model.StudentClass{}).Where("student_id = ?", s6.ID).Update("status", "dropped").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SeedDemoTeacherContacts(users); err != nil {
+		t.Fatalf("lần 3: %v", err)
+	}
+	if ok, err := reach.IsStudentOfTeacher(t.Context(), teacher.ID, s6.ID); err != nil || !ok {
+		t.Errorf("seed phải đặt lại student6 về active, guard nhận %v (lỗi %v)", ok, err)
 	}
 	if got["parent3"] {
 		t.Error("parent3 (can_contact_teachers=false) không được hiện trong danh bạ")

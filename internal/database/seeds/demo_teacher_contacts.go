@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 
+	"github.com/google/uuid"
 	"study.com/v1/internal/model"
 )
 
@@ -16,20 +17,30 @@ var demoTeacherContactUsers = []demoUserSpec{
 		Bio: "Chỉ học trong lớp; phụ huynh đã tắt cho phép liên hệ giáo viên."},
 	{Email: "student8@demo.com", UserName: "student8", FullName: "Trịnh Quốc Bảo", SystemRole: "STUDENT",
 		Bio: "Chỉ học trong lớp; đã chặn giáo viên."},
+	{Email: "student9@demo.com", UserName: "student9", FullName: "Phạm Gia Huy", SystemRole: "STUDENT",
+		Bio: "Chỉ nằm trong lớp cá nhân (không khoá, không tổ chức) của giáo viên: giáo viên KHÔNG nhắn được."},
 	{Email: "parent2@demo.com", UserName: "parent2", FullName: "Ngô Văn Hùng", SystemRole: "PARENT",
 		Bio: "Phụ huynh của Ngô Minh Khôi (cho phép liên hệ giáo viên)."},
 	{Email: "parent3@demo.com", UserName: "parent3", FullName: "Lý Thị Hoa", SystemRole: "PARENT",
 		Bio: "Phụ huynh của Lý Thanh Mai (đã tắt liên hệ giáo viên, nên không hiện trong danh bạ)."},
 }
 
-// SeedDemoTeacherContacts dựng các ca của danh bạ giáo viên quanh teacher1@demo.com, tất cả qua một lớp teacher1 dạy
-// (student6..8 KHÔNG ghi danh khoá nào, chỉ học trong lớp, ca trước đây guard từ chối):
+// Tên hai lớp seed (khoá tự nhiên cùng created_by = teacher1).
+const (
+	demoContactsOrgClassName      = "Lớp danh bạ - Trung tâm ABC"
+	demoContactsPersonalClassName = "Lớp cá nhân - không cấp quyền nhắn"
+)
+
+// SeedDemoTeacherContacts dựng các ca của danh bạ giáo viên quanh teacher1@demo.com (plan 261130). Quy tắc reach: lớp chỉ
+// cấp quyền nhắn khi gắn với khoá hoặc tổ chức còn sống, nên học viên "chỉ học lớp" nằm trong MỘT LỚP TỔ CHỨC không khoá
+// (đúng với QA-B-10: lớp gắn khoá chỉ nhận người đã ghi danh khoá, nên không nhét họ vào lớp khoá):
 //   - student6 + parent2 (can_contact_teachers = true): hiện trong danh bạ, nhắn được;
 //   - student7 + parent3 (can_contact_teachers = false): student7 hiện, parent3 bị ẩn;
-//   - student8 đã chặn teacher1: hiện trong danh bạ nhưng nhắn không được.
+//   - student8 đã chặn teacher1: hiện trong danh bạ nhưng nhắn không được;
+//   - student9 chỉ ở lớp cá nhân không khoá không tổ chức: KHÔNG hiện trong danh bạ, guard từ chối.
 //
-// Phụ thuộc SeedDemoUsers và SeedDemoClasses (lớp của teacher1 phải có sẵn). Idempotent: tra theo khoá tự nhiên, và đặt lại
-// can_contact_teachers mỗi lần chạy vì QA có thể đã bật/tắt tay.
+// Phụ thuộc SeedDemoUsers. Idempotent: tra theo khoá tự nhiên; đặt lại can_contact_teachers và trạng thái thành viên lớp
+// (active) mỗi lần chạy vì QA có thể đã đổi tay; gỡ student6..9 khỏi lớp khoá của teacher1 nếu bản seed cũ đã nhét vào.
 func (s *Seeder) SeedDemoTeacherContacts(users map[string]model.User) error {
 	log.Println("Seeding demo teacher contacts...")
 
@@ -41,16 +52,40 @@ func (s *Seeder) SeedDemoTeacherContacts(users map[string]model.User) error {
 	if err != nil {
 		return err
 	}
-	var class model.Class
-	if err := s.db.Where("created_by = ? AND status <> 'archived'", teacher.ID).Order("created_at").First(&class).Error; err != nil {
-		return fmt.Errorf("teacher1 chưa có lớp demo (chạy SeedDemoClasses trước): %w", err)
+	org := model.Organization{Name: demoPrimaryOrgName, Description: nullStr("Trung tâm đào tạo lập trình thực chiến."), Status: "active"}
+	if err := s.db.Where("name = ?", demoPrimaryOrgName).Attrs(org).FirstOrCreate(&org).Error; err != nil {
+		return fmt.Errorf("demo org: %w", err)
+	}
+	orgClass, err := s.upsertContactsClass(demoContactsOrgClassName, teacher.ID, &org.ID)
+	if err != nil {
+		return err
+	}
+	personalClass, err := s.upsertContactsClass(demoContactsPersonalClassName, teacher.ID, nil)
+	if err != nil {
+		return err
+	}
+	tc := model.TeacherClass{TeacherID: teacher.ID, ClassID: orgClass.ID, Role: "primary"}
+	if err := s.db.Where("teacher_id = ? AND class_id = ?", teacher.ID, orgClass.ID).Attrs(tc).FirstOrCreate(&tc).Error; err != nil {
+		return fmt.Errorf("assign teacher1 to org class: %w", err)
 	}
 
-	for _, email := range []string{"student6@demo.com", "student7@demo.com", "student8@demo.com"} {
+	legacy := []uuid.UUID{all["student6@demo.com"].ID, all["student7@demo.com"].ID, all["student8@demo.com"].ID, all["student9@demo.com"].ID}
+	if err := s.db.Where("student_id IN ? AND class_id IN (?)", legacy,
+		s.db.Model(&model.Class{}).Select("id").Where("created_by = ? AND course_id IS NOT NULL", teacher.ID)).
+		Delete(&model.StudentClass{}).Error; err != nil {
+		return fmt.Errorf("gỡ học viên danh bạ khỏi lớp khoá: %w", err)
+	}
+	placements := map[string]model.Class{"student6@demo.com": orgClass, "student7@demo.com": orgClass,
+		"student8@demo.com": orgClass, "student9@demo.com": personalClass}
+	for email, class := range placements {
 		student := all[email]
 		sc := model.StudentClass{StudentID: student.ID, ClassID: class.ID, Status: "active", EnrolledAt: dateOrToday(class.StartDate)}
 		if err := s.db.Where("student_id = ? AND class_id = ?", student.ID, class.ID).Attrs(sc).FirstOrCreate(&sc).Error; err != nil {
 			return fmt.Errorf("add %s to class: %w", email, err)
+		}
+		if err := s.db.Model(&model.StudentClass{}).Where("student_id = ? AND class_id = ?", student.ID, class.ID).
+			Update("status", "active").Error; err != nil {
+			return fmt.Errorf("reactivate %s in class: %w", email, err)
 		}
 	}
 
@@ -73,8 +108,25 @@ func (s *Seeder) SeedDemoTeacherContacts(users map[string]model.User) error {
 		return fmt.Errorf("student8 chặn teacher1: %w", err)
 	}
 
-	log.Printf("Seeded teacher contacts around teacher1 (class %q): student6/7/8, parent2/3\n", class.Name)
+	log.Printf("Seeded teacher contacts around teacher1 (classes %q, %q): student6/7/8/9, parent2/3\n", orgClass.Name, personalClass.Name)
 	return nil
+}
+
+// upsertContactsClass tạo lớp active KHÔNG khoá của teacher (khoá tự nhiên: tên + created_by); orgID nil = lớp cá nhân.
+// Ép lại organization_id và trạng thái mỗi lần chạy để lớp luôn đúng vai trò trong demo dù QA có sửa tay.
+func (s *Seeder) upsertContactsClass(name string, teacherID uuid.UUID, orgID *uuid.UUID) (model.Class, error) {
+	start := demoToday().AddDate(0, 0, -7)
+	class := model.Class{Name: name, Description: ptr("Lớp demo cho danh bạ nhắn tin của giáo viên."), Status: "active",
+		MaxStudents: ptr(30), StartDate: &start, CreatedBy: &teacherID, OrganizationID: orgID}
+	if err := s.db.Where("name = ? AND created_by = ?", name, teacherID).Attrs(class).FirstOrCreate(&class).Error; err != nil {
+		return model.Class{}, fmt.Errorf("class %q: %w", name, err)
+	}
+	if err := s.db.Model(&model.Class{}).Where("id = ?", class.ID).
+		Updates(map[string]any{"organization_id": orgID, "course_id": nil, "status": "active"}).Error; err != nil {
+		return model.Class{}, fmt.Errorf("reset class %q: %w", name, err)
+	}
+	class.OrganizationID, class.CourseID, class.Status = orgID, nil, "active"
+	return class, nil
 }
 
 // upsertContactLink tạo liên kết phụ huynh-con ACTIVE và ép can_contact_teachers về giá trị seed (Attrs chỉ áp khi TẠO MỚI).
