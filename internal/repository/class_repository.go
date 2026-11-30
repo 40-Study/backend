@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/utils"
 )
@@ -345,9 +346,10 @@ func (r *ClassRepository) EnrollStudent(ctx context.Context, sc *model.StudentCl
 // when checking MaxStudents limit. This ensures that concurrent enrollments don't exceed the limit.
 func (r *ClassRepository) EnrollStudentWithLock(ctx context.Context, sc *model.StudentClass, maxStudents *int) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Lock the class row to prevent concurrent enrollments
+		// Lock the class row to prevent concurrent enrollments. (Trước đây dùng tuỳ chọn "gorm:query_option" của gorm v1:
+		// gorm v2 bỏ qua nó nên KHÔNG có khoá hàng nào và hai lượt xếp lớp đồng thời cùng thấy còn chỗ.)
 		var class model.Class
-		if err := tx.Set("gorm:query_option", "FOR UPDATE").Where("id = ?", sc.ClassID).First(&class).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", sc.ClassID).First(&class).Error; err != nil {
 			return err
 		}
 
@@ -358,7 +360,7 @@ func (r *ClassRepository) EnrollStudentWithLock(ctx context.Context, sc *model.S
 				return err
 			}
 			if count >= int64(*maxStudents) {
-				return errors.New("class is full")
+				return ErrClassFull
 			}
 		}
 

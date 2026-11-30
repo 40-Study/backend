@@ -23,5 +23,6 @@ func SetupCartRoutes(
 		cart.Delete("/", cartHandler.RemoveFromCart)
 		cart.Delete("/clear", cartHandler.ClearCart)
 		cart.Get("/check/:courseID", cartHandler.CheckCourseInCart)
+		cart.Put("/:courseID/class", parentCannotPurchase(), cartHandler.SetCartClass)
 	}
 }

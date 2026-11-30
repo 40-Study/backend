@@ -583,6 +583,7 @@ chưa nộp bài, đọc thẳng đáp án đúng từ `GET /api/quizzes/:id/que
 | DELETE | `/api/cart` | RemoveFromCart | Xóa khỏi giỏ |
 | DELETE | `/api/cart/clear` | ClearCart | Xóa toàn bộ giỏ |
 | GET | `/api/cart/check/:courseID` | CheckCourseInCart | Kiểm tra course trong giỏ |
+| PUT | `/api/cart/:courseID/class` | SetCartClass | Đổi/bỏ lớp đã chọn của một mục giỏ, body `{"class_id": uuid\|null}` |
 
 #### 8.2 Orders
 
@@ -610,9 +611,21 @@ chưa nộp bài, đọc thẳng đáp án đúng từ `GET /api/quizzes/:id/que
   "course_ids": ["uuid"],
   "coupon_code": "string",
   "note": "string",
-  "idempotency_key": "string"
+  "idempotency_key": "string",
+  "class_selections": [{"course_id": "uuid", "class_id": "uuid"}]
 }
 ```
+
+#### 8.3 Chọn lớp khi mua khoá
+
+Học viên xem lớp + lịch học của khoá TRƯỚC khi mua và chọn lớp lúc mua; mọi chỗ nhận `class_id` đều TUỲ CHỌN (client cũ/mobile không đổi).
+
+- `GET /api/courses/:course_id/open-classes` (công khai, đăng nhập tuỳ chọn): `{"data": [...]}` các lớp `status=active` chưa kết thúc (`end_date` rỗng hoặc >= hôm nay giờ VN) của khoá đã xuất bản (khoá không tồn tại / chưa xuất bản: 404). Mỗi lớp: `id, name, description, start_date, end_date, max_students (null = không giới hạn), student_count, seats_left (null = không giới hạn), is_full, organization_name, teachers[{id, full_name}], schedules[{day_of_week (0 = Chủ nhật), start_time, end_time, room, effective_from, effective_until}]` (chỉ lịch đang hoạt động), `next_session {date, start_time, end_time}|null` (buổi đã tạo, hoặc suy từ lịch khi lớp chưa có buổi), `is_member` (người gọi đã trong lớp; khách luôn false).
+- `POST /api/cart` nhận thêm `class_id`; `GET /api/cart` và `POST /api/cart` trả thêm `class_id`, `class_name` (null khi chưa chọn).
+- `POST /api/orders`: `class_selections` ghi đè lớp của mục giỏ (`source=cart`) hoặc là nguồn duy nhất (`buy_now`); mục thuộc khoá không có trong đơn bị bỏ qua. Mục đơn trả `class_id`, `class_name`.
+- `POST /api/courses/:courseId/enroll` (khoá miễn phí) nhận body tuỳ chọn `{"class_id": uuid}`; body rỗng vẫn hợp lệ.
+- Lỗi (cart, order, enroll; body `{code, message, course_id, class_id, class_name, course_title}`): **400 `CLASS_NOT_OPEN`** (lớp không thuộc khoá, không `active` hoặc đã kết thúc) và **409 `CLASS_FULL`**. Chỗ chỉ được giữ khi xếp lớp thật (không giữ chỗ lúc vào giỏ/đặt đơn): kiểm lúc tạo đơn (fail fast) và kiểm lại dưới khoá hàng lúc hoàn tất đơn.
+- Sau khi đơn hoàn tất (trả tiền, 0đ, đối soát) hoặc ghi danh miễn phí, học viên được xếp vào lớp đã chọn. Lỗi lớp (đầy, đóng, sai khoá) KHÔNG làm hỏng đơn: học viên vẫn ở trong khoá, chưa có lớp, được log và báo học viên + giảng viên. Không chọn lớp mà khoá có lớp `active`: báo giảng viên chủ khoá cần xếp lớp. Thông báo dùng loại `course_update`, `reference_type` `class` (hoặc `course`), `reference_id` tương ứng, `data` `{course_id, class_id, kind, order_id?}`. Giáo viên/tổ chức thêm tay (`POST /classes/:id/students`) cũng báo học viên.
 
 ---
 

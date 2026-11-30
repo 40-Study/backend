@@ -151,6 +151,19 @@ type ClassService struct {
 	studentRepo       repository.StudentRepositoryInterface
 	parentStudentRepo repository.ParentStudentRepositoryInterface
 	authz             ClassAuthorizer
+	// joinNotifier: báo học viên khi được thêm tay vào lớp (nil = không báo). Xem WithJoinNotifier.
+	joinNotifier ClassJoinNotifier
+}
+
+// ClassJoinNotifier: thông báo "đã được xếp vào lớp" cho học viên được giáo viên/tổ chức thêm tay (ClassSelectionService).
+type ClassJoinNotifier interface {
+	NotifyStudentJoinedClass(ctx context.Context, studentID uuid.UUID, class *model.Class)
+}
+
+// WithJoinNotifier nối bộ báo xếp lớp cho POST /classes/:id/students (setter như WithAuthorizer).
+func (s *ClassService) WithJoinNotifier(n ClassJoinNotifier) *ClassService {
+	s.joinNotifier = n
+	return s
 }
 
 func NewClassService(
@@ -800,6 +813,9 @@ func (s *ClassService) EnrollStudentToClass(ctx context.Context, classID, actorU
 	// Use EnrollStudentWithLock to prevent race condition when checking MaxStudents
 	if err := s.classRepo.EnrollStudentWithLock(ctx, sc, class.MaxStudents); err != nil {
 		return nil, err
+	}
+	if s.joinNotifier != nil {
+		s.joinNotifier.NotifyStudentJoinedClass(ctx, req.StudentID, class)
 	}
 
 	return &dto.StudentClassResponseDTO{

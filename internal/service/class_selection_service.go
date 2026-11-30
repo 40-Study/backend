@@ -1,0 +1,223 @@
+package service
+
+// Chọn lớp khi mua khoá (contract plans/reports/class-selection-contract-261130.md): liệt kê lớp đang mở của khoá và
+// kiểm tra một lựa chọn lớp. Việc xếp lớp SAU thanh toán + thông báo nằm ở class_selection_assign.go.
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
+	"study.com/v1/internal/dto"
+	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
+)
+
+// Mã lỗi ổn định cho client (web đọc theo mã, không theo câu chữ).
+const (
+	ClassNotOpenCode = "CLASS_NOT_OPEN"
+	ClassFullCode    = "CLASS_FULL"
+)
+
+const dateLayout = "2006-01-02"
+
+// ClassSelectionNotifier: phần của NotificationService mà luồng chọn lớp cần (interface hẹp để test thay được).
+type ClassSelectionNotifier interface {
+	SendNotification(req dto.CreateNotificationDTO) error
+}
+
+// ClassPickResolver: kiểm tra một lựa chọn lớp cho một khoá; trả lớp khi hợp lệ.
+type ClassPickResolver interface {
+	ResolveClassPick(ctx context.Context, courseID, classID uuid.UUID) (*model.Class, error)
+}
+
+type ClassSelectionService struct {
+	repo      *repository.ClassSelectionRepository
+	classRepo repository.ClassRepositoryInterface
+	notifier  ClassSelectionNotifier
+	now       func() time.Time
+}
+
+func NewClassSelectionService(repo *repository.ClassSelectionRepository, classRepo repository.ClassRepositoryInterface) *ClassSelectionService {
+	return &ClassSelectionService{repo: repo, classRepo: classRepo, now: time.Now}
+}
+
+// SetNotifier nối bộ gửi thông báo (setter giống CourseReviewService.SetNotifier). nil = không gửi — nhưng lỗi xếp lớp vẫn được log.
+func (s *ClassSelectionService) SetNotifier(n ClassSelectionNotifier) { s.notifier = n }
+
+// OpenClasses: GET /courses/:course_id/open-classes. viewerID = uuid.Nil với khách. 404 khi khoá không tồn tại hoặc chưa xuất bản.
+func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewerID uuid.UUID) ([]dto.OpenClassDTO, error) {
+	course, err := s.repo.GetCourseBrief(ctx, courseID)
+	if err != nil {
+		return nil, err
+	}
+	if course == nil || course.Status != model.CourseStatusPublished {
+		return nil, apperr.NotFound("course not found")
+	}
+	now := s.now().In(vnZone)
+	today := now.Format(dateLayout)
+	classes, err := s.repo.ListActiveClasses(ctx, courseID, today)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dto.OpenClassDTO, 0, len(classes))
+	if len(classes) == 0 {
+		return out, nil
+	}
+	ids := make([]uuid.UUID, len(classes))
+	var orgIDs []uuid.UUID
+	for i, c := range classes {
+		ids[i] = c.ID
+		if c.OrganizationID != nil {
+			orgIDs = append(orgIDs, *c.OrganizationID)
+		}
+	}
+	counts, err := s.repo.StudentCounts(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	teachers, err := s.repo.ClassTeachers(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	schedules, err := s.repo.ActiveSchedules(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := s.repo.UpcomingSessions(ctx, ids, today)
+	if err != nil {
+		return nil, err
+	}
+	orgNames, err := s.repo.OrganizationNames(ctx, orgIDs)
+	if err != nil {
+		return nil, err
+	}
+	members := map[uuid.UUID]bool{}
+	if viewerID != uuid.Nil {
+		if members, err = s.repo.MemberClassIDs(ctx, viewerID, ids); err != nil {
+			return nil, err
+		}
+	}
+
+	teachersBy := map[uuid.UUID][]dto.OpenClassTeacher{}
+	for _, t := range teachers {
+		teachersBy[t.ClassID] = append(teachersBy[t.ClassID], dto.OpenClassTeacher{ID: t.ID, FullName: t.FullName})
+	}
+	schedulesBy := map[uuid.UUID][]model.ClassSchedule{}
+	for _, sc := range schedules {
+		schedulesBy[sc.ClassID] = append(schedulesBy[sc.ClassID], sc)
+	}
+	firstSession := map[uuid.UUID]model.ClassSession{} // sessions đã sắp theo (date, start_time): buổi đầu tiên gặp là buổi sớm nhất
+	for _, se := range sessions {
+		if _, seen := firstSession[se.ClassID]; !seen && !sessionAlreadyStarted(se, now) {
+			firstSession[se.ClassID] = se
+		}
+	}
+
+	for _, c := range classes {
+		d := dto.OpenClassDTO{
+			ID: c.ID, Name: c.Name, Description: c.Description,
+			StartDate: dateString(c.StartDate), EndDate: dateString(c.EndDate),
+			MaxStudents: c.MaxStudents, StudentCount: counts[c.ID],
+			Teachers: teachersBy[c.ID], Schedules: make([]dto.OpenClassSchedule, 0, len(schedulesBy[c.ID])),
+			IsMember: members[c.ID],
+		}
+		if d.Teachers == nil {
+			d.Teachers = []dto.OpenClassTeacher{}
+		}
+		if c.MaxStudents != nil {
+			left := *c.MaxStudents - d.StudentCount
+			if left < 0 {
+				left = 0
+			}
+			d.SeatsLeft = &left
+			d.IsFull = left == 0
+		}
+		if c.OrganizationID != nil {
+			if name, ok := orgNames[*c.OrganizationID]; ok {
+				d.OrganizationName = &name
+			}
+		}
+		for _, sc := range schedulesBy[c.ID] {
+			d.Schedules = append(d.Schedules, dto.OpenClassSchedule{
+				DayOfWeek: sc.DayOfWeek, StartTime: string(sc.StartTime), EndTime: string(sc.EndTime), Room: sc.Room,
+				EffectiveFrom: dateString(&sc.EffectiveFrom), EffectiveUntil: dateString(sc.EffectiveUntil),
+			})
+		}
+		if se, ok := firstSession[c.ID]; ok {
+			d.NextSession = &dto.OpenClassNextSession{Date: se.Date.Format(dateLayout), StartTime: string(se.StartTime), EndTime: string(se.EndTime)}
+		} else if len(sessionsOf(sessions, c.ID)) == 0 {
+			d.NextSession = nextSessionFromSchedules(&c, schedulesBy[c.ID], now)
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// ResolveClassPick kiểm tra học viên chọn lớp classID cho khoá courseID: lớp phải thuộc khoá, status=active, chưa kết thúc
+// (400 CLASS_NOT_OPEN) và còn chỗ (409 CLASS_FULL). Trả lớp để caller lấy tên. Lỗi mang course_id/class_id/tên khoá để web
+// chỉ đúng mục.
+func (s *ClassSelectionService) ResolveClassPick(ctx context.Context, courseID, classID uuid.UUID) (*model.Class, error) {
+	class, err := s.repo.GetClass(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	course, err := s.repo.GetCourseBrief(ctx, courseID)
+	if err != nil {
+		return nil, err
+	}
+	courseTitle := ""
+	if course != nil {
+		courseTitle = course.Title
+	}
+	fields := map[string]any{"course_id": courseID, "class_id": classID, "course_title": courseTitle}
+	notOpen := func(msg string) error {
+		return apperr.BadRequestCode(ClassNotOpenCode, msg).WithFields(fields)
+	}
+	switch {
+	case class == nil || class.CourseID == nil || *class.CourseID != courseID:
+		return nil, notOpen("Lớp đã chọn không thuộc khoá học này")
+	case class.Status != "active":
+		return nil, notOpen("Lớp " + class.Name + " hiện không mở đăng ký")
+	case isClassEnded(class, s.now()):
+		return nil, notOpen("Lớp " + class.Name + " đã kết thúc")
+	}
+	fields["class_name"] = class.Name
+	if class.MaxStudents != nil {
+		counts, err := s.repo.StudentCounts(ctx, []uuid.UUID{classID})
+		if err != nil {
+			return nil, err
+		}
+		if counts[classID] >= *class.MaxStudents {
+			return nil, apperr.ConflictCode(ClassFullCode, "Lớp "+class.Name+" của khoá "+courseTitle+" vừa hết chỗ, vui lòng chọn lớp khác").WithFields(fields)
+		}
+	}
+	return class, nil
+}
+
+// ClassNameOf: tên lớp (nil khi class nil) dạng con trỏ cho DTO.
+func ClassNameOf(c *model.Class) *string {
+	if c == nil {
+		return nil
+	}
+	return &c.Name
+}
+
+func dateString(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.Format(dateLayout)
+	return &s
+}
+
+func sessionsOf(all []model.ClassSession, classID uuid.UUID) []model.ClassSession {
+	var out []model.ClassSession
+	for _, se := range all {
+		if se.ClassID == classID {
+			out = append(out, se)
+		}
+	}
+	return out
+}

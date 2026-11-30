@@ -304,6 +304,8 @@ func New() (*App, error) {
 	registerLearningSessionRoutes(fiberApp, resources, repos, services, permChecker)
 	// Plan 261130 phase 01: danh bạ giáo viên nhắn được (GET /teachers/me/contacts) - xem teacher_contacts_routes.go.
 	registerTeacherContactRoutes(fiberApp, resources, repos, notifier)
+	// Chọn lớp khi mua khoá: GET /courses/:course_id/open-classes công khai - xem open_classes_routes.go.
+	registerOpenClassesRoutes(fiberApp, resources, services)
 
 	return &App{
 		Resources: resources,

@@ -20,6 +20,8 @@ type KnownError struct {
 	Message string
 	// Code (tuỳ chọn): mã lỗi ổn định cho client xử lý theo mã thay vì theo câu chữ (vd COURSE_NOT_FOR_SALE).
 	Code string
+	// Fields (tuỳ chọn): khoá phụ gộp vào body lỗi (vd course_id/class_id của CLASS_FULL) để client biết lỗi thuộc mục nào.
+	Fields map[string]any
 }
 
 func (e *KnownError) Error() string { return e.Message }
@@ -49,6 +51,12 @@ func Forbidden(message string) *KnownError {
 // chính client). HTTP 400.
 func BadRequest(message string) *KnownError {
 	return &KnownError{Status: http.StatusBadRequest, Message: message}
+}
+
+// WithFields gắn khoá phụ vào body lỗi (xem KnownError.Fields) và trả lại chính e để chuỗi gọi.
+func (e *KnownError) WithFields(fields map[string]any) *KnownError {
+	e.Fields = fields
+	return e
 }
 
 // ConflictCode: như Conflict (HTTP 409) nhưng kèm mã lỗi ổn định cho client.

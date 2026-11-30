@@ -67,7 +67,9 @@ type PaymentServiceInterface interface {
 }
 
 type PaymentService struct {
-	orderRepo repository.OrderRepositoryInterface
+	// classSelection: xếp lớp đã chọn SAU khi đơn hoàn tất (mọi đường: kiểm tra thanh toán, đối soát, trả hộ). nil = tắt.
+	classSelection *ClassSelectionService
+	orderRepo      repository.OrderRepositoryInterface
 	// paymentEventRepo (M3-09, review vòng 3b/4; XÓA ở Minor, review vòng 4b/5): TRƯỚC ĐÂY giữ
 	// lại vì chưa có quyết định rõ ràng ("có thể dành cho tính năng webhook/payment-event sắp
 	// tới"). Grep lại lần nữa (2026-09-09, vòng 5 bổ sung) vẫn xác nhận 0 lần đọc — team-lead
@@ -130,6 +132,9 @@ func NewPaymentService(
 		platformSettingRepo: platformSettingRepo,
 	}
 }
+
+// SetClassSelection nối luồng chọn lớp (gọi 1 lần lúc khởi tạo, app/services.go).
+func (s *PaymentService) SetClassSelection(cs *ClassSelectionService) { s.classSelection = cs }
 
 // completeOrderFulfillment (item 14, review vòng 1 — "gọi đúng logic tạo enrollment đang dùng
 // ở CheckAndProcessPayment, tách thành hàm dùng chung, không copy"): tạo enrollment cho từng

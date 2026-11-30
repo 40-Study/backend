@@ -39,12 +39,14 @@ type Repositories struct {
 	Student *repository.StudentRepository
 
 	// ===== Course Management =====
-	Category   *repository.CategoryRepository
-	Tag        *repository.TagRepository
-	CartItem   *repository.CartItemRepository
-	Section    *repository.SectionRepository
-	Lesson     *repository.LessonRepository
-	Enrollment *repository.EnrollmentRepository
+	Category *repository.CategoryRepository
+	Tag      *repository.TagRepository
+	CartItem *repository.CartItemRepository
+	// ClassSelection: lớp mở / xếp lớp sau mua (chọn lớp khi mua khoá).
+	ClassSelection *repository.ClassSelectionRepository
+	Section        *repository.SectionRepository
+	Lesson         *repository.LessonRepository
+	Enrollment     *repository.EnrollmentRepository
 
 	// ===== Video =====
 	VideoUpload *repository.VideoUploadRepository
@@ -191,12 +193,13 @@ func InitRepositories(db *gorm.DB) *Repositories {
 		Student: repository.NewStudentRepository(db),
 
 		// ===== Course Management =====
-		Category:   repository.NewCategoryRepository(db),
-		Tag:        repository.NewTagRepository(db),
-		CartItem:   repository.NewCartItemRepository(db),
-		Section:    repository.NewSectionRepository(db),
-		Lesson:     repository.NewLessonRepository(db),
-		Enrollment: repository.NewEnrollmentRepository(db),
+		Category:       repository.NewCategoryRepository(db),
+		Tag:            repository.NewTagRepository(db),
+		CartItem:       repository.NewCartItemRepository(db),
+		ClassSelection: repository.NewClassSelectionRepository(db),
+		Section:        repository.NewSectionRepository(db),
+		Lesson:         repository.NewLessonRepository(db),
+		Enrollment:     repository.NewEnrollmentRepository(db),
 
 		// ===== Video =====
 		VideoUpload: repository.NewVideoUploadRepository(db),

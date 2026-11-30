@@ -7,6 +7,13 @@ import (
 
 type AddToCartDTO struct {
 	CourseID uuid.UUID `json:"course_id" validate:"required"`
+	// ClassID (tuỳ chọn): lớp học viên chọn khi mua khoá này; thiếu = chưa chọn (client cũ vẫn chạy).
+	ClassID *uuid.UUID `json:"class_id,omitempty"`
+}
+
+// SetCartClassDTO: PUT /cart/:courseID/class — đổi lớp đã chọn của một mục giỏ; class_id null/thiếu = bỏ chọn.
+type SetCartClassDTO struct {
+	ClassID *uuid.UUID `json:"class_id"`
 }
 
 type CartItemResponseDTO struct {
@@ -14,6 +21,9 @@ type CartItemResponseDTO struct {
 	CourseID  uuid.UUID `json:"course_id"`
 	UserID    uuid.UUID `json:"user_id"`
 	CreatedAt string    `json:"created_at"`
+	// ClassID/ClassName: lớp đã chọn cho mục này; luôn có mặt, null khi chưa chọn.
+	ClassID   *uuid.UUID `json:"class_id"`
+	ClassName *string    `json:"class_name"`
 
 	// Course info
 	Course *CartCourseInfoDTO `json:"course,omitempty"`

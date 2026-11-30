@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,10 +20,24 @@ type EnrollmentHandler struct {
 	// EnrollmentService.UpdateLessonProgress lam bypass luat khoa tuan tu — co the nil (test
 	// khong truyen), isAdminActor fail-closed.
 	permChecker *middleware.PermissionChecker
+	// classSelection: chọn lớp khi ghi danh khoá miễn phí (nil = bỏ qua class_id). Xem WithClassSelection.
+	classSelection EnrollClassSelection
+}
+
+// EnrollClassSelection: phần của ClassSelectionService mà ghi danh miễn phí cần.
+type EnrollClassSelection interface {
+	service.ClassPickResolver
+	AssignAfterEnroll(ctx context.Context, userID, courseID uuid.UUID, classID *uuid.UUID)
 }
 
 func NewEnrollmentHandler(service service.EnrollmentServiceInterface, permChecker *middleware.PermissionChecker) *EnrollmentHandler {
 	return &EnrollmentHandler{service: service, permChecker: permChecker}
+}
+
+// WithClassSelection nối luồng chọn lớp cho POST /courses/:courseId/enroll (setter, không đổi chữ ký constructor).
+func (h *EnrollmentHandler) WithClassSelection(cs EnrollClassSelection) *EnrollmentHandler {
+	h.classSelection = cs
+	return h
 }
 
 func (h *EnrollmentHandler) Enroll(c *fiber.Ctx) error {
@@ -38,6 +53,20 @@ func (h *EnrollmentHandler) Enroll(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
 			"message": "Unauthorized", "error": err.Error(),
 		})
+	}
+
+	// Body tuỳ chọn {"class_id"}: body rỗng (client cũ) vẫn hợp lệ.
+	var body dto.EnrollCourseRequestDTO
+	if len(c.Body()) > 0 {
+		if err := json.Unmarshal(c.Body(), &body); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_INVALID_REQUEST", "message": "Invalid request body"})
+		}
+	}
+	// Kiểm lớp TRƯỚC khi ghi danh: lớp đầy/đóng trả 409/400 ngay, chưa ghi danh gì (web tải lại danh sách lớp để chọn lại).
+	if body.ClassID != nil && h.classSelection != nil {
+		if _, err := h.classSelection.ResolveClassPick(c.Context(), courseID, *body.ClassID); err != nil {
+			return RespondServiceError(c, err, "Failed to validate class")
+		}
 	}
 
 	enrollment, err := h.service.Enroll(c.Context(), userID, courseID)
@@ -64,6 +93,11 @@ func (h *EnrollmentHandler) Enroll(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to enroll", "error": err.Error(),
 		})
+	}
+
+	// Xếp lớp SAU khi đã ghi danh: lỗi lớp không làm hỏng ghi danh (được log + báo giáo viên/học viên).
+	if h.classSelection != nil {
+		h.classSelection.AssignAfterEnroll(c.Context(), userID, courseID, body.ClassID)
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{

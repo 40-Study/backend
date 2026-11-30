@@ -99,10 +99,14 @@ type OrderItem struct {
 	Price          decimal.Decimal `gorm:"type:decimal(12,2);not null" json:"price"`
 	DiscountAmount decimal.Decimal `gorm:"type:decimal(12,2);default:0" json:"discount_amount"`
 	FinalPrice     decimal.Decimal `gorm:"type:decimal(12,2);not null" json:"final_price"`
+	// ClassID: lớp học viên chọn lúc mua (tuỳ chọn). Fulfillment xếp học viên vào lớp SAU khi ghi danh khoá; lỗi lớp
+	// không làm hỏng đơn (class_selection_service.go). Xoá cứng lớp thì mất tham chiếu (SET NULL), đơn vẫn giữ nguyên.
+	ClassID *uuid.UUID `gorm:"type:uuid;index" json:"class_id,omitempty"`
 
 	// Relationships
 	Order  Order  `gorm:"foreignKey:OrderID;constraint:OnDelete:CASCADE" json:"-"`
 	Course Course `gorm:"foreignKey:CourseID" json:"-"`
+	Class  *Class `gorm:"foreignKey:ClassID;constraint:OnDelete:SET NULL" json:"-"`
 }
 
 func (OrderItem) TableName() string {

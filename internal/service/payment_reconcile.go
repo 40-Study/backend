@@ -304,6 +304,7 @@ func (s *PaymentService) completePaidOrder(ctx context.Context, order *model.Ord
 	orderID := order.ID
 	fromStatus := order.Status
 	paidNow := time.Now()
+	var fulfilledItems []model.OrderItem
 	err := s.orderRepo.WithTransaction(func(txRepo *repository.OrderRepository) error {
 		txDB := txRepo.TxDB()
 
@@ -360,6 +361,7 @@ func (s *PaymentService) completePaidOrder(ctx context.Context, order *model.Ord
 			if err := completeOrderFulfillment(ctx, txDB, repository.NewEnrollmentRepository(txDB), repository.NewCourseRepository(txDB), s.voucherService, items, &locked); err != nil {
 				return err
 			}
+			fulfilledItems = items
 		}
 		return nil
 	})
@@ -376,6 +378,10 @@ func (s *PaymentService) completePaidOrder(ctx context.Context, order *model.Ord
 			s.recordFulfillmentFailureAlert(orderID, fromStatus, result.TransactionID, result.Amount, err)
 		}
 		return nil, err
+	}
+	// Xếp lớp SAU commit: lỗi lớp chỉ được log + báo, không đổi kết quả đơn (class_selection_assign.go).
+	if s.classSelection != nil && len(fulfilledItems) > 0 {
+		s.classSelection.AssignOrderClasses(ctx, order.UserID, orderID, fulfilledItems)
 	}
 	return &dto.PaymentStatusResponse{OrderID: orderID, Status: "completed", PaidAt: &paidNow, Amount: order.TotalAmount}, nil
 }

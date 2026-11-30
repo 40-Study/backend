@@ -53,6 +53,7 @@ func (r *OrderItemRepository) GetByID(id uuid.UUID) (*model.OrderItem, error) {
 func (r *OrderItemRepository) GetByOrderID(orderID uuid.UUID) ([]model.OrderItem, error) {
 	var items []model.OrderItem
 	if err := r.db.Preload("Course", func(db *gorm.DB) *gorm.DB { return db.Unscoped() }).
+		Preload("Class", func(db *gorm.DB) *gorm.DB { return db.Unscoped() }). // tên lớp trên chứng từ: lớp xoá mềm vẫn hiện tên
 		Where("order_id = ?", orderID).Order("created_at ASC").Find(&items).Error; err != nil {
 		return nil, err
 	}
