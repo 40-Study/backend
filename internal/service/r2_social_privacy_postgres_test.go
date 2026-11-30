@@ -149,10 +149,16 @@ func (f *r2PT) link(p, c uuid.UUID) *model.ParentStudentRelation {
 	return &rel
 }
 
-// classOf cho giảng viên dạy một lớp và xếp học viên vào lớp đó với trạng thái studentStatus.
+// classOf cho giảng viên dạy một lớp và xếp học viên vào lớp đó với trạng thái studentStatus. Lớp thuộc một tổ chức còn sống:
+// lớp cá nhân không khoá không tổ chức không cấp quyền nhắn (review PR #171, B1), nên các ca "bị từ chối" ở dưới phải bị
+// từ chối vì đúng lý do của chúng (thành viên đã nghỉ, lớp lưu trữ), không phải vì lớp thiếu khoá/tổ chức.
 func (f *r2PT) classOf(teacher, student uuid.UUID, studentStatus, classStatus string) {
 	f.t.Helper()
-	class := model.Class{Name: "Lớp R2 " + uuid.NewString()[:6], Status: classStatus}
+	org := model.Organization{Name: "Tổ chức R2 " + uuid.NewString()[:8], Status: "active"}
+	if err := f.db.Create(&org).Error; err != nil {
+		f.t.Fatal(err)
+	}
+	class := model.Class{Name: "Lớp R2 " + uuid.NewString()[:6], Status: classStatus, OrganizationID: &org.ID}
 	if err := f.db.Create(&class).Error; err != nil {
 		f.t.Fatal(err)
 	}
