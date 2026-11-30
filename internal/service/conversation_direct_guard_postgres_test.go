@@ -19,7 +19,7 @@ import (
 
 func newConversationServiceForTest(db *gorm.DB) *ConversationService {
 	notifier := socket.NewNotifier(socket.NewHub())
-	return NewConversationService(
+	svc := NewConversationService(
 		repository.NewConversationRepository(db),
 		repository.NewConversationParticipantRepository(db),
 		repository.NewMessageRepository(db),
@@ -29,6 +29,9 @@ func newConversationServiceForTest(db *gorm.DB) *ConversationService {
 		repository.NewParentStudentRepository(db),
 		repository.NewUserSystemRoleRepository(db),
 	)
+	// Nối như app/services.go: không nối thì nhánh giảng viên<->học viên đóng (xem TestTeacherReach_Guard_ChuaNoiTeacherReach_Dong).
+	svc.SetTeacherReach(repository.NewTeacherReachRepository(db))
+	return svc
 }
 
 func guardUser(t *testing.T, db *gorm.DB, tag string) uuid.UUID {

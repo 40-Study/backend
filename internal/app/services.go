@@ -575,7 +575,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	// `friends`, và thông báo group_added khi được thêm vào nhóm.
 	s.Conversation.SetFriendshipChecker(s.Friendship)
 	// QA hồi quy A-06: phụ huynh nhắn được giảng viên đang dạy con (lớp/khoá con ghi danh).
-	s.Conversation.SetParentTeacherChecker(repos.ParentStudent)
+	// Plan 261130: học viên/phụ huynh của giảng viên theo MỘT định nghĩa chung với danh bạ GET /teachers/me/contacts.
+	s.Conversation.SetTeacherReach(repos.TeacherReach)
 	s.UserStats.SetFriendshipChecker(s.Friendship)
 	s.Group.SetNotifier(s.Notification)
 	wireCourseReviewNotifications(s)

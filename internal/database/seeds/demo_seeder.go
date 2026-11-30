@@ -69,6 +69,11 @@ func (s *Seeder) SeedDemoData() error {
 		return fmt.Errorf("demo classes: %w", err)
 	}
 
+	// Plan 261130: học viên chỉ học lớp, phụ huynh cho phép/tắt liên hệ, học viên đã chặn - danh bạ nhắn tin của teacher1.
+	if err := s.SeedDemoTeacherContacts(users); err != nil {
+		return fmt.Errorf("demo teacher contacts: %w", err)
+	}
+
 	// Thông báo, thành tích, bảng xếp hạng, xu, chứng chỉ, voucher của tôi, đánh giá, wishlist, ghi chú.
 	// Cần voucher (SeedDemoVouchers) và ghi danh đã hoàn thành (SeedDemoEnrollments) ở trên.
 	if err := s.SeedDemoEngagement(users, courses); err != nil {

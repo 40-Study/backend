@@ -75,6 +75,14 @@ Mật khẩu chung: `Demo@123`
 | student1@demo.com | STUDENT (Lê Văn C) — đã ghi danh 3 khoá |
 | student2@demo.com | STUDENT (Phạm Thị D) — đã ghi danh 1 khoá |
 | parent1@demo.com | PARENT (Hoàng Văn E) |
+| student6@demo.com | STUDENT (Ngô Minh Khôi) — chỉ học trong lớp tổ chức của teacher1, không ghi danh khoá |
+| student7@demo.com | STUDENT (Lý Thanh Mai) — chỉ học trong lớp; phụ huynh đã tắt liên hệ giáo viên |
+| student8@demo.com | STUDENT (Trịnh Quốc Bảo) — chỉ học trong lớp; đã chặn teacher1 |
+| student9@demo.com | STUDENT (Phạm Gia Huy) — chỉ ở lớp cá nhân (không khoá, không tổ chức) của teacher1: không vào danh bạ, nhắn không được |
+| parent2@demo.com | PARENT (Ngô Văn Hùng) — cha của student6, cho phép liên hệ giáo viên |
+| parent3@demo.com | PARENT (Lý Thị Hoa) — mẹ của student7, đã tắt liên hệ giáo viên |
+
+student6..9 và parent2..3 dựng danh bạ nhắn tin của teacher1 (`GET /api/teachers/me/contacts`): student6, student7, student8 và parent2 có trong danh bạ; parent3 bị ẩn; student9 không có trong danh bạ (lớp cá nhân không cấp quyền nhắn); student8 hiện nhưng nhắn không được vì đã chặn.
 
 Endpoint login yêu cầu `device_info.device_id` là UUID hợp lệ:
 
