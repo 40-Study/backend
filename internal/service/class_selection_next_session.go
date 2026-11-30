@@ -7,26 +7,25 @@ import (
 	"study.com/v1/internal/model"
 )
 
-// nextSessionLookaheadDays: số ngày tới tìm buổi học kế tiếp khi suy từ lịch định kỳ (đủ cho mọi lịch theo tuần, kể cả vừa nghỉ một tuần).
+// nextSessionLookaheadDays: số ngày tìm buổi học kế tiếp khi suy từ lịch định kỳ, tính từ max(hôm nay, start_date) (đủ cho mọi lịch theo tuần, kể cả vừa nghỉ một tuần).
 const nextSessionLookaheadDays = 14
 
-// sessionAlreadyStarted: buổi hôm nay đã qua giờ bắt đầu (giờ VN) thì không còn là "buổi kế tiếp". Ngày sau luôn chưa bắt đầu.
-func sessionAlreadyStarted(se model.ClassSession, now time.Time) bool {
-	return se.Date.Format(dateLayout) == now.Format(dateLayout) && string(se.StartTime) < now.Format("15:04")
-}
-
-// nextSessionFromSchedules suy buổi học kế tiếp từ lịch định kỳ đang hoạt động khi lớp chưa tạo buổi cụ thể nào: ngày gần nhất
-// (từ hôm nay giờ VN) khớp thứ, nằm trong [effective_from, effective_until] của lịch và trong [start_date, end_date] của lớp.
+// nextSessionFromSchedules suy buổi học kế tiếp từ lịch định kỳ đang hoạt động khi lớp chưa có buổi cụ thể nào còn ở tương lai: ngày
+// gần nhất khớp thứ, bắt đầu từ max(hôm nay, start_date của lớp) giờ VN (lớp khai giảng xa vẫn có buổi), nằm trong
+// [effective_from, effective_until] của lịch và không quá end_date của lớp. Buổi hôm nay chỉ tính khi chưa quá giờ bắt đầu.
 // So sánh theo chuỗi YYYY-MM-DD / HH:MM để không phụ thuộc múi giờ driver gán cho cột DATE. Không có = nil.
 func nextSessionFromSchedules(class *model.Class, schedules []model.ClassSchedule, now time.Time) *dto.OpenClassNextSession {
 	var best *dto.OpenClassNextSession
 	nowHM := now.Format("15:04")
+	today := now.Format(dateLayout)
+	base := now
+	if class.StartDate != nil && class.StartDate.Format(dateLayout) > today {
+		sd := class.StartDate
+		base = time.Date(sd.Year(), sd.Month(), sd.Day(), 0, 0, 0, 0, vnZone)
+	}
 	for d := 0; d <= nextSessionLookaheadDays; d++ {
-		day := now.AddDate(0, 0, d)
+		day := base.AddDate(0, 0, d)
 		date := day.Format(dateLayout)
-		if class.StartDate != nil && date < class.StartDate.Format(dateLayout) {
-			continue
-		}
 		if class.EndDate != nil && date > class.EndDate.Format(dateLayout) {
 			break
 		}
@@ -37,7 +36,7 @@ func nextSessionFromSchedules(class *model.Class, schedules []model.ClassSchedul
 			if date < sc.EffectiveFrom.Format(dateLayout) || (sc.EffectiveUntil != nil && date > sc.EffectiveUntil.Format(dateLayout)) {
 				continue
 			}
-			if d == 0 && string(sc.StartTime) < nowHM {
+			if date == today && string(sc.StartTime) < nowHM {
 				continue
 			}
 			cand := &dto.OpenClassNextSession{Date: date, StartTime: string(sc.StartTime), EndTime: string(sc.EndTime)}

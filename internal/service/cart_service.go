@@ -192,8 +192,10 @@ func (s *CartService) toCartItemResponseDTO(item *model.CartItem, course *model.
 		CourseID:  item.CourseID,
 		UserID:    item.UserID,
 		CreatedAt: utils.FormatTimestamp(item.CreatedAt),
-		ClassID:   item.ClassID,
-		ClassName: ClassNameOf(item.Class),
+	}
+	// Lớp đã xoá mềm: Preload("Class") không tải được (item.Class nil) nên coi như chưa chọn, không trả class_id mồ côi.
+	if item.Class != nil {
+		resp.ClassID, resp.ClassName = &item.Class.ID, ClassNameOf(item.Class)
 	}
 
 	resp.Course = toCartCourseInfoDTO(course)

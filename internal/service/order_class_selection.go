@@ -64,3 +64,34 @@ func (s *OrderService) reapplyClassPicks(tx *gorm.DB, orderID uuid.UUID, courseI
 	}
 	return nil
 }
+
+// replayClassConflict (L4): cùng idempotency key nhưng lớp hiện tại của request KHÁC lớp của đơn đã tạo -> ErrIdempotencyPayloadMismatch,
+// không replay lặng lẽ đơn với lớp cũ. Lớp hiệu lực = mục giỏ (chỉ source=cart) bị class_selections ghi đè, giống resolveClassPicks.
+// Chỉ so những khoá request còn nói rõ lớp: retry sau khi giỏ đã được dọn (mục giỏ không còn) KHÔNG có thông tin lớp nào để so,
+// nên vẫn replay bình thường (đó chính là ca idempotency phục vụ). class_selections tường minh đã nằm trong request hash.
+func (s *OrderService) replayClassConflict(ctx context.Context, userID uuid.UUID, req dto.CreateOrderRequest, replayed *dto.OrderResponse) error {
+	if s.classSelection == nil {
+		return nil
+	}
+	effective := map[uuid.UUID]uuid.UUID{}
+	if req.Source == "cart" {
+		cartItems, err := s.cartRepo.GetByUserID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		for _, it := range cartItems {
+			if it.ClassID != nil && it.Class != nil {
+				effective[it.CourseID] = *it.ClassID
+			}
+		}
+	}
+	for _, sel := range req.ClassSelections {
+		effective[sel.CourseID] = sel.ClassID
+	}
+	for _, it := range replayed.Items {
+		if want, ok := effective[it.CourseID]; ok && (it.ClassID == nil || *it.ClassID != want) {
+			return ErrIdempotencyPayloadMismatch
+		}
+	}
+	return nil
+}

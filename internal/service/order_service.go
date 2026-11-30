@@ -252,6 +252,9 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 	if replayed, err := s.findReplayedOrder(ctx, userID, req.IdempotencyKey, requestHash); err != nil {
 		return nil, err
 	} else if replayed != nil {
+		if err := s.replayClassConflict(ctx, userID, req, replayed); err != nil {
+			return nil, err
+		}
 		return replayed, nil
 	}
 
@@ -280,7 +283,9 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 			return nil, err
 		}
 		for _, it := range cartItems {
-			if it.ClassID != nil {
+			// Lớp đã xoá mềm: Preload("Class") không tải được nên it.Class nil — coi như không chọn (không chặn checkout
+			// bằng CLASS_NOT_OPEN cho một lựa chọn mà giỏ cũng đã không còn hiển thị).
+			if it.ClassID != nil && it.Class != nil {
 				cartPicks[it.CourseID] = *it.ClassID
 			}
 		}
@@ -584,6 +589,9 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 		// Thua cuộc đua cùng key: request kia đã commit đơn — trả lại đúng đơn đó thay vì lỗi.
 		if errors.Is(err, errIdempotencyKeyRace) {
 			if replayed, rerr := s.findReplayedOrder(ctx, userID, req.IdempotencyKey, requestHash); rerr == nil && replayed != nil {
+				if cerr := s.replayClassConflict(ctx, userID, req, replayed); cerr != nil {
+					return nil, cerr
+				}
 				return replayed, nil
 			}
 		}
@@ -608,16 +616,19 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 		}
 	}
 
+	// Xếp lớp cho đơn 0đ SAU commit (lỗi lớp không được rollback đơn đã ghi danh): xem class_selection_assign.go.
+	// Chạy TRƯỚC khi dọn giỏ: dọn giỏ lỗi (vd ctx của request đã huỷ) trả lỗi ngay, và lúc đó retry cùng idempotency key chỉ
+	// replay đơn đã có chứ không xếp lớp lại, nên học viên đã ghi danh mà không có lớp, không ai được báo.
+	if isFreeOrder && s.classSelection != nil {
+		s.classSelection.AssignOrderClasses(ctx, userID, order.ID, items)
+	}
+
 	// item 26 (review web vòng 1): chỉ xóa khỏi giỏ hàng đúng các course ĐÃ CHỌN — trước đây
 	// luôn DeleteByUserID (xóa TOÀN BỘ giỏ) dù client chỉ chọn một phần. Không có course_ids
 	// (checkout cả giỏ, hành vi mặc định cũ) vẫn xóa toàn bộ như trước.
 	if err := s.clearCheckedOutCart(ctx, userID, req.Source, selectedCourseIDs); err != nil {
+		log.Printf("[Order] %s: đơn đã commit nhưng dọn giỏ lỗi (lớp đã được xếp xong): %v", order.ID, err)
 		return nil, err
-	}
-
-	// Xếp lớp cho đơn 0đ SAU commit (lỗi lớp không được rollback đơn đã ghi danh): xem class_selection_assign.go.
-	if isFreeOrder && s.classSelection != nil {
-		s.classSelection.AssignOrderClasses(ctx, userID, order.ID, items)
 	}
 
 	// item 14/H2-03: fulfillment cho đơn 0đ giờ chạy BÊN TRONG transaction phía trên (cùng

@@ -22,6 +22,9 @@ const (
 
 const dateLayout = "2006-01-02"
 
+// defaultRecoverGrace: xem ClassSelectionService.recoverGrace.
+const defaultRecoverGrace = 30 * time.Second
+
 // ClassSelectionNotifier: phần của NotificationService mà luồng chọn lớp cần (interface hẹp để test thay được).
 type ClassSelectionNotifier interface {
 	SendNotification(req dto.CreateNotificationDTO) error
@@ -37,10 +40,13 @@ type ClassSelectionService struct {
 	classRepo repository.ClassRepositoryInterface
 	notifier  ClassSelectionNotifier
 	now       func() time.Time
+	// recoverGrace: thời gian chừa sau lúc đơn hoàn tất trước khi RecoverPending chạy lại bước xếp lớp (lượt ngay sau commit có
+	// thể còn đang chạy). Test đặt 0.
+	recoverGrace time.Duration
 }
 
 func NewClassSelectionService(repo *repository.ClassSelectionRepository, classRepo repository.ClassRepositoryInterface) *ClassSelectionService {
-	return &ClassSelectionService{repo: repo, classRepo: classRepo, now: time.Now}
+	return &ClassSelectionService{repo: repo, classRepo: classRepo, now: time.Now, recoverGrace: defaultRecoverGrace}
 }
 
 // SetNotifier nối bộ gửi thông báo (setter giống CourseReviewService.SetNotifier). nil = không gửi — nhưng lỗi xếp lớp vẫn được log.
@@ -85,7 +91,7 @@ func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewe
 	if err != nil {
 		return nil, err
 	}
-	sessions, err := s.repo.UpcomingSessions(ctx, ids, today)
+	nextSessions, err := s.repo.NextSessions(ctx, ids, today, now.Format("15:04"))
 	if err != nil {
 		return nil, err
 	}
@@ -108,13 +114,6 @@ func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewe
 	for _, sc := range schedules {
 		schedulesBy[sc.ClassID] = append(schedulesBy[sc.ClassID], sc)
 	}
-	firstSession := map[uuid.UUID]model.ClassSession{} // sessions đã sắp theo (date, start_time): buổi đầu tiên gặp là buổi sớm nhất
-	for _, se := range sessions {
-		if _, seen := firstSession[se.ClassID]; !seen && !sessionAlreadyStarted(se, now) {
-			firstSession[se.ClassID] = se
-		}
-	}
-
 	for _, c := range classes {
 		d := dto.OpenClassDTO{
 			ID: c.ID, Name: c.Name, Description: c.Description,
@@ -145,9 +144,9 @@ func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewe
 				EffectiveFrom: dateString(&sc.EffectiveFrom), EffectiveUntil: dateString(sc.EffectiveUntil),
 			})
 		}
-		if se, ok := firstSession[c.ID]; ok {
+		if se, ok := nextSessions[c.ID]; ok {
 			d.NextSession = &dto.OpenClassNextSession{Date: se.Date.Format(dateLayout), StartTime: string(se.StartTime), EndTime: string(se.EndTime)}
-		} else if len(sessionsOf(sessions, c.ID)) == 0 {
+		} else {
 			d.NextSession = nextSessionFromSchedules(&c, schedulesBy[c.ID], now)
 		}
 		out = append(out, d)
@@ -155,26 +154,26 @@ func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewe
 	return out, nil
 }
 
-// ResolveClassPick kiểm tra học viên chọn lớp classID cho khoá courseID: lớp phải thuộc khoá, status=active, chưa kết thúc
-// (400 CLASS_NOT_OPEN) và còn chỗ (409 CLASS_FULL). Trả lớp để caller lấy tên. Lỗi mang course_id/class_id/tên khoá để web
-// chỉ đúng mục.
+// ResolveClassPick kiểm tra học viên chọn lớp classID cho khoá courseID: khoá phải đang xuất bản, lớp phải thuộc khoá,
+// status=active, chưa kết thúc (400 CLASS_NOT_OPEN) và còn chỗ (409 CLASS_FULL). Trả lớp để caller lấy tên. Lỗi mang
+// course_id/class_id/tên khoá để web chỉ đúng mục; khoá chưa xuất bản thì KHÔNG lộ tên khoá/lớp hay tình trạng chỗ.
 func (s *ClassSelectionService) ResolveClassPick(ctx context.Context, courseID, classID uuid.UUID) (*model.Class, error) {
-	class, err := s.repo.GetClass(ctx, classID)
-	if err != nil {
-		return nil, err
-	}
 	course, err := s.repo.GetCourseBrief(ctx, courseID)
 	if err != nil {
 		return nil, err
 	}
-	courseTitle := ""
-	if course != nil {
-		courseTitle = course.Title
-	}
-	fields := map[string]any{"course_id": courseID, "class_id": classID, "course_title": courseTitle}
+	fields := map[string]any{"course_id": courseID, "class_id": classID}
 	notOpen := func(msg string) error {
 		return apperr.BadRequestCode(ClassNotOpenCode, msg).WithFields(fields)
 	}
+	if course == nil || course.Status != model.CourseStatusPublished {
+		return nil, notOpen("Lớp đã chọn không thuộc khoá học này")
+	}
+	class, err := s.repo.GetClass(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	fields["course_title"] = course.Title
 	switch {
 	case class == nil || class.CourseID == nil || *class.CourseID != courseID:
 		return nil, notOpen("Lớp đã chọn không thuộc khoá học này")
@@ -190,10 +189,38 @@ func (s *ClassSelectionService) ResolveClassPick(ctx context.Context, courseID, 
 			return nil, err
 		}
 		if counts[classID] >= *class.MaxStudents {
-			return nil, apperr.ConflictCode(ClassFullCode, "Lớp "+class.Name+" của khoá "+courseTitle+" vừa hết chỗ, vui lòng chọn lớp khác").WithFields(fields)
+			return nil, apperr.ConflictCode(ClassFullCode, "Lớp "+class.Name+" của khoá "+course.Title+" vừa hết chỗ, vui lòng chọn lớp khác").WithFields(fields)
 		}
 	}
 	return class, nil
+}
+
+// EnsureCourseOpen: khoá có nhận đăng ký/chọn lớp không, theo đúng lỗi của EnrollmentService.Enroll (ErrCourseHidden = 404 khi
+// không tồn tại hoặc chưa xuất bản, ErrCourseNotForSale khi ngừng bán). Ghi danh miễn phí gọi trước ResolveClassPick để lớp/khoá
+// của khoá nháp không bị lộ qua CLASS_FULL/CLASS_NOT_OPEN.
+func (s *ClassSelectionService) EnsureCourseOpen(ctx context.Context, courseID uuid.UUID) error {
+	course, err := s.repo.GetCourseBrief(ctx, courseID)
+	if err != nil {
+		return err
+	}
+	switch {
+	case course == nil || isPrivateCourseStatus(course.Status):
+		return ErrCourseHidden
+	case isCourseNotForSale(course.Status):
+		return ErrCourseNotForSale
+	}
+	return nil
+}
+
+// MyClassInCourse: GET /courses/:course_id/my-class. Lớp đang học của userID trong khoá (mới tham gia trước); nil khi chưa có
+// lớp nào (kể cả khoá không tồn tại: không lộ gì).
+func (s *ClassSelectionService) MyClassInCourse(ctx context.Context, userID, courseID uuid.UUID) (*dto.MyClassDTO, error) {
+	classes, err := s.repo.MemberClassesInCourse(ctx, userID, courseID)
+	if err != nil || len(classes) == 0 {
+		return nil, err
+	}
+	c := classes[0]
+	return &dto.MyClassDTO{ClassID: c.ID, ClassName: c.Name, Status: c.Status, IsEnded: isClassEnded(&c, s.now())}, nil
 }
 
 // ClassNameOf: tên lớp (nil khi class nil) dạng con trỏ cho DTO.
@@ -210,14 +237,4 @@ func dateString(t *time.Time) *string {
 	}
 	s := t.Format(dateLayout)
 	return &s
-}
-
-func sessionsOf(all []model.ClassSession, classID uuid.UUID) []model.ClassSession {
-	var out []model.ClassSession
-	for _, se := range all {
-		if se.ClassID == classID {
-			out = append(out, se)
-		}
-	}
-	return out
 }

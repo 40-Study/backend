@@ -58,7 +58,13 @@ func TestClassSelection_HTTP_Postgres(t *testing.T) {
 	enrollH := handler.NewEnrollmentHandler(enrollSvc, nil).WithClassSelection(sel)
 
 	app := fiber.New()
-	router.SetupOpenClassesRoutes(app.Group("/api"), &config.Config{}, handler.NewOpenClassesHandler(sel), nil) // khách: không chạm redis
+	openH := handler.NewOpenClassesHandler(sel)
+	router.SetupOpenClassesRoutes(app.Group("/api"), &config.Config{}, openH, nil) // khách: không chạm redis
+	// my-class thật nằm sau AuthMiddleware (khách bị 401, kiểm ở dưới); route test bỏ qua token để kiểm handler.
+	app.Get("/test/courses/:course_id/my-class", func(c *fiber.Ctx) error {
+		c.Locals("user_id", student.ID)
+		return openH.GetMyClass(c)
+	})
 	app.Post("/api/courses/:courseId/enroll", func(c *fiber.Ctx) error {
 		c.Locals("user_id", student.ID)
 		return enrollH.Enroll(c)
@@ -118,5 +124,38 @@ func TestClassSelection_HTTP_Postgres(t *testing.T) {
 	classes, err := sel.OpenClasses(t.Context(), course.ID, student.ID)
 	if err != nil || len(classes) != 2 || !(classes[0].IsMember != classes[1].IsMember) {
 		t.Errorf("is_member sau khi vào lớp: %+v, %v", classes, err)
+	}
+
+	// my-class: chưa có lớp -> {"data": null}; sau khi vào lớp -> {class_id, class_name, status, is_ended}.
+	myClass := func(courseID uuid.UUID) (int, map[string]any) {
+		return call(http.MethodGet, "/test/courses/"+courseID.String()+"/my-class", "")
+	}
+	if status, body = myClass(uuid.New()); status != http.StatusOK || body["data"] != nil {
+		t.Errorf("my-class khoá không có lớp: %d %v, muốn 200 data=null", status, body)
+	}
+	status, body = myClass(course.ID)
+	mine, _ := body["data"].(map[string]any)
+	if status != http.StatusOK || mine["class_id"] != open.ID.String() || mine["class_name"] != "Lớp mở" || mine["status"] != "active" || mine["is_ended"] != false {
+		t.Errorf("my-class sau khi vào lớp: %d %v", status, body)
+	}
+	if status, _ = call(http.MethodGet, "/api/courses/"+course.ID.String()+"/my-class", ""); status != http.StatusUnauthorized {
+		t.Errorf("my-class không đăng nhập: %d, muốn 401", status)
+	}
+
+	// L3: khoá chưa xuất bản không lộ lớp/chỗ qua enroll kèm class_id: trả 404 của khoá, không phải CLASS_FULL/CLASS_NOT_OPEN.
+	draft := model.Course{InstructorID: teacher.ID, Title: "Khoá nháp", Slug: "cs-http-" + uuid.NewString(), Price: decimal.Zero, Status: model.CourseStatusDraft}
+	if err := db.Create(&draft).Error; err != nil {
+		t.Fatal(err)
+	}
+	hidden := model.Class{Name: "Lớp khoá nháp", CourseID: &draft.ID, Status: "active", MaxStudents: &one}
+	if err := db.Create(&hidden).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.StudentClass{StudentID: mk("seat2").ID, ClassID: hidden.ID, Status: "active"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	status, body = call(http.MethodPost, "/api/courses/"+draft.ID.String()+"/enroll", `{"class_id":"`+hidden.ID.String()+`"}`)
+	if status != http.StatusNotFound || body["code"] != nil || body["class_id"] != nil {
+		t.Errorf("enroll khoá nháp kèm class_id: %d %v, muốn 404 không lộ lớp", status, body)
 	}
 }

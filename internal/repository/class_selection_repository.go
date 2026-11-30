@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -66,11 +67,13 @@ func (r *ClassSelectionRepository) ListActiveClasses(ctx context.Context, course
 	return classes, err
 }
 
-// CourseHasActiveClass: khoá có ít nhất một lớp status=active (không loại lớp đã qua end_date, theo quyết định hợp đồng).
-func (r *ClassSelectionRepository) CourseHasActiveClass(ctx context.Context, courseID uuid.UUID) (bool, error) {
+// CourseHasActiveClass: khoá có ít nhất một lớp status=active CHƯA kết thúc (cùng điều kiện với ListActiveClasses, today
+// "2006-01-02" giờ VN), tức là có lớp để xếp. Lớp đã qua end_date không tính: không còn chỗ nào để giáo viên xếp vào.
+func (r *ClassSelectionRepository) CourseHasActiveClass(ctx context.Context, courseID uuid.UUID, today string) (bool, error) {
 	var n int64
 	err := r.db.WithContext(ctx).Model(&model.Class{}).
-		Where("course_id = ? AND status = 'active'", courseID).Limit(1).Count(&n).Error
+		Where("course_id = ? AND status = 'active' AND (end_date IS NULL OR end_date >= ?)", courseID, today).
+		Limit(1).Count(&n).Error
 	return n > 0, err
 }
 
@@ -99,14 +102,17 @@ type ClassTeacher struct {
 	FullName string
 }
 
-// ClassTeachers: giảng viên các lớp, tên = full_name hoặc user_name khi chưa có; bỏ user đã xoá mềm.
+// teacherFallbackName: tên hiển thị công khai khi giảng viên chưa có full_name. KHÔNG dùng user_name (là tên đăng nhập).
+const teacherFallbackName = "Giáo viên"
+
+// ClassTeachers: giảng viên các lớp, tên = full_name hoặc "Giáo viên" khi chưa có (không lộ user_name); bỏ user đã xoá mềm.
 func (r *ClassSelectionRepository) ClassTeachers(ctx context.Context, classIDs []uuid.UUID) ([]ClassTeacher, error) {
 	if len(classIDs) == 0 {
 		return nil, nil
 	}
 	var out []ClassTeacher
 	err := r.db.WithContext(ctx).Table("teacher_classes AS tc").
-		Select("tc.class_id AS class_id, u.id AS id, COALESCE(NULLIF(u.full_name, ''), u.user_name) AS full_name").
+		Select("tc.class_id AS class_id, u.id AS id, COALESCE(NULLIF(u.full_name, ''), ?) AS full_name", teacherFallbackName).
 		Joins("JOIN users u ON u.id = tc.teacher_id AND u.deleted_at IS NULL").
 		Where("tc.class_id IN ?", classIDs).Order("tc.assigned_at ASC, u.id ASC").Scan(&out).Error
 	return out, err
@@ -123,14 +129,24 @@ func (r *ClassSelectionRepository) ActiveSchedules(ctx context.Context, classIDs
 	return out, err
 }
 
-// UpcomingSessions: buổi học sắp tới (status scheduled, từ ngày today, "2006-01-02") — buổi sớm nhất mỗi lớp.
-func (r *ClassSelectionRepository) UpcomingSessions(ctx context.Context, classIDs []uuid.UUID, today string) ([]model.ClassSession, error) {
+// NextSessions: với mỗi lớp trong classIDs, buổi học chưa huỷ có giờ bắt đầu sớm nhất còn ở tương lai (today "2006-01-02" và
+// nowHM "15:04", giờ VN; buổi hôm nay chỉ tính khi start_time >= nowHM). MỘT truy vấn có chặn: DISTINCT ON (class_id), không tải
+// mọi buổi tương lai của mọi lớp, không giới hạn số ngày tới.
+func (r *ClassSelectionRepository) NextSessions(ctx context.Context, classIDs []uuid.UUID, today, nowHM string) (map[uuid.UUID]model.ClassSession, error) {
+	out := map[uuid.UUID]model.ClassSession{}
 	if len(classIDs) == 0 {
-		return nil, nil
+		return out, nil
 	}
-	var out []model.ClassSession
-	err := r.db.WithContext(ctx).Where("class_id IN ? AND status = 'scheduled' AND date >= ?", classIDs, today).
-		Order("date ASC, start_time ASC").Find(&out).Error
+	var rows []model.ClassSession
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT DISTINCT ON (class_id) *
+		FROM class_sessions
+		WHERE class_id IN ? AND deleted_at IS NULL AND status <> 'cancelled'
+		  AND (date > ?::date OR (date = ?::date AND start_time >= ?::time))
+		ORDER BY class_id, date ASC, start_time ASC`, classIDs, today, today, nowHM).Scan(&rows).Error
+	for _, se := range rows {
+		out[se.ClassID] = se
+	}
 	return out, err
 }
 
@@ -203,4 +219,65 @@ func (r *ClassSelectionRepository) NoticeExists(ctx context.Context, userID, ord
 			userID, kind, orderID.String(), courseID.String()).
 		Limit(1).Count(&n).Error
 	return n > 0, err
+}
+
+// MemberClassesInCourse: các lớp của khoá courseID mà userID đang là thành viên (cùng điều kiện "active" với
+// StudentClassExists), mới tham gia trước; bỏ lớp đã xoá mềm. Dùng cho "lớp của tôi trong khoá" và chống xếp vào lớp thứ hai.
+func (r *ClassSelectionRepository) MemberClassesInCourse(ctx context.Context, userID, courseID uuid.UUID) ([]model.Class, error) {
+	var out []model.Class
+	err := r.db.WithContext(ctx).Table("classes AS c").
+		Select("c.*").
+		Joins("JOIN student_classes sc ON sc.class_id = c.id").
+		Where("c.deleted_at IS NULL AND c.course_id = ? AND sc.student_id = ? AND "+
+			"(sc.status = 'active' OR sc.status = '' OR sc.status IS NULL)", courseID, userID).
+		Order("sc.enrolled_at DESC, sc.created_at DESC, c.id ASC").
+		Scan(&out).Error
+	return out, err
+}
+
+// ReactivateStudentClass: dòng student_classes cũ (status dropped/completed) của học viên trong lớp được bật lại thành
+// active. Dòng cũ vẫn nằm trong phép đếm chỗ (StudentCounts đếm mọi dòng) nên bật lại không đổi số chỗ. Trả false khi không có
+// dòng không-active nào để bật.
+func (r *ClassSelectionRepository) ReactivateStudentClass(ctx context.Context, classID, studentID uuid.UUID) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.StudentClass{}).
+		Where("class_id = ? AND student_id = ? AND NOT (status = 'active' OR status = '' OR status IS NULL)", classID, studentID).
+		Update("status", "active")
+	return res.RowsAffected > 0, res.Error
+}
+
+// MarkOrderItemsClassAssigned đánh dấu bước xếp lớp của các mục đơn đã XONG (idempotent: giữ mốc đầu tiên).
+func (r *ClassSelectionRepository) MarkOrderItemsClassAssigned(ctx context.Context, itemIDs []uuid.UUID, at time.Time) error {
+	if len(itemIDs) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Model(&model.OrderItem{}).
+		Where("id IN ? AND class_assigned_at IS NULL", itemIDs).Update("class_assigned_at", at).Error
+}
+
+// PendingClassItem: mục đơn đã hoàn tất có chọn lớp mà bước xếp lớp chưa xong, kèm chủ đơn.
+type PendingClassItem struct {
+	Item   model.OrderItem
+	UserID uuid.UUID
+}
+
+// PendingClassItems: mục đơn (class_id có, class_assigned_at NULL) của đơn ĐÃ HOÀN TẤT, hoàn tất trước `cutoff` (chừa thời gian
+// cho lượt xếp lớp đang chạy ngay sau commit, tránh hai lượt chạy chồng). orderID != Nil thì chỉ đơn đó, ngược lại tối đa
+// `limit` mục cũ nhất. Mốc hoàn tất = paid_at, không có thì created_at.
+func (r *ClassSelectionRepository) PendingClassItems(ctx context.Context, orderID uuid.UUID, cutoff time.Time, limit int) ([]PendingClassItem, error) {
+	q := r.db.WithContext(ctx).Table("order_items AS oi").
+		Joins("JOIN orders o ON o.id = oi.order_id").
+		Where("o.status = 'completed' AND oi.class_id IS NOT NULL AND oi.class_assigned_at IS NULL AND COALESCE(o.paid_at, o.created_at) <= ?", cutoff)
+	if orderID != uuid.Nil {
+		q = q.Where("oi.order_id = ?", orderID)
+	}
+	var rows []struct {
+		model.OrderItem
+		OrderUserID uuid.UUID
+	}
+	err := q.Select("oi.*, o.user_id AS order_user_id").Order("COALESCE(o.paid_at, o.created_at) ASC, oi.id ASC").Limit(limit).Scan(&rows).Error
+	out := make([]PendingClassItem, len(rows))
+	for i, row := range rows {
+		out[i] = PendingClassItem{Item: row.OrderItem, UserID: row.OrderUserID}
+	}
+	return out, err
 }

@@ -27,6 +27,8 @@ type EnrollmentHandler struct {
 // EnrollClassSelection: phần của ClassSelectionService mà ghi danh miễn phí cần.
 type EnrollClassSelection interface {
 	service.ClassPickResolver
+	// EnsureCourseOpen: khoá có nhận ghi danh không (404 ẩn / ngừng bán), kiểm TRƯỚC khi nhìn tới lớp.
+	EnsureCourseOpen(ctx context.Context, courseID uuid.UUID) error
 	AssignAfterEnroll(ctx context.Context, userID, courseID uuid.UUID, classID *uuid.UUID)
 }
 
@@ -64,6 +66,10 @@ func (h *EnrollmentHandler) Enroll(c *fiber.Ctx) error {
 	}
 	// Kiểm lớp TRƯỚC khi ghi danh: lớp đầy/đóng trả 409/400 ngay, chưa ghi danh gì (web tải lại danh sách lớp để chọn lại).
 	if body.ClassID != nil && h.classSelection != nil {
+		// Khoá phải mở TRƯỚC khi nhìn tới lớp: khoá nháp/ngừng bán trả đúng lỗi của ghi danh, không lộ tên lớp/khoá/chỗ.
+		if err := h.classSelection.EnsureCourseOpen(c.Context(), courseID); err != nil {
+			return h.respondEnrollError(c, err)
+		}
 		if _, err := h.classSelection.ResolveClassPick(c.Context(), courseID, *body.ClassID); err != nil {
 			return RespondServiceError(c, err, "Failed to validate class")
 		}
@@ -71,28 +77,7 @@ func (h *EnrollmentHandler) Enroll(c *fiber.Ctx) error {
 
 	enrollment, err := h.service.Enroll(c.Context(), userID, courseID)
 	if err != nil {
-		if err == service.ErrCourseHidden {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "Course not found"})
-		}
-		if err == service.ErrPaymentRequired {
-			return c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{
-				"message": "Khoá học trả phí, vui lòng thanh toán qua đơn hàng",
-			})
-		}
-		// Review QA2 H2: khoá ngừng bán (archived) không nhận ghi danh mới.
-		if errors.Is(err, service.ErrCourseNotForSale) {
-			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
-				"code": "COURSE_NOT_FOR_SALE", "message": service.ErrCourseNotForSale.Message,
-			})
-		}
-		// Discord #2: lỗi nghiệp vụ đã biết (vd ALREADY_ENROLLED -> 409) trả đúng status/code của nó trước
-		// nhánh 400 mặc định.
-		if handled, sendErr := respondIfKnownError(c, err); handled {
-			return sendErr
-		}
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Failed to enroll", "error": err.Error(),
-		})
+		return h.respondEnrollError(c, err)
 	}
 
 	// Xếp lớp SAU khi đã ghi danh: lỗi lớp không làm hỏng ghi danh (được log + báo giáo viên/học viên).
@@ -102,6 +87,32 @@ func (h *EnrollmentHandler) Enroll(c *fiber.Ctx) error {
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"message": "Enrolled successfully", "data": enrollment,
+	})
+}
+
+// respondEnrollError: ánh xạ lỗi ghi danh miễn phí sang HTTP (dùng chung cho bước kiểm khoá trước khi chọn lớp và Enroll).
+func (h *EnrollmentHandler) respondEnrollError(c *fiber.Ctx, err error) error {
+	if err == service.ErrCourseHidden {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "Course not found"})
+	}
+	if err == service.ErrPaymentRequired {
+		return c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{
+			"message": "Khoá học trả phí, vui lòng thanh toán qua đơn hàng",
+		})
+	}
+	// Review QA2 H2: khoá ngừng bán (archived) không nhận ghi danh mới.
+	if errors.Is(err, service.ErrCourseNotForSale) {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"code": "COURSE_NOT_FOR_SALE", "message": service.ErrCourseNotForSale.Message,
+		})
+	}
+	// Discord #2: lỗi nghiệp vụ đã biết (vd ALREADY_ENROLLED -> 409) trả đúng status/code của nó trước
+	// nhánh 400 mặc định.
+	if handled, sendErr := respondIfKnownError(c, err); handled {
+		return sendErr
+	}
+	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+		"message": "Failed to enroll", "error": err.Error(),
 	})
 }
 

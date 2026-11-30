@@ -45,3 +45,12 @@ type OpenClassNextSession struct {
 	StartTime string `json:"start_time"`
 	EndTime   string `json:"end_time"`
 }
+
+// MyClassDTO: lớp người gọi đang học trong một khoá (GET /courses/:course_id/my-class; "data" null khi chưa có lớp).
+// Status là trạng thái của lớp (active/archived/...), IsEnded = lớp đã qua end_date.
+type MyClassDTO struct {
+	ClassID   uuid.UUID `json:"class_id"`
+	ClassName string    `json:"class_name"`
+	Status    string    `json:"status"`
+	IsEnded   bool      `json:"is_ended"`
+}
