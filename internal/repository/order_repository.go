@@ -49,7 +49,7 @@ func (r *OrderRepository) Create(order *model.Order) error {
 // GetByID - Get order by ID
 func (r *OrderRepository) GetByID(id uuid.UUID) (*model.Order, error) {
 	var order model.Order
-	if err := r.db.Preload("Items.Course").Preload("Coupon").First(&order, "id = ?", id).Error; err != nil {
+	if err := r.db.Preload("Items.Course").Preload("Items.Class").Preload("Coupon").First(&order, "id = ?", id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrOrderNotFound
 		}
@@ -61,7 +61,7 @@ func (r *OrderRepository) GetByID(id uuid.UUID) (*model.Order, error) {
 // GetByOrderNumber - Get order by order number
 func (r *OrderRepository) GetByOrderNumber(orderNumber string) (*model.Order, error) {
 	var order model.Order
-	if err := r.db.Preload("Items.Course").Preload("Coupon").First(&order, "order_number = ?", orderNumber).Error; err != nil {
+	if err := r.db.Preload("Items.Course").Preload("Items.Class").Preload("Coupon").First(&order, "order_number = ?", orderNumber).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrOrderNotFound
 		}
@@ -86,7 +86,7 @@ func (r *OrderRepository) GetByUserID(userID uuid.UUID, page, limit int, status 
 	}
 
 	offset := (page - 1) * limit
-	if err := query.Preload("Items.Course").Preload("Coupon").
+	if err := query.Preload("Items.Course").Preload("Items.Class").Preload("Coupon").
 		Order("created_at DESC").
 		Offset(offset).Limit(limit).
 		Find(&orders).Error; err != nil {

@@ -19,11 +19,7 @@ import (
 func RespondServiceError(c *fiber.Ctx, err error, genericMessage string) error {
 	var known *apperr.KnownError
 	if errors.As(err, &known) {
-		body := fiber.Map{"message": known.Message}
-		if known.Code != "" {
-			body["code"] = known.Code
-		}
-		return c.Status(known.Status).JSON(body)
+		return c.Status(known.Status).JSON(knownErrorBody(known))
 	}
 
 	log.Printf("[ERROR] %s %s: %v", c.Method(), c.Path(), err)
@@ -41,11 +37,20 @@ func respondIfKnownError(c *fiber.Ctx, err error) (handled bool, sendErr error) 
 	if !errors.As(err, &known) {
 		return false, nil
 	}
-	body := fiber.Map{"message": known.Message}
+	return true, c.Status(known.Status).JSON(knownErrorBody(known))
+}
+
+// knownErrorBody: {message, code?, ...Fields} của một lỗi nghiệp vụ đã biết; Fields không bao giờ ghi đè message/code.
+func knownErrorBody(known *apperr.KnownError) fiber.Map {
+	body := fiber.Map{}
+	for k, v := range known.Fields {
+		body[k] = v
+	}
+	body["message"] = known.Message
 	if known.Code != "" {
 		body["code"] = known.Code
 	}
-	return true, c.Status(known.Status).JSON(body)
+	return body
 }
 
 // invalidIDResponse: 400 {code: ERR_INVALID_ID, message} cho id trên URL/query sai định dạng; message tiếng Việt nêu đối tượng,

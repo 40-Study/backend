@@ -67,7 +67,9 @@ type PaymentServiceInterface interface {
 }
 
 type PaymentService struct {
-	orderRepo repository.OrderRepositoryInterface
+	// classSelection: xếp lớp đã chọn SAU khi đơn hoàn tất (mọi đường: kiểm tra thanh toán, đối soát, trả hộ). nil = tắt.
+	classSelection *ClassSelectionService
+	orderRepo      repository.OrderRepositoryInterface
 	// paymentEventRepo (M3-09, review vòng 3b/4; XÓA ở Minor, review vòng 4b/5): TRƯỚC ĐÂY giữ
 	// lại vì chưa có quyết định rõ ràng ("có thể dành cho tính năng webhook/payment-event sắp
 	// tới"). Grep lại lần nữa (2026-09-09, vòng 5 bổ sung) vẫn xác nhận 0 lần đọc — team-lead
@@ -130,6 +132,9 @@ func NewPaymentService(
 		platformSettingRepo: platformSettingRepo,
 	}
 }
+
+// SetClassSelection nối luồng chọn lớp (gọi 1 lần lúc khởi tạo, app/services.go).
+func (s *PaymentService) SetClassSelection(cs *ClassSelectionService) { s.classSelection = cs }
 
 // completeOrderFulfillment (item 14, review vòng 1 — "gọi đúng logic tạo enrollment đang dùng
 // ở CheckAndProcessPayment, tách thành hàm dùng chung, không copy"): tạo enrollment cho từng
@@ -447,6 +452,7 @@ func (s *PaymentService) checkAndProcessPayment(ctx context.Context, orderID, ac
 	// với cửa sổ tra cứu cố định của chính đơn đó. Xem bảng trạng thái trong body PR #76.
 	switch order.Status {
 	case "completed":
+		s.healClassAssignment(ctx, orderID) // tiến trình có thể đã chết giữa commit và xếp lớp: chạy lại (idempotent)
 		return &dto.PaymentStatusResponse{OrderID: orderID, Status: order.Status, PaidAt: order.PaidAt, Amount: order.TotalAmount}, nil
 	case "pending":
 		// Đơn "pending" chưa mở phiên thanh toán nên chưa có mã, không thể có tiền về: quá hạn giữ
@@ -460,13 +466,32 @@ func (s *PaymentService) checkAndProcessPayment(ctx context.Context, orderID, ac
 		if !hasPaymentCode(order) {
 			return nil, errors.New("payment code not found")
 		}
-		return s.reconcileIssuedOrder(ctx, order, opts)
+		return s.reconcileIssuedOrderHealing(ctx, order, opts)
 	case "expired", "cancelled":
 		if hasPaymentCode(order) {
-			return s.reconcileIssuedOrder(ctx, order, opts)
+			return s.reconcileIssuedOrderHealing(ctx, order, opts)
 		}
 	}
 	return &dto.PaymentStatusResponse{OrderID: orderID, Status: order.Status, Amount: order.TotalAmount}, nil
+}
+
+// reconcileIssuedOrderHealing: reconcileIssuedOrder, và khi nó báo đơn ĐÃ hoàn tất ở request khác (ErrPaymentAlreadyDone) thì
+// chạy lại bước xếp lớp còn dở của đơn đó (xem healClassAssignment).
+func (s *PaymentService) reconcileIssuedOrderHealing(ctx context.Context, order *model.Order, opts reconcileOptions) (*dto.PaymentStatusResponse, error) {
+	resp, err := s.reconcileIssuedOrder(ctx, order, opts)
+	if errors.Is(err, ErrPaymentAlreadyDone) {
+		s.healClassAssignment(ctx, order.ID)
+	}
+	return resp, err
+}
+
+// healClassAssignment chạy lại bước xếp lớp cho đơn đã hoàn tất còn mục chưa xong (order_items.class_assigned_at NULL). Bước xếp
+// lớp chạy SAU commit nên tiến trình chết giữa chừng để lại học viên đã ghi danh mà chưa có lớp, và mọi lần kiểm tra sau chỉ
+// thấy "completed". Idempotent; chừa defaultRecoverGrace để không chạy chồng với lượt xếp lớp vừa commit. nil = tắt.
+func (s *PaymentService) healClassAssignment(ctx context.Context, orderID uuid.UUID) {
+	if s.classSelection != nil {
+		s.classSelection.RecoverOrderClasses(ctx, orderID)
+	}
 }
 
 // recordFulfillmentFailureAlert (vòng 4b, chỉ đạo team-lead — tách ra từ CheckAndProcessPayment
@@ -542,6 +567,9 @@ func (s *PaymentService) GetPaymentStatus(ctx context.Context, orderID, actorUse
 		}
 	}
 
+	if order.Status == "completed" {
+		s.healClassAssignment(ctx, orderID)
+	}
 	return &dto.PaymentStatusResponse{
 		OrderID: orderID,
 		Status:  order.Status,

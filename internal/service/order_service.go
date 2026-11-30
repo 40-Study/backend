@@ -110,7 +110,12 @@ type OrderService struct {
 	// processing có mã chuyển khoản. OrderService không có gRPC nên nhận từ PaymentService qua
 	// SetPaymentReconciler (app/services.go). nil = fail-closed: không cho huỷ đơn có mã.
 	paymentReconciler PaymentReconciler
+	// classSelection: chọn lớp khi mua (class_selection_service.go). nil = tính năng tắt: class_id/class_selections bị bỏ qua.
+	classSelection *ClassSelectionService
 }
+
+// SetClassSelection nối luồng chọn lớp (gọi 1 lần lúc khởi tạo, app/services.go).
+func (s *OrderService) SetClassSelection(cs *ClassSelectionService) { s.classSelection = cs }
 
 // PaymentReconciler — phần của PaymentService mà OrderService cần khi huỷ đơn.
 type PaymentReconciler interface {
@@ -247,6 +252,9 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 	if replayed, err := s.findReplayedOrder(ctx, userID, req.IdempotencyKey, requestHash); err != nil {
 		return nil, err
 	} else if replayed != nil {
+		if err := s.replayClassConflict(ctx, userID, req, replayed); err != nil {
+			return nil, err
+		}
 		return replayed, nil
 	}
 
@@ -268,10 +276,18 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 		}
 	}
 
+	cartPicks := map[uuid.UUID]uuid.UUID{} // course_id -> class_id đã chọn trong giỏ (chỉ source=cart)
 	if req.Source == "cart" {
 		cartItems, err := s.cartRepo.GetByUserID(ctx, userID)
 		if err != nil {
 			return nil, err
+		}
+		for _, it := range cartItems {
+			// Lớp đã xoá mềm: Preload("Class") không tải được nên it.Class nil — coi như không chọn (không chặn checkout
+			// bằng CLASS_NOT_OPEN cho một lựa chọn mà giỏ cũng đã không còn hiển thị).
+			if it.ClassID != nil && it.Class != nil {
+				cartPicks[it.CourseID] = *it.ClassID
+			}
 		}
 
 		if len(selectedCourseIDs) > 0 {
@@ -322,6 +338,12 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 		if isCourseNotForSale(courses[i].Status) {
 			return nil, ErrCourseNotForSale
 		}
+	}
+
+	// Chọn lớp (tuỳ chọn): kiểm TRƯỚC khi tính tiền/giữ voucher để lớp đầy/đóng báo lỗi 409/400 sớm, không tạo đơn.
+	classPicks, err := s.resolveClassPicks(ctx, courseIDs, cartPicks, req.ClassSelections)
+	if err != nil {
+		return nil, err
 	}
 
 	// Giá hiệu lực (khuyến mãi nếu có) — phải KHỚP tổng giỏ hàng (cart_service), xem
@@ -426,6 +448,9 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 			DiscountAmount: decimal.Zero,
 			FinalPrice:     price,
 		}
+		if class := classPicks[course.ID]; class != nil {
+			item.ClassID = &class.ID
+		}
 
 		// Apply pro-rated discount
 		if discountAmount.GreaterThan(decimal.Zero) && subtotal.GreaterThan(decimal.Zero) {
@@ -463,9 +488,9 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 			afterOpenOrderCheckHook()
 		}
 		if reuseID != uuid.Nil {
-			// Chưa ghi gì trong transaction này nên return sớm là an toàn (không cần rollback gì).
+			// Chỉ ghi lại lựa chọn lớp mới lên các mục của đơn cũ (lựa chọn của lần đặt này thắng); không đụng gì khác.
 			reusedOrderID = reuseID
-			return nil
+			return s.reapplyClassPicks(txDB, reuseID, courseIDs, classPicks)
 		}
 		if repriced != nil {
 			// Review #76 MAJOR 1: đơn pending cũ cùng tập khoá nhưng số tiền đã lệch giá hiện tại
@@ -564,6 +589,9 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 		// Thua cuộc đua cùng key: request kia đã commit đơn — trả lại đúng đơn đó thay vì lỗi.
 		if errors.Is(err, errIdempotencyKeyRace) {
 			if replayed, rerr := s.findReplayedOrder(ctx, userID, req.IdempotencyKey, requestHash); rerr == nil && replayed != nil {
+				if cerr := s.replayClassConflict(ctx, userID, req, replayed); cerr != nil {
+					return nil, cerr
+				}
 				return replayed, nil
 			}
 		}
@@ -584,13 +612,22 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 	for i := range items {
 		if i < len(courses) {
 			items[i].Course = courses[i]
+			items[i].Class = classPicks[courses[i].ID]
 		}
+	}
+
+	// Xếp lớp cho đơn 0đ SAU commit (lỗi lớp không được rollback đơn đã ghi danh): xem class_selection_assign.go.
+	// Chạy TRƯỚC khi dọn giỏ: dọn giỏ lỗi (vd ctx của request đã huỷ) trả lỗi ngay, và lúc đó retry cùng idempotency key chỉ
+	// replay đơn đã có chứ không xếp lớp lại, nên học viên đã ghi danh mà không có lớp, không ai được báo.
+	if isFreeOrder && s.classSelection != nil {
+		s.classSelection.AssignOrderClasses(ctx, userID, order.ID, items)
 	}
 
 	// item 26 (review web vòng 1): chỉ xóa khỏi giỏ hàng đúng các course ĐÃ CHỌN — trước đây
 	// luôn DeleteByUserID (xóa TOÀN BỘ giỏ) dù client chỉ chọn một phần. Không có course_ids
 	// (checkout cả giỏ, hành vi mặc định cũ) vẫn xóa toàn bộ như trước.
 	if err := s.clearCheckedOutCart(ctx, userID, req.Source, selectedCourseIDs); err != nil {
+		log.Printf("[Order] %s: đơn đã commit nhưng dọn giỏ lỗi (lớp đã được xếp xong): %v", order.ID, err)
 		return nil, err
 	}
 
@@ -848,7 +885,16 @@ func idempotencyScopedKey(userID uuid.UUID, key string) string {
 func createOrderRequestHash(userID uuid.UUID, req dto.CreateOrderRequest) string {
 	ids := append([]string(nil), req.CourseIDs...)
 	sort.Strings(ids)
-	sum := sha256.Sum256([]byte(strings.Join([]string{userID.String(), req.Source, strings.Join(ids, ","), req.CouponCode}, "|")))
+	parts := []string{userID.String(), req.Source, strings.Join(ids, ","), req.CouponCode}
+	if len(req.ClassSelections) > 0 { // chỉ thêm khi có chọn lớp: hash của request cũ giữ nguyên
+		picks := make([]string, 0, len(req.ClassSelections))
+		for _, sel := range req.ClassSelections {
+			picks = append(picks, sel.CourseID.String()+":"+sel.ClassID.String())
+		}
+		sort.Strings(picks)
+		parts = append(parts, strings.Join(picks, ","))
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -978,6 +1024,8 @@ func (s *OrderService) toOrderResponseWith(order *model.Order, items []model.Ord
 			Price:          item.Price,
 			DiscountAmount: item.DiscountAmount,
 			FinalPrice:     item.FinalPrice,
+			ClassID:        item.ClassID,
+			ClassName:      ClassNameOf(item.Class),
 		})
 	}
 

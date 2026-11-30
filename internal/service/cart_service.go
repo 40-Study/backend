@@ -17,20 +17,31 @@ type CartServiceInterface interface {
 	RemoveFromCart(ctx context.Context, userID uuid.UUID, courseIDs []uuid.UUID) error
 	ClearCart(ctx context.Context, userID uuid.UUID) error
 	CheckCourseInCart(ctx context.Context, userID uuid.UUID, courseID uuid.UUID) (bool, error)
+	// SetCartClass đổi lớp đã chọn của mục giỏ (classID nil = bỏ chọn).
+	SetCartClass(ctx context.Context, userID, courseID uuid.UUID, classID *uuid.UUID) (*dto.CartItemResponseDTO, error)
 }
 
 type CartService struct {
-	cartRepo      repository.CartItemRepositoryInterface
-	courseRepo    repository.CourseRepositoryInterface
+	cartRepo       repository.CartItemRepositoryInterface
+	courseRepo     repository.CourseRepositoryInterface
 	enrollmentRepo repository.EnrollmentRepositoryInterface
+	// classPicks/classSelRepo: kiểm tra + ghi lớp đã chọn (setter, nil = tính năng chọn lớp tắt: class_id bị bỏ qua).
+	classPicks   ClassPickResolver
+	classSelRepo *repository.ClassSelectionRepository
 }
 
 func NewCartService(cartRepo repository.CartItemRepositoryInterface, courseRepo repository.CourseRepositoryInterface, enrollmentRepo repository.EnrollmentRepositoryInterface) *CartService {
 	return &CartService{
-		cartRepo:      cartRepo,
-		courseRepo:    courseRepo,
+		cartRepo:       cartRepo,
+		courseRepo:     courseRepo,
 		enrollmentRepo: enrollmentRepo,
 	}
+}
+
+// WithClassSelection nối kiểm tra lớp và kho ghi lớp cho giỏ hàng (setter để không đổi chữ ký constructor).
+func (s *CartService) WithClassSelection(picks ClassPickResolver, repo *repository.ClassSelectionRepository) *CartService {
+	s.classPicks, s.classSelRepo = picks, repo
+	return s
 }
 
 func (s *CartService) AddToCart(ctx context.Context, userID uuid.UUID, req dto.AddToCartDTO) (*dto.CartItemResponseDTO, error) {
@@ -47,6 +58,14 @@ func (s *CartService) AddToCart(ctx context.Context, userID uuid.UUID, req dto.A
 	// Review QA2 H2: khoá ngừng bán (archived) không thêm vào giỏ.
 	if isCourseNotForSale(course.Status) {
 		return nil, ErrCourseNotForSale
+	}
+
+	// Lớp chọn kèm theo (tuỳ chọn): sai/đầy thì từ chối TRƯỚC khi vào giỏ.
+	var pickedClass *model.Class
+	if req.ClassID != nil && s.classPicks != nil {
+		if pickedClass, err = s.classPicks.ResolveClassPick(ctx, req.CourseID, *req.ClassID); err != nil {
+			return nil, err
+		}
 	}
 
 	// Check if course is already in cart
@@ -71,6 +90,10 @@ func (s *CartService) AddToCart(ctx context.Context, userID uuid.UUID, req dto.A
 	cartItem := &model.CartItem{
 		UserID:   userID,
 		CourseID: req.CourseID,
+	}
+	if pickedClass != nil {
+		cartItem.ClassID = &pickedClass.ID
+		cartItem.Class = pickedClass
 	}
 
 	if err := s.cartRepo.Create(ctx, cartItem); err != nil {
@@ -109,6 +132,43 @@ func (s *CartService) GetCart(ctx context.Context, userID uuid.UUID) (*dto.CartL
 	}, nil
 }
 
+// SetCartClass: PUT /cart/:courseID/class. Mục giỏ phải tồn tại (404); classID nil bỏ chọn; ngược lại kiểm lớp như AddToCart.
+func (s *CartService) SetCartClass(ctx context.Context, userID, courseID uuid.UUID, classID *uuid.UUID) (*dto.CartItemResponseDTO, error) {
+	if s.classPicks == nil || s.classSelRepo == nil {
+		return nil, apperr.NotFound("class selection is not enabled")
+	}
+	exists, err := s.cartRepo.Exists(ctx, userID, courseID)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, apperr.NotFound("course not in cart")
+	}
+	if classID != nil {
+		if _, err := s.classPicks.ResolveClassPick(ctx, courseID, *classID); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := s.classSelRepo.SetCartItemClass(ctx, userID, courseID, classID); err != nil {
+		return nil, err
+	}
+	items, err := s.cartRepo.GetByUserID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].CourseID != courseID {
+			continue
+		}
+		course, err := s.courseRepo.GetByID(ctx, courseID)
+		if err != nil {
+			return nil, apperr.NotFound("course not found")
+		}
+		return s.toCartItemResponseDTO(&items[i], course), nil
+	}
+	return nil, apperr.NotFound("course not in cart")
+}
+
 func (s *CartService) RemoveFromCart(ctx context.Context, userID uuid.UUID, courseIDs []uuid.UUID) error {
 	for _, courseID := range courseIDs {
 		if err := s.cartRepo.Delete(ctx, userID, courseID); err != nil {
@@ -132,6 +192,10 @@ func (s *CartService) toCartItemResponseDTO(item *model.CartItem, course *model.
 		CourseID:  item.CourseID,
 		UserID:    item.UserID,
 		CreatedAt: utils.FormatTimestamp(item.CreatedAt),
+	}
+	// Lớp đã xoá mềm: Preload("Class") không tải được (item.Class nil) nên coi như chưa chọn, không trả class_id mồ côi.
+	if item.Class != nil {
+		resp.ClassID, resp.ClassName = &item.Class.ID, ClassNameOf(item.Class)
 	}
 
 	resp.Course = toCartCourseInfoDTO(course)

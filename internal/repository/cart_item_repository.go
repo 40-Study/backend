@@ -36,6 +36,7 @@ func (r *CartItemRepository) DeleteByUserID(ctx context.Context, userID uuid.UUI
 func (r *CartItemRepository) GetByUserID(ctx context.Context, userID uuid.UUID) ([]model.CartItem, error) {
 	var items []model.CartItem
 	err := r.db.WithContext(ctx).
+		Preload("Class").
 		Where("user_id = ?", userID).
 		Order("created_at ASC").
 		Find(&items).Error

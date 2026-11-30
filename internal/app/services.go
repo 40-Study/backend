@@ -40,14 +40,16 @@ type Services struct {
 	Attendance         *service.AttendanceService
 
 	// ===== Course Management =====
-	Category      *service.CategoryService
-	Tag           *service.TagService
-	Cart          *service.CartService
-	CourseService *service.CourseService
-	Section       *service.SectionService
-	Lesson        *service.LessonService
-	LessonContent *service.LessonContentService
-	Enrollment    *service.EnrollmentService
+	Category *service.CategoryService
+	Tag      *service.TagService
+	Cart     *service.CartService
+	// ClassSelection: chọn lớp khi mua khoá (lớp mở, kiểm lựa chọn, xếp lớp sau thanh toán + thông báo).
+	ClassSelection *service.ClassSelectionService
+	CourseService  *service.CourseService
+	Section        *service.SectionService
+	Lesson         *service.LessonService
+	LessonContent  *service.LessonContentService
+	Enrollment     *service.EnrollmentService
 
 	// ===== Upload & Video =====
 	Upload          *service.UploadService
@@ -333,6 +335,7 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	// couponRepo/enrollmentRepo/orderHistoryRepo (Order) hay courseRepo/orderItemRepo/couponRepo
 	// (Payment) — cả 2 hàm dựng bản tx-bound của các repo này tại chỗ (từ txRepo.TxDB()) mỗi khi
 	// cần. paymentEventRepo (Minor, review vòng 4b/5): xóa hẳn khỏi tham số NewPaymentService.
+	classSelectionSvc := service.NewClassSelectionService(repos.ClassSelection, repos.Class)
 	orderSvc := service.NewOrderService(
 		repos.Order,
 		repos.OrderItem,
@@ -355,6 +358,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	// Review #76 vòng 3 MAJOR 3: huỷ đơn processing phải đối chiếu ngân hàng trước (OrderService
 	// không có gRPC, nên dùng PaymentService làm bộ đối chiếu).
 	orderSvc.SetPaymentReconciler(paymentSvc)
+	orderSvc.SetClassSelection(classSelectionSvc)
+	paymentSvc.SetClassSelection(classSelectionSvc)
 
 	// ================= Return Services =================
 	s := &Services{
@@ -431,9 +436,10 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		TeacherApplication: service.NewTeacherApplicationService(repos.TeacherApplication, repos.TeacherProfile, authSvc),
 
 		// ===== Course Management =====
-		Category: service.NewCategoryService(repos.Category),
-		Tag:      service.NewTagService(repos.Tag),
-		Cart:     service.NewCartService(repos.CartItem, repos.Course, repos.Enrollment),
+		Category:       service.NewCategoryService(repos.Category),
+		Tag:            service.NewTagService(repos.Tag),
+		Cart:           service.NewCartService(repos.CartItem, repos.Course, repos.Enrollment).WithClassSelection(classSelectionSvc, repos.ClassSelection),
+		ClassSelection: classSelectionSvc,
 		// C-1 (review vòng 2): toán hạng repos.Enrollment thêm vào để GetCourseByID tính được
 		// locked/lock_reason/progress theo người đang xem (xem service.NewCourseService).
 		CourseService: service.NewCourseService(repos.Course, repos.Category, repos.Tag, repos.Enrollment),
@@ -580,6 +586,7 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	s.UserStats.SetFriendshipChecker(s.Friendship)
 	s.Group.SetNotifier(s.Notification)
 	wireCourseReviewNotifications(s)
+	wireClassSelection(s)
 	// Lane S2: moi vao nhom dung chung guard nhan tin cua Conversation (Lane G).
 	s.Group.SetInviteGuard(s.Conversation)
 	s.Group.SetChannelEvictor(notifier)
@@ -651,4 +658,11 @@ func coinTransactionServiceOrNil(svc *service.TransactionService) service.Transa
 		return nil
 	}
 	return svc
+}
+
+// wireClassSelection — chọn lớp khi mua khoá: thông báo xếp lớp qua NotificationService, và giáo viên thêm tay học viên vào lớp
+// (POST /classes/:id/students) cũng báo học viên. Quên nối thì xếp lớp vẫn chạy nhưng im lặng (test wiring ở services_class_selection_test.go).
+func wireClassSelection(s *Services) {
+	s.ClassSelection.SetNotifier(s.Notification)
+	s.Class.WithJoinNotifier(s.ClassSelection)
 }

@@ -18,6 +18,20 @@ type CreateOrderRequest struct {
 	CouponCode     string   `json:"coupon_code,omitempty"`
 	Note           string   `json:"note,omitempty"`
 	IdempotencyKey string   `json:"idempotency_key,omitempty"`
+	// ClassSelections (tuỳ chọn): lớp chọn cho từng khoá. source=cart: ghi đè class_id của mục giỏ; buy_now: nguồn duy nhất.
+	// Mục thuộc khoá không có trong đơn bị bỏ qua.
+	ClassSelections []ClassSelectionDTO `json:"class_selections,omitempty" validate:"omitempty,dive"`
+}
+
+// ClassSelectionDTO: một lựa chọn lớp cho một khoá khi tạo đơn.
+type ClassSelectionDTO struct {
+	CourseID uuid.UUID `json:"course_id" validate:"required"`
+	ClassID  uuid.UUID `json:"class_id" validate:"required"`
+}
+
+// EnrollCourseRequestDTO: body tuỳ chọn của POST /courses/:courseId/enroll (body rỗng vẫn hợp lệ).
+type EnrollCourseRequestDTO struct {
+	ClassID *uuid.UUID `json:"class_id"`
 }
 
 type OrderResponse struct {
@@ -73,6 +87,9 @@ type OrderItemResponse struct {
 	Price          decimal.Decimal `json:"price"`
 	DiscountAmount decimal.Decimal `json:"discount_amount"`
 	FinalPrice     decimal.Decimal `json:"final_price"`
+	// ClassID/ClassName: lớp đã chọn lúc mua; luôn có mặt, null khi không chọn.
+	ClassID   *uuid.UUID `json:"class_id"`
+	ClassName *string    `json:"class_name"`
 }
 
 type OrderListResponse struct {

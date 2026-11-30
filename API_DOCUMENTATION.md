@@ -583,6 +583,7 @@ chưa nộp bài, đọc thẳng đáp án đúng từ `GET /api/quizzes/:id/que
 | DELETE | `/api/cart` | RemoveFromCart | Xóa khỏi giỏ |
 | DELETE | `/api/cart/clear` | ClearCart | Xóa toàn bộ giỏ |
 | GET | `/api/cart/check/:courseID` | CheckCourseInCart | Kiểm tra course trong giỏ |
+| PUT | `/api/cart/:courseID/class` | SetCartClass | Đổi/bỏ lớp đã chọn của một mục giỏ, body `{"class_id": uuid\|null}` |
 
 #### 8.2 Orders
 
@@ -610,9 +611,23 @@ chưa nộp bài, đọc thẳng đáp án đúng từ `GET /api/quizzes/:id/que
   "course_ids": ["uuid"],
   "coupon_code": "string",
   "note": "string",
-  "idempotency_key": "string"
+  "idempotency_key": "string",
+  "class_selections": [{"course_id": "uuid", "class_id": "uuid"}]
 }
 ```
+
+#### 8.3 Chọn lớp khi mua khoá
+
+Học viên xem lớp + lịch học của khoá TRƯỚC khi mua và chọn lớp lúc mua; mọi chỗ nhận `class_id` đều TUỲ CHỌN (client cũ/mobile không đổi).
+
+- `GET /api/courses/:course_id/open-classes` (công khai, đăng nhập tuỳ chọn): `{"data": [...]}` các lớp `status=active` chưa kết thúc (`end_date` rỗng hoặc >= hôm nay giờ VN) của khoá đã xuất bản (khoá không tồn tại / chưa xuất bản: 404). Mỗi lớp: `id, name, description, start_date, end_date, max_students (null = không giới hạn), student_count, seats_left (null = không giới hạn), is_full, organization_name, teachers[{id, full_name}] (thiếu tên thì "Giáo viên", không bao giờ lộ tên đăng nhập), schedules[{day_of_week (0 = Chủ nhật), start_time, end_time, room, effective_from, effective_until}]` (chỉ lịch đang hoạt động), `next_session {date, start_time, end_time}|null` (buổi chưa huỷ có giờ bắt đầu sớm nhất còn ở tương lai, không giới hạn số ngày; không có buổi nào thì suy từ lịch định kỳ, tính từ max(hôm nay, `start_date`)), `is_member` (người gọi đã trong lớp; khách luôn false).
+- `GET /api/courses/:course_id/my-class` (cần đăng nhập, khách 401): `{"data": {"class_id", "class_name", "status", "is_ended"} | null}` = lớp người gọi đang học (`student_classes` active, lớp chưa xoá) trong khoá, vào sau cùng trước; `null` khi chưa có lớp nào (kể cả khoá không tồn tại). `status` là trạng thái của lớp, `is_ended` = lớp đã qua `end_date` (giờ VN).
+- `POST /api/cart` nhận thêm `class_id`; `GET /api/cart` và `POST /api/cart` trả thêm `class_id`, `class_name` (null khi chưa chọn). Lớp đã bị xoá mềm coi như chưa chọn: `class_id` trả null và checkout bỏ qua lựa chọn đó.
+- `POST /api/orders`: `class_selections` ghi đè lớp của mục giỏ (`source=cart`) hoặc là nguồn duy nhất (`buy_now`); mục thuộc khoá không có trong đơn bị bỏ qua. Mục đơn trả `class_id`, `class_name`. Cùng `idempotency_key` mà lớp hiện tại của request (mục giỏ còn lại, hoặc `class_selections`) khác lớp của đơn đã tạo: trả lỗi "idempotency payload mismatch" như khi key dùng lại với payload khác, không replay lặng lẽ; retry sau khi giỏ đã dọn vẫn replay đơn cũ.
+- `POST /api/courses/:courseId/enroll` (khoá miễn phí) nhận body tuỳ chọn `{"class_id": uuid}`; body rỗng vẫn hợp lệ. Khoá được kiểm TRƯỚC lớp: khoá chưa xuất bản trả 404, khoá ngừng bán 409 `COURSE_NOT_FOR_SALE` (không lộ tên lớp/chỗ).
+- Lỗi (cart, order, enroll; body `{code, message, course_id, class_id, class_name, course_title}`): **400 `CLASS_NOT_OPEN`** (lớp không thuộc khoá, không `active` hoặc đã kết thúc) và **409 `CLASS_FULL`**. Chỗ chỉ được giữ khi xếp lớp thật (không giữ chỗ lúc vào giỏ/đặt đơn): kiểm lúc tạo đơn (fail fast) và kiểm lại dưới khoá hàng lúc hoàn tất đơn.
+- Sau khi đơn hoàn tất (trả tiền, 0đ, đối soát) hoặc ghi danh miễn phí, học viên được xếp vào lớp đã chọn. Lỗi lớp (đầy, đóng, sai khoá) KHÔNG làm hỏng đơn: học viên vẫn ở trong khoá, chưa có lớp, được log và báo học viên + giảng viên. Không chọn lớp mà khoá có lớp `active`: báo giảng viên chủ khoá cần xếp lớp. Thông báo dùng loại `course_update`, `reference_type` `class` (hoặc `course`), `reference_id` tương ứng, `data` `{course_id, class_id, kind, order_id?}`. Giáo viên/tổ chức thêm tay (`POST /classes/:id/students`) cũng báo học viên. Xếp lớp: học viên đã ở một lớp khác của cùng khoá (giáo viên xếp tay) thì không xếp thêm lớp thứ hai (chỉ log, không thông báo); dòng `student_classes` cũ (dropped/completed) của đúng lớp đó được bật lại thành active và báo "đã được xếp lớp". "Cần xếp lớp" chỉ gửi khi khoá còn lớp `active` CHƯA kết thúc. Thêm tay vào lớp không gắn khoá vẫn báo học viên (câu không nhắc khoá).
+- Chữa bước xếp lớp dở: `order_items.class_assigned_at` (nullable) được ghi khi bước xếp lớp của mục XONG (xếp được, hoặc thất bại dứt khoát đã báo). Mục có `class_id` mà `class_assigned_at` NULL trên đơn `completed` (tiến trình chết giữa commit và xếp lớp) được chạy lại, idempotent: ở kiểm tra thanh toán / `payment-status` của đơn đã hoàn tất, và ở job đối soát định kỳ (sau 30 giây kể từ lúc hoàn tất, để không chạy chồng lượt vừa commit). Đơn 0đ xếp lớp TRƯỚC khi dọn giỏ; dọn giỏ lỗi chỉ được log, không chặn xếp lớp.
 
 ---
 

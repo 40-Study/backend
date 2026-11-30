@@ -111,6 +111,9 @@ type ReconcileSweepResult struct {
 	// DeferredExpiry (L9 mục 6) — đơn processing đã quá hạn mã + unverifiedExpiryAfter mà ngân hàng không trả lời nên
 	// job nền hoãn chốt expired (người dùng bấm kiểm tra vẫn chốt được). Đếm riêng để thấy đơn đang chờ vì hoãn.
 	DeferredExpiry int
+	// ClassesRecovered — số đơn hoàn tất mà bước xếp lớp (class_assigned_at NULL) vừa được chạy lại, do tiến trình chết
+	// giữa lúc commit và lúc xếp lớp. Chạy độc lập với ngân hàng (cả khi không nối dịch vụ giao dịch).
+	ClassesRecovered int
 	// BankDown — lượt quét dừng sớm vì ngân hàng lỗi reconcileMaxConsecutiveBankErrors lần liên tiếp.
 	BankDown         bool
 	LimitReached     bool
@@ -175,6 +178,10 @@ func (s *PaymentService) RunReconcileSweep(ctx context.Context) error {
 // không được chặn các đơn còn lại.
 func (s *PaymentService) ReconcileSweep(ctx context.Context, now time.Time) (ReconcileSweepResult, error) {
 	var res ReconcileSweepResult
+	// Xếp lớp bù cho đơn hoàn tất còn dở (không cần ngân hàng nên chạy trước và dù không nối dịch vụ giao dịch).
+	if s.classSelection != nil {
+		res.ClassesRecovered = s.classSelection.RecoverPending(ctx)
+	}
 	if s.transactionService == nil {
 		res.SkippedNoBankSvc = true
 		return res, nil

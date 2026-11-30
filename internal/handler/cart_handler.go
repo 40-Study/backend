@@ -151,3 +151,24 @@ func (h *CartHandler) CheckCourseInCart(c *fiber.Ctx) error {
 		},
 	})
 }
+
+// SetCartClass - PUT /cart/:courseID/class: đổi lớp đã chọn của một mục giỏ (class_id null = bỏ chọn).
+func (h *CartHandler) SetCartClass(c *fiber.Ctx) error {
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"message": "Unauthorized"})
+	}
+	courseID, err := uuid.Parse(c.Params("courseID"))
+	if err != nil {
+		return invalidIDResponse(c, "Invalid course ID")
+	}
+	var req dto.SetCartClassDTO
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": "Invalid request body"})
+	}
+	item, err := h.service.SetCartClass(c.Context(), userID, courseID, req.ClassID)
+	if err != nil {
+		return RespondServiceError(c, err, "Failed to update cart class")
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"message": "Cart class updated successfully", "data": item})
+}

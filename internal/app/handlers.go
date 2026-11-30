@@ -172,7 +172,7 @@ func InitHandlers(services *Services, repos *Repositories, minioClient *storage.
 		Lesson:        handler.NewLessonHandler(services.Lesson, permChecker),
 		LessonContent: handler.NewLessonContentHandler(services.LessonContent, permChecker),
 		LessonPreview: handler.NewLessonPreviewHandler(services.LessonContent),
-		Enrollment:    handler.NewEnrollmentHandler(services.Enrollment, permChecker),
+		Enrollment:    handler.NewEnrollmentHandler(services.Enrollment, permChecker).WithClassSelection(services.ClassSelection),
 
 		// ===== Upload & Video =====
 		Upload:      handler.NewUploadHandler(services.Upload),
