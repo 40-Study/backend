@@ -645,11 +645,41 @@ chưa nộp bài, đọc thẳng đáp án đúng từ `GET /api/quizzes/:id/que
 | GET | `/api/teachers/:id` | GetTeacher | Chi tiết teacher |
 | DELETE | `/api/teachers/:id` | DeleteTeacher | Xóa teacher |
 | GET | `/api/teachers/me/students` | GetMyStudents | Lấy students của tôi |
+| GET | `/api/teachers/me/contacts` | GetMyContacts | Danh bạ giáo viên nhắn được (xem 10.1) |
 | POST | `/api/teacher-profiles` | CreateTeacherProfile | Tạo teacher profile |
 | GET | `/api/teacher-profiles` | GetAllTeacherProfiles | Lấy teacher profiles |
 | GET | `/api/teacher-profiles/:id` | GetTeacherProfileByID | Chi tiết profile |
 | PUT | `/api/teacher-profiles/:id` | UpdateTeacherProfile | Cập nhật profile |
 | DELETE | `/api/teacher-profiles/:id` | DeleteTeacherProfile | Xóa profile |
+
+#### 10.1 Danh bạ giáo viên: `GET /api/teachers/me/contacts`
+
+Trả những người giáo viên đang dùng vai TEACHER được phép nhắn tin: học viên (ghi danh khoá của giáo viên, hoặc đang học một lớp chưa lưu trữ mà giáo viên tạo / là chủ khoá / được gán dạy) và phụ huynh của họ (liên kết `active` và `can_contact_teachers = true`). Dùng chung một định nghĩa (`TeacherReachRepository`) với guard `POST /conversations/direct`: ai có trong danh bạ thì tạo được cuộc trò chuyện, ngoại trừ người đã chặn giáo viên (vẫn hiện để web ghi "Đã chặn", nhưng tạo cuộc trò chuyện trả 403).
+
+- Auth: Bearer; vai đang dùng trong token phải là TEACHER, sai vai trả `403 { "code": "NOT_TEACHER" }`.
+- Query: `q` (tên, tài khoản, email; không phân biệt dấu/hoa thường; với phụ huynh khớp cả tên con), `kind=student|parent|all` (mặc định `all`, giá trị khác trả `400 INVALID_CONTACT_KIND`), `class_id`, `course_id` (UUID, sai định dạng trả `400`), `limit` (mặc định 200, tối đa 500).
+- Mỗi người một dòng. Sắp xếp: đang online trước, rồi tên A→Z. `total` là số người khớp bộ lọc trước khi cắt `limit`. `filters` là toàn bộ khoá/lớp của giáo viên (không bị `q`/`kind` thu hẹp) để web dựng bộ lọc mà không gọi thêm API.
+- `is_blocked`: true khi có chặn ở MỘT trong hai chiều giữa giáo viên và người đó (người bị chặn vẫn nằm trong danh bạ). Phụ huynh luôn có `contexts: []`.
+- Không trả số điện thoại hay email.
+
+```json
+{
+  "message": "Contacts retrieved successfully",
+  "data": {
+    "contacts": [
+      { "user_id": "uuid", "kind": "student", "name": "Nguyễn Văn An", "user_name": "an.nv", "avatar": null, "is_online": true, "is_blocked": false,
+        "contexts": [{ "course_id": "uuid|null", "course_name": "Python cơ bản", "class_id": "uuid|null", "class_name": "10A1", "completed": false }],
+        "children": [] },
+      { "user_id": "uuid", "kind": "parent", "name": "Trần Thị Bình", "user_name": "binh.tt", "avatar": null, "is_online": false, "is_blocked": false,
+        "contexts": [], "children": [{ "user_id": "uuid", "name": "Nguyễn Văn An" }] }
+    ],
+    "total": 2,
+    "filters": { "courses": [{ "id": "uuid", "name": "Python cơ bản" }], "classes": [{ "id": "uuid", "name": "10A1", "course_id": "uuid" }] }
+  }
+}
+```
+
+Thay đổi guard đi kèm: giáo viên nhắn được học viên chỉ học trong lớp (trước đây `403`), và học viên của lớp đã lưu trữ không còn nhắn được qua nhánh lớp.
 
 ---
 

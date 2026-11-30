@@ -63,27 +63,27 @@ type ConversationService struct {
 	messageRepo        *repository.MessageRepository
 	reactionRepo       *repository.MessageReactionRepository
 	notifier           *socket.Notifier
-	enrollmentRepo     repository.EnrollmentRepositoryInterface
 	parentStudentRepo  repository.ParentStudentRepositoryInterface
 	userSystemRoleRepo repository.UserSystemRoleRepositoryInterface
 	// friendChecker (nhánh bạn bè + chặn của canCreateDirectConversation) nối bằng SetFriendshipChecker để
 	// không đổi chữ ký NewConversationService. nil = chưa nối: nhánh bạn bè trả false.
 	friendChecker FriendshipChecker
-	// parentTeacherChecker (nhánh phụ huynh -> giảng viên của con) nối bằng SetParentTeacherChecker, cùng lý do như
-	// friendChecker. nil = chưa nối: nhánh này trả false (đóng, không mở cửa).
-	parentTeacherChecker ParentTeacherChecker
+	// teacherReach (nhánh giảng viên <-> học viên/phụ huynh) nối bằng SetTeacherReach, cùng lý do như friendChecker.
+	// nil = chưa nối: nhánh này trả false (đóng, không mở cửa).
+	teacherReach TeacherReachChecker
 }
 
-// ParentTeacherChecker: phụ huynh có con (liên kết đã xác nhận) đang được giảng viên này dạy không. Cài đặt:
-// repository.ParentStudentRepository.ParentHasChildTaughtBy.
-type ParentTeacherChecker interface {
-	ParentHasChildTaughtBy(ctx context.Context, parentID, teacherID uuid.UUID) (bool, error)
+// TeacherReachChecker: SSOT "giảng viên nhắn được ai" (cùng nguồn với danh bạ GET /teachers/me/contacts). Cài đặt:
+// repository.TeacherReachRepository.
+type TeacherReachChecker interface {
+	// IsStudentOfTeacher: studentID đang học (khoá hoặc lớp) với teacherID.
+	IsStudentOfTeacher(ctx context.Context, teacherID, studentID uuid.UUID) (bool, error)
+	// IsParentOfTaughtStudent: parentID có liên kết con active, cho phép liên hệ giảng viên, mà con đó teacherID đang dạy.
+	IsParentOfTaughtStudent(ctx context.Context, teacherID, parentID uuid.UUID) (bool, error)
 }
 
-// SetParentTeacherChecker nối nhánh phụ huynh -> giảng viên của con cho guard tạo cuộc trò chuyện trực tiếp.
-func (s *ConversationService) SetParentTeacherChecker(c ParentTeacherChecker) {
-	s.parentTeacherChecker = c
-}
+// SetTeacherReach nối nhánh giảng viên <-> học viên/phụ huynh cho guard tạo cuộc trò chuyện trực tiếp.
+func (s *ConversationService) SetTeacherReach(c TeacherReachChecker) { s.teacherReach = c }
 
 // SetFriendshipChecker nối kiểm tra bạn bè/chặn cho guard tạo cuộc trò chuyện trực tiếp (và, qua
 // CanStartDirectConversation, cho guard mời vào nhóm).
@@ -95,7 +95,7 @@ func NewConversationService(
 	messageRepo *repository.MessageRepository,
 	reactionRepo *repository.MessageReactionRepository,
 	notifier *socket.Notifier,
-	enrollmentRepo repository.EnrollmentRepositoryInterface,
+	_ repository.EnrollmentRepositoryInterface, // không còn dùng: nhánh học viên<->giảng viên đi qua TeacherReachChecker
 	parentStudentRepo repository.ParentStudentRepositoryInterface,
 	userSystemRoleRepo repository.UserSystemRoleRepositoryInterface,
 ) *ConversationService {
@@ -105,7 +105,6 @@ func NewConversationService(
 		messageRepo:        messageRepo,
 		reactionRepo:       reactionRepo,
 		notifier:           notifier,
-		enrollmentRepo:     enrollmentRepo,
 		parentStudentRepo:  parentStudentRepo,
 		userSystemRoleRepo: userSystemRoleRepo,
 	}
@@ -561,11 +560,12 @@ func (s *ConversationService) GetUnreadCount(ctx context.Context, userID uuid.UU
 // chuyện trực tiếp giữa userA và userB hay không. Cho phép khi có ÍT NHẤT MỘT trong các quan hệ:
 //
 //   - (a) học viên<->giảng viên: một bên đang ghi danh (chưa soft-delete) một khoá mà bên kia là
-//     giảng viên phụ trách — thử cả 2 chiều, vì API không biết trước ai là học viên/giảng viên.
+//     giảng viên phụ trách, hoặc đang học một lớp (chưa lưu trữ) mà bên kia tạo/chủ khoá/được gán dạy —
+//     thử cả 2 chiều, vì API không biết trước ai là học viên/giảng viên (TeacherReachChecker).
 //   - (b) phụ huynh<->con: parent_student_relations.status = active (đã xác nhận — pending/revoked
 //     không tính).
 //   - (b2) phụ huynh<->giảng viên: phụ huynh có liên kết con active mà con đang ghi danh khoá của giảng viên
-//     đó hoặc đang học lớp giảng viên đó được gán dạy (ParentTeacherChecker). Không đủ điều kiện vẫn từ chối.
+//     đó hoặc đang học lớp giảng viên đó dạy (TeacherReachChecker), và liên kết còn cho phép liên hệ giảng viên. Không đủ điều kiện vẫn từ chối.
 //   - (c) bạn bè: friendships.status = ACCEPTED giữa hai người (FriendshipChecker; PENDING, DECLINED
 //     và CANCELLED không tính). Chưa nối checker (nil) thì nhánh này trả false — đóng chứ không mở cửa.
 //   - (d) một trong hai là SYSTEM_ADMIN.
@@ -600,19 +600,17 @@ func (s *ConversationService) canCreateDirectConversation(ctx context.Context, u
 		}
 	}
 
-	abIsStudentTeacher, err := s.enrollmentRepo.HasActiveEnrollmentWithInstructor(ctx, userA, userB)
-	if err != nil {
-		return false, err
-	}
-	if abIsStudentTeacher {
-		return true, nil
-	}
-	baIsStudentTeacher, err := s.enrollmentRepo.HasActiveEnrollmentWithInstructor(ctx, userB, userA)
-	if err != nil {
-		return false, err
-	}
-	if baIsStudentTeacher {
-		return true, nil
+	// (a)+(b2) giảng viên <-> học viên hoặc phụ huynh của học viên: thử cả 2 chiều vì API không biết trước ai là giảng viên.
+	// Một nguồn duy nhất (TeacherReachChecker) cho cả guard lẫn danh bạ giảng viên. Chưa nối (nil) thì đóng.
+	if s.teacherReach != nil {
+		for _, pair := range [][2]uuid.UUID{{userA, userB}, {userB, userA}} {
+			if ok, err := s.teacherReach.IsStudentOfTeacher(ctx, pair[0], pair[1]); err != nil || ok {
+				return ok, err
+			}
+			if ok, err := s.teacherReach.IsParentOfTaughtStudent(ctx, pair[0], pair[1]); err != nil || ok {
+				return ok, err
+			}
+		}
 	}
 
 	hasParentChild, err := s.hasConfirmedParentChildRelation(ctx, userA, userB)
@@ -621,20 +619,6 @@ func (s *ConversationService) canCreateDirectConversation(ctx context.Context, u
 	}
 	if hasParentChild {
 		return true, nil
-	}
-
-	// (b2) phụ huynh <-> giảng viên của con (QA hồi quy A-06, quyết định chủ dự án 03/10): thử cả 2 chiều vì API
-	// không biết trước ai là phụ huynh. Chỉ khi liên kết con đã xác nhận và giảng viên đang dạy lớp/khoá con ghi danh.
-	if s.parentTeacherChecker != nil {
-		for _, pair := range [][2]uuid.UUID{{userA, userB}, {userB, userA}} {
-			ok, err := s.parentTeacherChecker.ParentHasChildTaughtBy(ctx, pair[0], pair[1])
-			if err != nil {
-				return false, err
-			}
-			if ok {
-				return true, nil
-			}
-		}
 	}
 
 	// (c) bạn bè: CHỈ dòng ACCEPTED (xem FriendshipChecker.AreFriends).

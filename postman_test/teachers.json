@@ -33,6 +33,13 @@
         "method": "DELETE",
         "url": "{{base_url}}/teachers/{{teacher_id}}"
       }
+    },
+    {
+      "name": "Get My Contacts",
+      "request": {
+        "method": "GET",
+        "url": "{{base_url}}/teachers/me/contacts?kind=all&limit=200"
+      }
     }
   ]
 }

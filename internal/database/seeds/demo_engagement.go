@@ -65,17 +65,23 @@ func (s *Seeder) SeedDemoEngagement(users map[string]model.User, courses map[str
 // SeedDemoUsers (hash DemoPassword, gán role STUDENT, từ chối dùng lại tài khoản không phải demo).
 // Trả về bản sao của users đã gộp thêm học viên phụ; map đầu vào không bị sửa.
 func (s *Seeder) SeedDemoExtraStudents(users map[string]model.User) (map[string]model.User, error) {
+	return s.ensureDemoUsers(users, demoExtraStudents)
+}
+
+// ensureDemoUsers tạo (idempotent) các tài khoản demo trong specs rồi trả bản sao users đã gộp thêm; map đầu vào không bị sửa.
+// Hash DemoPassword, gán system role theo spec, từ chối dùng lại tài khoản không phải demo.
+func (s *Seeder) ensureDemoUsers(users map[string]model.User, specs []demoUserSpec) (map[string]model.User, error) {
 	hash, err := utils.HashPassword(DemoPassword)
 	if err != nil {
 		return nil, fmt.Errorf("failed to hash demo password: %w", err)
 	}
 
-	all := make(map[string]model.User, len(users)+len(demoExtraStudents))
+	all := make(map[string]model.User, len(users)+len(specs))
 	for k, v := range users {
 		all[k] = v
 	}
 
-	for _, spec := range demoExtraStudents {
+	for _, spec := range specs {
 		var user model.User
 		err := s.db.Where("email = ?", spec.Email).First(&user).Error
 		switch {

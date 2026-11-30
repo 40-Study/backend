@@ -17,6 +17,8 @@ type Repositories struct {
 	// ===== Organization =====
 	Organization  *repository.OrganizationRepository
 	ParentStudent *repository.ParentStudentRepository
+	// TeacherReach: SSOT "giảng viên nhắn được ai" (guard tạo hội thoại + danh bạ giảng viên).
+	TeacherReach *repository.TeacherReachRepository
 	// ParentChildRead: truy vấn chỉ-đọc cho các route phụ huynh xem lớp/bài tập/insight/gợi ý khoá của con.
 	ParentChildRead *repository.ParentChildReadRepository
 
@@ -168,6 +170,7 @@ func InitRepositories(db *gorm.DB) *Repositories {
 		// ===== Organization =====
 		Organization:    repository.NewOrganizationRepository(db),
 		ParentStudent:   repository.NewParentStudentRepository(db),
+		TeacherReach:    repository.NewTeacherReachRepository(db),
 		ParentChildRead: repository.NewParentChildReadRepository(db),
 
 		// ===== Teacher =====

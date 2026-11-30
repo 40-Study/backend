@@ -54,3 +54,52 @@ type TeacherStudentListResponseDTO struct {
 	Page     int                 `json:"page"`
 	PageSize int                 `json:"page_size"`
 }
+
+// TeacherContactContextDTO: một khoá/lớp mà giáo viên dạy học viên (danh bạ nhắn tin).
+type TeacherContactContextDTO struct {
+	CourseID   *uuid.UUID `json:"course_id"`
+	CourseName *string    `json:"course_name"`
+	ClassID    *uuid.UUID `json:"class_id"`
+	ClassName  *string    `json:"class_name"`
+	Completed  bool       `json:"completed"`
+}
+
+// TeacherContactChildDTO: con của một phụ huynh trong danh bạ.
+type TeacherContactChildDTO struct {
+	UserID uuid.UUID `json:"user_id"`
+	Name   string    `json:"name"`
+}
+
+// TeacherContactDTO: MỘT người giáo viên nhắn được. Cố ý KHÔNG có số điện thoại hay email (danh bạ nhắn tin không cần,
+// và phụ huynh chưa đồng ý chia sẻ). Học viên có Contexts; phụ huynh có Children (mảng rỗng, không null).
+type TeacherContactDTO struct {
+	UserID   uuid.UUID                  `json:"user_id"`
+	Kind     string                     `json:"kind"`
+	Name     string                     `json:"name"`
+	UserName string                     `json:"user_name"`
+	Avatar   *string                    `json:"avatar"`
+	IsOnline bool                       `json:"is_online"`
+	// IsBlocked: có chặn ở một trong hai chiều giữa giáo viên và người này; vẫn nằm trong danh bạ, nhưng không tạo được DM mới.
+	IsBlocked bool `json:"is_blocked"`
+	Contexts []TeacherContactContextDTO `json:"contexts"`
+	Children []TeacherContactChildDTO   `json:"children"`
+}
+
+// TeacherContactOptionDTO: một mục bộ lọc khoá/lớp. CourseID chỉ có ở lớp (lớp thuộc khoá nào).
+type TeacherContactOptionDTO struct {
+	ID       uuid.UUID  `json:"id"`
+	Name     string     `json:"name"`
+	CourseID *uuid.UUID `json:"course_id,omitempty"`
+}
+
+type TeacherContactFiltersDTO struct {
+	Courses []TeacherContactOptionDTO `json:"courses"`
+	Classes []TeacherContactOptionDTO `json:"classes"`
+}
+
+// TeacherContactsResponse: phản hồi GET /teachers/me/contacts. Total là số người khớp bộ lọc TRƯỚC khi cắt limit.
+type TeacherContactsResponse struct {
+	Contacts []TeacherContactDTO      `json:"contacts"`
+	Total    int                      `json:"total"`
+	Filters  TeacherContactFiltersDTO `json:"filters"`
+}

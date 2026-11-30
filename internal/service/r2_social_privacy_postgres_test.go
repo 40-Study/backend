@@ -15,7 +15,6 @@ import (
 	"gorm.io/gorm"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
-	"study.com/v1/internal/repository"
 )
 
 func TestR2_XoaNhom_DongHoiThoaiNhom(t *testing.T) {
@@ -131,8 +130,8 @@ func newR2PT(t *testing.T, wired bool) *r2PT {
 	t.Helper()
 	db := isolatedAPISchema(t)
 	svc := newConversationServiceForTest(db)
-	if wired {
-		svc.SetParentTeacherChecker(repository.NewParentStudentRepository(db))
+	if !wired {
+		svc.SetTeacherReach(nil) // helper dùng chung đã nối sẵn: gỡ ra để kiểm trường hợp chưa nối thì đóng
 	}
 	return &r2PT{t: t, db: db, svc: svc}
 }
