@@ -237,9 +237,12 @@ func (s *AssignmentService) Create(ctx context.Context, actorID uuid.UUID, isAdm
 		TimeLimit:           timeLimit,
 		MemoryLimit:         memoryLimit,
 		AllowLateSubmission: req.AllowLateSubmission,
-		LatePenaltyPercent:  req.LatePenaltyPercent,
-		MaxLateDays:         req.MaxLateDays,
-		GracePeriodMinutes:  req.GracePeriodMinutes,
+		LatePenaltyPercent:  defaultLatePenaltyPercent,
+		MaxLateDays:         defaultMaxLateDays,
+		GracePeriodMinutes:  defaultGracePeriodMinutes,
+	}
+	if err := applyLateSettings(assignment, nil, req.LatePenaltyPercent, req.MaxLateDays, req.GracePeriodMinutes); err != nil {
+		return nil, err
 	}
 
 	if req.StartTime != nil {
@@ -419,6 +422,9 @@ func (s *AssignmentService) Update(ctx context.Context, id uuid.UUID, req dto.Up
 			return nil, errInvalidMemoryLimit()
 		}
 		assignment.MemoryLimit = *req.MemoryLimit
+	}
+	if err := applyLateSettings(assignment, req.AllowLateSubmission, req.LatePenaltyPercent, req.MaxLateDays, req.GracePeriodMinutes); err != nil {
+		return nil, err
 	}
 	if req.StartTime != nil {
 		if t, err := time.Parse(time.RFC3339, *req.StartTime); err == nil {

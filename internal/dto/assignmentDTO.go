@@ -16,10 +16,11 @@ type CreateAssignmentDTO struct {
 	StartTime   *string  `json:"start_time"`
 	EndTime     *string  `json:"end_time"`
 	// Late submission settings
+	// Omitted = default (10 %/day, 3 days, 15 minutes); an explicit 0 is stored as 0.
 	AllowLateSubmission bool `json:"allow_late_submission"`
-	LatePenaltyPercent  int  `json:"late_penalty_percent"`
-	MaxLateDays         int  `json:"max_late_days"`
-	GracePeriodMinutes  int  `json:"grace_period_minutes"`
+	LatePenaltyPercent  *int `json:"late_penalty_percent"`
+	MaxLateDays         *int `json:"max_late_days"`
+	GracePeriodMinutes  *int `json:"grace_period_minutes"`
 }
 
 type UpdateAssignmentDTO struct {
@@ -32,6 +33,11 @@ type UpdateAssignmentDTO struct {
 	MemoryLimit *int      `json:"memory_limit"`
 	StartTime   *string   `json:"start_time"`
 	EndTime     *string   `json:"end_time"`
+	// Late submission settings (nil = unchanged; 0 is a real value).
+	AllowLateSubmission *bool `json:"allow_late_submission"`
+	LatePenaltyPercent  *int  `json:"late_penalty_percent"`
+	MaxLateDays         *int  `json:"max_late_days"`
+	GracePeriodMinutes  *int  `json:"grace_period_minutes"`
 }
 
 type AssignmentResponseDTO struct {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -287,5 +288,100 @@ func TestAssignmentSubmit_CompileOutputAndPerTestResults(t *testing.T) {
 	raw, _ := json.Marshal(row)
 	if strings.Contains(string(raw), "secret-hidden") || !strings.Contains(string(raw), `"tests":[`) {
 		t.Fatalf("GET /submissions/:id body: %s", raw)
+	}
+}
+
+func TestAssignmentSubmit_NoTestCasesIsRejectedUpFront(t *testing.T) {
+	judge := &stallingJudge{status: 3}
+	e := newLiveJudgeEnv(t, judge)
+	if err := e.f.db.Where("assignment_id = ?", e.assignment.ID).Delete(&model.TestCase{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Published before tests were required: code is refused, never stored to wait for a verdict.
+	for i := 0; i < 2; i++ {
+		_, err := e.submit("print(input())")
+		var ce *ContestError
+		if !errors.As(err, &ce) || ce.Code != "ASSIGNMENT_NO_TEST_CASES" || ce.Status != 400 || strings.Contains(ce.Message, "công bố") {
+			t.Fatalf("submit %d to a code assignment without tests: %v (want the student-facing message)", i, err)
+		}
+	}
+	if n := e.submissionCount(t); n != 0 || judge.calls != 0 {
+		t.Fatalf("rows=%d judge calls=%d, want nothing stored or judged", n, judge.calls)
+	}
+}
+
+func TestAssignmentSubmit_LateQuizScoreMatchesStoredScore(t *testing.T) {
+	e := newLiveJudgeEnv(t, &stallingJudge{status: 3})
+	quiz := `{"type":"multiple_choice","questions":[{"question":"1+1","answers":["1","2"],"correctIndex":1},{"question":"2+2","answers":["4","5"],"correctIndex":0}]}`
+	e.setAssignment(t, map[string]interface{}{"language": pq.StringArray{"json"}, "starter_code": quiz,
+		"end_time": time.Now().Add(-30 * time.Hour), "allow_late_submission": true, "late_penalty_percent": 10, "max_late_days": 3})
+	sub, err := e.svc.Submit(context.Background(), false, dto.CreateSubmissionDTO{AssignmentID: e.assignment.ID.String(), UserID: e.student.ID.String(), Language: "json", Code: `{"answers":[1,0]}`})
+	if err != nil || sub.LatePenaltyPercent != 20 {
+		t.Fatalf("late quiz submit: %+v err=%v", sub, err)
+	}
+	row := waitForGradedSubmission(t, e.f.db, sub.ID)
+	var saved struct {
+		Score int `json:"score"`
+	}
+	if err := json.Unmarshal([]byte(row.Code), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if row.Score != 80 || saved.Score != 80 {
+		t.Fatalf("late quiz: column score=%d, score in saved answers=%d, want both 80", row.Score, saved.Score)
+	}
+}
+
+func TestAssignmentCreateUpdate_ExplicitZeroLateSettingsStayZero(t *testing.T) {
+	e := newLiveJudgeEnv(t, &stallingJudge{status: 3})
+	assignments := e.assignmentService()
+	ctx := context.Background()
+	zero := 0
+	stored := func(id uuid.UUID) model.Assignment {
+		t.Helper()
+		var a model.Assignment
+		if err := e.f.db.First(&a, "id = ?", id).Error; err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	base := dto.CreateAssignmentDTO{ClassID: e.assignment.ClassID.String(), Title: "Late rules", Description: "d", Difficulty: "easy", Language: []string{"python"}}
+
+	explicit := base
+	explicit.GracePeriodMinutes, explicit.LatePenaltyPercent, explicit.MaxLateDays = &zero, &zero, &zero
+	created, err := assignments.Create(ctx, e.student.ID, true, explicit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := stored(created.ID); a.GracePeriodMinutes != 0 || a.LatePenaltyPercent != 0 || a.MaxLateDays != 0 {
+		t.Fatalf("explicit 0 stored as grace=%d penalty=%d days=%d", a.GracePeriodMinutes, a.LatePenaltyPercent, a.MaxLateDays)
+	}
+
+	omitted, err := assignments.Create(ctx, e.student.ID, true, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := stored(omitted.ID); a.GracePeriodMinutes != 15 || a.LatePenaltyPercent != 10 || a.MaxLateDays != 3 || a.AllowLateSubmission {
+		t.Fatalf("omitted settings: grace=%d penalty=%d days=%d allow=%v, want defaults 15/10/3/false", a.GracePeriodMinutes, a.LatePenaltyPercent, a.MaxLateDays, a.AllowLateSubmission)
+	}
+
+	allow := true
+	if _, err := assignments.Update(ctx, omitted.ID, dto.UpdateAssignmentDTO{AllowLateSubmission: &allow, GracePeriodMinutes: &zero, LatePenaltyPercent: &zero, MaxLateDays: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	if a := stored(omitted.ID); a.GracePeriodMinutes != 0 || a.LatePenaltyPercent != 0 || a.MaxLateDays != 0 || !a.AllowLateSubmission {
+		t.Fatalf("update to 0: %+v", a)
+	}
+	title := "renamed"
+	if _, err := assignments.Update(ctx, omitted.ID, dto.UpdateAssignmentDTO{Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	if a := stored(omitted.ID); a.GracePeriodMinutes != 0 || !a.AllowLateSubmission {
+		t.Fatalf("update without late fields changed them: %+v", a)
+	}
+
+	bad := 101
+	var ve *ContestValidationError
+	if _, err := assignments.Update(ctx, omitted.ID, dto.UpdateAssignmentDTO{LatePenaltyPercent: &bad}); !errors.As(err, &ve) {
+		t.Fatalf("penalty 101: %v", err)
 	}
 }

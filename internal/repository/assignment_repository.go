@@ -41,8 +41,28 @@ func NewAssignmentRepository(db *gorm.DB) *AssignmentRepository {
 	return &AssignmentRepository{db: db}
 }
 
+// Create inserts the assignment. GORM leaves zero values of columns with a `default:` tag out of the
+// INSERT, so an explicit 0 (grace period, late penalty, max late days) or false would become the column
+// default: those settings are written again as given, in the same transaction.
 func (r *AssignmentRepository) Create(ctx context.Context, assignment *model.Assignment) error {
-	return r.db.WithContext(ctx).Create(assignment).Error
+	// Captured before the INSERT: GORM writes the column defaults it got back into the struct.
+	given := map[string]interface{}{
+		"allow_late_submission": assignment.AllowLateSubmission,
+		"late_penalty_percent":  assignment.LatePenaltyPercent,
+		"max_late_days":         assignment.MaxLateDays,
+		"grace_period_minutes":  assignment.GracePeriodMinutes,
+	}
+	allow, penalty, days, grace := assignment.AllowLateSubmission, assignment.LatePenaltyPercent, assignment.MaxLateDays, assignment.GracePeriodMinutes
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(assignment).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Assignment{}).Where("id = ?", assignment.ID).UpdateColumns(given).Error; err != nil {
+			return err
+		}
+		assignment.AllowLateSubmission, assignment.LatePenaltyPercent, assignment.MaxLateDays, assignment.GracePeriodMinutes = allow, penalty, days, grace
+		return nil
+	})
 }
 
 func (r *AssignmentRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Assignment, error) {
