@@ -228,11 +228,22 @@ func TestPresignedURL_DoiHostSauKhiKy_BiTuChoi(t *testing.T) {
 	}
 }
 
-func TestNewMinioClient_PublicEndpointKhongHopLe_BaoLoi(t *testing.T) {
+// Endpoint công khai sai định dạng không được làm sập khởi động: cảnh báo rồi ký bằng host nội bộ như trước.
+func TestNewMinioClient_PublicEndpointKhongHopLe_KyBangHostNoiBo(t *testing.T) {
+	internalSrv := httptest.NewServer(newFakeS3())
+	defer internalSrv.Close()
 	for _, bad := range []string{"localhost:9000", "ftp://cdn.example.com", "http://", "cdn.example.com"} {
-		cfg := unreachableInternalCfg(bad)
-		if _, err := NewMinioClient(&cfg); err == nil {
-			t.Errorf("MINIO_PUBLIC_ENDPOINT=%q: muốn lỗi", bad)
+		m := newClientFor(t, internalSrv, config.Config{MinioPublicEndpoint: bad})
+		if m.presignClient != nil {
+			t.Errorf("MINIO_PUBLIC_ENDPOINT=%q: không được dựng client công khai", bad)
+		}
+		got, err := m.GetPresignedDownloadURL(t.Context(), "videos", "a.pdf", time.Minute)
+		if err != nil {
+			t.Errorf("MINIO_PUBLIC_ENDPOINT=%q: %v", bad, err)
+			continue
+		}
+		if !strings.HasPrefix(got, internalSrv.URL+"/videos/a.pdf?") {
+			t.Errorf("MINIO_PUBLIC_ENDPOINT=%q: url=%s, muốn ký theo host nội bộ %s", bad, got, internalSrv.URL)
 		}
 	}
 }

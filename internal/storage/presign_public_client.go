@@ -32,8 +32,9 @@ func minioRegion(cfg *config.Config) string {
 	return defaultMinioRegion
 }
 
-// newPresignClient dựng client ký URL theo MINIO_PUBLIC_ENDPOINT. Trả về (nil, nil) khi chưa cấu hình endpoint công khai:
-// khi đó caller dùng client nội bộ như trước.
+// newPresignClient dựng client ký URL theo MINIO_PUBLIC_ENDPOINT. Trả về (nil, nil) khi chưa cấu hình endpoint công khai
+// hoặc giá trị không hợp lệ (không phải http(s)://host): khi đó caller ký bằng client nội bộ như trước. Giá trị sai chỉ
+// cảnh báo, không dừng khởi động: một lần deploy sập còn tệ hơn link presigned hỏng.
 func newPresignClient(cfg *config.Config) (*minio.Client, error) {
 	public := publicBaseURL(cfg)
 	if public == "" {
@@ -41,7 +42,8 @@ func newPresignClient(cfg *config.Config) (*minio.Client, error) {
 	}
 	u, err := url.Parse(public)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("invalid MINIO_PUBLIC_ENDPOINT %q: want http(s)://host[:port]", public)
+		log.Printf("[storage] WARNING: invalid MINIO_PUBLIC_ENDPOINT %q (want http(s)://host[:port]); presigned URLs fall back to being signed for the internal endpoint and will not work from outside.", public)
+		return nil, nil
 	}
 	if u.Path != "" || u.RawQuery != "" {
 		log.Printf("[storage] WARNING: MINIO_PUBLIC_ENDPOINT %q has a path/query; presigned URLs are signed for %s://%s only (a signature cannot survive a path rewrite), so MinIO must be served at the root of that host. Unsigned object URLs keep the path.", public, u.Scheme, u.Host)
