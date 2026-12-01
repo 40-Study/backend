@@ -655,7 +655,7 @@ func buildChildAssignmentDto(a model.Assignment, subs []model.Submission, now ti
 		if sub.Verdict == model.VerdictAccepted {
 			item.Status = "completed"
 		}
-		if sub.TestCasesPassed > best.TestCasesPassed {
+		if sub.Score > best.Score || (sub.Score == best.Score && sub.TestCasesPassed > best.TestCasesPassed) {
 			best = sub
 		}
 	}
@@ -663,6 +663,7 @@ func buildChildAssignmentDto(a model.Assignment, subs []model.Submission, now ti
 	item.BestVerdict = &verdict
 	item.TestCasesPassed = best.TestCasesPassed
 	item.TotalTestCases = best.TotalTestCases
+	item.BestScore = best.Score
 	return item
 }
 

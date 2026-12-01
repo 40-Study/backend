@@ -179,6 +179,9 @@ func (s *AssignmentService) Create(ctx context.Context, actorID uuid.UUID, isAdm
 	if memoryLimit <= 0 {
 		memoryLimit = 256
 	}
+	if !validJudgeMemoryMB(memoryLimit) {
+		return nil, errInvalidMemoryLimit()
+	}
 
 	// Parse ClassID if provided
 	var classID *uuid.UUID
@@ -398,6 +401,12 @@ func (s *AssignmentService) Update(ctx context.Context, id uuid.UUID, req dto.Up
 	}
 	if req.Language != nil {
 		assignment.Language = *req.Language
+		// A published assignment turned into a code assignment must already have test cases.
+		if assignment.IsPublished {
+			if err := s.ensureTestCasesForCode(ctx, assignment); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if req.StarterCode != nil {
 		assignment.StarterCode = *req.StarterCode
@@ -406,6 +415,9 @@ func (s *AssignmentService) Update(ctx context.Context, id uuid.UUID, req dto.Up
 		assignment.TimeLimit = *req.TimeLimit
 	}
 	if req.MemoryLimit != nil {
+		if !validJudgeMemoryMB(*req.MemoryLimit) {
+			return nil, errInvalidMemoryLimit()
+		}
 		assignment.MemoryLimit = *req.MemoryLimit
 	}
 	if req.StartTime != nil {
@@ -467,6 +479,9 @@ func (s *AssignmentService) Publish(ctx context.Context, id uuid.UUID, livekitSv
 	}
 	// QA4-T08: không công bố một bài đã quá hạn nộp.
 	if err := ensureDueInFuture(assignment.EndTime, time.Now()); err != nil {
+		return nil, err
+	}
+	if err := s.ensureTestCasesForCode(ctx, assignment); err != nil {
 		return nil, err
 	}
 
@@ -543,7 +558,37 @@ func (s *AssignmentService) DeleteTestCase(ctx context.Context, assignmentID, te
 	if err := s.requireClassWritableFor(ctx, assignmentID); err != nil {
 		return err
 	}
+	// The last test case of a published code assignment stays: without it every submission would
+	// be left ungraded. Unpublish first to rebuild the tests.
+	assignment, err := s.repo.GetByID(ctx, assignmentID)
+	if err != nil {
+		return err
+	}
+	if assignment != nil && assignment.IsPublished && assignmentNeedsTestCases(assignment.Language) {
+		tests, err := s.testCaseRepo.GetByAssignment(ctx, assignmentID)
+		if err != nil {
+			return err
+		}
+		if len(tests) == 1 && tests[0].ID == testCaseID {
+			return ErrAssignmentNoTestCases
+		}
+	}
 	return s.testCaseRepo.DeleteFromAssignment(ctx, assignmentID, testCaseID)
+}
+
+// ensureTestCasesForCode: ErrAssignmentNoTestCases for a code assignment without any test case.
+func (s *AssignmentService) ensureTestCasesForCode(ctx context.Context, assignment *model.Assignment) error {
+	if !assignmentNeedsTestCases(assignment.Language) {
+		return nil
+	}
+	tests, err := s.testCaseRepo.GetByAssignment(ctx, assignment.ID)
+	if err != nil {
+		return err
+	}
+	if len(tests) == 0 {
+		return ErrAssignmentNoTestCases
+	}
+	return nil
 }
 
 // CanManage (S2): admin luôn được; còn lại phải là chủ assignment (host phiên / giảng viên lớp /
@@ -788,6 +833,7 @@ func (s *AssignmentService) GetSandbox(ctx context.Context, assignmentID uuid.UU
 			Verdict:         string(lastSub.Verdict),
 			TestCasesPassed: lastSub.TestCasesPassed,
 			TotalTestCases:  lastSub.TotalTestCases,
+			Score:           lastSub.Score,
 			SubmittedAt:     lastSub.CreatedAt.Format(time.RFC3339),
 		}
 	}

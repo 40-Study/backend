@@ -31,20 +31,13 @@ func NewSubmissionHandler(svc service.SubmissionServiceInterface, permChecker *m
 	return &SubmissionHandler{svc: svc, permChecker: permChecker}
 }
 
-// respondJudgeUnavailable: Judge0 không phản hồi -> 503 JUDGE_UNAVAILABLE giống các route bài học/cuộc thi,
-// không bao giờ trả err.Error() (chứa địa chỉ máy chấm). Trả false khi err không phải lỗi máy chấm.
-func respondJudgeUnavailable(c *fiber.Ctx, err error) (bool, error) {
-	if !errors.Is(err, service.ErrJudgeUnavailable) {
-		return false, nil
-	}
-	return true, respondContestError(c, err)
-}
-
-// respondLanguageUnsupported: ngôn ngữ máy chấm không chạy được -> 422 ERR_LANGUAGE_UNSUPPORTED (QA6 S6-01, C11); ngôn ngữ
-// ngoài danh sách của bài -> 400 ERR_LANGUAGE_NOT_ALLOWED (QA6 review M3).
-func respondLanguageUnsupported(c *fiber.Ctx, err error) (bool, error) {
+// respondCodedSubmissionError: lỗi nghiệp vụ có mã của service (JUDGE_UNAVAILABLE 503, JUDGE_BUSY 409,
+// ASSIGNMENT_DEADLINE_PASSED 409, ERR_LANGUAGE_UNSUPPORTED 422, ERR_LANGUAGE_NOT_ALLOWED 400, lỗi kiểm tra đầu vào 400)
+// -> trả đúng status/code/message, không bao giờ err.Error() (lỗi máy chấm chứa địa chỉ Judge0). Trả false với lỗi khác.
+func respondCodedSubmissionError(c *fiber.Ctx, err error) (bool, error) {
 	var ce *service.ContestError
-	if !errors.As(err, &ce) || (ce.Code != "ERR_LANGUAGE_UNSUPPORTED" && ce.Code != "ERR_LANGUAGE_NOT_ALLOWED") {
+	var ve *service.ContestValidationError
+	if !errors.As(err, &ce) && !errors.As(err, &ve) {
 		return false, nil
 	}
 	return true, respondContestError(c, err)
@@ -82,7 +75,7 @@ func (h *SubmissionHandler) Submit(c *fiber.Ctx) error {
 		if errors.Is(err, service.ErrClassArchived) {
 			return assignmentWriteFail(c, err)
 		}
-		if handled, resp := respondLanguageUnsupported(c, err); handled {
+		if handled, resp := respondCodedSubmissionError(c, err); handled {
 			return resp
 		}
 		if errors.Is(err, service.ErrAssignmentNotFound) {
@@ -114,14 +107,16 @@ func (h *SubmissionHandler) GetByID(c *fiber.Ctx) error {
 		if status := submissionErrorStatus(err); status != 0 {
 			return c.Status(status).JSON(fiber.Map{"error": err.Error()})
 		}
-		// Người không xem được bài tập: cùng 404, cùng thông điệp với id bài nộp không tồn tại (không dò được id).
+		// Người không xem được bài tập: xử lý như id không tồn tại (không dò được id).
 		if errors.Is(err, service.ErrAssignmentNotFound) {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "submission not found"})
+			return c.Next()
 		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
+	// Không phải bài nộp bài tập lớp mà người gọi xem được: nhường cho route bài nộp bài tập khoá học cùng đường dẫn
+	// (GET /submissions/:submissionId, đăng ký sau). Route đó trả 404 khi id cũng không phải bài nộp của nó.
 	if submission == nil {
-		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "submission not found"})
+		return c.Next()
 	}
 
 	return c.JSON(fiber.Map{"data": submission})
@@ -198,10 +193,7 @@ func (h *SubmissionHandler) RunCode(c *fiber.Ctx) error {
 
 	result, err := h.svc.RunCode(c.Context(), requesterID, isAdminActor(c, h.permChecker, requesterID), req)
 	if err != nil {
-		if handled, resp := respondJudgeUnavailable(c, err); handled {
-			return resp
-		}
-		if handled, resp := respondLanguageUnsupported(c, err); handled {
+		if handled, resp := respondCodedSubmissionError(c, err); handled {
 			return resp
 		}
 		if errors.Is(err, service.ErrAssignmentNotFound) {
@@ -226,10 +218,7 @@ func (h *SubmissionHandler) RunCustomCode(c *fiber.Ctx) error {
 
 	result, err := h.svc.RunCustomCode(c.Context(), requesterID, isAdminActor(c, h.permChecker, requesterID), req)
 	if err != nil {
-		if handled, resp := respondJudgeUnavailable(c, err); handled {
-			return resp
-		}
-		if handled, resp := respondLanguageUnsupported(c, err); handled {
+		if handled, resp := respondCodedSubmissionError(c, err); handled {
 			return resp
 		}
 		if errors.Is(err, service.ErrAssignmentNotFound) {

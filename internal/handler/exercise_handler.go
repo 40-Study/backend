@@ -32,6 +32,22 @@ func (h *ExerciseHandler) canManageExercise(c *fiber.Ctx, exerciseID uuid.UUID) 
 	return err == nil && allowed
 }
 
+// canReadExercise: người quản lý, hoặc học viên mở được một bài học có bài tập này (đã ghi danh hoặc bài học thử).
+// Trước đây chỉ cần đăng nhập là đọc được đề, code mẫu và test công khai của mọi bài tập, kể cả khoá trả phí.
+func (h *ExerciseHandler) canReadExercise(c *fiber.Ctx, exerciseID uuid.UUID) bool {
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok {
+		return false
+	}
+	allowed, err := h.service.CanRead(c.Context(), exerciseID, userID, isAdminActor(c, h.permChecker, userID))
+	return err == nil && allowed
+}
+
+// exerciseNotFound: người không đọc được bài tập nhận cùng 404 như id không tồn tại (không dò được id).
+func exerciseNotFound(c *fiber.Ctx) error {
+	return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "Exercise not found", "code": "EXERCISE_NOT_FOUND"})
+}
+
 // requireExerciseManager ghi 403 và trả ok=false khi người gọi không quản lý bài tập; caller chỉ
 // cần `return err` (nil sau khi đã ghi response).
 func (h *ExerciseHandler) requireExerciseManager(c *fiber.Ctx, exerciseID uuid.UUID) (bool, error) {
@@ -115,6 +131,9 @@ func (h *ExerciseHandler) GetExerciseByID(c *fiber.Ctx) error {
 		})
 	}
 
+	if !h.canReadExercise(c, id) {
+		return exerciseNotFound(c)
+	}
 	// S2: test case ẩn chỉ trả cho người quản lý bài tập; học viên chỉ nhận test mẫu.
 	exercise, err := h.service.GetExerciseByID(c.Context(), id, h.canManageExercise(c, id))
 	if err != nil {
@@ -134,7 +153,16 @@ func (h *ExerciseHandler) ListExercises(c *fiber.Ctx) error {
 	page := c.QueryInt("page", 1)
 	pageSize := c.QueryInt("page_size", 20)
 
-	exercises, err := h.service.ListExercises(c.Context(), page, pageSize)
+	// Danh sách bài tập là công cụ của người soạn: admin thấy hết, người khác chỉ thấy bài mình quản lý.
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"message": "Unauthorized"})
+	}
+	var managerID *uuid.UUID
+	if !isAdminActor(c, h.permChecker, userID) {
+		managerID = &userID
+	}
+	exercises, err := h.service.ListExercises(c.Context(), page, pageSize, managerID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"message": "Failed to retrieve exercises",
@@ -270,6 +298,9 @@ func (h *ExerciseHandler) GetTestCases(c *fiber.Ctx) error {
 		})
 	}
 
+	if !h.canReadExercise(c, exerciseID) {
+		return exerciseNotFound(c)
+	}
 	testCases, err := h.service.GetTestCases(c.Context(), exerciseID, h.canManageExercise(c, exerciseID))
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{

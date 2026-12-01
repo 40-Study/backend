@@ -1,7 +1,7 @@
 package handler
 
 // QA6 S6-01 (C11): chạy thử với ngôn ngữ máy chấm không chạy được -> 422 ERR_LANGUAGE_UNSUPPORTED (không phải 500).
-// Bỏ respondLanguageUnsupported khỏi RunCode/RunCustomCode thì cả hai ca ĐỎ (500).
+// Bỏ respondCodedSubmissionError khỏi RunCode/RunCustomCode thì cả hai ca ĐỎ (500).
 
 import (
 	"context"
@@ -68,7 +68,7 @@ func (langNotAllowedSvc) RunCustomCode(context.Context, uuid.UUID, bool, dto.Run
 }
 
 // QA6 review M3: ngôn ngữ ngoài danh sách của bài -> 400 ERR_LANGUAGE_NOT_ALLOWED ở cả nộp bài, chạy thử và chạy tuỳ ý
-// (không phải 500). Bỏ ERR_LANGUAGE_NOT_ALLOWED khỏi respondLanguageUnsupported hoặc khỏi Submit thì ca tương ứng ĐỎ.
+// (không phải 500). Bỏ ERR_LANGUAGE_NOT_ALLOWED khỏi respondCodedSubmissionError hoặc khỏi Submit thì ca tương ứng ĐỎ.
 func TestQA6_LanguageNotAllowed_400(t *testing.T) {
 	h := NewSubmissionHandler(langNotAllowedSvc{}, nil)
 	app := fiber.New()

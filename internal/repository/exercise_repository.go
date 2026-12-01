@@ -15,7 +15,10 @@ type ExerciseRepositoryInterface interface {
 	CreateExercise(ctx context.Context, exercise *model.CourseExercise) error
 	GetExerciseByID(ctx context.Context, id uuid.UUID) (*model.CourseExercise, error)
 	GetExerciseWithTestCases(ctx context.Context, id uuid.UUID) (*model.CourseExercise, error)
-	ListExercises(ctx context.Context, page, pageSize int) ([]model.CourseExercise, int64, error)
+	// ListExercises: managerID nil = every exercise (admin); otherwise only those managerID manages (see CanManage).
+	ListExercises(ctx context.Context, page, pageSize int, managerID *uuid.UUID) ([]model.CourseExercise, int64, error)
+	// LessonIDsForExercise: lessons that show the exercise (lesson_contents.exercise_id).
+	LessonIDsForExercise(ctx context.Context, exerciseID uuid.UUID) ([]uuid.UUID, error)
 	UpdateExercise(ctx context.Context, exercise *model.CourseExercise) error
 	DeleteExercise(ctx context.Context, id uuid.UUID) error
 	CanManage(ctx context.Context, exerciseID, userID uuid.UUID) (bool, error)
@@ -88,11 +91,19 @@ func (r *ExerciseRepository) GetExerciseWithTestCases(ctx context.Context, id uu
 	return &ex, nil
 }
 
-func (r *ExerciseRepository) ListExercises(ctx context.Context, page, pageSize int) ([]model.CourseExercise, int64, error) {
+func (r *ExerciseRepository) ListExercises(ctx context.Context, page, pageSize int, managerID *uuid.UUID) ([]model.CourseExercise, int64, error) {
 	var exercises []model.CourseExercise
 	var total int64
 
 	query := r.db.WithContext(ctx).Model(&model.CourseExercise{})
+	if managerID != nil {
+		query = query.Where(`course_exercises.created_by = @uid OR EXISTS (SELECT 1
+                       FROM lesson_contents lc
+                       JOIN lessons l ON l.id = lc.lesson_id
+                       JOIN sections s ON s.id = l.section_id AND s.deleted_at IS NULL
+                       JOIN courses co ON co.id = s.course_id AND co.deleted_at IS NULL
+                      WHERE lc.exercise_id = course_exercises.id AND co.instructor_id = @uid)`, sql.Named("uid", *managerID))
+	}
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
@@ -104,6 +115,12 @@ func (r *ExerciseRepository) ListExercises(ctx context.Context, page, pageSize i
 		Limit(pageSize).
 		Find(&exercises).Error
 	return exercises, total, err
+}
+
+func (r *ExerciseRepository) LessonIDsForExercise(ctx context.Context, exerciseID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := r.db.WithContext(ctx).Raw(`SELECT DISTINCT lesson_id FROM lesson_contents WHERE exercise_id = ?`, exerciseID).Scan(&ids).Error
+	return ids, err
 }
 
 func (r *ExerciseRepository) UpdateExercise(ctx context.Context, exercise *model.CourseExercise) error {

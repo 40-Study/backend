@@ -512,6 +512,11 @@ func RunPostMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// submissions.score (điểm đã trừ phạt nộp muộn) cho các bài nộp cũ, một lần; xem submission_score_backfill.go.
+	if err := runSubmissionScoreBackfill(db); err != nil {
+		return err
+	}
+
 	// Unique index theo lower(name) cho system_roles (QA7 backlog #155): dò tên trùng trước, trùng thì dừng với lỗi rõ ràng,
 	// xem system_role_name_ci_unique.go.
 	if err := runSystemRoleNameCIUnique(db); err != nil {

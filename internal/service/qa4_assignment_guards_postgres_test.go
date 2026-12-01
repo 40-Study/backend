@@ -105,6 +105,10 @@ func TestQA4_AssignmentDueDate_MustBeInFuture(t *testing.T) {
 	if err := f.db.First(&got, "id = ?", overdue.ID).Error; err != nil || got.IsPublished {
 		t.Fatalf("bài quá hạn vẫn được công bố (err=%v, published=%v)", err, got.IsPublished)
 	}
+	// Bài lập trình cần ít nhất một test case trước khi công bố.
+	if err := f.db.Create(&model.TestCase{AssignmentID: a.ID, Input: "1", ExpectedOutput: "1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if _, err := svc.Publish(ctx, a.ID, nil); err != nil {
 		t.Fatalf("công bố bài còn hạn: %v", err)
 	}

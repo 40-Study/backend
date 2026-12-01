@@ -20,7 +20,10 @@ type ExerciseServiceInterface interface {
 	GetExerciseByID(ctx context.Context, id uuid.UUID, includeHidden bool) (*dto.ExerciseDetailDTO, error)
 	// CanManage: người tạo / giảng viên chủ khoá gắn bài tập / admin (S2).
 	CanManage(ctx context.Context, exerciseID, userID uuid.UUID, isAdmin bool) (bool, error)
-	ListExercises(ctx context.Context, page, pageSize int) (*dto.ExerciseListDTO, error)
+	// ListExercises: managerID nil = every exercise (admin), otherwise only the exercises managerID manages.
+	ListExercises(ctx context.Context, page, pageSize int, managerID *uuid.UUID) (*dto.ExerciseListDTO, error)
+	// CanRead: managers, or learners who may open a lesson that shows the exercise (enrolled or free preview).
+	CanRead(ctx context.Context, exerciseID, userID uuid.UUID, isAdmin bool) (bool, error)
 	UpdateExercise(ctx context.Context, id uuid.UUID, req dto.UpdateExerciseDTO) (*dto.ExerciseResponseDTO, error)
 	DeleteExercise(ctx context.Context, id uuid.UUID) error
 
@@ -126,6 +129,25 @@ func (s *ExerciseService) CanManage(ctx context.Context, exerciseID, userID uuid
 	return s.repo.CanManage(ctx, exerciseID, userID)
 }
 
+// CanRead: the exercise statement and public tests are course content. Outside its managers, only a
+// learner who may open one of the lessons showing it (same rule as GET /lessons/:lessonId/exercises/:id:
+// enrolled, or a free-preview lesson) reads it.
+func (s *ExerciseService) CanRead(ctx context.Context, exerciseID, userID uuid.UUID, isAdmin bool) (bool, error) {
+	if ok, err := s.CanManage(ctx, exerciseID, userID, isAdmin); err != nil || ok {
+		return ok, err
+	}
+	lessons, err := s.repo.LessonIDsForExercise(ctx, exerciseID)
+	if err != nil {
+		return false, err
+	}
+	for _, lessonID := range lessons {
+		if s.lessonExerciseAccess(ctx, lessonID, exerciseID, userID, false) == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // withoutHiddenTests trả bản sao của detail đã bỏ test case ẩn. Cache Redis lưu bản ĐẦY ĐỦ (chỉ
 // server đọc), việc lọc theo người gọi diễn ra sau khi lấy cache — nếu lọc trước khi cache thì
 // giảng viên sẽ nhận bản đã lọc từ cache của học viên.
@@ -193,7 +215,7 @@ func (s *ExerciseService) getExerciseDetail(ctx context.Context, id uuid.UUID) (
 	return result, nil
 }
 
-func (s *ExerciseService) ListExercises(ctx context.Context, page, pageSize int) (*dto.ExerciseListDTO, error) {
+func (s *ExerciseService) ListExercises(ctx context.Context, page, pageSize int, managerID *uuid.UUID) (*dto.ExerciseListDTO, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -201,7 +223,7 @@ func (s *ExerciseService) ListExercises(ctx context.Context, page, pageSize int)
 		pageSize = 10
 	}
 
-	exercises, total, err := s.repo.ListExercises(ctx, page, pageSize)
+	exercises, total, err := s.repo.ListExercises(ctx, page, pageSize, managerID)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,62 @@
+package service
+
+import (
+	"fmt"
+	"time"
+
+	"study.com/v1/internal/model"
+)
+
+var (
+	// ErrAssignmentDeadlinePassed: after end_time (+ grace period) on an assignment without late submission.
+	ErrAssignmentDeadlinePassed = cerr(409, "ASSIGNMENT_DEADLINE_PASSED", "Bài tập đã quá hạn nộp.")
+	// ErrAssignmentJudgeBusy: the student's previous code submission to this assignment is still being graded.
+	ErrAssignmentJudgeBusy = cerr(409, "JUDGE_BUSY", "Bài nộp trước đang được chấm. Chờ kết quả trước khi nộp tiếp.")
+	// ErrAssignmentNoTestCases: a code assignment cannot be published, or stay published, without test cases.
+	ErrAssignmentNoTestCases = cerr(400, "ASSIGNMENT_NO_TEST_CASES", "Bài tập lập trình cần ít nhất một test case trước khi công bố.")
+)
+
+// errAssignmentLateWindowClosed: after end_time + max_late_days on an assignment that accepts late work.
+func errAssignmentLateWindowClosed(maxLateDays int) error {
+	return cerr(409, "ASSIGNMENT_LATE_WINDOW_CLOSED", fmt.Sprintf("Đã hết thời gian nộp muộn (tối đa %d ngày sau hạn nộp).", maxLateDays))
+}
+
+// assignmentLateness decides whether a submission made at now is accepted and how late it is.
+//   - No end_time, or now <= end_time + grace_period_minutes: on time.
+//   - Later and allow_late_submission is off: ErrAssignmentDeadlinePassed.
+//   - Later than end_time + max_late_days (when max_late_days > 0): ASSIGNMENT_LATE_WINDOW_CLOSED.
+//   - Otherwise late; every started day after end_time costs late_penalty_percent, capped at 100.
+func assignmentLateness(a *model.Assignment, now time.Time) (late bool, penaltyPercent int, err error) {
+	if a.EndTime == nil {
+		return false, 0, nil
+	}
+	grace := time.Duration(max(a.GracePeriodMinutes, 0)) * time.Minute
+	if !now.After(a.EndTime.Add(grace)) {
+		return false, 0, nil
+	}
+	if !a.AllowLateSubmission {
+		return false, 0, ErrAssignmentDeadlinePassed
+	}
+	const day = 24 * time.Hour
+	over := now.Sub(*a.EndTime)
+	if a.MaxLateDays > 0 && over > time.Duration(a.MaxLateDays)*day {
+		return false, 0, errAssignmentLateWindowClosed(a.MaxLateDays)
+	}
+	lateDays := int((over + day - 1) / day)
+	return true, min(max(lateDays*a.LatePenaltyPercent, 0), 100), nil
+}
+
+// assignmentNeedsTestCases: a code assignment (at least one language the judge runs, no multiple
+// choice or essay) is graded only against its test cases, so it needs at least one.
+func assignmentNeedsTestCases(languages []string) bool {
+	code := false
+	for _, l := range languages {
+		if isNonJudgeSubmissionLanguage(l) {
+			return false
+		}
+		if codeLanguageJudgeable(l) {
+			code = true
+		}
+	}
+	return code
+}

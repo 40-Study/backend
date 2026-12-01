@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -36,11 +37,15 @@ func (s *ExerciseService) lessonExerciseAccess(ctx context.Context, lessonID, ex
 	return cerr(404, "EXERCISE_NOT_FOUND", "Không tìm thấy bài tập trong bài học.")
 }
 
-func lessonSubmissionResult(sub *model.ExerciseSubmission) *dto.ContestCodeResult {
+func lessonSubmissionResult(sub *model.ExerciseSubmission, passPercentage int) *dto.ContestCodeResult {
 	out := &dto.ContestCodeResult{ID: sub.ID.String(), ProblemID: sub.ExerciseID, Language: sub.Language, Status: strings.ToUpper(sub.Verdict), Passed: sub.TestCasesPassed, Total: sub.TotalTestCases, MaxScore: 100, CreatedAt: sub.CreatedAt, Tests: []dto.ContestCodeTestResult{}}
 	if out.Total > 0 {
 		out.Score = 100 * out.Passed / out.Total
 	}
+	if len(sub.TestResults) > 0 {
+		_ = json.Unmarshal(sub.TestResults, &out.Tests)
+	}
+	setLessonPass(out, passPercentage)
 	if sub.ExecutionTimeMs != nil {
 		out.ExecutionTime = *sub.ExecutionTimeMs
 	}
@@ -48,6 +53,15 @@ func lessonSubmissionResult(sub *model.ExerciseSubmission) *dto.ContestCodeResul
 		out.MemoryUsed = *sub.MemoryUsedKB
 	}
 	return out
+}
+
+// setLessonPass applies the exercise's pass percentage (default 100: every test) to a graded result.
+func setLessonPass(result *dto.ContestCodeResult, passPercentage int) {
+	if passPercentage < 1 || passPercentage > 100 {
+		passPercentage = 100
+	}
+	passed := result.Total > 0 && result.Score >= passPercentage
+	result.PassPercentage, result.IsPassed = passPercentage, &passed
 }
 
 func (s *ExerciseService) LessonCode(ctx context.Context, lessonID, exerciseID, userID uuid.UUID, admin bool) (*LessonCodeDetail, error) {
@@ -61,7 +75,7 @@ func (s *ExerciseService) LessonCode(ctx context.Context, lessonID, exerciseID, 
 	out := &LessonCodeDetail{Exercise: exercise}
 	last, err := s.repo.GetLatestSubmission(ctx, exerciseID, userID)
 	if err == nil && last != nil {
-		out.LastSubmission = lessonSubmissionResult(last)
+		out.LastSubmission = lessonSubmissionResult(last, exercise.PassPercentage)
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
@@ -75,7 +89,7 @@ func (s *ExerciseService) JudgeLessonCode(ctx context.Context, lessonID, exercis
 	if s.judge == nil {
 		return nil, ErrJudgeUnavailable
 	}
-	if req.RequestID == uuid.Nil || strings.TrimSpace(req.Code) == "" || len(req.Code) > 60000 || len(req.Stdin) > 16000 {
+	if req.RequestID == uuid.Nil || invalidSourceCode(req.Code, req.Stdin) {
 		return nil, invalidField("code", "Mã nguồn hoặc đầu vào không hợp lệ.")
 	}
 	languageID, ok := CodeLanguageID(req.Language)
@@ -121,7 +135,7 @@ func (s *ExerciseService) JudgeLessonCode(ctx context.Context, lessonID, exercis
 				if previous.ExerciseID != exerciseID || previous.UserID != userID || previous.Language != req.Language || previous.Code != req.Code {
 					return cerr(409, "REQUEST_CONFLICT", "Mã lần nộp đã được sử dụng.")
 				}
-				result = lessonSubmissionResult(&previous)
+				result = lessonSubmissionResult(&previous, exercise.PassPercentage)
 				return nil
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
@@ -136,7 +150,9 @@ func (s *ExerciseService) JudgeLessonCode(ctx context.Context, lessonID, exercis
 			return nil
 		}
 		result.ID = req.RequestID.String()
-		sub := model.ExerciseSubmission{ID: req.RequestID, ExerciseID: exerciseID, UserID: userID, Code: req.Code, Language: req.Language, Verdict: strings.ToLower(result.Status), TestCasesPassed: result.Passed, TotalTestCases: result.Total, ExecutionTimeMs: &result.ExecutionTime, MemoryUsedKB: &result.MemoryUsed, CreatedAt: result.CreatedAt}
+		setLessonPass(result, exercise.PassPercentage)
+		tests, _ := json.Marshal(result.Tests)
+		sub := model.ExerciseSubmission{ID: req.RequestID, ExerciseID: exerciseID, UserID: userID, Code: req.Code, Language: req.Language, Verdict: strings.ToLower(result.Status), TestCasesPassed: result.Passed, TotalTestCases: result.Total, ExecutionTimeMs: &result.ExecutionTime, MemoryUsedKB: &result.MemoryUsed, TestResults: tests, CreatedAt: result.CreatedAt}
 		return tx.Create(&sub).Error
 	})
 	if err != nil && err.Error() == "exercise judge busy" {

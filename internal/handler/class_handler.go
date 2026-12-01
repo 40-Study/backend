@@ -73,6 +73,12 @@ func assignmentWriteFail(c *fiber.Ctx, err error) error {
 	if errors.Is(err, service.ErrDueDateInPast) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_DUE_DATE_IN_PAST", "message": err.Error(), "error": err.Error()})
 	}
+	// Lỗi nghiệp vụ có mã (ASSIGNMENT_NO_TEST_CASES, ...) trả đúng status/code/message của nó.
+	var coded *service.ContestError
+	var invalid *service.ContestValidationError
+	if errors.As(err, &coded) || errors.As(err, &invalid) {
+		return respondContestError(c, err)
+	}
 	// QA7 review M2: lỗi không xác định (DB, ...) log phía server + 500 ERR_INTERNAL chung, không đưa err.Error() ra body.
 	return RespondServiceError(c, err, internalErrorMessage)
 }

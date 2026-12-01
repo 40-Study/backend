@@ -56,6 +56,10 @@ func NewHTTPJudge0Client(baseURL string) *HTTPJudge0Client {
 // createJudge0Request creates a Judge0 submission request
 // cpuTimeLimit is per test case (not total assignment time), default 5 seconds, max 20 seconds
 func createJudge0Request(sourceCode string, languageID int, stdin string, expectedOutput string, cpuTimeLimit int, memoryLimit int) dto.Judge0SubmissionDTO {
+	// Rows saved before the 64 MB floor: never send a limit the runtimes cannot even start under.
+	if memoryLimit < minJudgeMemoryMB*1024 {
+		memoryLimit = minJudgeMemoryMB * 1024
+	}
 	return dto.Judge0SubmissionDTO{
 		SourceCode:     sourceCode,
 		LanguageID:     languageID,
@@ -87,34 +91,17 @@ func (c *HTTPJudge0Client) Submit(ctx context.Context, req dto.Judge0SubmissionD
 		return nil, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/submissions?base64_encoded=true&wait=true", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/submissions?base64_encoded=true&wait=true&fields="+judge0ResultFields, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.httpClient.Do(httpReq)
+	got, err := c.do(httpReq)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-	if err != nil {
-		return nil, err
-	}
-
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("judge0 status %d", resp.StatusCode)
-	}
-	var result dto.Judge0ResponseDTO
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, err
-	}
-
-	if err := decodeJudgeResult(&result); err != nil {
-		return nil, err
-	}
+	result := *got
 	// Some installations enqueue even with wait=true. Poll that token, never create another job.
 	for result.Status.ID <= 2 && result.Token != "" {
 		select {
@@ -135,30 +122,45 @@ func (c *HTTPJudge0Client) Submit(ctx context.Context, req dto.Judge0SubmissionD
 }
 
 func (c *HTTPJudge0Client) GetResult(ctx context.Context, token string) (*dto.Judge0ResponseDTO, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/submissions/"+token+"?base64_encoded=true", nil)
+	httpReq, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/submissions/"+token+"?base64_encoded=true&fields="+judge0ResultFields, nil)
 	if err != nil {
 		return nil, err
 	}
+	return c.do(httpReq)
+}
 
+// judge0ResultFields: wall_time and exit_code are not in Judge0's default answer.
+const judge0ResultFields = "token,stdout,stderr,compile_output,message,status,time,wall_time,memory,exit_code"
+
+// judge0MaxAnswerBytes bounds one Judge0 answer (base64 stdout, stderr and compile output).
+const judge0MaxAnswerBytes = 4 << 20
+
+// errOutputTooLarge is the Stderr of a run whose output did not fit judge0MaxAnswerBytes.
+const errOutputTooLarge = "Chương trình in ra quá nhiều dữ liệu (vượt giới hạn khoảng 3 MB) nên không chấm được. Hãy kiểm tra vòng lặp in kết quả."
+
+// do sends one request and decodes the answer. An answer larger than judge0MaxAnswerBytes is the
+// program printing too much: that is a runtime error of the submission, not a judge outage.
+func (c *HTTPJudge0Client) do(httpReq *http.Request) (*dto.Judge0ResponseDTO, error) {
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, judge0MaxAnswerBytes+1))
 	if err != nil {
 		return nil, err
 	}
-
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("judge0 status %d", resp.StatusCode)
+	}
+	if len(respBody) > judge0MaxAnswerBytes {
+		return &dto.Judge0ResponseDTO{Status: dto.Judge0StatusDTO{ID: 12, Description: "Output Limit Exceeded"}, Stderr: errOutputTooLarge}, nil
 	}
 	var result dto.Judge0ResponseDTO
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, err
 	}
-
 	if err := decodeJudgeResult(&result); err != nil {
 		return nil, err
 	}
@@ -292,25 +294,58 @@ func (s *SubmissionService) Submit(ctx context.Context, isAdmin bool, req dto.Cr
 	if !assignmentAllowsLanguage([]string(assignment.Language), req.Language) {
 		return nil, errLanguageNotAllowed(req.Language)
 	}
-
-	submission := &model.Submission{
-		AssignmentID: assignmentID,
-		UserID:       userID,
-		Language:     req.Language,
-		Code:         req.Code,
-		Verdict:      model.VerdictPending,
+	// Whitespace-only or oversized code never reaches the judge (Judge0 rejects blank source with 422).
+	// Essays and multiple choice keep their own rules.
+	if codeLanguageJudgeable(req.Language) && invalidSourceCode(req.Code, "") {
+		return nil, errInvalidSourceCode()
+	}
+	// The deadline binds students. Teachers, managers and admins may still submit (to test the assignment).
+	manager, err := s.assignmentSvc.CanManage(ctx, assignmentID, userID, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+	late, penalty := false, 0
+	if !manager {
+		if late, penalty, err = assignmentLateness(assignment, time.Now()); err != nil {
+			return nil, err
+		}
 	}
 
-	if err := s.repo.Create(ctx, submission); err != nil {
+	submission := &model.Submission{
+		AssignmentID:       assignmentID,
+		UserID:             userID,
+		Language:           req.Language,
+		Code:               req.Code,
+		Verdict:            model.VerdictPending,
+		IsLate:             late,
+		LatePenaltyPercent: penalty,
+	}
+
+	// QA6 S6-01 (C11): ngôn ngữ máy chấm không chạy được -> giữ bài ở "pending" chờ giảng viên chấm tay, không chấm.
+	judged := isNonJudgeSubmissionLanguage(submission.Language) || codeLanguageJudgeable(submission.Language)
+	if judged && codeLanguageJudgeable(submission.Language) {
+		// One code submission per student and assignment is graded at a time: a burst of submits
+		// cannot fill the shared Judge0 queue.
+		tests, err := s.testCaseRepo.GetByAssignment(ctx, assignmentID)
+		if err != nil {
+			return nil, err
+		}
+		created, err := s.repo.CreateUnlessJudging(ctx, submission, time.Now().Add(-judgeBudget(len(tests), assignment.TimeLimit)), judgeableLanguageNames())
+		if err != nil {
+			return nil, err
+		}
+		if !created {
+			return nil, ErrAssignmentJudgeBusy
+		}
+	} else if err := s.repo.Create(ctx, submission); err != nil {
 		return nil, err
 	}
 
-	// M-05 (audit 260909): bọc bằng SafeGo — panic khi chấm bài (vd lỗi parse JSON, Judge0
-	// timeout) không được recover trước đây có thể làm sập cả server.
-	// QA6 S6-01 (C11): ngôn ngữ máy chấm không chạy được -> giữ bài ở "pending" chờ giảng viên chấm tay, không chấm.
-	if !isNonJudgeSubmissionLanguage(submission.Language) && !codeLanguageJudgeable(submission.Language) {
+	if !judged {
 		return submission, nil
 	}
+	// M-05 (audit 260909): bọc bằng SafeGo — panic khi chấm bài (vd lỗi parse JSON, Judge0
+	// timeout) không được recover trước đây có thể làm sập cả server.
 	utils.SafeGo(func() {
 		_ = s.ProcessSubmission(context.Background(), submission.ID)
 	})
@@ -354,6 +389,11 @@ func (s *SubmissionService) ProcessSubmission(ctx context.Context, submissionID 
 	if err != nil {
 		return err
 	}
+	// Nothing to judge against: the row stays pending for the teacher to grade by hand. It used to
+	// be stored as accepted (0/0) whatever the code was.
+	if len(testCases) == 0 {
+		return nil
+	}
 
 	grade, err := s.gradeAssignmentCode(ctx, submission.Code, submission.Language, assignment, testCases)
 	if errors.Is(err, ErrJudgeUnavailable) {
@@ -364,7 +404,13 @@ func (s *SubmissionService) ProcessSubmission(ctx context.Context, submissionID 
 	if err != nil {
 		return err
 	}
-	return s.repo.UpdateVerdict(ctx, submissionID, grade.verdict, grade.avgTime, grade.avgMemory, grade.passed, grade.total)
+	var errorOutput *string
+	if trimmed := strings.TrimSpace(grade.errorOutput); trimmed != "" {
+		clipped := clipJudgeText(trimmed)
+		errorOutput = &clipped
+	}
+	tests, _ := json.Marshal(grade.tests)
+	return s.repo.UpdateJudgeResult(ctx, submissionID, grade.verdict, grade.avgTime, grade.avgMemory, grade.passed, grade.total, errorOutput, tests)
 }
 
 // VerdictJudgeUnavailable marks a live-assignment submission Judge0 could not grade (outage,
@@ -375,16 +421,18 @@ const VerdictJudgeUnavailable model.SubmissionVerdict = "system_error"
 type assignmentGrade struct {
 	verdict                           model.SubmissionVerdict
 	avgTime, avgMemory, passed, total int
+	tests                             []dto.ContestCodeTestResult
+	errorOutput                       string
 }
 
 // gradeAssignmentCode judges every test case of a live/homework assignment. Any judge failure,
 // including the budget running out before Judge0 answers, aborts with ErrJudgeUnavailable and no
 // verdict. Grading runs in the background, so the budget is not capped like request grading.
 func (s *SubmissionService) gradeAssignmentCode(ctx context.Context, code, language string, assignment *model.Assignment, testCases []model.TestCase) (*assignmentGrade, error) {
-	grade := &assignmentGrade{verdict: model.VerdictAccepted, total: len(testCases)}
 	if len(testCases) == 0 {
-		return grade, nil
+		return nil, errors.New("assignment has no test cases")
 	}
+	grade := &assignmentGrade{verdict: model.VerdictAccepted, total: len(testCases)}
 	ctx, cancel := context.WithTimeout(ctx, judgeBudget(len(testCases), assignment.TimeLimit))
 	defer cancel()
 	languageID, ok := CodeLanguageID(language)
@@ -392,13 +440,13 @@ func (s *SubmissionService) gradeAssignmentCode(ctx context.Context, code, langu
 		return nil, errLanguageUnsupported(language)
 	}
 	totalTime, totalMemory := 0, 0
-	for _, tc := range testCases {
+	for i, tc := range testCases {
 		result, err := judgeOneTest(ctx, s.judge0Client, createJudge0Request(code, languageID, tc.Input, tc.ExpectedOutput, assignment.TimeLimit, assignment.MemoryLimit*1024))
 		if err != nil {
 			return nil, err
 		}
 
-		verdict := s.mapJudge0Status(result.Status.ID)
+		verdict := assignmentVerdictOf(result)
 		if verdict != model.VerdictAccepted {
 			if grade.verdict == model.VerdictAccepted || grade.verdict == model.VerdictWrongAnswer {
 				grade.verdict = verdict
@@ -407,12 +455,33 @@ func (s *SubmissionService) gradeAssignmentCode(ctx context.Context, code, langu
 			grade.passed++
 		}
 
+		test := dto.ContestCodeTestResult{Number: i + 1, Hidden: tc.IsHidden, Status: verdict.String()}
 		if result.Time != "" {
 			var execTime float64
 			fmt.Sscanf(result.Time, "%f", &execTime)
-			totalTime += int(execTime * 1000)
+			test.ExecutionTime = int(execTime * 1000)
+			totalTime += test.ExecutionTime
 		}
 		totalMemory += result.Memory
+		if !tc.IsHidden {
+			test.Input = clipJudgeText(tc.Input)
+			test.Output = clipJudgeText(result.Stdout)
+			test.Expected = clipJudgeText(tc.ExpectedOutput)
+			test.Error = clipJudgeText(result.CompileOutput + result.Stderr)
+		}
+		grade.tests = append(grade.tests, test)
+		// Only compiler output, which does not depend on stdin. Runtime output never goes here: a
+		// traceback can reveal a hidden test's input (public tests show theirs in tests[].error).
+		if grade.errorOutput == "" && result.Status.ID == 6 {
+			grade.errorOutput = result.CompileOutput
+		}
+		// The same broken source does not compile on the next test either: stop queueing jobs.
+		if result.Status.ID == 6 {
+			for j := i + 1; j < len(testCases); j++ {
+				grade.tests = append(grade.tests, dto.ContestCodeTestResult{Number: j + 1, Hidden: testCases[j].IsHidden, Status: model.VerdictCompilationError.String()})
+			}
+			break
+		}
 	}
 
 	if grade.passed == len(testCases) {
@@ -599,6 +668,9 @@ func (s *SubmissionService) RunCode(ctx context.Context, requesterID uuid.UUID, 
 	if err != nil {
 		return nil, errors.New("invalid assignment_id")
 	}
+	if invalidSourceCode(req.Code, "") {
+		return nil, errInvalidSourceCode()
+	}
 	if err := s.requireViewable(ctx, assignmentID, requesterID, isAdmin); err != nil {
 		return nil, err
 	}
@@ -650,8 +722,8 @@ func (s *SubmissionService) RunCode(ctx context.Context, requesterID uuid.UUID, 
 	}
 
 	response := &dto.RunCodeResponseDTO{
-		Output:  result.Stdout,
-		Verdict: s.mapJudge0Status(result.Status.ID).String(),
+		Output:  clipJudgeText(result.Stdout),
+		Verdict: assignmentVerdictOf(result).String(),
 	}
 
 	if result.CompileOutput != "" {
@@ -671,7 +743,16 @@ func (s *SubmissionService) RunCode(ctx context.Context, requesterID uuid.UUID, 
 	return response, nil
 }
 
-func (s *SubmissionService) mapJudge0Status(statusID int) model.SubmissionVerdict {
+// assignmentVerdictOf maps one Judge0 answer to a class-assignment verdict, including the memory
+// limit that Judge0 reports as a runtime error.
+func assignmentVerdictOf(r *dto.Judge0ResponseDTO) model.SubmissionVerdict {
+	if r.MemoryExceeded {
+		return model.VerdictMemoryLimitExceed
+	}
+	return mapJudge0Status(r.Status.ID)
+}
+
+func mapJudge0Status(statusID int) model.SubmissionVerdict {
 	switch statusID {
 	case 1, 2:
 		return model.VerdictPending
@@ -685,8 +766,6 @@ func (s *SubmissionService) mapJudge0Status(statusID int) model.SubmissionVerdic
 		return model.VerdictCompilationError
 	case 7, 8, 9, 10, 11, 12:
 		return model.VerdictRuntimeError
-	case 13:
-		return model.VerdictMemoryLimitExceed
 	default:
 		return model.VerdictRuntimeError
 	}
@@ -707,9 +786,14 @@ func (s *SubmissionService) toResponseDTO(sub model.Submission) dto.SubmissionRe
 		CreatedAt:       sub.CreatedAt.Format(time.RFC3339),
 	}
 
-	// Calculate score (percentage of passed test cases)
-	if sub.TotalTestCases > 0 {
-		resp.Score = (sub.TestCasesPassed * 100) / sub.TotalTestCases
+	// Score: stored with the verdict, late penalty already applied.
+	resp.Score = sub.Score
+	resp.IsLate, resp.LatePenaltyPercent = sub.IsLate, sub.LatePenaltyPercent
+	if sub.CompileOutput != nil {
+		resp.CompileOutput = *sub.CompileOutput
+	}
+	if len(sub.TestResults) > 0 {
+		_ = json.Unmarshal(sub.TestResults, &resp.Tests)
 	}
 
 	// Include user info if available
@@ -730,6 +814,9 @@ func (s *SubmissionService) RunCustomCode(ctx context.Context, requesterID uuid.
 	assignmentID, err := uuid.Parse(req.AssignmentID)
 	if err != nil {
 		return nil, errors.New("invalid assignment_id")
+	}
+	if invalidSourceCode(req.Code, req.CustomInput) {
+		return nil, errInvalidSourceCode()
 	}
 	if err := s.requireViewable(ctx, assignmentID, requesterID, isAdmin); err != nil {
 		return nil, err
@@ -769,8 +856,8 @@ func (s *SubmissionService) RunCustomCode(ctx context.Context, requesterID uuid.
 	}
 
 	response := &dto.RunCodeResponseDTO{
-		Output:  result.Stdout,
-		Verdict: s.mapJudge0Status(result.Status.ID).String(),
+		Output:  clipJudgeText(result.Stdout),
+		Verdict: assignmentVerdictOf(result).String(),
 	}
 
 	if result.CompileOutput != "" {
@@ -793,7 +880,7 @@ func (s *SubmissionService) RunCustomCode(ctx context.Context, requesterID uuid.
 // ExecuteCode - Free sandbox execution without assignment (default limits: 5s CPU, 128MB memory)
 func (s *SubmissionService) ExecuteCode(ctx context.Context, req dto.ExecuteCodeDTO) (*dto.ExecuteCodeResponseDTO, error) {
 	languageID, ok := CodeLanguageID(req.Language)
-	if !ok || strings.TrimSpace(req.Code) == "" || len(req.Code) > 60000 || len(req.Stdin) > 16000 {
+	if !ok || invalidSourceCode(req.Code, req.Stdin) {
 		return nil, invalidField("code", "Mã nguồn, ngôn ngữ hoặc đầu vào không hợp lệ.")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -808,30 +895,23 @@ func (s *SubmissionService) ExecuteCode(ctx context.Context, req dto.ExecuteCode
 		128*1024, // 128MB default
 	)
 
-	result, err := s.judge0Client.Submit(ctx, judgeReq)
-	if err != nil || result == nil || result.Status.ID < 3 || result.Status.ID == 13 {
-		return nil, ErrJudgeUnavailable
+	result, err := judgeOneTest(ctx, s.judge0Client, judgeReq)
+	if err != nil {
+		return nil, err
 	}
 
 	response := &dto.ExecuteCodeResponseDTO{
-		Stdout: result.Stdout,
-		Stderr: result.Stderr,
-		Time:   result.Time,
+		Stdout:   clipJudgeText(result.Stdout),
+		Stderr:   clipJudgeText(result.Stderr),
+		Error:    clipJudgeText(result.CompileOutput),
+		StatusID: result.Status.ID,
+		Verdict:  codeVerdictOf(result),
+		Time:     result.Time,
+		Memory:   result.Memory,
 	}
-
-	if result.CompileOutput != "" {
-		response.Error = result.CompileOutput
+	if result.ExitCode != nil {
+		response.ExitCode = *result.ExitCode
 	}
-
-	// Parse exit code from status
-	if result.Status.ID == 3 {
-		response.ExitCode = 0
-	} else {
-		response.ExitCode = result.Status.ID
-	}
-
-	response.Memory = result.Memory
-
 	return response, nil
 }
 

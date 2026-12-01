@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"gorm.io/datatypes"
 )
 
 // CourseExercise - Bài tập trong khóa học (khác với LiveAssignment)
@@ -64,6 +65,9 @@ type ExerciseSubmission struct {
 	ExecutionTimeMs *int      `gorm:"column:execution_time_ms" json:"execution_time_ms,omitempty"`
 	MemoryUsedKB    *int      `gorm:"column:memory_used_kb" json:"memory_used_kb,omitempty"`
 	ErrorMessage    *string   `gorm:"type:text" json:"error_message,omitempty"`
+	// TestResults: per-test results as graded (hidden tests carry only number and status), so a retry
+	// with the same request id answers the same detail.
+	TestResults datatypes.JSON `gorm:"type:jsonb" json:"-"`
 
 	CreatedAt time.Time
 	UpdatedAt time.Time

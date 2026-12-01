@@ -41,9 +41,14 @@ type ContestCodeTestResult struct {
 	Number   int    `json:"number"`
 	Hidden   bool   `json:"hidden"`
 	Status   string `json:"status"`
+	// Input, Output, Expected, Error: public tests only; a hidden test carries number, hidden, status
+	// (and its time).
+	Input    string `json:"input,omitempty"`
 	Output   string `json:"output,omitempty"`
 	Expected string `json:"expected,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// ExecutionTime: this test's run time in ms (absent for tests that were not run).
+	ExecutionTime int `json:"execution_time_ms,omitempty"`
 }
 type ContestCodeResult struct {
 	ID            string                  `json:"id,omitempty"`
@@ -58,6 +63,10 @@ type ContestCodeResult struct {
 	MemoryUsed    int                     `json:"memory_used_kb"`
 	Tests         []ContestCodeTestResult `json:"tests"`
 	CreatedAt     time.Time               `json:"created_at"`
+	// Lesson exercises only: the exercise's pass percentage and whether this submission reaches it
+	// (score >= pass_percentage). Status stays the judge verdict (WRONG_ANSWER for a partial pass).
+	PassPercentage int   `json:"pass_percentage,omitempty"`
+	IsPassed       *bool `json:"is_passed,omitempty"`
 }
 type ContestCodeSession struct {
 	Problems    []ContestCodeProblemDTO `json:"problems"`
