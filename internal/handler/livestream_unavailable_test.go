@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/service"
 )
 
@@ -33,5 +34,44 @@ func TestRespondForbiddenOrError_LivekitNotConfiguredIs503(t *testing.T) {
 	}
 	if _, leaked := body["error"]; leaked {
 		t.Errorf("không được trả chuỗi lỗi gốc: %s", raw)
+	}
+}
+
+// Lỗi vào phòng/bắt đầu buổi trả status và code ổn định (trước đây đều là 500 với chuỗi lỗi thô).
+func TestRespondForbiddenOrError_JoinAndStartFailuresHaveStableCodes(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+		extra  map[string]any
+	}{
+		{"không tìm thấy buổi", service.ErrSessionNotFound, fiber.StatusNotFound, "ERR_NOT_FOUND", map[string]any{"error": "session not found"}},
+		{"buổi đã kết thúc", (&apperr.KnownError{Status: fiber.StatusConflict, Code: service.JoinCodeSessionEnded, Message: "Buổi học đã kết thúc."}).
+			WithFields(map[string]any{"error": "session has ended"}), fiber.StatusConflict, service.JoinCodeSessionEnded, map[string]any{"error": "session has ended"}},
+		{"LiveKit không gọi được", fmt.Errorf("failed to create livekit room: %w", service.ErrLivekitUnavailable),
+			fiber.StatusServiceUnavailable, "ERR_LIVE_UNAVAILABLE", map[string]any{"reason": "LIVEKIT_UNREACHABLE"}},
+	}
+	for _, c := range cases {
+		app := fiber.New()
+		app.Post("/x", func(ctx *fiber.Ctx) error { return respondForbiddenOrError(ctx, c.err) })
+		res, err := app.Test(httptest.NewRequest("POST", "/x", nil), -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if res.StatusCode != c.status || body["code"] != c.code {
+			t.Errorf("%s: got %d %s, muốn %d code %s", c.name, res.StatusCode, raw, c.status, c.code)
+		}
+		for k, v := range c.extra {
+			if body[k] != v {
+				t.Errorf("%s: %s = %v, muốn %v", c.name, k, body[k], v)
+			}
+		}
+		if msg, _ := body["message"].(string); msg == "" {
+			t.Errorf("%s: thiếu message: %s", c.name, raw)
+		}
 	}
 }

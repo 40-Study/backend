@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -112,10 +113,12 @@ func (s *WhiteboardService) SaveSnapshot(ctx context.Context, userID uuid.UUID, 
 		return err
 	}
 
+	// Version do server giữ: bản lưu đầu là 1, mỗi lần lưu sau repo tăng thêm 1. req.Version của client bị bỏ qua
+	// (trước đây bản lưu đầu nhận nguyên giá trị client gửi).
 	snapshot := &model.WhiteboardSnapshot{
 		SessionID:    sessionID,
 		SnapshotData: string(jsonData),
-		Version:      req.Version,
+		Version:      1,
 	}
 
 	return s.repo.SaveSnapshot(ctx, snapshot)
@@ -134,8 +137,15 @@ func (s *WhiteboardService) BroadcastEvent(ctx context.Context, userID, sessionI
 		return nil
 	}
 
+	// Bảng khoá chỉ chặn người thường (sự kiện bị bỏ, giữ hành vi cũ); host/GV lớp/instructor khoá vẫn phát được,
+	// trước đây sự kiện của chính người khoá bảng cũng bị bỏ.
 	if session.Settings.WhiteboardLocked {
-		return nil
+		if err := s.livestreamSvc.EnsureSessionManage(ctx, sessionID, userID); err != nil {
+			if IsForbiddenErr(err) || errors.Is(err, ErrClassNotFound) {
+				return nil
+			}
+			return err
+		}
 	}
 
 	eventData := map[string]interface{}{

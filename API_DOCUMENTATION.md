@@ -1254,6 +1254,52 @@ Thông báo (`notification_type` mới): `absence_request_created` cho giảng v
 `LIVEKIT_NODE_IP` hoặc `LIVEKIT_NODE_PORT` trả `503` với `{ "code": "ERR_LIVE_UNAVAILABLE", "message": "Dịch vụ học trực tuyến hiện chưa sẵn sàng. ..." }`
 (không còn `500` "missing API key"). Khởi động API ghi log `[LIVEKIT] CHƯA CẤU HÌNH, thiếu: ...`.
 
+LiveKit **đã cấu hình nhưng không gọi được** (sai `LIVEKIT_NODE_IP`/`LIVEKIT_NODE_PORT`, LiveKit chưa chạy) khi
+`POST /api/livestream/:id/start`: `503` với cùng `code` và thêm `"reason": "LIVEKIT_UNREACHABLE"`; buổi vẫn `scheduled`
+(trước: `500`). Dev cục bộ: xem `docs/livekit-local-development.md`.
+
+### Vào phòng, chat và bảng trắng livestream (12/2026)
+
+Thay đổi đều là bổ sung, các trường cũ giữ nguyên.
+
+**`POST /api/livestream/:id/join`**
+
+- `name` trong body **không còn bắt buộc và bị bỏ qua**. Tên hiển thị trong token LiveKit lấy từ hồ sơ (`full_name`,
+  không có thì `user_name`). Response thêm `data.user_name` (cùng giá trị).
+- Lỗi (trước đây `500 { "error": "..." }`); `error` vẫn giữ chuỗi cũ:
+
+| Trường hợp | Status | `code` | `error` |
+|---|---|---|---|
+| Không có buổi | 404 | `ERR_NOT_FOUND` | `session not found` |
+| Buổi đã kết thúc (không cấp token, kể cả host) | 409 | `SESSION_ENDED` | `session has ended` |
+| Buổi đã huỷ | 409 | `SESSION_CANCELLED` | `session was cancelled` |
+| Chưa live và chưa tới khung vào sớm (host 30 phút, người khác 10 phút trước giờ hẹn) | 409 | `SESSION_NOT_LIVE` | `session is not live` |
+| Phòng đủ `max_viewers` | 409 | `SESSION_FULL` | `session is full` |
+
+Các endpoint livestream khác trả "không có buổi" (`ErrSessionNotFound`) giờ cũng có `code: ERR_NOT_FOUND` và `message`.
+
+**`GET /api/livestream/:id/participants`**: mỗi phần tử thêm `user_name` (tên hiển thị từ hồ sơ).
+
+**Bảng trắng**
+
+- Bảng khoá: host, giáo viên lớp, instructor khoá vẫn phát được sự kiện (`POST /api/whiteboard/:sessionId/event`); người
+  khác vẫn bị bỏ qua lặng lẽ như cũ (`200`, không phát).
+- `version` của snapshot do server giữ: lần lưu đầu là `1`, mỗi lần lưu sau tăng 1. `version` client gửi bị bỏ qua.
+
+**Chat (LiveKit data channel)**
+
+- Topic `lk-chat-message` (tin mới): ngoài `id`, `message`, `timestamp` (ms) có thêm `session_id`, `user_id`,
+  `user_name`, `is_pinned`, `parent_id` (nếu có), `created_at` (RFC3339), cùng dạng phần tử của
+  `GET /api/chat/:sessionId/messages`.
+- Topic mới `lk-chat-event`, phát sau khi ghim, bỏ ghim, xoá thành công:
+
+```json
+{ "type": "message_pinned", "message_id": "uuid", "session_id": "uuid", "is_pinned": true,
+  "is_deleted": false, "actor_id": "uuid", "timestamp": 1764567890123 }
+```
+
+`type`: `message_pinned` | `message_unpinned` | `message_deleted`.
+
 ### Phụ huynh xem lớp, bài tập, insight, gợi ý khoá (QA Discord 29/11: #7, #10-#14)
 
 Chung cho 6 route dưới (prefix `/api/parent/children/:id`, cần đăng nhập): envelope `{ "message": "success", "data": ... }`;

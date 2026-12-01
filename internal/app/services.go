@@ -209,6 +209,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		resources.Queue,
 		resources.Config,
 	)
+	// Tên hiển thị trong phòng live lấy từ hồ sơ người dùng, không từ body request.
+	livestreamSvc.SetUserFinder(repos.User)
 
 	assignmentSvc := service.NewAssignmentService(
 		repos.Assignment,

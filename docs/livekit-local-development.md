@@ -25,6 +25,8 @@ The previous repository revision contained plaintext development credentials. Ro
 
 When the API runs directly on the Mac, set `LIVEKIT_NODE_IP=127.0.0.1` and `LIVEKIT_NODE_PORT=17880` in the local backend `.env`. `host.docker.internal` is intended for container-to-host traffic and did not resolve from the API process on the QA machine.
 
+The API calls LiveKit at `http://$LIVEKIT_NODE_IP:$LIVEKIT_NODE_PORT`. If that address is unreachable, `POST /api/livestream/:id/start` returns `503` with `code: ERR_LIVE_UNAVAILABLE` and `reason: LIVEKIT_UNREACHABLE`, the session stays `scheduled`, and the API log shows `[LIVEKIT] tạo phòng ... thất bại: ...`. Check the two variables first (for example `host.docker.internal` only works when the API itself runs in a container).
+
 Start the local-only ICE override:
 
 ```bash

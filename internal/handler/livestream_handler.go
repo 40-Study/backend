@@ -5,6 +5,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/service"
@@ -70,8 +71,20 @@ func respondForbiddenOrError(c *fiber.Ctx, err error) error {
 	case errors.Is(err, service.ErrLivekitNotConfigured):
 		// Q3-13: LiveKit chưa cấu hình là lỗi môi trường, không phải lỗi của người dùng hay của request: 503 có mã ổn định.
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"code": "ERR_LIVE_UNAVAILABLE", "message": livestreamUnavailableMessage})
-	case errors.Is(err, service.ErrSessionNotFound), errors.Is(err, service.ErrClassNotFound):
+	case errors.Is(err, service.ErrLivekitUnavailable):
+		// LiveKit đã cấu hình nhưng không gọi được (sai LIVEKIT_NODE_IP/PORT, LiveKit chưa chạy): cùng mã 503 để client
+		// xử lý như nhau, reason giúp người vận hành phân biệt với trường hợp thiếu cấu hình.
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+			"code": "ERR_LIVE_UNAVAILABLE", "reason": "LIVEKIT_UNREACHABLE", "message": livestreamUnavailableMessage,
+		})
+	case errors.Is(err, service.ErrSessionNotFound):
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"code": apperr.NotFoundCode, "message": "Không tìm thấy buổi học.", "error": err.Error()})
+	case errors.Is(err, service.ErrClassNotFound):
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+	}
+	// Lỗi nghiệp vụ đã biết (vd 409 SESSION_ENDED/SESSION_FULL của join): đúng status, code và message của nó.
+	if handled, sendErr := respondIfKnownError(c, err); handled {
+		return sendErr
 	}
 	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 }
