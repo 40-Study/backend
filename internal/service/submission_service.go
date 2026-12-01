@@ -328,9 +328,11 @@ func (s *SubmissionService) Submit(ctx context.Context, isAdmin bool, req dto.Cr
 		if tests, err = s.testCaseRepo.GetByAssignment(ctx, assignmentID); err != nil {
 			return nil, err
 		}
-		// No test cases (published before tests were required): nothing reaches the judge and the row
-		// stays pending for the teacher, so there is no grading to wait for.
-		judged = len(tests) > 0
+		// Published before tests were required: there is nothing to grade against, so the code is
+		// refused up front instead of being stored and never graded.
+		if len(tests) == 0 {
+			return nil, ErrAssignmentSubmitNoTestCases
+		}
 	}
 	if judged && codeLanguageJudgeable(submission.Language) {
 		// One code submission per student and assignment is graded at a time: a burst of submits

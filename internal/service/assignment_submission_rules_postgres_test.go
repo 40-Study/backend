@@ -291,22 +291,20 @@ func TestAssignmentSubmit_CompileOutputAndPerTestResults(t *testing.T) {
 	}
 }
 
-func TestAssignmentSubmit_NoTestCasesNeverReportsJudgeBusy(t *testing.T) {
+func TestAssignmentSubmit_NoTestCasesIsRejectedUpFront(t *testing.T) {
 	judge := &stallingJudge{status: 3}
 	e := newLiveJudgeEnv(t, judge)
 	if err := e.f.db.Where("assignment_id = ?", e.assignment.ID).Delete(&model.TestCase{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	// Published before tests were required: every submit is stored pending for the teacher, none waits
-	// for a grading that never comes.
-	for i := 0; i < 3; i++ {
-		sub, err := e.submit("print(input())")
-		if err != nil || sub.Verdict != model.VerdictPending {
-			t.Fatalf("submit %d to a code assignment without tests: %+v err=%v", i, sub, err)
+	// Published before tests were required: code is refused, never stored to wait for a verdict.
+	for i := 0; i < 2; i++ {
+		if _, err := e.submit("print(input())"); errCode(err) != "ASSIGNMENT_NO_TEST_CASES" {
+			t.Fatalf("submit %d to a code assignment without tests: %v", i, err)
 		}
 	}
-	if n := e.submissionCount(t); n != 3 || judge.calls != 0 {
-		t.Fatalf("rows=%d judge calls=%d, want 3 pending rows and no judge call", n, judge.calls)
+	if n := e.submissionCount(t); n != 0 || judge.calls != 0 {
+		t.Fatalf("rows=%d judge calls=%d, want nothing stored or judged", n, judge.calls)
 	}
 }
 
