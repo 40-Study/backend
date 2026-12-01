@@ -833,14 +833,16 @@ func (s *AssignmentService) GetSandbox(ctx context.Context, assignmentID uuid.UU
 	}
 	if lastSub != nil {
 		result.LastSubmission = &dto.SubmissionSnapshotDTO{
-			ID:              lastSub.ID,
-			Language:        lastSub.Language,
-			Code:            lastSub.Code,
-			Verdict:         string(lastSub.Verdict),
-			TestCasesPassed: lastSub.TestCasesPassed,
-			TotalTestCases:  lastSub.TotalTestCases,
-			Score:           lastSub.Score,
-			SubmittedAt:     lastSub.CreatedAt.Format(time.RFC3339),
+			ID:                 lastSub.ID,
+			Language:           lastSub.Language,
+			Code:               lastSub.Code,
+			Verdict:            string(lastSub.Verdict),
+			TestCasesPassed:    lastSub.TestCasesPassed,
+			TotalTestCases:     lastSub.TotalTestCases,
+			Score:              lastSub.Score,
+			IsLate:             lastSub.IsLate,
+			LatePenaltyPercent: lastSub.LatePenaltyPercent,
+			SubmittedAt:        lastSub.CreatedAt.Format(time.RFC3339),
 		}
 	}
 

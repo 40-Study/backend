@@ -91,6 +91,14 @@ func TestAssignmentSubmit_DeadlineLateWindowAndPenalty(t *testing.T) {
 	if dto := e.svc.toResponseDTO(graded); graded.Verdict != model.VerdictAccepted || graded.Score != 80 || dto.Score != 80 || !dto.IsLate || dto.LatePenaltyPercent != 20 {
 		t.Fatalf("late accepted submission: verdict=%s %+v, want score 80", graded.Verdict, dto)
 	}
+	// The sandbox's last submission says why 2/2 scored 80.
+	sandbox, err := e.assignmentService().GetSandbox(context.Background(), e.assignment.ID, e.student.ID)
+	if err != nil || sandbox.LastSubmission == nil {
+		t.Fatalf("sandbox: %+v err=%v", sandbox, err)
+	}
+	if last := sandbox.LastSubmission; last.Score != 80 || !last.IsLate || last.LatePenaltyPercent != 20 {
+		t.Fatalf("sandbox last_submission: %+v, want score 80, is_late, penalty 20", last)
+	}
 }
 
 func (e *liveJudgeEnv) latestID(t *testing.T) uuid.UUID {
@@ -379,9 +387,16 @@ func TestAssignmentCreateUpdate_ExplicitZeroLateSettingsStayZero(t *testing.T) {
 		t.Fatalf("update without late fields changed them: %+v", a)
 	}
 
-	bad := 101
-	var ve *ContestValidationError
-	if _, err := assignments.Update(ctx, omitted.ID, dto.UpdateAssignmentDTO{LatePenaltyPercent: &bad}); !errors.As(err, &ve) {
-		t.Fatalf("penalty 101: %v", err)
+	// Each out-of-range setting is reported under its own field name.
+	over, negative := 101, -1
+	for field, req := range map[string]dto.UpdateAssignmentDTO{
+		"late_penalty_percent": {LatePenaltyPercent: &over},
+		"max_late_days":        {MaxLateDays: &negative},
+		"grace_period_minutes": {GracePeriodMinutes: &negative},
+	} {
+		var ve *ContestValidationError
+		if _, err := assignments.Update(ctx, omitted.ID, req); !errors.As(err, &ve) || len(ve.Errors) != 1 || ve.Errors[0].Field != field {
+			t.Errorf("%s out of range: %v", field, err)
+		}
 	}
 }

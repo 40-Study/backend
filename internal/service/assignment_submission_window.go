@@ -28,8 +28,13 @@ const (
 // applyLateSettings sets the late-submission settings that are not nil (0 included) on a,
 // rejecting values outside 0..100 % and negative days/minutes.
 func applyLateSettings(a *model.Assignment, allow *bool, penalty, maxDays, graceMinutes *int) error {
-	if (penalty != nil && (*penalty < 0 || *penalty > 100)) || (maxDays != nil && (*maxDays < 0 || *maxDays > 365)) || (graceMinutes != nil && (*graceMinutes < 0 || *graceMinutes > 10080)) {
-		return invalidField("late_penalty_percent", "Phạt nộp muộn 0–100 %/ngày, số ngày nộp muộn 0–365, thời gian ân hạn 0–10080 phút.")
+	switch {
+	case penalty != nil && (*penalty < 0 || *penalty > 100):
+		return invalidField("late_penalty_percent", "Phạt nộp muộn phải từ 0 đến 100 % mỗi ngày.")
+	case maxDays != nil && (*maxDays < 0 || *maxDays > 365):
+		return invalidField("max_late_days", "Số ngày được nộp muộn phải từ 0 đến 365.")
+	case graceMinutes != nil && (*graceMinutes < 0 || *graceMinutes > 10080):
+		return invalidField("grace_period_minutes", "Thời gian ân hạn phải từ 0 đến 10080 phút.")
 	}
 	if allow != nil {
 		a.AllowLateSubmission = *allow
