@@ -24,6 +24,16 @@ var boldFont []byte
 
 const fontFamily = "bevietnampro"
 
+// VietnameseFontFamily: tên họ font AddVietnameseFonts đăng ký (kiểu "" và "B"), dùng với pdf.SetFont.
+const VietnameseFontFamily = fontFamily
+
+// AddVietnameseFonts đăng ký Be Vietnam Pro thường + đậm vào pdf. Dùng chung cho mọi PDF có tiếng Việt (biên lai,
+// chứng chỉ) để repo chỉ mang một bộ font.
+func AddVietnameseFonts(pdf *fpdf.Fpdf) {
+	pdf.AddUTF8FontFromBytes(fontFamily, "", regularFont)
+	pdf.AddUTF8FontFromBytes(fontFamily, "B", boldFont)
+}
+
 // displayZone: giờ Việt Nam cố định (+7, không có giờ mùa hè). FixedZone thay cho LoadLocation vì image alpine của
 // backend không có tzdata.
 var displayZone = time.FixedZone("ICT", 7*60*60)
@@ -60,8 +70,7 @@ func render(d Data, compress bool) ([]byte, error) {
 	pdf.SetCompression(compress)
 	pdf.SetTitle("Biên lai "+d.OrderNumber, true)
 	pdf.SetCreator("40Study", true)
-	pdf.AddUTF8FontFromBytes(fontFamily, "", regularFont)
-	pdf.AddUTF8FontFromBytes(fontFamily, "B", boldFont)
+	AddVietnameseFonts(pdf)
 	pdf.SetMargins(18, 18, 18)
 	pdf.AddPage()
 

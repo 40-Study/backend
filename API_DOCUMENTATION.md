@@ -1081,6 +1081,18 @@ Tin và tệp được ghi trong cùng một transaction: lỗi thì không có 
 phút**, chỉ cấp cho thành viên hội thoại (người ngoài nhận 404 như trước); hết hạn thì đọc lại tin để lấy link mới.
 Gói nhẹ `conversation_new_message` có thêm `attachment_count` (bỏ qua khi 0).
 
+### 20d. File PDF chứng chỉ (2026-12-01)
+
+`GET /api/certificates`, `GET /api/certificates/:id` và `POST /api/certificates` nay trả `certificate_url` dùng
+được: **presigned URL 15 phút** tới file PDF (A4 ngang: họ tên, tên khoá, ngày cấp theo giờ Việt Nam, mã chứng chỉ;
+font có đủ dấu tiếng Việt), kèm `certificate_url_expires_at`. Hết hạn thì gọi lại API để lấy link mới.
+
+- PDF được dựng **lần đầu chứng chỉ được đọc** (kể cả chứng chỉ cấp trước bản này), lưu ở bucket private; cột
+  `certificates.certificate_url` giữ object key, không phải URL.
+- Cấp lại chứng chỉ sau thu hồi (mua lại và học xong) đổi ngày cấp nên PDF được dựng lại.
+- Dựng/ký PDF lỗi thì `certificate_url` vắng mặt (danh sách vẫn trả bình thường); lần đọc sau thử lại.
+- `GET /api/certificates/verify/:number` (công khai) không đổi, không có link PDF.
+
 ---
 
 ### 20c. Tìm bài học/quiz, đánh giá theo giảng viên, mã lỗi nhóm học (2026-12-01)
