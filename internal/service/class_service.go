@@ -153,24 +153,27 @@ type ClassService struct {
 	authz             ClassAuthorizer
 	// joinNotifier: báo học viên khi được thêm tay vào lớp (nil = không báo). Xem WithJoinNotifier.
 	joinNotifier ClassJoinNotifier
-	// openNotifier: báo người chờ khai giảng khi một lớp của khoá mở (nil = không báo). Xem WithOpenNotifier.
+	// openNotifier: báo người chờ khai giảng khi khoá có lớp mở còn chỗ (nil = không báo). Xem WithOpenNotifier.
 	openNotifier ClassOpenedNotifier
 }
 
-// ClassOpenedNotifier: báo học viên đã đăng ký nhận thông báo khai giảng rằng khoá vừa có lớp mở (CourseIntakeService).
+// ClassOpenedNotifier: báo học viên đã đăng ký nhận thông báo khai giảng khi khoá GIỜ mua được (CourseIntakeService). Tự kiểm
+// "có lớp mở còn chỗ" và idempotent, nên gọi sau mọi thao tác có thể mở lớp hoặc nhả chỗ.
 type ClassOpenedNotifier interface {
-	NotifyClassOpened(ctx context.Context, class *model.Class)
+	NotifyIfCourseOpen(ctx context.Context, courseID uuid.UUID)
 }
 
-// WithOpenNotifier nối bộ báo khai giảng cho CreateClass/UpdateClass (setter như WithJoinNotifier).
+// WithOpenNotifier nối bộ báo khai giảng cho tạo/sửa lớp và gỡ học viên khỏi lớp (setter như WithJoinNotifier).
 func (s *ClassService) WithOpenNotifier(n ClassOpenedNotifier) *ClassService {
 	s.openNotifier = n
 	return s
 }
 
-// classIsOpen: lớp gắn khoá, đang active và chưa kết thúc — cùng điều kiện "lớp mở" của open-classes (chưa tính chỗ).
-func classIsOpen(class *model.Class, now time.Time) bool {
-	return class.CourseID != nil && class.Status == "active" && !isClassEnded(class, now)
+// notifyIntakeIfCourseOpen: sau khi thao tác lớp đã ghi xong, báo người chờ khai giảng nếu khoá của lớp giờ có lớp mở còn chỗ.
+func (s *ClassService) notifyIntakeIfCourseOpen(ctx context.Context, class *model.Class) {
+	if s.openNotifier != nil && class != nil && class.CourseID != nil {
+		s.openNotifier.NotifyIfCourseOpen(ctx, *class.CourseID)
+	}
 }
 
 // ClassJoinNotifier: thông báo "đã được xếp vào lớp" cho học viên được giáo viên/tổ chức thêm tay (ClassSelectionService).
@@ -298,9 +301,7 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 	if err := s.classRepo.CreateWithPrimaryTeacher(ctx, class, primaryTeacher); err != nil {
 		return nil, err
 	}
-	if s.openNotifier != nil && classIsOpen(class, time.Now()) {
-		s.openNotifier.NotifyClassOpened(ctx, class)
-	}
+	s.notifyIntakeIfCourseOpen(ctx, class)
 
 	return s.toClassResponseDTO(ctx, class), nil
 }
@@ -477,9 +478,6 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 		return nil, ErrClassArchived
 	}
 
-	// Trạng thái "mở" TRƯỚC khi sửa (so với sau khi sửa để biết lớp vừa mở: nháp/lưu trữ -> active, gia hạn end_date, đổi khoá).
-	wasOpen, prevCourseID := classIsOpen(class, time.Now()), class.CourseID
-
 	// Validate CourseID exists if being updated
 	if req.CourseID != nil {
 		exists, err := s.courseRepo.Exists(ctx, *req.CourseID)
@@ -538,10 +536,8 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 	if err := s.classRepo.Update(ctx, class); err != nil {
 		return nil, err
 	}
-	sameCourse := prevCourseID != nil && class.CourseID != nil && *prevCourseID == *class.CourseID
-	if s.openNotifier != nil && !(wasOpen && sameCourse) && classIsOpen(class, time.Now()) {
-		s.openNotifier.NotifyClassOpened(ctx, class)
-	}
+	// Bật lớp, gia hạn end_date, tăng max_students hay đổi khoá đều có thể làm khoá mua được trở lại.
+	s.notifyIntakeIfCourseOpen(ctx, class)
 
 	return s.toClassResponseDTO(ctx, class), nil
 }
@@ -878,7 +874,12 @@ func (s *ClassService) RemoveStudentFromClass(ctx context.Context, classID, stud
 		return errors.New("student is not enrolled in this class")
 	}
 
-	return s.classRepo.RemoveStudent(ctx, classID, studentID)
+	if err := s.classRepo.RemoveStudent(ctx, classID, studentID); err != nil {
+		return err
+	}
+	// Gỡ học viên nhả một chỗ: lớp đang đầy có thể còn chỗ trở lại.
+	s.notifyIntakeIfCourseOpen(ctx, class)
+	return nil
 }
 
 func (s *ClassService) GetStudentsByClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, page, pageSize int) (*dto.StudentClassListResponseDTO, error) {

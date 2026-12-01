@@ -37,9 +37,15 @@ func seatsLeft(maxStudents, studentCount int) int {
 
 // HasOpenClassWithSeat: khoá có ít nhất một lớp đang active, chưa kết thúc và còn chỗ (không giới hạn chỗ = còn chỗ).
 func (s *ClassSelectionService) HasOpenClassWithSeat(ctx context.Context, courseID uuid.UUID) (bool, error) {
+	class, err := s.FirstOpenClassWithSeat(ctx, courseID)
+	return class != nil, err
+}
+
+// FirstOpenClassWithSeat: lớp mở còn chỗ đầu tiên của khoá theo thứ tự open-classes (khai giảng sớm nhất), nil khi không có.
+func (s *ClassSelectionService) FirstOpenClassWithSeat(ctx context.Context, courseID uuid.UUID) (*model.Class, error) {
 	classes, err := s.repo.ListActiveClasses(ctx, courseID, s.now().In(vnZone).Format(dateLayout))
 	if err != nil || len(classes) == 0 {
-		return false, err
+		return nil, err
 	}
 	ids := make([]uuid.UUID, len(classes))
 	for i, c := range classes {
@@ -47,14 +53,14 @@ func (s *ClassSelectionService) HasOpenClassWithSeat(ctx context.Context, course
 	}
 	counts, err := s.repo.StudentCounts(ctx, ids)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	for _, c := range classes {
-		if c.MaxStudents == nil || seatsLeft(*c.MaxStudents, counts[c.ID]) > 0 {
-			return true, nil
+	for i := range classes {
+		if classes[i].MaxStudents == nil || seatsLeft(*classes[i].MaxStudents, counts[classes[i].ID]) > 0 {
+			return &classes[i], nil
 		}
 	}
-	return false, nil
+	return nil, nil
 }
 
 // EnsureCohortPurchasable: khoá cohort mà không có lớp mở còn chỗ → 409 COURSE_NO_OPEN_CLASS; mọi trường hợp khác nil.

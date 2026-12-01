@@ -84,20 +84,33 @@ func (s *CourseIntakeService) PendingCount(ctx context.Context, courseID uuid.UU
 	return s.repo.CountPending(ctx, courseID)
 }
 
-// NotifyClassOpened báo mọi người đang chờ của khoá rằng `class` vừa mở. Gọi SAU KHI thao tác lớp đã commit: không trả lỗi, không
-// panic ra ngoài (lỗi chỉ được log kèm class id, không làm hỏng/rollback việc tạo/sửa lớp). Idempotent: người đã được báo
-// (notified_at có giá trị) không bị báo lại; lần kích hoạt thứ hai không báo ai.
-func (s *CourseIntakeService) NotifyClassOpened(ctx context.Context, class *model.Class) {
-	if class == nil || class.CourseID == nil {
-		return
-	}
+// NotifyIfCourseOpen: nếu khoá GIỜ mua được (có lớp mở còn chỗ, cùng quy tắc với open-classes và chặn mua) thì báo mọi người còn
+// chờ (notified_at rỗng) và đặt notified_at; thông báo nêu một lớp còn chỗ. Gọi SAU KHI thao tác lớp đã commit (tạo/sửa lớp, gỡ học
+// viên khỏi lớp): không trả lỗi, không panic ra ngoài (lỗi chỉ được log, không làm hỏng việc tạo/sửa lớp). Idempotent: khoá chưa
+// mua được (vd bật lại một lớp đã đầy) không báo ai; gọi lần hai không báo lại người đã được báo.
+func (s *CourseIntakeService) NotifyIfCourseOpen(ctx context.Context, courseID uuid.UUID) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("[COURSE-INTAKE-ERROR] class=%s panic khi báo khai giảng: %v", class.ID, r)
+			log.Printf("[COURSE-INTAKE-ERROR] course=%s panic khi báo khai giảng: %v", courseID, r)
 		}
 	}()
 	ctx = context.WithoutCancel(ctx)
-	courseID := *class.CourseID
+	pending, err := s.repo.CountPending(ctx, courseID)
+	if err != nil {
+		log.Printf("[COURSE-INTAKE-ERROR] course=%s không đếm được người chờ khai giảng: %v", courseID, err)
+		return
+	}
+	if pending == 0 {
+		return
+	}
+	class, err := s.classes.FirstOpenClassWithSeat(ctx, courseID)
+	if err != nil {
+		log.Printf("[COURSE-INTAKE-ERROR] course=%s không kiểm được lớp mở còn chỗ: %v", courseID, err)
+		return
+	}
+	if class == nil {
+		return // chưa mua được: giữ nguyên người chờ cho tới khi có chỗ
+	}
 	course, err := s.classes.repo.GetCourseBrief(ctx, courseID)
 	if err != nil || course == nil {
 		log.Printf("[COURSE-INTAKE-ERROR] class=%s không đọc được khoá %s để báo khai giảng: %v", class.ID, courseID, err)

@@ -75,7 +75,7 @@ func TestIntake_ResubscribeAfterNotifiedResetsNotifiedAt_Postgres(t *testing.T) 
 	course := f.cohortCourse(teacher, "Cohort", 499000)
 	f.subscribe(course.ID, student)
 	class := f.class(course, "lớp 1")
-	f.intake.NotifyClassOpened(ctx, &class)
+	f.intake.NotifyIfCourseOpen(ctx, course.ID)
 
 	if row := f.subscription(course.ID, student.ID); row == nil || row.NotifiedAt == nil {
 		t.Fatalf("sau khi báo phải có notified_at: %+v", row)
