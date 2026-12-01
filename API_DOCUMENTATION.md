@@ -1052,8 +1052,34 @@ thoại vẫn đăng ký `conversation:<id>` để nhận tin đầy đủ. Chư
 (gửi `👍` dạng `%F0%9F%91%8D`). Trước đây không giải mã nên không khớp reaction nào: API trả 200 nhưng reaction vẫn còn.
 Chuỗi mã hoá hỏng → 400 `Invalid emoji`.
 
-`POST /api/attachments/upload` vẫn trả **501** và `SendMessageRequest` chưa có trường đính kèm: tải tệp/ảnh trong tin
-nhắn là việc tiếp theo (cần bảng tải lên tạm, URL ký cho bucket private, dọn tệp mồ côi), chưa có trong bản này.
+### 20c. Tệp đính kèm tin nhắn (2026-12-01)
+
+Hai bước: tải tệp lên, rồi gửi tin kèm `upload_id`.
+
+**1. `POST /api/attachments/upload`** (cần đăng nhập, `multipart/form-data`, trường `file`) → **201**
+`{ data: { upload_id, file_name, mime_type, file_size, created_at } }`.
+
+- Tối đa **4 MB** (cùng giới hạn body của server). Loại nhận: ảnh `png, jpg/jpeg, gif, webp`, `pdf`, `docx, xlsx, pptx`,
+  `zip`, `txt`. Kiểm cả đuôi lẫn nội dung thật (magic bytes): đuôi `.png` mà ruột là HTML vẫn bị từ chối.
+- Lỗi: 400 `ATTACHMENT_FILE_REQUIRED` (thiếu `file`), 400 `ATTACHMENT_TYPE_NOT_ALLOWED`, 413 `ATTACHMENT_TOO_LARGE`, 401.
+- Tệp vào bucket private; chưa gửi kèm tin nào thì chỉ người tải lên dùng được. Không gửi trong **24 giờ** thì bị job
+  nền xoá (mỗi giờ quét một lần).
+
+**2. `POST /api/conversations/:id/messages`** nhận thêm `attachments: [upload_id, ...]` (tối đa 10, id trùng được gộp).
+`content` có thể bỏ trống khi có tệp. Không gửi `type` thì server tự đặt `IMAGE` (toàn ảnh) hoặc `FILE` (có tệp khác).
+Tin và tệp được ghi trong cùng một transaction: lỗi thì không có tin nào được tạo.
+
+| Lỗi | Khi nào |
+|-----|---------|
+| 404 `ATTACHMENT_NOT_FOUND` | id không tồn tại hoặc **không phải tệp của người gửi** |
+| 409 `ATTACHMENT_ALREADY_USED` | tệp đã gửi trong một tin khác (mỗi lần tải lên gửi được một lần) |
+| 400 `TOO_MANY_ATTACHMENTS` | hơn 10 tệp |
+| 503 `ATTACHMENTS_UNAVAILABLE` | server chưa bật đính kèm |
+
+**Đọc**: mọi đường trả tin (gửi, sửa, danh sách, tìm kiếm, `last_message`, gói WebSocket `conversation_message`) có
+`attachments: [{ id, file_name, file_url, url_expires_at, file_size, mime_type }]`. `file_url` là **presigned URL 15
+phút**, chỉ cấp cho thành viên hội thoại (người ngoài nhận 404 như trước); hết hạn thì đọc lại tin để lấy link mới.
+Gói nhẹ `conversation_new_message` có thêm `attachment_count` (bỏ qua khi 0).
 
 ---
 

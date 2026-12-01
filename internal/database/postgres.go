@@ -237,6 +237,8 @@ func Migrate(db *gorm.DB) error {
 		&model.MessageReaction{},
 		&model.MessageAttachment{},
 		&model.MessageMention{},
+		// Tệp tải lên chờ gửi kèm tin nhắn (POST /api/attachments/upload).
+		&model.MessageUpload{},
 
 		// ===== 26. Contests & Competitions (phụ thuộc User, Organization) =====
 		&model.Contest{},

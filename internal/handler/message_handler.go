@@ -329,6 +329,10 @@ func (h *MessageHandler) SendMessage(c *fiber.Ctx) error {
 		if handled, werr := writeConversationAccessError(c, err); handled {
 			return werr
 		}
+		// Lỗi tệp đính kèm (404/409/400/503 có mã) giữ đúng status của nó; lỗi khác vẫn 400 như cũ.
+		if handled, werr := respondIfKnownError(c, err); handled {
+			return werr
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": err.Error(),
 		})
@@ -652,12 +656,5 @@ func (h *MessageHandler) GetUnreadCount(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"message": "Unread count retrieved",
 		"data":    result,
-	})
-}
-
-// UploadAttachment - POST /api/attachments/upload
-func (h *MessageHandler) UploadAttachment(c *fiber.Ctx) error {
-	return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
-		"message": "Not implemented - use upload endpoint",
 	})
 }

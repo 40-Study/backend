@@ -66,6 +66,21 @@ type SendMessageRequest struct {
 	Type      string      `json:"type" validate:"omitempty,oneof=TEXT IMAGE FILE VIDEO AUDIO STICKER COIN_GIFT SHARED_LESSON SHARED_COURSE POLL"`
 	ReplyToID *uuid.UUID  `json:"reply_to_id,omitempty"`
 	Metadata  interface{} `json:"metadata,omitempty"`
+	// Attachments: upload_id (POST /api/attachments/upload) của CHÍNH người gửi, chưa gắn tin nào; tối đa
+	// MaxMessageAttachments. Gắn trong cùng transaction với tin.
+	Attachments []uuid.UUID `json:"attachments,omitempty" validate:"omitempty,max=10"`
+}
+
+// MaxMessageAttachments: số tệp tối đa trong một tin.
+const MaxMessageAttachments = 10
+
+// MessageUploadResponse: kết quả POST /api/attachments/upload. upload_id dùng trong SendMessageRequest.attachments.
+type MessageUploadResponse struct {
+	UploadID  uuid.UUID `json:"upload_id"`
+	FileName  string    `json:"file_name"`
+	MimeType  string    `json:"mime_type"`
+	FileSize  int64     `json:"file_size"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type EditMessageRequest struct {
@@ -118,12 +133,14 @@ type MessageReactionResponse struct {
 }
 
 type MessageAttachmentResponse struct {
-	ID           uuid.UUID `json:"id"`
-	FileName     string    `json:"file_name"`
-	FileURL      string    `json:"file_url"`
-	FileSize     *int64    `json:"file_size,omitempty"`
-	MimeType     *string   `json:"mime_type,omitempty"`
-	ThumbnailURL *string   `json:"thumbnail_url,omitempty"`
+	ID       uuid.UUID `json:"id"`
+	FileName string    `json:"file_name"`
+	// FileURL: presigned GET ngắn hạn (xem URLExpiresAt); hết hạn thì đọc lại tin để lấy link mới.
+	FileURL      string     `json:"file_url"`
+	URLExpiresAt *time.Time `json:"url_expires_at,omitempty"`
+	FileSize     *int64     `json:"file_size,omitempty"`
+	MimeType     *string    `json:"mime_type,omitempty"`
+	ThumbnailURL *string    `json:"thumbnail_url,omitempty"`
 }
 
 type AddReactionRequest struct {

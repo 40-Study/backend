@@ -294,6 +294,8 @@ func New() (*App, error) {
 	registerQA2BE3Routes(fiberApp, resources, repos, services, handlers, permChecker)
 	// Discord #9 tài liệu đính kèm bài học - xem lesson_attachment_routes.go.
 	registerLessonAttachmentRoutes(fiberApp, resources, services, permChecker)
+	// Tệp đính kèm tin nhắn (POST /api/attachments/upload + gắn khi gửi tin) - xem message_attachment_routes.go.
+	registerMessageAttachmentRoutes(fiberApp, resources, services)
 	// Lane BE-AI (contract C2): trợ lý AI qua gRPC ai.AIService - xem ai_routes.go.
 	closeAI := registerAIRoutes(fiberApp, resources, services, permChecker)
 	// Lane BE-LIVE-GAME (C3): ghi hình live, streak freeze, đổi xu lấy voucher - xem live_game_routes.go.
