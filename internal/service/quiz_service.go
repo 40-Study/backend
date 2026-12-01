@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -1696,8 +1697,34 @@ func (s *QuizService) SaveAnswer(ctx context.Context, attemptID, userID uuid.UUI
 	return s.redis.HSet(ctx, key, req.QuestionID, data).Err()
 }
 
+// GetAttemptProgress: như GetAttemptByID (cùng kiểm quyền, kể cả khoá cuộc thi) kèm saved_answers — các đáp án SaveAnswer
+// đã lưu vào Redis cho bài CHƯA nộp của chính người gọi. Trước đây SaveAnswer ghi mà không đường nào đọc lại, nên mở lại bài
+// (đóng app, đổi thiết bị) mất hết đáp án đang làm.
 func (s *QuizService) GetAttemptProgress(ctx context.Context, attemptID, userID uuid.UUID, isAdmin bool) (*dto.QuizAttemptDetailDTO, error) {
-	return s.GetAttemptByID(ctx, attemptID, userID, isAdmin)
+	out, err := s.GetAttemptByID(ctx, attemptID, userID, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+	saved := []dto.SaveAnswerDTO{}
+	out.SavedAnswers = &saved
+	if out.CompletedAt != nil || out.UserID != userID || s.redis == nil {
+		return out, nil
+	}
+	raw, err := s.redis.HGetAll(ctx, attemptCachePrefix+attemptID.String()).Result()
+	if err != nil {
+		// Redis lỗi: vẫn trả tiến độ (như trước khi có saved_answers), chỉ thiếu phần khôi phục.
+		log.Printf("[WARN] quiz attempt %s: read saved answers: %v", attemptID, err)
+		return out, nil
+	}
+	for _, v := range raw {
+		var a dto.SaveAnswerDTO
+		if json.Unmarshal([]byte(v), &a) == nil {
+			saved = append(saved, a)
+		}
+	}
+	sort.Slice(saved, func(i, j int) bool { return saved[i].QuestionID < saved[j].QuestionID })
+	out.SavedAnswers = &saved
+	return out, nil
 }
 
 func (s *QuizService) GetMyCreatedQuizzes(ctx context.Context, userID uuid.UUID, page, pageSize int) (*dto.QuizListDTO, error) {
