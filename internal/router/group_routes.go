@@ -35,6 +35,8 @@ func SetupGroupRoutes(api fiber.Router, cfg *config.Config, h *handler.GroupHand
 	// Membership
 	authed.Post("/:id/join", h.JoinGroup)
 	authed.Post("/:id/leave", h.LeaveGroup)
+	// Người xin tự huỷ yêu cầu xin vào nhóm PRIVATE/SECRET đang chờ duyệt.
+	authed.Delete("/:id/join-request", h.CancelJoinRequest)
 
 	// Member management
 	authed.Get("/:id/members", h.ListMembers)

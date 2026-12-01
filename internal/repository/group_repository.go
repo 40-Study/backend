@@ -409,3 +409,13 @@ func (r *GroupJoinRequestRepository) ListByGroupID(ctx context.Context, groupID 
 	err := query.Order("created_at DESC").Find(&requests).Error
 	return requests, total, err
 }
+
+// DeletePendingByGroupAndUser xoá yêu cầu xin vào ĐANG CHỜ của user với nhóm (người xin tự huỷ). Điều kiện status
+// nằm trong câu DELETE nên một yêu cầu vừa được duyệt/từ chối đồng thời không bị xoá; trả false khi không có dòng
+// nào. Xoá hẳn dòng (bảng không xoá mềm) để lần xin sau tạo dòng mới mà không vướng unique (group_id, user_id).
+func (r *GroupJoinRequestRepository) DeletePendingByGroupAndUser(ctx context.Context, groupID, userID uuid.UUID) (bool, error) {
+	res := r.db.WithContext(ctx).
+		Where("group_id = ? AND user_id = ? AND status = ?", groupID, userID, model.JoinRequestPending).
+		Delete(&model.GroupJoinRequest{})
+	return res.RowsAffected > 0, res.Error
+}

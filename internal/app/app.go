@@ -306,6 +306,8 @@ func New() (*App, error) {
 	registerTeacherContactRoutes(fiberApp, resources, repos, notifier)
 	// Chọn lớp khi mua khoá: GET /courses/:course_id/open-classes công khai - xem open_classes_routes.go.
 	registerOpenClassesRoutes(fiberApp, resources, services)
+	// Tìm bài học/quiz (GET /search/lessons, /search/quizzes) và đánh giá theo giảng viên - xem discovery_routes.go.
+	registerDiscoveryRoutes(fiberApp, resources, services, permChecker)
 
 	return &App{
 		Resources: resources,

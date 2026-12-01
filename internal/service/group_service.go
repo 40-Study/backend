@@ -37,6 +37,8 @@ type GroupServiceInterface interface {
 	ListJoinRequests(ctx context.Context, requesterID, groupID uuid.UUID, page, pageSize int) (*dto.JoinRequestListResponse, error)
 	ApproveRequest(ctx context.Context, requesterID, groupID, requestID uuid.UUID) error
 	RejectRequest(ctx context.Context, requesterID, groupID, requestID uuid.UUID, reason *string) error
+	// CancelJoinRequest: người xin tự huỷ yêu cầu xin vào đang chờ của mình.
+	CancelJoinRequest(ctx context.Context, userID, groupID uuid.UUID) error
 }
 
 // GroupInviteGuard quyet dinh nguoi moi co duoc phep them vao nhom hay khong. Dung chung quy tac
@@ -223,7 +225,7 @@ func (s *GroupService) UpdateGroup(ctx context.Context, userID, groupID uuid.UUI
 		return nil, err
 	}
 	if group == nil {
-		return nil, errors.New("group not found")
+		return nil, ErrGroupNotFound
 	}
 
 	if err := s.requireRole(ctx, groupID, userID, model.GroupRoleOwner, model.GroupRoleAdmin); err != nil {
@@ -256,7 +258,7 @@ func (s *GroupService) DeleteGroup(ctx context.Context, userID, groupID uuid.UUI
 		return err
 	}
 	if group == nil {
-		return errors.New("group not found")
+		return ErrGroupNotFound
 	}
 
 	if err := s.requireRole(ctx, groupID, userID, model.GroupRoleOwner); err != nil {
@@ -496,11 +498,11 @@ func (s *GroupService) LeaveGroup(ctx context.Context, userID, groupID uuid.UUID
 		return err
 	}
 	if member == nil {
-		return errors.New("not a member of this group")
+		return ErrGroupNotMember
 	}
 
 	if member.Role == model.GroupRoleOwner {
-		return errors.New("owner cannot leave the group, transfer ownership first")
+		return ErrGroupOwnerCannotLeave
 	}
 
 	// Chuyển khỏi ACTIVE nguyên tử và chỉ giảm member_count khi CHÍNH request này chuyển được: hai lần rời đồng
@@ -510,7 +512,7 @@ func (s *GroupService) LeaveGroup(ctx context.Context, userID, groupID uuid.UUID
 		return err
 	}
 	if !moved {
-		return errors.New("not a member of this group")
+		return ErrGroupNotMember
 	}
 
 	_ = s.groupRepo.DecrementMemberCount(ctx, groupID)
@@ -632,7 +634,7 @@ func (s *GroupService) InviteMembers(ctx context.Context, inviterID, groupID uui
 		return nil, err
 	}
 	if group == nil {
-		return nil, errors.New("group not found")
+		return nil, ErrGroupNotFound
 	}
 	if s.inviteGuard == nil {
 		return nil, ErrGroupInviteGuardMissing
@@ -688,11 +690,11 @@ func (s *GroupService) UpdateMemberRole(ctx context.Context, requesterID, groupI
 		return err
 	}
 	if member == nil {
-		return errors.New("member not found")
+		return ErrGroupMemberNotFound
 	}
 
 	if member.Role == model.GroupRoleOwner {
-		return errors.New("cannot change owner role")
+		return ErrGroupOwnerRoleLocked
 	}
 
 	member.Role = model.GroupMemberRole(role)
@@ -709,11 +711,11 @@ func (s *GroupService) RemoveMember(ctx context.Context, requesterID, groupID, t
 		return err
 	}
 	if member == nil {
-		return errors.New("member not found")
+		return ErrGroupMemberNotFound
 	}
 
 	if member.Role == model.GroupRoleOwner {
-		return errors.New("cannot remove the owner")
+		return ErrGroupCannotRemoveOwner
 	}
 
 	moved, err := s.memberRepo.MoveFromActive(ctx, member.ID, model.GroupMemberLeft)
@@ -721,7 +723,7 @@ func (s *GroupService) RemoveMember(ctx context.Context, requesterID, groupID, t
 		return err
 	}
 	if !moved {
-		return errors.New("member not found")
+		return ErrGroupMemberNotFound
 	}
 
 	_ = s.groupRepo.DecrementMemberCount(ctx, groupID)
@@ -738,10 +740,10 @@ func (s *GroupService) BanMember(ctx context.Context, requesterID, groupID, targ
 		return err
 	}
 	if member == nil {
-		return errors.New("member not found")
+		return ErrGroupMemberNotFound
 	}
 	if member.Role == model.GroupRoleOwner {
-		return errors.New("cannot ban the owner")
+		return ErrGroupCannotBanOwner
 	}
 
 	// ACTIVE -> BANNED nguyên tử, chỉ giảm đếm khi chính request này chuyển được. Dòng không còn ACTIVE (rời
@@ -776,10 +778,10 @@ func (s *GroupService) UnbanMember(ctx context.Context, requesterID, groupID, ta
 		return err
 	}
 	if member == nil {
-		return errors.New("member not found")
+		return ErrGroupMemberNotFound
 	}
 	if member.Status != model.GroupMemberBanned {
-		return errors.New("member is not banned")
+		return ErrGroupMemberNotBanned
 	}
 
 	member.Status = model.GroupMemberLeft
@@ -835,13 +837,13 @@ func (s *GroupService) ApproveRequest(ctx context.Context, requesterID, groupID,
 		return err
 	}
 	if req == nil {
-		return errors.New("request not found")
+		return ErrGroupRequestNotFound
 	}
 	if req.GroupID != groupID {
-		return errors.New("request does not belong to this group")
+		return ErrGroupRequestWrongGroup
 	}
 	if req.Status != model.JoinRequestPending {
-		return errors.New("request is not pending")
+		return ErrGroupRequestNotPending
 	}
 
 	// Thêm thành viên TRƯỚC khi đánh dấu APPROVED: nhóm đầy hoặc người xin đã bị cấm thì yêu cầu phải còn
@@ -868,13 +870,13 @@ func (s *GroupService) RejectRequest(ctx context.Context, requesterID, groupID, 
 		return err
 	}
 	if req == nil {
-		return errors.New("request not found")
+		return ErrGroupRequestNotFound
 	}
 	if req.GroupID != groupID {
-		return errors.New("request does not belong to this group")
+		return ErrGroupRequestWrongGroup
 	}
 	if req.Status != model.JoinRequestPending {
-		return errors.New("request is not pending")
+		return ErrGroupRequestNotPending
 	}
 
 	now := time.Now()
@@ -895,7 +897,7 @@ func (s *GroupService) requireRole(ctx context.Context, groupID, userID uuid.UUI
 		return err
 	}
 	if member == nil {
-		return errors.New("not a member of this group")
+		return ErrGroupNotMember
 	}
 
 	for _, role := range roles {
@@ -903,7 +905,7 @@ func (s *GroupService) requireRole(ctx context.Context, groupID, userID uuid.UUI
 			return nil
 		}
 	}
-	return errors.New("insufficient permissions")
+	return ErrGroupForbidden
 }
 
 // removeFromGroupConversation (S6) gỡ người dùng khỏi hội thoại của nhóm (đặt left_at). Lỗi được trả về:

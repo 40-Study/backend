@@ -661,6 +661,7 @@ Học viên xem lớp + lịch học của khoá TRƯỚC khi mua và chọn l�
 | DELETE | `/api/teachers/:id` | DeleteTeacher | Xóa teacher |
 | GET | `/api/teachers/me/students` | GetMyStudents | Lấy students của tôi |
 | GET | `/api/teachers/me/contacts` | GetMyContacts | Danh bạ giáo viên nhắn được (xem 10.1) |
+| GET | `/api/teachers/:id/reviews` | TeacherReview.List | Đánh giá các khoá của giảng viên, công khai (xem 20c) |
 | POST | `/api/teacher-profiles` | CreateTeacherProfile | Tạo teacher profile |
 | GET | `/api/teacher-profiles` | GetAllTeacherProfiles | Lấy teacher profiles |
 | GET | `/api/teacher-profiles/:id` | GetTeacherProfileByID | Chi tiết profile |
@@ -1044,6 +1045,70 @@ Chuỗi mã hoá hỏng → 400 `Invalid emoji`.
 
 `POST /api/attachments/upload` vẫn trả **501** và `SendMessageRequest` chưa có trường đính kèm: tải tệp/ảnh trong tin
 nhắn là việc tiếp theo (cần bảng tải lên tạm, URL ký cho bucket private, dọn tệp mồ côi), chưa có trong bản này.
+
+---
+
+### 20c. Tìm bài học/quiz, đánh giá theo giảng viên, mã lỗi nhóm học (2026-12-01)
+
+Chỉ thêm, không đổi route cũ.
+
+**Tìm bài học và quiz** (công khai, không cần token). Tìm khoá học vẫn là `GET /api/courses?keyword=`; hai route mới dùng
+cùng cơ chế (không phân biệt hoa/thường và dấu tiếng Việt, `%`/`_` khớp theo nghĩa đen):
+
+| Method | Path | Tìm trên | Mỗi dòng |
+|--------|------|----------|----------|
+| GET | `/api/search/lessons?keyword=&page=&page_size=` | tiêu đề, mô tả bài học | `lesson_id, title, snippet?, is_preview, section_id, section_title, course{id, slug, title, thumbnail_url?}` |
+| GET | `/api/search/quizzes?keyword=&page=&page_size=` | tiêu đề, mô tả quiz | `quiz_id, title, snippet?, lesson_id?, course{id, slug, title, thumbnail_url?}` |
+
+- Chỉ bài/quiz thuộc khoá **published** chưa xoá. Quiz gắn bài học lấy khoá của bài đó; quiz gắn thẳng khoá dùng `course_id`
+  (khi đó không có `lesson_id`); quiz của buổi livestream hoặc không gắn khoá nào không bao giờ xuất hiện.
+- `snippet` = tối đa 160 ký tự đầu của mô tả (+ `…`). Không trả nội dung bài, câu hỏi hay đáp án. Mở bài học vẫn theo quyền
+  hiện có (ghi danh hoặc `is_preview`).
+- `keyword` bắt buộc (sau khi cắt khoảng trắng), tối đa 100 ký tự; sai → `400 { "code": "ERR_VALIDATION" }`.
+  `page` mặc định 1, `page_size` mặc định 20 (1..50, ngoài khoảng về 20).
+- Body: `{ "message", "data": { "data": [...], "total", "page", "page_size" } }`.
+
+**Đánh giá theo giảng viên** `GET /api/teachers/:id/reviews?page=&page_size=` (công khai, token tuỳ chọn). `:id` là user id của giảng viên
+(cùng id với `/api/teachers/:id/public-profile`). Gộp đánh giá của mọi khoá **published** chưa xoá mà người đó là giảng viên,
+mới nhất trước.
+
+```json
+{ "message": "Teacher reviews retrieved successfully",
+  "data": { "data": [ { "id": "uuid", "user_id": "uuid", "user_name": "Nguyễn Văn A", "avatar_url": null, "course_id": "uuid",
+                        "rating": 5, "comment": "...", "created_at": "...", "updated_at": "...", "helpful_count": 2,
+                        "course": { "id": "uuid", "title": "Python cơ bản", "slug": "python-co-ban" } } ],
+            "total": 37, "page": 1, "page_size": 10, "average_rating": 4.62 } }
+```
+
+- Mỗi dòng có đúng các trường của `GET /api/courses/:courseId/reviews` cộng `course`. Không có `user_reaction`.
+- Tác giả hiện theo cùng luật với đánh giá theo khoá (cài đặt "Hiển thị trên bảng xếp hạng"): `username` chỉ hiện tên đăng
+  nhập, `anonymous` hiện "Học viên ẩn danh" với `user_id` = UUID rỗng và không có avatar. Gửi token (tuỳ chọn) thì chính
+  tác giả và admin hệ thống thấy tên thật.
+- `total` = tổng số đánh giá; `average_rating` = trung bình trên mọi đánh giá đó, 2 chữ số thập phân, 0 khi chưa có.
+- `page_size` mặc định 10 (1..50). Không phải giảng viên đang hoạt động / không tồn tại → `404 ERR_NOT_FOUND`; id sai dạng → `400`.
+
+**Nhóm học: mã lỗi ổn định.** Status và `message` (câu tiếng Anh cũ) giữ nguyên, nay luôn có `code`:
+
+| Tình huống | Status | `code` |
+|------------|--------|--------|
+| Nhóm không tồn tại (sửa/xoá/mời…) | 400 (join, members: 404) | `GROUP_NOT_FOUND` |
+| Không phải thành viên đang hoạt động (rời nhóm, thao tác cần vai) | 400 | `GROUP_NOT_MEMBER` |
+| Thành viên nhưng thiếu vai (sửa/xoá nhóm, mời, đổi vai, gỡ, cấm, xem/duyệt yêu cầu) | 400 (members: 403) | `ERR_FORBIDDEN` |
+| Chủ nhóm rời nhóm | 400 | `GROUP_OWNER_CANNOT_LEAVE` |
+| Người bị thao tác không có trong nhóm | 400 | `GROUP_MEMBER_NOT_FOUND` |
+| Đổi vai / gỡ / cấm chủ nhóm | 400 | `GROUP_OWNER_ROLE_LOCKED` / `GROUP_CANNOT_REMOVE_OWNER` / `GROUP_CANNOT_BAN_OWNER` |
+| Bỏ cấm người không bị cấm | 400 | `GROUP_MEMBER_NOT_BANNED` |
+| Yêu cầu xin vào không tồn tại hoặc thuộc nhóm khác | 400 | `GROUP_JOIN_REQUEST_NOT_FOUND` |
+| Duyệt/từ chối yêu cầu đã xử lý | 400 | `GROUP_JOIN_REQUEST_NOT_PENDING` |
+| `PUT /api/groups/:id` sai dữ liệu (cùng luật với tạo nhóm) | 400 | `ERR_VALIDATION` (+ `errors[]`) |
+
+Các mã cũ (`GROUP_ALREADY_MEMBER`, `GROUP_BANNED`, `GROUP_FULL`, `GROUP_JOIN_REQUEST_EXISTS`, `GROUP_INVITE_NOT_ALLOWED`) không
+đổi. Lỗi không xác định (DB…) của các route ghi nay là `500 ERR_INTERNAL` với câu chung, không còn trả câu lỗi nội bộ.
+
+**Huỷ yêu cầu xin vào** `DELETE /api/groups/:id/join-request` (Bearer): người xin tự huỷ yêu cầu đang chờ của mình ở nhóm
+PRIVATE/SECRET. `200 { "message": "Join request cancelled" }`; yêu cầu biến khỏi danh sách chờ duyệt và khỏi
+`my_join_request`, sau đó xin lại được. Không có yêu cầu đang chờ (chưa xin, đã được duyệt/từ chối, nhóm không tồn tại)
+→ `404 GROUP_JOIN_REQUEST_NOT_FOUND`; id sai dạng → `400 ERR_INVALID_REQUEST`.
 
 ---
 
