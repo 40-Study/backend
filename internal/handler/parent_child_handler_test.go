@@ -22,6 +22,7 @@ type fakeParentChildSvc struct {
 	calls                    int
 	gotStatus, gotPeriod     string
 	gotLimit, gotPage, gotPS int
+	gotStatuses              []string
 }
 
 func (f *fakeParentChildSvc) ListChildClasses(_ context.Context, _, _ uuid.UUID, page, pageSize int) (*dto.ParentChildClassesResponseDto, error) {
@@ -52,6 +53,13 @@ func (f *fakeParentChildSvc) GetRecommendedCourses(_ context.Context, _, _ uuid.
 	return &dto.RecommendedCoursesResponseDto{}, f.err
 }
 
+func (f *fakeParentChildSvc) ListChildLiveSessions(_ context.Context, _, _ uuid.UUID, statuses []string, page, pageSize int) (*dto.ParentChildLiveSessionsResponseDto, error) {
+	f.calls++
+	f.gotStatuses = statuses
+	f.gotPage, f.gotPS = page, pageSize
+	return &dto.ParentChildLiveSessionsResponseDto{Data: []dto.ParentChildLiveSessionDto{}, Page: page, PageSize: pageSize}, f.err
+}
+
 func parentChildApp(svc *fakeParentChildSvc) *fiber.App {
 	h := handler.NewParentDashboardHandler(nil).WithChildService(svc)
 	app := fiber.New()
@@ -62,6 +70,7 @@ func parentChildApp(svc *fakeParentChildSvc) *fiber.App {
 	g.Get("/classes/:classId", h.GetChildClass)
 	g.Get("/insights", h.GetChildInsights)
 	g.Get("/recommended-courses", h.GetChildRecommendedCourses)
+	g.Get("/live-sessions", h.GetChildLiveSessions)
 	return app
 }
 
@@ -131,5 +140,24 @@ func TestParentChildHandler_ServiceErrorsPassThrough(t *testing.T) {
 		if code, _ := getParentChildJSON(t, app, "/parent/children/"+child+"/insights?period=year"); code != tc.code {
 			t.Errorf("lỗi %v: HTTP %d, muốn %d", tc.err, code, tc.code)
 		}
+	}
+}
+
+func TestParentChildHandler_LiveSessionsEnvelopeAndParams(t *testing.T) {
+	svc := &fakeParentChildSvc{}
+	app := parentChildApp(svc)
+	code, body := getParentChildJSON(t, app, "/parent/children/"+uuid.NewString()+"/live-sessions?status=ended,live&page=3&page_size=10")
+	if code != 200 {
+		t.Fatalf("%d %v", code, body)
+	}
+	// Envelope như GET /livestream: {data, total, page, page_size}, không bọc message.
+	if _, wrapped := body["message"]; wrapped || body["data"] == nil || body["total"] == nil || body["page"] != float64(3) || body["page_size"] != float64(10) {
+		t.Fatalf("envelope sai: %v", body)
+	}
+	if svc.gotPage != 3 || svc.gotPS != 10 || len(svc.gotStatuses) != 2 || svc.gotStatuses[0] != "ended" || svc.gotStatuses[1] != "live" {
+		t.Fatalf("tham số không tới service: %+v", svc)
+	}
+	if code, body := getParentChildJSON(t, app, "/parent/children/khong-phai-uuid/live-sessions"); code != 400 || body["code"] != "ERR_INVALID_ID" {
+		t.Fatalf("id con sai: %d %v", code, body)
 	}
 }

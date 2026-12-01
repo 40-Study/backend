@@ -5,6 +5,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"study.com/v1/internal/utils"
 )
 
 // Route chỉ-đọc mới của phụ huynh (QA Discord #7, #10-#12, #14). Envelope giống các route /parent/children/:id/* cũ:
@@ -96,4 +97,23 @@ func (h *ParentDashboardHandler) GetChildRecommendedCourses(c *fiber.Ctx) error 
 	}
 	out, err := h.child.GetRecommendedCourses(c.Context(), parentID, childID, c.QueryInt("limit", 10))
 	return respondParentChild(c, out, err)
+}
+
+// GetChildLiveSessions GET /parent/children/:id/live-sessions?status=&page=&page_size=. Envelope giống GET /livestream
+// ({data, total, page, page_size}, không bọc {"message","data"}) để web dùng chung kiểu danh sách buổi live; lỗi như các
+// route phụ huynh khác.
+func (h *ParentDashboardHandler) GetChildLiveSessions(c *fiber.Ctx) error {
+	parentID, childID, ok, err := parentChildIDs(c)
+	if !ok {
+		return err
+	}
+	var statuses []string
+	if raw := c.Query("status"); raw != "" {
+		statuses = utils.SplitAndTrim(raw, ",")
+	}
+	out, err := h.child.ListChildLiveSessions(c.Context(), parentID, childID, statuses, c.QueryInt("page", 1), c.QueryInt("page_size", 20))
+	if err != nil {
+		return RespondServiceError(c, err, internalErrorMessage)
+	}
+	return c.JSON(out)
 }

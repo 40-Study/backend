@@ -25,4 +25,5 @@ func SetupParentDashboardRoutes(api fiber.Router, cfg *config.Config, h *handler
 	children.Get("/classes/:classId", h.GetChildClass)
 	children.Get("/insights", h.GetChildInsights)
 	children.Get("/recommended-courses", h.GetChildRecommendedCourses)
+	children.Get("/live-sessions", h.GetChildLiveSessions)
 }

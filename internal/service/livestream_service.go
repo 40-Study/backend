@@ -75,6 +75,8 @@ type LivestreamService struct {
 	cfg            *config.Config
 	// recordingActive (lane BE-LIVE-GAME, C3): xem SetRecordingActiveSource.
 	recordingActive func(ctx context.Context, sessionID uuid.UUID) bool
+	// parentRecordingViewer: xem SetParentRecordingViewer.
+	parentRecordingViewer ParentRecordingViewer
 	// users: xem SetUserFinder (tên hiển thị khi vào phòng lấy từ hồ sơ, không từ body).
 	users livestreamUserFinder
 }
