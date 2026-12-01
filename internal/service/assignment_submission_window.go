@@ -13,7 +13,7 @@ var (
 	// ErrAssignmentJudgeBusy: the student's previous code submission to this assignment is still being graded.
 	ErrAssignmentJudgeBusy = cerr(409, "JUDGE_BUSY", "Bài nộp trước đang được chấm. Chờ kết quả trước khi nộp tiếp.")
 	// ErrAssignmentSubmitNoTestCases: a student submits code to a code assignment that has no test case.
-	ErrAssignmentSubmitNoTestCases = cerr(400, "ASSIGNMENT_NO_TEST_CASES", "Bài tập chưa có test case nên chưa chấm được. Hãy báo giảng viên thêm test case.")
+	ErrAssignmentSubmitNoTestCases = cerr(400, "ASSIGNMENT_NO_TEST_CASES", "Bài tập này chưa có test để chấm. Hãy báo giáo viên.")
 	// ErrAssignmentNoTestCases: a code assignment cannot be published, or stay published, without test cases.
 	ErrAssignmentNoTestCases = cerr(400, "ASSIGNMENT_NO_TEST_CASES", "Bài tập lập trình cần ít nhất một test case trước khi công bố.")
 )

@@ -299,8 +299,10 @@ func TestAssignmentSubmit_NoTestCasesIsRejectedUpFront(t *testing.T) {
 	}
 	// Published before tests were required: code is refused, never stored to wait for a verdict.
 	for i := 0; i < 2; i++ {
-		if _, err := e.submit("print(input())"); errCode(err) != "ASSIGNMENT_NO_TEST_CASES" {
-			t.Fatalf("submit %d to a code assignment without tests: %v", i, err)
+		_, err := e.submit("print(input())")
+		var ce *ContestError
+		if !errors.As(err, &ce) || ce.Code != "ASSIGNMENT_NO_TEST_CASES" || ce.Status != 400 || strings.Contains(ce.Message, "công bố") {
+			t.Fatalf("submit %d to a code assignment without tests: %v (want the student-facing message)", i, err)
 		}
 	}
 	if n := e.submissionCount(t); n != 0 || judge.calls != 0 {
