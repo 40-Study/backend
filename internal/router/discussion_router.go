@@ -12,7 +12,8 @@ func SetupDiscussionRoutes(api fiber.Router, cfg *config.Config, h *handler.Disc
 	discussions := api.Group("/discussions")
 
 	// Public routes
-	discussions.Get("/", h.ListPosts)
+	// OptionalAuth: khách vẫn xem danh sách; người đã đăng nhập nhận user_vote của mình trên từng bài, giống route chi tiết.
+	discussions.Get("/", middleware.OptionalAuth(cfg, redis), h.ListPosts)
 	// OptionalAuth (review QA2 H1): khách vẫn xem được; người kiểm duyệt đăng nhập mới xem được bài đã ẩn (và user_vote đúng).
 	discussions.Get("/:slug", middleware.OptionalAuth(cfg, redis), h.GetPostBySlug)
 
