@@ -22,6 +22,8 @@ func registerQA2BE3Routes(fiberApp *fiber.App, res *Resources, repos *Repositori
 
 	// Review QA2 H1: người kiểm duyệt (REPORTS_MODERATE) xem được bài diễn đàn đã ẩn; mọi người khác nhận 404.
 	handlers.Discussion.SetModeratorChecker(permChecker)
+	// Admin hệ thống thấy tên thật của người đánh giá khoá học bất kể cài đặt hiển thị tên.
+	handlers.Review.SetAdminChecker(permChecker)
 
 	// ADM-N4 kiểm duyệt từ báo cáo: đính kèm `target` vào GET /reports(/:id) và thêm POST /reports/:id/actions.
 	targetResolver := service.NewReportTargetResolver(repository.NewReportTargetRepository(res.DB))

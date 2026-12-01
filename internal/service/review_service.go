@@ -29,7 +29,12 @@ type ReviewService struct {
 	courseRepo     repository.CourseRepositoryInterface
 	enrollmentRepo repository.EnrollmentRepositoryInterface
 	redis          *redis.Client
+	// authorDisplays: cài đặt hiển thị tên của người đánh giá (author_privacy.go). nil = chưa nối, hiện tên thật.
+	authorDisplays AuthorDisplayReader
 }
+
+// SetAuthorDisplayReader nối cài đặt hiển thị tên của người đánh giá (cùng luật bảng xếp hạng).
+func (s *ReviewService) SetAuthorDisplayReader(r AuthorDisplayReader) { s.authorDisplays = r }
 
 func NewReviewService(repo repository.ReviewRepositoryInterface, courseRepo repository.CourseRepositoryInterface, enrollmentRepo repository.EnrollmentRepositoryInterface, redis *redis.Client) *ReviewService {
 	return &ReviewService{repo: repo, courseRepo: courseRepo, enrollmentRepo: enrollmentRepo, redis: redis}
@@ -137,9 +142,9 @@ func (s *ReviewService) CreateReview(ctx context.Context, userID, courseID uuid.
 
 	loaded, _ := s.repo.GetReviewByID(ctx, review.ID)
 	if loaded != nil {
-		return s.mapReviewToDTO(loaded, 0, nil), nil
+		return s.mapReviewToDTO(loaded, 0, nil, revealAuthor), nil
 	}
-	return s.mapReviewToDTO(review, 0, nil), nil
+	return s.mapReviewToDTO(review, 0, nil, revealAuthor), nil
 }
 
 func (s *ReviewService) GetReviewsByCourse(ctx context.Context, courseID uuid.UUID, userID *uuid.UUID, page, pageSize int) (*dto.ReviewListDTO, error) {
@@ -171,6 +176,14 @@ func (s *ReviewService) GetReviewsByCourse(ctx context.Context, courseID uuid.UU
 		userReactions, _ = s.repo.GetUserReactions(ctx, *userID, reviewIDs)
 	}
 
+	authorIDs := make([]uuid.UUID, len(reviews))
+	for i, r := range reviews {
+		authorIDs[i] = r.UserID
+	}
+	present, err := newAuthorPresenter(ctx, s.authorDisplays, authorIDs)
+	if err != nil {
+		return nil, err
+	}
 	data := make([]dto.ReviewResponseDTO, len(reviews))
 	for i, r := range reviews {
 		helpfulCount, _ := s.repo.GetHelpfulCount(ctx, r.ID)
@@ -180,7 +193,7 @@ func (s *ReviewService) GetReviewsByCourse(ctx context.Context, courseID uuid.UU
 				reaction = &rt
 			}
 		}
-		data[i] = *s.mapReviewToDTO(&r, helpfulCount, reaction)
+		data[i] = *s.mapReviewToDTO(&r, helpfulCount, reaction, present)
 	}
 
 	return &dto.ReviewListDTO{
@@ -257,7 +270,7 @@ func (s *ReviewService) UpdateReview(ctx context.Context, reviewID, userID uuid.
 	s.recomputeCourseRatingStats(ctx, review.CourseID)
 
 	helpfulCount, _ := s.repo.GetHelpfulCount(ctx, reviewID)
-	return s.mapReviewToDTO(review, helpfulCount, nil), nil
+	return s.mapReviewToDTO(review, helpfulCount, nil, revealAuthor), nil
 }
 
 func (s *ReviewService) DeleteReview(ctx context.Context, reviewID, userID uuid.UUID) error {
@@ -302,17 +315,15 @@ func (s *ReviewService) RemoveReaction(ctx context.Context, reviewID, userID uui
 // MAPPERS
 // ============================================================================
 
-func (s *ReviewService) mapReviewToDTO(r *model.Review, helpfulCount int, userReaction *string) *dto.ReviewResponseDTO {
-	name := r.User.UserName
-	if r.User.FullName != nil {
-		name = *r.User.FullName
-	}
+// mapReviewToDTO: tên/id/avatar người đánh giá đi qua present (luật hiển thị tên của tác giả theo người xem).
+func (s *ReviewService) mapReviewToDTO(r *model.Review, helpfulCount int, userReaction *string, present authorPresenter) *dto.ReviewResponseDTO {
+	author := present(r.UserID, r.User)
 
 	return &dto.ReviewResponseDTO{
 		ID:           r.ID,
-		UserID:       r.UserID,
-		UserName:     name,
-		AvatarURL:    r.User.AvatarURL,
+		UserID:       author.ID,
+		UserName:     author.Name,
+		AvatarURL:    author.Avatar,
 		CourseID:     r.CourseID,
 		Rating:       r.Rating,
 		Comment:      r.Comment,

@@ -1536,6 +1536,13 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
     hôm nay. Nguồn: `active_seconds` của các phiên học đã chốt (`learning_sessions`, cùng nguồn với "phút học" của báo cáo
     phụ huynh), gom theo ngày bắt đầu phiên, mỗi ngày = tổng giây / 60 (làm tròn xuống). Phiên còn mở chưa được tính. Hồ sơ
     rút gọn trả `[]`.
+- Tên tác giả theo `leaderboard_display` (cùng luật bảng xếp hạng), **đổi hành vi** với người xem không phải chính tác giả hay
+  admin hệ thống, ở `GET /api/discussions`, `GET /api/discussions/:slug` (bài và bình luận), `GET /api/lessons/:lessonId/discussions`
+  và `GET /api/courses/:courseId/reviews`. Field luôn có mặt: `username` thì `author_name`/`user_name` là tên đăng nhập;
+  `anonymous` thì là "Học viên ẩn danh", `author_id`/`user_id` = `00000000-0000-0000-0000-000000000000` và không có
+  `avatar_url`. Người xem lấy từ token, không từ query: `GET /api/courses/:courseId/reviews` nay gắn đăng nhập tuỳ chọn
+  (token hỏng/hết hạn: `401`); `?user_id=` của route này vẫn chỉ dùng cho `user_reaction`, không mở được tên thật. Phản hồi
+  tạo/sửa bài, bình luận, đánh giá trả tên thật vì người xem là chính tác giả.
 - `GET /api/enrollments?status=active`, field `pending_assignments` của mỗi khoá: **đổi hành vi**, nay chỉ gồm bài học viên
   **chưa nộp lần nào**. Bài đã nộp (kể cả đang chờ chấm `pending` hoặc bị chấm sai) không còn được đếm; bài nộp đã xoá thì
   coi như chưa nộp. Trước đây chỉ loại bài có bài nộp `accepted`.

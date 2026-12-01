@@ -42,6 +42,21 @@ type DiscussionServiceInterface interface {
 type DiscussionService struct {
 	repo           repository.DiscussionRepositoryInterface
 	enrollmentRepo repository.EnrollmentRepositoryInterface
+	// authorDisplays: cài đặt hiển thị tên của tác giả (author_privacy.go). nil = chưa nối, mọi tác giả hiện tên thật.
+	authorDisplays AuthorDisplayReader
+}
+
+// SetAuthorDisplayReader nối cài đặt hiển thị tên của tác giả bài/bình luận (cùng luật bảng xếp hạng).
+func (s *DiscussionService) SetAuthorDisplayReader(r AuthorDisplayReader) { s.authorDisplays = r }
+
+// presenterFor: presenter tên tác giả cho người xem trong ctx (WithAuthorViewer), đọc cài đặt của mọi tác giả trong posts
+// một lần.
+func (s *DiscussionService) presenterFor(ctx context.Context, posts []model.Discussion) (authorPresenter, error) {
+	ids := make([]uuid.UUID, 0, len(posts))
+	for _, p := range posts {
+		ids = append(ids, p.UserID)
+	}
+	return newAuthorPresenter(ctx, s.authorDisplays, ids)
 }
 
 func NewDiscussionService(repo repository.DiscussionRepositoryInterface, enrollmentRepo repository.EnrollmentRepositoryInterface) *DiscussionService {
@@ -110,7 +125,7 @@ func (s *DiscussionService) CreatePost(ctx context.Context, userID uuid.UUID, re
 		return nil, errors.New("failed to load created post")
 	}
 
-	return mapPostToDTO(created, nil), nil
+	return mapPostToDTO(created, nil, revealAuthor), nil
 }
 
 func (s *DiscussionService) GetPostBySlug(ctx context.Context, slug string, userID *uuid.UUID) (*dto.ForumPostDetailResponseDTO, error) {
@@ -142,10 +157,14 @@ func (s *DiscussionService) GetPostBySlug(ctx context.Context, slug string, user
 		}
 	}
 
+	present, err := s.presenterFor(ctx, append([]model.Discussion{*post}, comments...))
+	if err != nil {
+		return nil, err
+	}
 	postVote := voteFromMap(userVoteMap, post.ID)
-	postDTO := mapPostToDTO(post, postVote)
+	postDTO := mapPostToDTO(post, postVote, present)
 
-	commentDTOs := buildCommentTree(comments, post.ID, userVoteMap)
+	commentDTOs := buildCommentTree(comments, post.ID, userVoteMap, present)
 
 	return &dto.ForumPostDetailResponseDTO{
 		ForumPostResponseDTO: *postDTO,
@@ -178,10 +197,14 @@ func (s *DiscussionService) ListPosts(ctx context.Context, category string, page
 		}
 	}
 
+	present, err := s.presenterFor(ctx, posts)
+	if err != nil {
+		return nil, err
+	}
 	postDTOs := make([]dto.ForumPostResponseDTO, len(posts))
 	for i, p := range posts {
 		vote := voteFromMap(userVoteMap, p.ID)
-		postDTOs[i] = *mapPostToDTO(&p, vote)
+		postDTOs[i] = *mapPostToDTO(&p, vote, present)
 	}
 
 	return &dto.ForumPostListResponseDTO{
@@ -229,10 +252,14 @@ func (s *DiscussionService) ListPostsByLesson(ctx context.Context, lessonID uuid
 		}
 	}
 
+	present, err := s.presenterFor(ctx, posts)
+	if err != nil {
+		return nil, err
+	}
 	postDTOs := make([]dto.ForumPostResponseDTO, len(posts))
 	for i, p := range posts {
 		vote := voteFromMap(userVoteMap, p.ID)
-		postDTOs[i] = *mapPostToDTO(&p, vote)
+		postDTOs[i] = *mapPostToDTO(&p, vote, present)
 	}
 
 	return &dto.ForumPostListResponseDTO{
@@ -277,7 +304,7 @@ func (s *DiscussionService) AddComment(ctx context.Context, postSlug string, use
 		return nil, errors.New("failed to load created comment")
 	}
 
-	return mapCommentToDTO(created, nil), nil
+	return mapCommentToDTO(created, nil, revealAuthor), nil
 }
 
 func (s *DiscussionService) VoteDiscussion(ctx context.Context, discussionID, userID uuid.UUID, voteType string) error {
@@ -383,7 +410,8 @@ func voteFromMap(m map[uuid.UUID]string, id uuid.UUID) *string {
 	return nil
 }
 
-func mapPostToDTO(post *model.Discussion, userVote *string) *dto.ForumPostResponseDTO {
+// mapPostToDTO: tên/id/avatar tác giả đi qua present (luật hiển thị tên của tác giả theo người xem).
+func mapPostToDTO(post *model.Discussion, userVote *string, present authorPresenter) *dto.ForumPostResponseDTO {
 	slug := ""
 	if post.Slug != nil {
 		slug = *post.Slug
@@ -397,10 +425,7 @@ func mapPostToDTO(post *model.Discussion, userVote *string) *dto.ForumPostRespon
 		category = *post.Category
 	}
 
-	authorName := post.User.UserName
-	if post.User.FullName != nil {
-		authorName = *post.User.FullName
-	}
+	author := present(post.UserID, post.User)
 
 	return &dto.ForumPostResponseDTO{
 		ID:          post.ID,
@@ -408,9 +433,9 @@ func mapPostToDTO(post *model.Discussion, userVote *string) *dto.ForumPostRespon
 		Title:       title,
 		Content:     post.Content,
 		Category:    category,
-		AuthorID:    post.UserID,
-		AuthorName:  authorName,
-		AvatarURL:   post.User.AvatarURL,
+		AuthorID:    author.ID,
+		AuthorName:  author.Name,
+		AvatarURL:   author.Avatar,
 		CreatedAt:   post.CreatedAt,
 		UpdatedAt:   post.UpdatedAt,
 		UpvoteCount: post.UpvoteCount,
@@ -420,17 +445,14 @@ func mapPostToDTO(post *model.Discussion, userVote *string) *dto.ForumPostRespon
 	}
 }
 
-func mapCommentToDTO(c *model.Discussion, userVote *string) *dto.ForumCommentResponseDTO {
-	authorName := c.User.UserName
-	if c.User.FullName != nil {
-		authorName = *c.User.FullName
-	}
+func mapCommentToDTO(c *model.Discussion, userVote *string, present authorPresenter) *dto.ForumCommentResponseDTO {
+	author := present(c.UserID, c.User)
 	return &dto.ForumCommentResponseDTO{
 		ID:          c.ID,
 		Content:     c.Content,
-		AuthorID:    c.UserID,
-		AuthorName:  authorName,
-		AvatarURL:   c.User.AvatarURL,
+		AuthorID:    author.ID,
+		AuthorName:  author.Name,
+		AvatarURL:   author.Avatar,
 		CreatedAt:   c.CreatedAt,
 		UpvoteCount: c.UpvoteCount,
 		UserVote:    userVote,
@@ -439,13 +461,13 @@ func mapCommentToDTO(c *model.Discussion, userVote *string) *dto.ForumCommentRes
 }
 
 // buildCommentTree groups flat comments into nested tree (one level deep for now).
-func buildCommentTree(comments []model.Discussion, postID uuid.UUID, voteMap map[uuid.UUID]string) []dto.ForumCommentResponseDTO {
+func buildCommentTree(comments []model.Discussion, postID uuid.UUID, voteMap map[uuid.UUID]string, present authorPresenter) []dto.ForumCommentResponseDTO {
 	roots := []dto.ForumCommentResponseDTO{}
 	childMap := map[uuid.UUID][]dto.ForumCommentResponseDTO{}
 
 	for _, c := range comments {
 		vote := voteFromMap(voteMap, c.ID)
-		dto := mapCommentToDTO(&c, vote)
+		dto := mapCommentToDTO(&c, vote, present)
 		if c.ParentID != nil && *c.ParentID != postID {
 			childMap[*c.ParentID] = append(childMap[*c.ParentID], *dto)
 		} else {

@@ -20,7 +20,8 @@ func SetupReviewRoutes(
 	// COURSE REVIEWS
 	// ============================================================================
 	// Public: get reviews
-	api.Get("/courses/:courseId/reviews", reviewHandler.GetReviewsByCourse)
+	// OptionalAuth: người đăng nhập (chính chủ, admin) thấy tên thật của mình/người khác theo luật hiển thị tên; khách vẫn xem.
+	api.Get("/courses/:courseId/reviews", middleware.OptionalAuth(cfg, redis), reviewHandler.GetReviewsByCourse)
 
 	// Auth required: create/update/delete
 	api.Post("/courses/:courseId/reviews", auth, reviewHandler.CreateReview)
