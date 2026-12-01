@@ -1115,6 +1115,8 @@ giao dịch; `leaderboard_entries` tuần và tháng hiện tại tăng `points`
 - `GET /api/courses/:courseId/reviews`: `user_reaction` là reaction của **người xem lấy từ token** (route dùng
   OptionalAuth); query `?user_id=` bị bỏ qua (trước đây ai cũng xem được người khác đã thả reaction gì bằng cách gửi id
   của họ). Khách không có `user_reaction`. Gửi token hỏng/hết hạn: 401 như các route OptionalAuth khác.
+- Nháp đáp án quiz (`POST /api/attempts/:attemptId/save-answer`, lưu ở Redis) nay có hạn **24 giờ**, gia hạn
+  mỗi lần lưu, và bị xoá khi nộp bài. Trước đây không có hạn và không bao giờ bị xoá. API không đổi.
 
 ---
 
