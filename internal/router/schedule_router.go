@@ -42,6 +42,7 @@ func SetupScheduleRoutes(
 		classSessions.Put("/:id", scheduleHandler.UpdateSession)
 		classSessions.Delete("/:id", scheduleHandler.CancelSession)
 		classSessions.Post("/generate", scheduleHandler.GenerateSessions)
+		classSessions.Post("/from-schedule", scheduleHandler.CreateSessionFromSchedule)
 	}
 
 	// ============================================================================

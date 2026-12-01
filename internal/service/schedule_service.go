@@ -34,6 +34,8 @@ type ScheduleServiceInterface interface {
 	GetSessionByID(ctx context.Context, id, actorID uuid.UUID, isAdmin bool) (*dto.ClassSessionResponseDTO, error)
 	UpdateSession(ctx context.Context, id, actorID uuid.UUID, isAdmin bool, req dto.UpdateClassSessionDTO) (*dto.ClassSessionResponseDTO, error)
 	CancelSession(ctx context.Context, id, actorID uuid.UUID, isAdmin bool, reason string) error
+	// CreateSessionFromSchedule tạo (hoặc trả lại) buổi thật của đúng một ngày của lịch lặp; created=false khi đã có.
+	CreateSessionFromSchedule(ctx context.Context, classID, actorID uuid.UUID, isAdmin bool, req dto.CreateSessionFromScheduleDTO) (*dto.ClassSessionResponseDTO, bool, error)
 	// GenerateSessions trả thêm các ngày bị bỏ qua (QA4-T06) để giảng viên biết buổi nào không được sinh và vì sao.
 	GenerateSessions(ctx context.Context, classID, actorID uuid.UUID, isAdmin bool, req dto.GenerateSessionsDTO) ([]dto.ClassSessionResponseDTO, []dto.SkippedSessionDTO, error)
 
@@ -150,15 +152,6 @@ func requireSessionStarted(session *model.ClassSession, now time.Time) error {
 		return ErrSessionNotStarted
 	}
 	return nil
-}
-
-// requireSessionStartedByID: requireSessionStarted cho buổi theo id (gọi SAU kiểm quyền).
-func (s *ScheduleService) requireSessionStartedByID(ctx context.Context, sessionID uuid.UUID) error {
-	session, err := s.sessionClass(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	return requireSessionStarted(session, time.Now())
 }
 
 // ensureSessionSlotFree kiểm giờ của một buổi: kết thúc phải sau bắt đầu và không trùng buổi nào
@@ -517,7 +510,7 @@ func (s *ScheduleService) CreateSession(ctx context.Context, classID, actorID uu
 	s.scheduleSessionReminder(ctx, session, classID)
 
 	s.invalidateSessionCache(ctx, classID)
-	return s.mapSessionToDTO(session), nil
+	return s.sessionResponse(ctx, session)
 }
 
 func (s *ScheduleService) GetSessionsByClass(ctx context.Context, classID, actorID uuid.UUID, isAdmin bool, page, pageSize int, opts repository.SessionListOptions) (*dto.ClassSessionListDTO, error) {
@@ -537,8 +530,20 @@ func (s *ScheduleService) GetSessionsByClass(ctx context.Context, classID, actor
 	}
 
 	data := make([]dto.ClassSessionResponseDTO, len(sessions))
-	for i, sess := range sessions {
-		data[i] = *s.mapSessionToDTO(&sess)
+	items := make([]*dto.ClassSessionResponseDTO, len(sessions))
+	for i := range sessions {
+		data[i] = *s.mapSessionToDTO(&sessions[i])
+		items[i] = &data[i]
+	}
+	if err := s.attachAttendanceProgress(ctx, items...); err != nil {
+		return nil, err
+	}
+	classAccess, err := s.classTeachingAccess(ctx, classID, actorID, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+	for i := range sessions {
+		data[i].Viewer = substituteAccess(classAccess, &sessions[i], actorID).viewer()
 	}
 
 	return &dto.ClassSessionListDTO{
@@ -554,10 +559,23 @@ func (s *ScheduleService) GetSessionByID(ctx context.Context, id, actorID uuid.U
 	if err != nil {
 		return nil, err
 	}
-	if err := s.requireClassRead(ctx, actorID, isAdmin, session.ClassID); err != nil {
+	// Người dạy thay đúng buổi này xem được buổi dù không thuộc lớp; người khác phải đọc được lớp.
+	substitute := session.SubstituteTeacherID != nil && *session.SubstituteTeacherID == actorID
+	if !substitute {
+		if err := s.requireClassRead(ctx, actorID, isAdmin, session.ClassID); err != nil {
+			return nil, err
+		}
+	}
+	out, err := s.sessionResponse(ctx, session)
+	if err != nil {
 		return nil, err
 	}
-	return s.mapSessionToDTO(session), nil
+	access, err := s.sessionAccess(ctx, session, actorID, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+	out.Viewer = access.viewer()
+	return out, nil
 }
 
 func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UUID, isAdmin bool, req dto.UpdateClassSessionDTO) (*dto.ClassSessionResponseDTO, error) {
@@ -625,7 +643,7 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 	}
 
 	s.invalidateSessionCache(ctx, session.ClassID)
-	return s.mapSessionToDTO(session), nil
+	return s.sessionResponse(ctx, session)
 }
 
 func (s *ScheduleService) CancelSession(ctx context.Context, id, actorID uuid.UUID, isAdmin bool, reason string) error {
@@ -791,8 +809,13 @@ func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID
 	s.invalidateSessionCache(ctx, classID)
 
 	result := make([]dto.ClassSessionResponseDTO, len(created))
+	items := make([]*dto.ClassSessionResponseDTO, len(created))
 	for i := range created {
 		result[i] = *s.mapSessionToDTO(&created[i])
+		items[i] = &result[i]
+	}
+	if err := s.attachAttendanceProgress(ctx, items...); err != nil {
+		return nil, nil, err
 	}
 	return result, sortSkippedSessions(skipped), nil
 }
@@ -811,25 +834,6 @@ func sessionSlotKey(cs model.ClassSession) string {
 // ============================================================================
 // SESSION ATTENDANCE
 // ============================================================================
-
-// requireSessionManage (S5): quyền quản lý buổi = quyền quản lý LỚP của buổi (giảng viên lớp, chủ khoá,
-// người tạo, admin), dùng lại ensureClassManage thay cho TeacherCanManageSession (chỉ tra teacher_classes,
-// nên chủ khoá và người tạo lớp bị từ chối oan). viewerNotFound=true (đọc danh sách điểm danh): người
-// không quản lý nhận 404 kể cả thành viên lớp; false (ghi): thành viên lớp nhận 403, người ngoài 404.
-func (s *ScheduleService) requireSessionManage(ctx context.Context, sessionID, actorID uuid.UUID, isAdmin, viewerNotFound bool) error {
-	session, err := s.sessionClass(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	if viewerNotFound {
-		elevated, err := classAccessAsAdmin(ctx, s.classRepo, s.authz, actorID, session.ClassID, isAdmin)
-		if err != nil {
-			return err
-		}
-		return ensureClassManageOrNotFound(ctx, s.classRepo, s.courseRepo, actorID, session.ClassID, elevated)
-	}
-	return s.requireClassWrite(ctx, actorID, isAdmin, session.ClassID)
-}
 
 // ErrStudentNotInSession: học viên trong danh sách điểm danh không đang học lớp của buổi (400).
 var ErrStudentNotInSession = errors.New("student is not an active member of this session's class")
@@ -858,7 +862,7 @@ func (s *ScheduleService) requireStudentSessionAccess(ctx context.Context, sessi
 }
 
 func (s *ScheduleService) GetSessionAttendances(ctx context.Context, sessionID, requesterID uuid.UUID, isAdmin bool) ([]dto.SessionAttendanceResponseDTO, error) {
-	if err := s.requireSessionManage(ctx, sessionID, requesterID, isAdmin, true); err != nil {
+	if _, err := s.requireAttendanceAccess(ctx, sessionID, requesterID, isAdmin, false); err != nil {
 		return nil, err
 	}
 	atts, err := s.repo.GetAttendancesBySessionID(ctx, sessionID)
@@ -874,10 +878,11 @@ func (s *ScheduleService) GetSessionAttendances(ctx context.Context, sessionID, 
 }
 
 func (s *ScheduleService) MarkAttendance(ctx context.Context, sessionID uuid.UUID, req dto.MarkAttendanceDTO, verifiedBy uuid.UUID, isAdmin bool) (*dto.SessionAttendanceResponseDTO, error) {
-	if err := s.requireSessionManage(ctx, sessionID, verifiedBy, isAdmin, false); err != nil {
+	session, err := s.requireAttendanceAccess(ctx, sessionID, verifiedBy, isAdmin, true)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.requireSessionStartedByID(ctx, sessionID); err != nil {
+	if err := requireSessionStarted(session, time.Now()); err != nil {
 		return nil, err
 	}
 	studentID, err := uuid.Parse(req.StudentID)
@@ -919,10 +924,11 @@ func (s *ScheduleService) MarkAttendance(ctx context.Context, sessionID uuid.UUI
 }
 
 func (s *ScheduleService) BulkMarkAttendance(ctx context.Context, sessionID uuid.UUID, req dto.BulkMarkAttendanceDTO, verifiedBy uuid.UUID, isAdmin bool) ([]dto.SessionAttendanceResponseDTO, error) {
-	if err := s.requireSessionManage(ctx, sessionID, verifiedBy, isAdmin, false); err != nil {
+	session, err := s.requireAttendanceAccess(ctx, sessionID, verifiedBy, isAdmin, true)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.requireSessionStartedByID(ctx, sessionID); err != nil {
+	if err := requireSessionStarted(session, time.Now()); err != nil {
 		return nil, err
 	}
 	attendances := make([]model.SessionAttendance, 0, len(req.Attendances))
@@ -973,10 +979,11 @@ func (s *ScheduleService) BulkMarkAttendance(ctx context.Context, sessionID uuid
 }
 
 func (s *ScheduleService) UpdateAttendance(ctx context.Context, sessionID, id uuid.UUID, req dto.UpdateSessionAttendanceDTO, verifiedBy uuid.UUID, isAdmin bool) (*dto.SessionAttendanceResponseDTO, error) {
-	if err := s.requireSessionManage(ctx, sessionID, verifiedBy, isAdmin, false); err != nil {
+	session, err := s.requireAttendanceAccess(ctx, sessionID, verifiedBy, isAdmin, true)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.requireSessionStartedByID(ctx, sessionID); err != nil {
+	if err := requireSessionStarted(session, time.Now()); err != nil {
 		return nil, err
 	}
 	att, err := s.repo.GetAttendanceByID(ctx, id)
@@ -1156,7 +1163,7 @@ func (s *ScheduleService) GetMyTimetable(ctx context.Context, userID uuid.UUID, 
 	if err != nil {
 		return nil, err
 	}
-	if err := annotateTimetableClassInfo(ctx, s.repo, result.Entries); err != nil {
+	if err := s.finishTimetableEntries(ctx, userID, role == "TEACHER", result.Entries); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -1269,43 +1276,56 @@ func (s *ScheduleService) GetMyTimetableWithSessions(ctx context.Context, userID
 	if err != nil {
 		return nil, err
 	}
-	if len(classIDs) == 0 {
-		if err := annotateTimetableClassInfo(ctx, s.repo, base.Entries); err != nil {
+	fromDate, toDate := from.Format("2006-01-02"), to.Format("2006-01-02")
+	var sessions []model.ClassSession
+	if len(classIDs) > 0 {
+		if sessions, err = s.repo.GetSessionsByClassIDsAndDateRange(ctx, classIDs, fromDate, toDate); err != nil {
+			return nil, err
+		}
+	}
+	isTeacher := role == "TEACHER"
+	if isTeacher {
+		if sessions, err = s.withSubstituteSessions(ctx, userID, sessions, fromDate, toDate, filter); err != nil {
+			return nil, err
+		}
+	}
+	if len(sessions) == 0 && len(classIDs) == 0 {
+		if err := s.finishTimetableEntries(ctx, userID, isTeacher, base.Entries); err != nil {
 			return nil, err
 		}
 		return base, nil
 	}
-	sessions, err := s.repo.GetSessionsByClassIDsAndDateRange(ctx, classIDs, from.Format("2006-01-02"), to.Format("2006-01-02"))
-	if err != nil {
-		return nil, err
-	}
 
+	now := time.Now()
 	entries := append([]dto.TimetableEntryDTO(nil), base.Entries...)
 	for _, sess := range sessions {
 		id := sess.ID
 		date := sess.Date.Format("2006-01-02")
 		entries = append(entries, dto.TimetableEntryDTO{
-			SessionID:  &id,
-			ScheduleID: sess.ScheduleID,
-			ClassName:  sess.Class.Name,
-			ClassID:    sess.ClassID,
-			DayOfWeek:  int(sess.Date.Weekday()),
-			Date:       &date,
-			StartTime:  sess.StartTime.String(),
-			EndTime:    sess.EndTime.String(),
-			Topic:      sess.Topic,
-			Status:     string(sess.Status),
+			SessionID:           &id,
+			ScheduleID:          sess.ScheduleID,
+			ClassName:           sess.Class.Name,
+			ClassID:             sess.ClassID,
+			DayOfWeek:           int(sess.Date.Weekday()),
+			Date:                &date,
+			StartTime:           sess.StartTime.String(),
+			EndTime:             sess.EndTime.String(),
+			Topic:               sess.Topic,
+			Status:              string(effectiveSessionStatus(&sess, now)),
+			SubstituteTeacherID: sess.SubstituteTeacherID,
 		})
 	}
-	cancelled, err := s.repo.GetCancelledScheduledSessions(ctx, classIDs, from.Format("2006-01-02"), to.Format("2006-01-02"))
-	if err != nil {
-		return nil, err
-	}
 	var occurrences []dto.TimetableOccurrenceDTO
-	for _, sess := range cancelled {
-		occurrences = append(occurrences, dto.TimetableOccurrenceDTO{ScheduleID: *sess.ScheduleID, Date: sess.Date.Format("2006-01-02")})
+	if len(classIDs) > 0 {
+		cancelled, err := s.repo.GetCancelledScheduledSessions(ctx, classIDs, fromDate, toDate)
+		if err != nil {
+			return nil, err
+		}
+		for _, sess := range cancelled {
+			occurrences = append(occurrences, dto.TimetableOccurrenceDTO{ScheduleID: *sess.ScheduleID, Date: sess.Date.Format("2006-01-02")})
+		}
 	}
-	if err := annotateTimetableClassInfo(ctx, s.repo, entries); err != nil {
+	if err := s.finishTimetableEntries(ctx, userID, isTeacher, entries); err != nil {
 		return nil, err
 	}
 	return &dto.TimetableResponseDTO{Entries: entries, Week: base.Week, CancelledOccurrences: occurrences}, nil
@@ -1418,6 +1438,7 @@ func (s *ScheduleService) mapScheduleToDTO(sch *model.ClassSchedule) *dto.ClassS
 	}
 }
 
+// mapSessionToDTO: status luôn là trạng thái suy ra từ giờ (effectiveSessionStatus), không phải cột đã lưu.
 func (s *ScheduleService) mapSessionToDTO(sess *model.ClassSession) *dto.ClassSessionResponseDTO {
 	return &dto.ClassSessionResponseDTO{
 		ID:                  sess.ID,
@@ -1427,7 +1448,8 @@ func (s *ScheduleService) mapSessionToDTO(sess *model.ClassSession) *dto.ClassSe
 		Date:                sess.Date.Format("2006-01-02"),
 		StartTime:           sess.StartTime.String(),
 		EndTime:             sess.EndTime.String(),
-		Status:              string(sess.Status),
+		Status:              string(effectiveSessionStatus(sess, time.Now())),
+		SubstituteTeacherID: sess.SubstituteTeacherID,
 		Topic:               sess.Topic,
 		Notes:               sess.Notes,
 		LivestreamSessionID: sess.LivestreamSessionID,

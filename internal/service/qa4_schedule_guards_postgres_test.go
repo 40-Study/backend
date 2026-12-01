@@ -112,10 +112,10 @@ func TestQA4_Attendance_RefusedBeforeSessionDay(t *testing.T) {
 	future, now := mk(1, today.AddDate(0, 0, 7)), mk(2, today)
 	mark := dto.MarkAttendanceDTO{StudentID: e.student.ID.String(), Status: "present"}
 
-	if _, err := svc.MarkAttendance(ctx, future.ID, mark, e.owner.ID, false); !errors.Is(err, ErrSessionNotStarted) {
+	if _, err := svc.MarkAttendance(ctx, future.ID, mark, e.coTeacher.ID, false); !errors.Is(err, ErrSessionNotStarted) {
 		t.Errorf("điểm danh buổi tuần sau: err=%v, muốn ErrSessionNotStarted", err)
 	}
-	if _, err := svc.BulkMarkAttendance(ctx, future.ID, dto.BulkMarkAttendanceDTO{Attendances: []dto.MarkAttendanceDTO{mark}}, e.owner.ID, false); !errors.Is(err, ErrSessionNotStarted) {
+	if _, err := svc.BulkMarkAttendance(ctx, future.ID, dto.BulkMarkAttendanceDTO{Attendances: []dto.MarkAttendanceDTO{mark}}, e.coTeacher.ID, false); !errors.Is(err, ErrSessionNotStarted) {
 		t.Errorf("điểm danh hàng loạt buổi tuần sau: err=%v, muốn ErrSessionNotStarted", err)
 	}
 	legacy := model.SessionAttendance{SessionID: future.ID, StudentID: e.student.ID, Status: model.AttendancePresent}
@@ -123,7 +123,7 @@ func TestQA4_Attendance_RefusedBeforeSessionDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	absent := "absent"
-	if _, err := svc.UpdateAttendance(ctx, future.ID, legacy.ID, dto.UpdateSessionAttendanceDTO{Status: &absent}, e.owner.ID, false); !errors.Is(err, ErrSessionNotStarted) {
+	if _, err := svc.UpdateAttendance(ctx, future.ID, legacy.ID, dto.UpdateSessionAttendanceDTO{Status: &absent}, e.coTeacher.ID, false); !errors.Is(err, ErrSessionNotStarted) {
 		t.Errorf("sửa điểm danh buổi tuần sau: err=%v, muốn ErrSessionNotStarted", err)
 	}
 	var n int64
@@ -131,7 +131,7 @@ func TestQA4_Attendance_RefusedBeforeSessionDay(t *testing.T) {
 	if n != 1 {
 		t.Errorf("buổi tương lai có %d dòng điểm danh, muốn chỉ dòng cũ", n)
 	}
-	if _, err := svc.MarkAttendance(ctx, now.ID, mark, e.owner.ID, false); err != nil {
+	if _, err := svc.MarkAttendance(ctx, now.ID, mark, e.coTeacher.ID, false); err != nil {
 		t.Errorf("điểm danh buổi hôm nay: %v", err)
 	}
 }

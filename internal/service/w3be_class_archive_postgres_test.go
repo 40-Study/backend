@@ -138,6 +138,10 @@ func TestW3BE_LopLuuTru_ChiDoc_Postgres(t *testing.T) {
 			return err
 		}},
 		{"điểm danh buổi", false, func(a model.User) error {
+			// Điểm danh chỉ giảng viên chính, người dạy thay và admin ghi được; chủ tổ chức chỉ xem, nên thao tác ghi chạy bằng giảng viên chính.
+			if a.ID == e.ownerA.ID {
+				a = e.coTeacher
+			}
 			_, err := e.schedule.MarkAttendance(ctx, ses.ID, dto.MarkAttendanceDTO{StudentID: e.student.ID.String(), Status: "present"}, a.ID, false)
 			return err
 		}},
@@ -263,7 +267,9 @@ func TestW3BE_LopLuuTru_ChiDoc_Postgres(t *testing.T) {
 			if op.permissionless {
 				continue
 			}
-			if err := op.run(e.ownerB); !errors.Is(err, ErrClassNotFound) {
+			// Điểm danh trả 403 ATTENDANCE_READ_FORBIDDEN cho người ngoài (không còn 404), các thao tác khác giữ 404.
+			err := op.run(e.ownerB)
+			if !errors.Is(err, ErrClassNotFound) && !(op.name == "điểm danh buổi" && errors.Is(err, ErrAttendanceReadForbidden)) {
 				t.Errorf("%s / chủ tổ chức B: err=%v, muốn ErrClassNotFound (404)", op.name, err)
 			}
 			if err := op.run(e.student); err == nil || errors.Is(err, ErrClassArchived) || errors.Is(err, ErrClassNotFound) {

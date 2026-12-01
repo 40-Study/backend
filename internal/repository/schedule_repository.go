@@ -61,6 +61,20 @@ type ScheduleRepositoryInterface interface {
 	// Timetable
 	GetStudentClassIDs(ctx context.Context, studentID uuid.UUID) ([]uuid.UUID, error)
 	GetTeacherClassIDs(ctx context.Context, teacherID uuid.UUID) ([]uuid.UUID, error)
+	// GetTeacherClassRoles: vai (primary/assistant) của giảng viên ở từng lớp được phân công.
+	GetTeacherClassRoles(ctx context.Context, teacherID uuid.UUID) (map[uuid.UUID]string, error)
+	// GetTeacherClassRole: vai của giảng viên ở một lớp; "" khi không được phân công.
+	GetTeacherClassRole(ctx context.Context, classID, teacherID uuid.UUID) (string, error)
+	// GetSubstituteSessionsByDateRange: buổi chưa huỷ trong [startDate, endDate] mà giảng viên được chỉ định dạy thay.
+	GetSubstituteSessionsByDateRange(ctx context.Context, teacherID uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
+	// GetSessionAttendanceProgress: số học viên đang học và số đã có dòng điểm danh của từng buổi.
+	GetSessionAttendanceProgress(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID]SessionAttendanceProgress, error)
+	// FindSessionByScheduleAndDate: buổi (kể cả đã huỷ) sinh từ lịch lặp vào đúng ngày đó; nil khi chưa có.
+	FindSessionByScheduleAndDate(ctx context.Context, scheduleID uuid.UUID, date time.Time) (*model.ClassSession, error)
+	// CreateScheduleOccurrence tạo buổi cho một ngày của lịch lặp đúng một lần: hai lời gọi đồng thời cùng (lịch, ngày)
+	// chỉ một bên tạo, bên kia nhận lại buổi đã có (created=false). Buổi lẻ cùng lớp, cùng ngày, đúng khung giờ của lịch
+	// mà chưa gắn lịch nào được gắn vào lịch này thay vì tạo trùng. beforeCreate (nếu có) chạy ngay trước khi tạo mới.
+	CreateScheduleOccurrence(ctx context.Context, session *model.ClassSession, beforeCreate func() error) (*model.ClassSession, bool, error)
 	GetSchedulesByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.ClassSchedule, error)
 	FilterClassIDsByOrganization(ctx context.Context, classIDs []uuid.UUID, filter dto.TimetableOrgFilter) ([]uuid.UUID, error)
 	GetClassOrganizations(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassOrganization, error)

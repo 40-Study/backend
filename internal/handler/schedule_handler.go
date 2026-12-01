@@ -6,6 +6,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/service"
@@ -38,6 +39,12 @@ func scheduleUnauthorized(c *fiber.Ctx) error {
 // scheduleFail ánh xạ lỗi uỷ quyền (404 lớp/lịch/buổi không xem được hoặc không tồn tại, 403 xem được nhưng
 // không quản lý); lỗi khác giữ mã và thông điệp cũ của từng route.
 func scheduleFail(c *fiber.Ctx, err error, message string, fallback int) error {
+	// Lỗi nghiệp vụ có mã ổn định (điểm danh chỉ xem, ngày không thuộc lịch, ...): trả đúng status/code/message của nó, bất kể
+	// mã fallback của route. Lỗi KnownError KHÔNG có mã vẫn đi tiếp đường cũ (body {message, error}).
+	var known *apperr.KnownError
+	if errors.As(err, &known) && known.Code != "" {
+		return c.Status(known.Status).JSON(knownErrorBody(known))
+	}
 	status := classErrorStatus(err)
 	if status == 0 && (errors.Is(err, service.ErrScheduleNotFound) || errors.Is(err, service.ErrClassSessionNotFound)) {
 		status = fiber.StatusNotFound
