@@ -330,3 +330,58 @@ func TestAssignmentSubmit_LateQuizScoreMatchesStoredScore(t *testing.T) {
 		t.Fatalf("late quiz: column score=%d, score in saved answers=%d, want both 80", row.Score, saved.Score)
 	}
 }
+
+func TestAssignmentCreateUpdate_ExplicitZeroLateSettingsStayZero(t *testing.T) {
+	e := newLiveJudgeEnv(t, &stallingJudge{status: 3})
+	assignments := e.assignmentService()
+	ctx := context.Background()
+	zero := 0
+	stored := func(id uuid.UUID) model.Assignment {
+		t.Helper()
+		var a model.Assignment
+		if err := e.f.db.First(&a, "id = ?", id).Error; err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	base := dto.CreateAssignmentDTO{ClassID: e.assignment.ClassID.String(), Title: "Late rules", Description: "d", Difficulty: "easy", Language: []string{"python"}}
+
+	explicit := base
+	explicit.GracePeriodMinutes, explicit.LatePenaltyPercent, explicit.MaxLateDays = &zero, &zero, &zero
+	created, err := assignments.Create(ctx, e.student.ID, true, explicit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := stored(created.ID); a.GracePeriodMinutes != 0 || a.LatePenaltyPercent != 0 || a.MaxLateDays != 0 {
+		t.Fatalf("explicit 0 stored as grace=%d penalty=%d days=%d", a.GracePeriodMinutes, a.LatePenaltyPercent, a.MaxLateDays)
+	}
+
+	omitted, err := assignments.Create(ctx, e.student.ID, true, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := stored(omitted.ID); a.GracePeriodMinutes != 15 || a.LatePenaltyPercent != 10 || a.MaxLateDays != 3 || a.AllowLateSubmission {
+		t.Fatalf("omitted settings: grace=%d penalty=%d days=%d allow=%v, want defaults 15/10/3/false", a.GracePeriodMinutes, a.LatePenaltyPercent, a.MaxLateDays, a.AllowLateSubmission)
+	}
+
+	allow := true
+	if _, err := assignments.Update(ctx, omitted.ID, dto.UpdateAssignmentDTO{AllowLateSubmission: &allow, GracePeriodMinutes: &zero, LatePenaltyPercent: &zero, MaxLateDays: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	if a := stored(omitted.ID); a.GracePeriodMinutes != 0 || a.LatePenaltyPercent != 0 || a.MaxLateDays != 0 || !a.AllowLateSubmission {
+		t.Fatalf("update to 0: %+v", a)
+	}
+	title := "renamed"
+	if _, err := assignments.Update(ctx, omitted.ID, dto.UpdateAssignmentDTO{Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	if a := stored(omitted.ID); a.GracePeriodMinutes != 0 || !a.AllowLateSubmission {
+		t.Fatalf("update without late fields changed them: %+v", a)
+	}
+
+	bad := 101
+	var ve *ContestValidationError
+	if _, err := assignments.Update(ctx, omitted.ID, dto.UpdateAssignmentDTO{LatePenaltyPercent: &bad}); !errors.As(err, &ve) {
+		t.Fatalf("penalty 101: %v", err)
+	}
+}

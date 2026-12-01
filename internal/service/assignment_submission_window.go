@@ -16,6 +16,34 @@ var (
 	ErrAssignmentNoTestCases = cerr(400, "ASSIGNMENT_NO_TEST_CASES", "Bài tập lập trình cần ít nhất một test case trước khi công bố.")
 )
 
+// Defaults of the late-submission settings when a create request omits them.
+const (
+	defaultLatePenaltyPercent = 10
+	defaultMaxLateDays        = 3
+	defaultGracePeriodMinutes = 15
+)
+
+// applyLateSettings sets the late-submission settings that are not nil (0 included) on a,
+// rejecting values outside 0..100 % and negative days/minutes.
+func applyLateSettings(a *model.Assignment, allow *bool, penalty, maxDays, graceMinutes *int) error {
+	if (penalty != nil && (*penalty < 0 || *penalty > 100)) || (maxDays != nil && (*maxDays < 0 || *maxDays > 365)) || (graceMinutes != nil && (*graceMinutes < 0 || *graceMinutes > 10080)) {
+		return invalidField("late_penalty_percent", "Phạt nộp muộn 0–100 %/ngày, số ngày nộp muộn 0–365, thời gian ân hạn 0–10080 phút.")
+	}
+	if allow != nil {
+		a.AllowLateSubmission = *allow
+	}
+	if penalty != nil {
+		a.LatePenaltyPercent = *penalty
+	}
+	if maxDays != nil {
+		a.MaxLateDays = *maxDays
+	}
+	if graceMinutes != nil {
+		a.GracePeriodMinutes = *graceMinutes
+	}
+	return nil
+}
+
 // errAssignmentLateWindowClosed: after end_time + max_late_days on an assignment that accepts late work.
 func errAssignmentLateWindowClosed(maxLateDays int) error {
 	return cerr(409, "ASSIGNMENT_LATE_WINDOW_CLOSED", fmt.Sprintf("Đã hết thời gian nộp muộn (tối đa %d ngày sau hạn nộp).", maxLateDays))
