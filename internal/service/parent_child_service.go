@@ -186,7 +186,11 @@ func childClassSessionDto(sess repository.ChildClassSession, canViewAttendance b
 	if errEnd != nil {
 		end = start
 	}
-	item := dto.ParentChildClassSessionDto{ID: sess.ID.String(), Title: title, StartTime: start, EndTime: end, Status: sess.Status}
+	// Trạng thái tính từ giờ như mọi nơi khác (effectiveSessionStatus), không tin cột status chưa ai cập nhật.
+	status := effectiveSessionStatus(&model.ClassSession{
+		Date: sess.Date, StartTime: sess.StartTime, EndTime: sess.EndTime, Status: model.ClassSessionStatus(sess.Status),
+	}, time.Now())
+	item := dto.ParentChildClassSessionDto{ID: sess.ID.String(), Title: title, StartTime: start, EndTime: end, Status: string(status)}
 	if canViewAttendance {
 		item.AttendanceStatus = sess.AttendanceStatus
 	}

@@ -14,9 +14,10 @@ import (
 //
 //   - ĐỌC: giảng viên chính, trợ giảng, người được chỉ định dạy thay đúng buổi này, admin hệ thống, chủ/quản trị tổ chức
 //     của lớp, và người quản lý lớp không được phân công dạy (người tạo lớp, chủ khoá).
-//   - GHI: giảng viên chính, người dạy thay của buổi đó và admin hệ thống. Ghi được cả sau khi buổi kết thúc (bổ sung).
+//   - GHI: giảng viên chính, người dạy thay của buổi đó, admin hệ thống và chủ/quản trị tổ chức của lớp. Ghi được cả sau
+//     khi buổi kết thúc (bổ sung), nhưng không trước giờ bắt đầu (requireSessionStarted).
 //
-// Trợ giảng, chủ/quản trị tổ chức, người tạo lớp và chủ khoá chỉ xem: trước đây mọi người trong teacher_classes và mọi người
+// Trợ giảng, người tạo lớp và chủ khoá chỉ xem: trước đây mọi người trong teacher_classes và mọi người
 // quản lý lớp đều ghi được, không phân biệt vai. Người không có quan hệ nào nhận 403 kèm mã ổn định (không còn 404).
 var (
 	// ErrAttendanceReadForbidden: người gọi không có quan hệ nào với buổi (học viên, giảng viên lớp khác, ...).
@@ -84,15 +85,18 @@ func (s *ScheduleService) classTeachingAccess(ctx context.Context, classID, acto
 	if class == nil {
 		return sessionActorAccess{}, ErrClassNotFound
 	}
-	manages, err := orgManagesClass(ctx, s.classRepo, s.authz, actorID, class)
+	orgManages, err := orgManagesClass(ctx, s.classRepo, s.authz, actorID, class)
 	if err != nil {
 		return sessionActorAccess{}, err
 	}
-	if !manages {
-		// Người tạo lớp hoặc chủ khoá chưa được phân công dạy: quản lý lớp nên xem được.
-		if manages, err = classTeacherOrInstructor(ctx, s.classRepo, s.courseRepo, actorID, class); err != nil {
-			return sessionActorAccess{}, err
-		}
+	if orgManages {
+		// Chủ/quản trị tổ chức của lớp là "quản trị viên có quyền với lớp": đọc và ghi điểm danh.
+		return sessionActorAccess{role: sessionRoleManager, canRead: true, canWrite: true}, nil
+	}
+	// Người tạo lớp hoặc chủ khoá chưa được phân công dạy: chỉ xem.
+	manages, err := classTeacherOrInstructor(ctx, s.classRepo, s.courseRepo, actorID, class)
+	if err != nil {
+		return sessionActorAccess{}, err
 	}
 	if manages {
 		return sessionActorAccess{role: sessionRoleManager, canRead: true}, nil

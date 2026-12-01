@@ -144,8 +144,9 @@ func TestTeacherSchedule_EndedSessionIsCompletedEverywhereWithAttendanceProgress
 func TestTeacherSchedule_AttendanceReadAndWriteAreSeparate(t *testing.T) {
 	e := newTeacherScheduleEnv(t)
 	ctx := context.Background()
-	today := e.session(t, ictDateOffset(0), "08:00", "09:00", &e.substitute)
-	otherToday := e.session(t, ictDateOffset(0), "10:00", "11:00", nil) // người dạy thay không được chỉ định ở buổi này
+	// Cả ngày hôm nay (00:00-23:59) để buổi luôn đã bắt đầu, bất kể giờ chạy test.
+	today := e.session(t, ictDateOffset(0), "00:00", "23:59", &e.substitute)
+	otherToday := e.session(t, ictDateOffset(0), "00:00", "23:59", nil) // người dạy thay không được chỉ định ở buổi này
 
 	type actor struct {
 		name    string
@@ -290,27 +291,59 @@ func TestTeacherSchedule_SubstituteSeesSessionAndViewerAccess(t *testing.T) {
 	}
 }
 
-// Chủ/quản trị tổ chức xem được điểm danh lớp của tổ chức nhưng không ghi được.
-func TestTeacherSchedule_OrgOwnerReadsAttendanceButCannotWrite(t *testing.T) {
+// Chủ/quản trị tổ chức là quản trị viên của lớp nên đọc và ghi được điểm danh; người ngoài tổ chức không có quyền nào.
+func TestTeacherSchedule_OrgOwnerReadsAndWritesAttendance(t *testing.T) {
 	e := newR5ClassEnv(t)
 	ctx := context.Background()
 	class := e.classInOrgA(t)
-	sess := model.ClassSession{ClassID: class.ID, SessionNumber: 1, Date: ictDateOffset(0), StartTime: "08:00", EndTime: "09:00", Status: model.SessionScheduled}
+	sess := model.ClassSession{ClassID: class.ID, SessionNumber: 1, Date: ictDateOffset(0), StartTime: "00:00", EndTime: "23:59", Status: model.SessionScheduled}
 	mustCreate(t, e.db, &sess)
 
 	if _, err := e.schedule.GetSessionAttendances(ctx, sess.ID, e.ownerA.ID, false); err != nil {
 		t.Errorf("chủ tổ chức đọc điểm danh: %v", err)
 	}
 	in := dto.MarkAttendanceDTO{StudentID: e.student.ID.String(), Status: "present"}
-	if _, err := e.schedule.MarkAttendance(ctx, sess.ID, in, e.ownerA.ID, false); !errors.Is(err, ErrAttendanceWriteForbidden) {
-		t.Errorf("chủ tổ chức ghi điểm danh: err=%v, muốn ErrAttendanceWriteForbidden", err)
+	if _, err := e.schedule.MarkAttendance(ctx, sess.ID, in, e.ownerA.ID, false); err != nil {
+		t.Errorf("chủ tổ chức ghi điểm danh: %v", err)
+	}
+	got, err := e.schedule.GetSessionByID(ctx, sess.ID, e.ownerA.ID, false)
+	if err != nil || got.Viewer == nil || !got.Viewer.CanReadAttendance || !got.Viewer.CanMarkAttendance {
+		t.Errorf("viewer của chủ tổ chức = %+v err=%v, muốn đọc và ghi được", got, err)
 	}
 	for _, outsider := range []model.User{e.ownerB, e.memberA} {
 		if _, err := e.schedule.GetSessionAttendances(ctx, sess.ID, outsider.ID, false); !errors.Is(err, ErrAttendanceReadForbidden) {
 			t.Errorf("người ngoài đọc điểm danh: err=%v, muốn ErrAttendanceReadForbidden", err)
 		}
+		if _, err := e.schedule.MarkAttendance(ctx, sess.ID, in, outsider.ID, false); !errors.Is(err, ErrAttendanceReadForbidden) {
+			t.Errorf("người ngoài ghi điểm danh: err=%v, muốn ErrAttendanceReadForbidden", err)
+		}
 	}
-	if _, err := e.schedule.MarkAttendance(ctx, sess.ID, in, e.coTeacher.ID, false); err != nil {
-		t.Errorf("giảng viên chính ghi điểm danh: %v", err)
+}
+
+// Ghi điểm danh tính theo GIỜ bắt đầu (giờ Việt Nam), không theo ngày; sau khi kết thúc vẫn ghi được.
+func TestRequireSessionStarted_ExactStartTimeVietnam(t *testing.T) {
+	day := time.Date(2031, 3, 3, 0, 0, 0, 0, time.UTC)
+	sess := &model.ClassSession{Date: day, StartTime: "19:00", EndTime: "21:00"}
+	at := func(h, m int) time.Time { return time.Date(2031, 3, 3, h, m, 0, 0, sessionDayZone) }
+	cases := []struct {
+		name string
+		now  time.Time
+		want error
+	}{
+		{"sáng cùng ngày, chưa tới giờ", at(8, 0), ErrSessionNotStarted},
+		{"một phút trước giờ bắt đầu", at(18, 59), ErrSessionNotStarted},
+		{"đúng giờ bắt đầu", at(19, 0), nil},
+		{"giữa buổi", at(20, 0), nil},
+		{"sau khi kết thúc", at(23, 0), nil},
+		{"hôm sau", at(8, 0).AddDate(0, 0, 1), nil},
+		{"hôm trước", at(8, 0).AddDate(0, 0, -1), ErrSessionNotStarted},
+		// 12:30 UTC = 19:30 ICT: đã qua giờ bắt đầu theo giờ Việt Nam dù đồng hồ UTC còn là 12:30.
+		{"múi giờ UTC quy về ICT", time.Date(2031, 3, 3, 12, 30, 0, 0, time.UTC), nil},
+		{"UTC trước 19:00 ICT", time.Date(2031, 3, 3, 11, 30, 0, 0, time.UTC), ErrSessionNotStarted},
+	}
+	for _, c := range cases {
+		if err := requireSessionStarted(sess, c.now); !errors.Is(err, c.want) {
+			t.Errorf("%s: err=%v, muốn %v", c.name, err, c.want)
+		}
 	}
 }

@@ -640,7 +640,7 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 // resolveJoinRole (finding review V3-6, issue #58; sua D1 vong 2) quyet dinh vai tro cua nguoi
 // tham gia phien, dua tren QUAN HE THAT trong DB — khong bao gio dua tren gia tri client gui len:
 //
-//	teacher  : host phien, GV cua lop, hoac instructor cua khoa chua lop
+//	teacher  : host phien, GV cua lop, instructor cua khoa chua lop, hoac nguoi day thay cua buoi hoc gan voi phien
 //	student  : hoc sinh da enroll CHINH LOP cua phien
 //	ErrNotSessionMember: khong co quan he nao o tren -> khong duoc vao phong
 //
@@ -682,6 +682,15 @@ func (s *LivestreamService) resolveJoinRole(ctx context.Context, userID uuid.UUI
 		return "", err
 	}
 	if isTeacher {
+		return model.ParticipantRoleTeacher, nil
+	}
+
+	// Người dạy thay của buổi học gắn với phiên này vào phòng với vai giảng viên (không thêm vào teacher_classes).
+	isSubstitute, err := s.classRepo.IsSubstituteForLivestream(ctx, session.ID, userID)
+	if err != nil {
+		return "", fmt.Errorf("failed to verify substitute teacher: %w", err)
+	}
+	if isSubstitute {
 		return model.ParticipantRoleTeacher, nil
 	}
 

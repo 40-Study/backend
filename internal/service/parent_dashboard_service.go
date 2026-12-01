@@ -325,7 +325,12 @@ func (s *ParentDashboardService) GetChildSchedule(ctx context.Context, parentID,
 			if err != nil {
 				continue
 			}
+			now := time.Now()
 			for _, sess := range sessions {
+				// Buổi hôm nay đã qua giờ kết thúc không còn là "sắp tới" (cột status vẫn là scheduled).
+				if effectiveSessionStatus(&sess, now) == model.SessionCompleted {
+					continue
+				}
 				className := sess.Class.Name
 				topic := ""
 				if sess.Topic != nil {

@@ -114,8 +114,8 @@ var (
 	// ErrSessionOverlap (B-10): buổi trùng giờ với buổi khác của cùng lớp hoặc của một giảng viên
 	// của lớp. 409 (đúng người, xung đột lịch).
 	ErrSessionOverlap = errors.New("buổi học trùng giờ với một buổi khác của lớp này hoặc của giảng viên lớp")
-	// ErrSessionNotStarted (QA4-T07): giảng viên điểm danh một buổi có ngày sau hôm nay (giờ Việt Nam). 422.
-	ErrSessionNotStarted = errors.New("Buổi học chưa diễn ra nên chưa thể điểm danh.")
+	// ErrSessionNotStarted (QA4-T07): giảng viên điểm danh trước giờ bắt đầu của buổi (giờ Việt Nam). 422.
+	ErrSessionNotStarted = errors.New("Buổi học chưa tới giờ bắt đầu nên chưa thể điểm danh.")
 	// ErrSessionAlreadyStarted (QA5 R4): huỷ một buổi đã tới giờ bắt đầu (giờ Việt Nam). 422.
 	ErrSessionAlreadyStarted = errors.New("Buổi học đã bắt đầu hoặc đã diễn ra nên không thể huỷ.")
 )
@@ -141,14 +141,18 @@ func attendanceSessionTitle(session *model.ClassSession) string {
 	return fmt.Sprintf("Buổi %d", session.SessionNumber)
 }
 
-// requireSessionStarted (QA4-T07): chỉ ghi điểm danh từ NGÀY của buổi trở đi (theo giờ Việt Nam). Cột date không có
-// giờ nên so theo ngày lịch, cùng cách requireCheckInOpen.
+// requireSessionStarted: chỉ ghi điểm danh từ GIỜ BẮT ĐẦU của buổi (date + start_time, giờ Việt Nam) trở đi; sau khi buổi
+// kết thúc vẫn ghi được (bổ sung). Giờ bắt đầu hỏng thì lùi về so theo ngày lịch như trước.
 func requireSessionStarted(session *model.ClassSession, now time.Time) error {
+	if start, err := session.StartTime.On(session.Date, sessionDayZone); err == nil {
+		if now.Before(start) {
+			return ErrSessionNotStarted
+		}
+		return nil
+	}
 	sy, sm, sd := session.Date.Date()
 	ny, nm, nd := now.In(sessionDayZone).Date()
-	sessionDay := time.Date(sy, sm, sd, 0, 0, 0, 0, time.UTC)
-	today := time.Date(ny, nm, nd, 0, 0, 0, 0, time.UTC)
-	if sessionDay.After(today) {
+	if time.Date(sy, sm, sd, 0, 0, 0, 0, time.UTC).After(time.Date(ny, nm, nd, 0, 0, 0, 0, time.UTC)) {
 		return ErrSessionNotStarted
 	}
 	return nil

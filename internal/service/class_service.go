@@ -390,7 +390,16 @@ func (s *ClassService) GetOrganizationClasses(ctx context.Context, orgID uuid.UU
 
 func (s *ClassService) GetClassByID(ctx context.Context, id, actorUserID uuid.UUID, isAdmin bool) (*dto.ClassResponseDTO, error) {
 	if err := s.ensureVisible(ctx, id, actorUserID, isAdmin); err != nil {
-		return nil, err
+		// Người dạy thay của một buổi chưa huỷ xem được lớp (chỉ đọc); không được thêm vào teacher_classes.
+		if !errors.Is(err, ErrClassNotFound) {
+			return nil, err
+		}
+		if sub, subErr := s.classRepo.IsSubstituteInClass(ctx, id, actorUserID); subErr != nil || !sub {
+			if subErr != nil {
+				return nil, subErr
+			}
+			return nil, err
+		}
 	}
 	class, err := s.classRepo.GetByID(ctx, id)
 	if err != nil {

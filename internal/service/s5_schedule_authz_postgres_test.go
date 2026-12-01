@@ -236,8 +236,8 @@ func TestS5_SessionAttendance_QuyenGhiDocVaHocVienTrongLop(t *testing.T) {
 	outsider := e.f.user("outsider")
 	own := model.SessionAttendance{}
 	ses := s5MakeSession(t, e, e.class.ID, 1)
-	// QA4-T07: chỉ điểm danh được từ ngày của buổi; test này về quyền nên đặt buổi vào hôm nay.
-	if err := e.f.db.Model(&model.ClassSession{}).Where("id = ?", ses.ID).Update("date", time.Now().In(sessionDayZone).Format("2006-01-02")).Error; err != nil {
+	// Chỉ điểm danh được từ giờ bắt đầu của buổi; test này về quyền nên đặt buổi vào cả ngày hôm nay (đã bắt đầu từ 00:00).
+	if err := e.f.db.Model(&model.ClassSession{}).Where("id = ?", ses.ID).Updates(map[string]any{"date": time.Now().In(sessionDayZone).Format("2006-01-02"), "start_time": "00:00", "end_time": "23:59"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	own = model.SessionAttendance{SessionID: ses.ID, StudentID: e.student.ID, Status: model.AttendancePresent}

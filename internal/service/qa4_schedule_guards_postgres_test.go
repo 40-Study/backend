@@ -103,7 +103,7 @@ func TestQA4_Attendance_RefusedBeforeSessionDay(t *testing.T) {
 	today := time.Now().In(sessionDayZone)
 	mk := func(n int, day time.Time) model.ClassSession {
 		s := model.ClassSession{ClassID: e.class.ID, SessionNumber: n, Date: time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC),
-			StartTime: "08:00", EndTime: "09:00", Status: model.SessionScheduled}
+			StartTime: "00:00", EndTime: "23:59", Status: model.SessionScheduled}
 		if err := e.f.db.Create(&s).Error; err != nil {
 			t.Fatal(err)
 		}
