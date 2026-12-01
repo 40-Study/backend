@@ -75,6 +75,8 @@ type LivestreamService struct {
 	cfg            *config.Config
 	// recordingActive (lane BE-LIVE-GAME, C3): xem SetRecordingActiveSource.
 	recordingActive func(ctx context.Context, sessionID uuid.UUID) bool
+	// users: xem SetUserFinder (tên hiển thị khi vào phòng lấy từ hồ sơ, không từ body).
+	users livestreamUserFinder
 }
 
 func NewLivestreamService(
@@ -596,7 +598,12 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 		Metadata:        string(settingsJSON),
 	}
 	if _, err := s.livekitSvc.CreateRoom(ctx, livekitReq); err != nil {
-		return nil, fmt.Errorf("failed to create livekit room: %w", err)
+		// Chưa ghi DB nên phiên vẫn "scheduled". Lỗi mạng -> 503, lỗi khác của LiveKit -> 502 (xem classifyCreateRoomError).
+		kind := classifyCreateRoomError(err)
+		if kind != ErrLivekitNotConfigured {
+			log.Printf("[LIVEKIT] tạo phòng %s thất bại: %v", session.RoomName, err)
+		}
+		return nil, fmt.Errorf("failed to create livekit room: %w", kind)
 	}
 
 	if err := s.repo.StartSession(ctx, session.ID); err != nil {
@@ -769,38 +776,25 @@ func participantGrant(role model.ParticipantRole, whiteboardLocked bool) (canPub
 	return
 }
 
-func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUID, isAdmin bool, req dto.JoinLivestreamDTO) (*dto.ParticipantResponseDTO, error) {
+func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUID, isAdmin bool, _ dto.JoinLivestreamDTO) (*dto.ParticipantResponseDTO, error) {
 	// V3-6 (issue #58): userID la nguoi goi THAT SU (access token), khong con lay tu body.
 	session, err := s.repo.GetByID(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	if session == nil {
-		return nil, errors.New("session not found")
+		return nil, ErrSessionNotFound
 	}
 
-	// Check if user is host - host can join 30 min early, regular users 10 min early
-	isHost := userID == session.HostID
-	canJoinEarly := false
-	if session.ScheduledAt != nil {
-		var earlyMinutes int
-		if isHost {
-			earlyMinutes = 30
-		} else {
-			earlyMinutes = 10
-		}
-		earlyJoinTime := session.ScheduledAt.Add(-time.Duration(earlyMinutes) * time.Minute)
-		canJoinEarly = time.Now().After(earlyJoinTime)
-	}
-
-	if session.Status != model.LivestreamStatusLive && !canJoinEarly {
-		return nil, errors.New("session is not live")
+	// Phiên đã kết thúc/huỷ không cấp token; chưa live chỉ vào sớm trong khung giờ (host 30 phút, người khác 10 phút).
+	if err := checkJoinable(session, userID == session.HostID, time.Now()); err != nil {
+		return nil, err
 	}
 
 	if session.MaxViewers > 0 {
 		count, _ := s.participantRepo.CountActiveBySession(ctx, sessionID)
 		if count >= session.MaxViewers {
-			return nil, errors.New("session is full")
+			return nil, errSessionFull()
 		}
 	}
 
@@ -831,6 +825,10 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 	}
 
 	canPublish, canSubscribe, canPublishData := participantGrant(role, session.Settings.WhiteboardLocked)
+	displayName, err := s.participantDisplayName(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 
 	// check nếu đã tham gia rồi thì trả về token luôn, không tạo participant mới
 	if existing != nil {
@@ -840,11 +838,12 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 			_ = s.participantRepo.Update(ctx, existing)
 		}
 		res := s.toParticipantResponseDTO(existing)
+		res.UserName = displayName
 		// V3-6 (issue #58): Identity PHAI la userID that (da xac thuc tu access token). Truoc day
 		// lay req.UserID tu body nen token mang danh tinh cua nguoi khac neu client khai vay.
 		token, err := s.livekitSvc.CreateJoinToken(ctx, session.RoomName, dto.JoinTokenDTO{
 			Identity:       userID.String(),
-			Name:           req.Name,
+			Name:           displayName,
 			IsHost:         role == model.ParticipantRoleTeacher,
 			CanPublish:     ptrBool(canPublish),
 			CanSubscribe:   ptrBool(canSubscribe),
@@ -874,9 +873,10 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 
 	res := s.toParticipantResponseDTO(participant)
 	res.ID = participant.ID
+	res.UserName = displayName
 	token, err := s.livekitSvc.CreateJoinToken(ctx, session.RoomName, dto.JoinTokenDTO{
 		Identity:       userID.String(),
-		Name:           req.Name,
+		Name:           displayName,
 		IsHost:         role == model.ParticipantRoleTeacher,
 		CanPublish:     ptrBool(canPublish),
 		CanSubscribe:   ptrBool(canSubscribe),
@@ -929,7 +929,14 @@ func (s *LivestreamService) GetParticipants(ctx context.Context, userID uuid.UUI
 			return nil, 0, err
 		}
 	}
-	return s.participantRepo.GetBySession(ctx, sessionID, page, pageSize)
+	participants, total, err := s.participantRepo.GetBySession(ctx, sessionID, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range participants {
+		participants[i].UserName = userDisplayName(participants[i].User)
+	}
+	return participants, total, nil
 }
 
 func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {

@@ -123,6 +123,8 @@ type Participant struct {
 
 	Session *LivestreamSession `gorm:"foreignKey:SessionID" json:"-"`
 	User    *User              `gorm:"foreignKey:UserID" json:"-"`
+	// UserName: tên hiển thị lấy từ hồ sơ (họ tên, không có thì user_name) cho roster; không lưu DB.
+	UserName string `gorm:"-" json:"user_name"`
 }
 
 func (Participant) TableName() string {

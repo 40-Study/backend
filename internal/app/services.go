@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/middleware"
 	rabbitmq_queue "study.com/v1/internal/queue/rabbitmq"
@@ -209,6 +211,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		resources.Queue,
 		resources.Config,
 	)
+	// Tên hiển thị trong phòng live lấy từ hồ sơ người dùng, không từ body request.
+	livestreamSvc.SetUserFinder(repos.User)
 
 	assignmentSvc := service.NewAssignmentService(
 		repos.Assignment,
@@ -248,6 +252,13 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		resources.Redis,
 		livestreamSvc,
 	)
+	// Admin hệ thống (cùng quyền isAdminActor của handler livestream) giám sát được bảng trắng, kể cả khi bảng khoá.
+	if permChecker != nil {
+		whiteboardSvc.SetAdminCheck(func(ctx context.Context, userID uuid.UUID) bool {
+			ok, err := permChecker.HasPermission(ctx, userID, nil, "SYSTEM_SETTINGS_MANAGE")
+			return err == nil && ok
+		})
+	}
 
 	// P1 QA 260927 teacher: repos.Livestream/Class/Course them vao de AnalyticsService kiem
 	// duoc "actor co la host/GV lop/instructor khoa cua phien hay khong" truoc khi tra so lieu

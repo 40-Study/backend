@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -84,35 +82,7 @@ func (s *ChatService) SendMessage(ctx context.Context, userID uuid.UUID, req dto
 	utils.SafeGo(func() { s.analyticsRepo.IncrementTotalMessages(ctx, sessionID) })
 
 	saved := message
-	if err != nil {
-		return nil, err
-	}
-
-	utils.SafeGo(func() {
-		bg, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		session, err := s.livestreamRepo.GetByID(bg, sessionID)
-		if err != nil || session == nil {
-			return
-		}
-		lkPayload := map[string]interface{}{
-			"id":        saved.ID,
-			"timestamp": saved.CreatedAt.UnixMilli(),
-			"message":   saved.Message,
-		}
-		payload, err := json.Marshal(lkPayload)
-		if err != nil {
-			return
-		}
-		// Broadcast via LiveKit data channel
-		if err := s.livekitSvc.SendData(bg, session.RoomName, dto.SendDataDTO{
-			Data:  string(payload),
-			Topic: "lk-chat-message",
-		}); err != nil {
-			// Log but don't fail - chat is still saved to DB
-			fmt.Printf("livekit broadcast failed: %v\n", err)
-		}
-	})
+	utils.SafeGo(func() { s.broadcastNewMessage(saved) })
 
 	return saved, nil
 }
@@ -160,7 +130,11 @@ func (s *ChatService) DeleteMessage(ctx context.Context, actorID, messageID uuid
 		}
 	}
 
-	return s.repo.SoftDelete(ctx, messageID, actorID)
+	if err := s.repo.SoftDelete(ctx, messageID, actorID); err != nil {
+		return err
+	}
+	s.broadcastChatEvent(message, ChatEventDeleted, actorID, message.IsPinned)
+	return nil
 }
 
 // PinMessage/UnPinMessage (V3-6, issue #58): thao tac KIEM DUYET — chi nguoi quan tri duoc phien
@@ -177,7 +151,11 @@ func (s *ChatService) PinMessage(ctx context.Context, actorID, messageID uuid.UU
 	if err := s.livestreamSvc.EnsureSessionManage(ctx, message.SessionID, actorID); err != nil {
 		return err
 	}
-	return s.repo.Pin(ctx, messageID)
+	if err := s.repo.Pin(ctx, messageID); err != nil {
+		return err
+	}
+	s.broadcastChatEvent(message, ChatEventPinned, actorID, true)
+	return nil
 }
 
 func (s *ChatService) UnPinMessage(ctx context.Context, actorID, messageID uuid.UUID) error {
@@ -191,23 +169,19 @@ func (s *ChatService) UnPinMessage(ctx context.Context, actorID, messageID uuid.
 	if err := s.livestreamSvc.EnsureSessionManage(ctx, message.SessionID, actorID); err != nil {
 		return err
 	}
-	return s.repo.UnPin(ctx, messageID)
+	if err := s.repo.UnPin(ctx, messageID); err != nil {
+		return err
+	}
+	s.broadcastChatEvent(message, ChatEventUnpinned, actorID, false)
+	return nil
 }
 
 func (s *ChatService) toResponseDTO(msg model.ChatMessage) dto.ChatMessageResponseDTO {
-	var userName string
-	if msg.User != nil {
-		userName = msg.User.UserName
-		if msg.User.FullName != nil {
-			userName = *msg.User.FullName
-		}
-	}
-
 	return dto.ChatMessageResponseDTO{
 		ID:        msg.ID,
 		SessionID: msg.SessionID,
 		UserID:    msg.UserID,
-		UserName:  userName,
+		UserName:  userDisplayName(msg.User),
 		Message:   msg.Message,
 		IsPinned:  msg.IsPinned,
 		ParentID:  msg.ParentID,

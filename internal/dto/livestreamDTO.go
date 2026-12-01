@@ -56,9 +56,10 @@ type StartLivestreamDTO struct {
 // theo role do. Ca hai duong deu da bi go: userID la tham so rieng cua
 // LivestreamServiceInterface.Join, lay tu c.Locals("user_id") o handler; role do service tinh.
 //
-// `name` duoc giu lai vi chi la ten HIEN THI (LiveKit display name), khong mang quyen.
+// `name` khong con bat buoc va bi bo qua: ten hien thi trong phong (LiveKit display name) lay tu ho so
+// tren server, de client khong tu dat ten nguoi khac. Giu field de body cu van parse binh thuong.
 type JoinLivestreamDTO struct {
-	Name string `json:"name" validate:"required"`
+	Name string `json:"name"`
 }
 
 type LivestreamResponseDTO struct {
@@ -115,6 +116,7 @@ type ParticipantResponseDTO struct {
 	ID        uuid.UUID `json:"id"`
 	SessionID uuid.UUID `json:"session_id"`
 	UserID    uuid.UUID `json:"user_id"`
+	UserName  string    `json:"user_name"`
 	Role      string    `json:"role"`
 	JoinedAt  string    `json:"joined_at"`
 	LeftAt    *string   `json:"left_at,omitempty"`
