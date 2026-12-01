@@ -108,6 +108,10 @@ func (s *Seeder) SeedDemoTeacherContacts(users map[string]model.User) error {
 		return fmt.Errorf("student8 chặn teacher1: %w", err)
 	}
 
+	if err := s.seedDualRoleContacts(all, teacher, org, orgClass); err != nil {
+		return err
+	}
+
 	log.Printf("Seeded teacher contacts around teacher1 (classes %q, %q): student6/7/8/9, parent2/3\n", orgClass.Name, personalClass.Name)
 	return nil
 }

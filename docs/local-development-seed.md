@@ -81,8 +81,16 @@ Mật khẩu chung: `Demo@123`
 | student9@demo.com | STUDENT (Phạm Gia Huy) — chỉ ở lớp cá nhân (không khoá, không tổ chức) của teacher1: không vào danh bạ, nhắn không được |
 | parent2@demo.com | PARENT (Ngô Văn Hùng) — cha của student6, cho phép liên hệ giáo viên |
 | parent3@demo.com | PARENT (Lý Thị Hoa) — mẹ của student7, đã tắt liên hệ giáo viên |
+| teacher3@demo.com | TEACHER + STUDENT (Đặng Thu Trang) — hai vai trò: học viên trong lớp tổ chức của teacher1, đồng thời dạy lớp tổ chức riêng có student6 |
+| student10@demo.com | STUDENT + PARENT (Vũ Thị Lan) — học viên trong lớp của teacher1 và phụ huynh (cho phép liên hệ giáo viên) của student11: MỘT dòng gộp trong danh bạ |
+| student11@demo.com | STUDENT (Đỗ Minh Quân) — học viên lớp của teacher1, con của student10 |
 
 student6..9 và parent2..3 dựng danh bạ nhắn tin của teacher1 (`GET /api/teachers/me/contacts`): student6, student7, student8 và parent2 có trong danh bạ; parent3 bị ẩn; student9 không có trong danh bạ (lớp cá nhân không cấp quyền nhắn); student8 hiện nhưng nhắn không được vì đã chặn.
+
+Hai ca kiểm tra trên trình duyệt (cùng mật khẩu `Demo@123`):
+
+- **Hai vai trò** — đăng nhập `teacher3@demo.com`, đổi vai trò đang dùng giữa TEACHER và STUDENT: hộp thoại tin nhắn và nhãn vai trò phải đổi theo. Vai TEACHER: danh bạ có student6 và parent2. Teacher1 thấy teacher3 như một học viên.
+- **Dòng gộp** — đăng nhập `teacher1@demo.com`, mở danh bạ: student10 chỉ MỘT dòng, hiện ở cả tab Học viên (ngữ cảnh lớp) lẫn tab Phụ huynh (con: student11).
 
 Endpoint login yêu cầu `device_info.device_id` là UUID hợp lệ:
 
