@@ -1117,6 +1117,9 @@ giao dịch; `leaderboard_entries` tuần và tháng hiện tại tăng `points`
   của họ). Khách không có `user_reaction`. Gửi token hỏng/hết hạn: 401 như các route OptionalAuth khác.
 - Nháp đáp án quiz (`POST /api/attempts/:attemptId/save-answer`, lưu ở Redis) nay có hạn **24 giờ**, gia hạn
   mỗi lần lưu, và bị xoá khi nộp bài. Trước đây không có hạn và không bao giờ bị xoá. API không đổi.
+- `POST /api/livestream/:id/join`: phòng đầy (`409 SESSION_FULL`) nay chỉ chặn người **mới**. Người đang có mặt
+  trong phòng (rớt mạng, tải lại trang, đổi thiết bị) và host của buổi vào lại được, nhận token mới. Người đã rời
+  phòng (không còn active) tính là người mới. Người bị kick nhận lỗi kick trước khi xét sức chứa.
 
 ---
 
