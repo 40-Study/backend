@@ -137,7 +137,7 @@ func (s *ParentChildService) GetChildClass(ctx context.Context, parentID, childI
 		return nil, fmt.Errorf("failed to get class sessions: %w", err)
 	}
 	for _, sess := range sessions {
-		out.Sessions = append(out.Sessions, childClassSessionDto(sess, relation.CanViewAttendance))
+		out.Sessions = append(out.Sessions, childClassSessionDto(sess, relation.CanViewAttendance, time.Now()))
 	}
 
 	// Điểm và điểm danh theo đúng cờ quyền như /grades và /attendance: phụ huynh bị tắt quyền thì nhận mảng rỗng /
@@ -172,7 +172,7 @@ func (s *ParentChildService) GetChildClass(ctx context.Context, parentID, childI
 }
 
 // childClassSessionDto: ngày (cột date) + giờ trong ngày ghép theo giờ Việt Nam, như lịch học của học viên.
-func childClassSessionDto(sess repository.ChildClassSession, canViewAttendance bool) dto.ParentChildClassSessionDto {
+func childClassSessionDto(sess repository.ChildClassSession, canViewAttendance bool, now time.Time) dto.ParentChildClassSessionDto {
 	title := fmt.Sprintf("Buổi %d", sess.SessionNumber)
 	if sess.Topic != nil && *sess.Topic != "" {
 		title = *sess.Topic
@@ -189,7 +189,7 @@ func childClassSessionDto(sess repository.ChildClassSession, canViewAttendance b
 	// Trạng thái tính từ giờ như mọi nơi khác (effectiveSessionStatus), không tin cột status chưa ai cập nhật.
 	status := effectiveSessionStatus(&model.ClassSession{
 		Date: sess.Date, StartTime: sess.StartTime, EndTime: sess.EndTime, Status: model.ClassSessionStatus(sess.Status),
-	}, time.Now())
+	}, now)
 	item := dto.ParentChildClassSessionDto{ID: sess.ID.String(), Title: title, StartTime: start, EndTime: end, Status: string(status)}
 	if canViewAttendance {
 		item.AttendanceStatus = sess.AttendanceStatus

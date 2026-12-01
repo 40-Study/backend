@@ -33,6 +33,8 @@ type ParentDashboardService struct {
 	scheduleRepo      repository.ScheduleRepositoryInterface
 	submissionRepo    repository.SubmissionRepositoryInterface
 	userStatsRepo     *repository.UserStatsRepository
+	// now: đồng hồ để tính trạng thái buổi khi đọc; nil = time.Now (chỉ test đặt).
+	now func() time.Time
 }
 
 func NewParentDashboardService(
@@ -325,7 +327,7 @@ func (s *ParentDashboardService) GetChildSchedule(ctx context.Context, parentID,
 			if err != nil {
 				continue
 			}
-			now := time.Now()
+			now := s.clock()
 			for _, sess := range sessions {
 				// Buổi hôm nay đã qua giờ kết thúc không còn là "sắp tới" (cột status vẫn là scheduled).
 				if effectiveSessionStatus(&sess, now) == model.SessionCompleted {
@@ -662,4 +664,11 @@ func buildChildAssignmentDto(a model.Assignment, subs []model.Submission, now ti
 	item.TestCasesPassed = best.TestCasesPassed
 	item.TotalTestCases = best.TotalTestCases
 	return item
+}
+
+func (s *ParentDashboardService) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }

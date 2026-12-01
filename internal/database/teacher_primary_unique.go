@@ -10,10 +10,12 @@ package database
 // Idempotent (IF NOT EXISTS).
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -53,6 +55,12 @@ func runTeacherPrimaryUnique(db *gorm.DB) error {
 		return nil
 	}
 	if err := db.Exec(teacherPrimaryUniqueIndexSQL).Error; err != nil {
+		// Một giảng viên chính thứ hai chen vào giữa lúc dò và lúc tạo (hoặc bản khác cùng khởi động): bỏ qua, lần khởi động sau dò lại.
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			log.Printf("post-migration: skipped unique index %s, duplicate primary teachers appeared while creating it", teacherPrimaryUniqueIndex)
+			return nil
+		}
 		return fmt.Errorf("post-migration %q failed: %w", "create "+teacherPrimaryUniqueIndex, err)
 	}
 	return nil

@@ -55,9 +55,14 @@ func (s *ScheduleService) sessionAccess(ctx context.Context, session *model.Clas
 	return substituteAccess(base, session, actorID), nil
 }
 
+// isActiveSubstitute: actorID được chỉ định dạy thay buổi này và buổi chưa huỷ (buổi huỷ không còn gì để dạy/điểm danh).
+func isActiveSubstitute(session *model.ClassSession, actorID uuid.UUID) bool {
+	return session.SubstituteTeacherID != nil && *session.SubstituteTeacherID == actorID && session.Status != model.SessionCancelled
+}
+
 // substituteAccess: người được chỉ định dạy thay đúng buổi này có đủ quyền đọc/ghi điểm danh buổi đó (trừ admin giữ vai admin).
 func substituteAccess(base sessionActorAccess, session *model.ClassSession, actorID uuid.UUID) sessionActorAccess {
-	if base.role != sessionRoleAdmin && session.SubstituteTeacherID != nil && *session.SubstituteTeacherID == actorID {
+	if isActiveSubstitute(session, actorID) && base.role != sessionRoleAdmin {
 		return sessionActorAccess{role: sessionRoleSubstitute, canRead: true, canWrite: true}
 	}
 	return base
@@ -126,4 +131,20 @@ func (s *ScheduleService) requireAttendanceAccess(ctx context.Context, sessionID
 		}
 	}
 	return session, nil
+}
+
+// archivedAdjusted: lớp đã lưu trữ chỉ đọc nên can_mark_attendance=false (khớp 409 CLASS_ARCHIVED của thao tác ghi).
+func (a sessionActorAccess) archivedAdjusted(archived bool) sessionActorAccess {
+	if archived {
+		a.canWrite = false
+	}
+	return a
+}
+
+func (s *ScheduleService) classArchived(ctx context.Context, classID uuid.UUID) (bool, error) {
+	class, err := s.classRepo.GetByID(ctx, classID)
+	if err != nil {
+		return false, fmt.Errorf("failed to load class: %w", err)
+	}
+	return class != nil && class.Status == classStatusArchived, nil
 }

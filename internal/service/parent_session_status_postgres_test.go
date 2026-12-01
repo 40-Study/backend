@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -19,13 +20,16 @@ func TestParentViews_UseDerivedSessionStatus(t *testing.T) {
 	mustCreate(t, f.db, &model.StudentClass{StudentID: student.ID, ClassID: class.ID, Status: "active"})
 	mustCreate(t, f.db, &model.ParentStudentRelation{ParentUserID: parent.ID, StudentUserID: student.ID, Status: "active", CanViewAttendance: true})
 
-	today := ictDateOffset(0)
-	ended := model.ClassSession{ClassID: class.ID, SessionNumber: 1, Date: today, StartTime: "00:00", EndTime: "00:01", Status: model.SessionScheduled}
-	running := model.ClassSession{ClassID: class.ID, SessionNumber: 2, Date: today, StartTime: "00:00", EndTime: "23:59", Status: model.SessionScheduled}
+	// Ngày mai (luôn nằm trong "từ hôm nay") và đồng hồ cố định 12:00 ICT của ngày đó: kết quả không phụ thuộc giờ chạy test.
+	day := ictDateOffset(1)
+	noon := time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, sessionDayZone)
+	ended := model.ClassSession{ClassID: class.ID, SessionNumber: 1, Date: day, StartTime: "08:00", EndTime: "09:00", Status: model.SessionScheduled}
+	running := model.ClassSession{ClassID: class.ID, SessionNumber: 2, Date: day, StartTime: "11:00", EndTime: "13:00", Status: model.SessionScheduled}
 	mustCreate(t, f.db, &ended)
 	mustCreate(t, f.db, &running)
 
-	svc := &ParentDashboardService{parentStudentRepo: repository.NewParentStudentRepository(f.db), scheduleRepo: repository.NewScheduleRepository(f.db)}
+	svc := &ParentDashboardService{parentStudentRepo: repository.NewParentStudentRepository(f.db), scheduleRepo: repository.NewScheduleRepository(f.db),
+		now: func() time.Time { return noon }}
 	schedule, err := svc.GetChildSchedule(ctx, parent.ID, student.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -38,15 +42,15 @@ func TestParentViews_UseDerivedSessionStatus(t *testing.T) {
 		return repository.ChildClassSession{ID: sess.ID, SessionNumber: sess.SessionNumber, Date: sess.Date,
 			StartTime: sess.StartTime, EndTime: sess.EndTime, Status: string(sess.Status)}
 	}
-	if got := childClassSessionDto(row(ended), false); got.Status != string(model.SessionCompleted) {
+	if got := childClassSessionDto(row(ended), false, noon); got.Status != string(model.SessionCompleted) {
 		t.Errorf("buổi đã qua giờ kết thúc: status=%q, muốn completed", got.Status)
 	}
-	if got := childClassSessionDto(row(running), false); got.Status != string(model.SessionInProgress) {
+	if got := childClassSessionDto(row(running), false, noon); got.Status != string(model.SessionInProgress) {
 		t.Errorf("buổi đang diễn ra: status=%q, muốn in_progress", got.Status)
 	}
 	cancelled := row(ended)
 	cancelled.Status = string(model.SessionCancelled)
-	if got := childClassSessionDto(cancelled, false); got.Status != string(model.SessionCancelled) {
+	if got := childClassSessionDto(cancelled, false, noon); got.Status != string(model.SessionCancelled) {
 		t.Errorf("buổi huỷ phải giữ nguyên: %q", got.Status)
 	}
 }

@@ -546,8 +546,12 @@ func (s *ScheduleService) GetSessionsByClass(ctx context.Context, classID, actor
 	if err != nil {
 		return nil, err
 	}
+	archived, err := s.classArchived(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
 	for i := range sessions {
-		data[i].Viewer = substituteAccess(classAccess, &sessions[i], actorID).viewer()
+		data[i].Viewer = substituteAccess(classAccess, &sessions[i], actorID).archivedAdjusted(archived).viewer()
 	}
 
 	return &dto.ClassSessionListDTO{
@@ -564,7 +568,7 @@ func (s *ScheduleService) GetSessionByID(ctx context.Context, id, actorID uuid.U
 		return nil, err
 	}
 	// Người dạy thay đúng buổi này xem được buổi dù không thuộc lớp; người khác phải đọc được lớp.
-	substitute := session.SubstituteTeacherID != nil && *session.SubstituteTeacherID == actorID
+	substitute := isActiveSubstitute(session, actorID)
 	if !substitute {
 		if err := s.requireClassRead(ctx, actorID, isAdmin, session.ClassID); err != nil {
 			return nil, err
@@ -578,7 +582,11 @@ func (s *ScheduleService) GetSessionByID(ctx context.Context, id, actorID uuid.U
 	if err != nil {
 		return nil, err
 	}
-	out.Viewer = access.viewer()
+	archived, err := s.classArchived(ctx, session.ClassID)
+	if err != nil {
+		return nil, err
+	}
+	out.Viewer = access.archivedAdjusted(archived).viewer()
 	return out, nil
 }
 

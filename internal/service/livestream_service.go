@@ -757,9 +757,26 @@ func (s *LivestreamService) EnsureSessionMember(ctx context.Context, sessionID, 
 		return fmt.Errorf("failed to verify session membership: %w", err)
 	}
 	if !related {
-		return ErrNotSessionMember
+		// Người dạy thay chỉ là thành viên của phiên gắn với buổi của mình (không mở rộng IsUserRelatedToClass theo lớp).
+		isSubstitute, err := s.classRepo.IsSubstituteForLivestream(ctx, session.ID, userID)
+		if err != nil {
+			return fmt.Errorf("failed to verify substitute teacher: %w", err)
+		}
+		if !isSubstitute {
+			return ErrNotSessionMember
+		}
 	}
 	return nil
+}
+
+// hasRoomAdminRights: quyền quản trị phòng LiveKit (kick/mute/xoá phòng trực tiếp qua token) chỉ cho người quản trị được
+// phiên (host, admin, GV lớp, instructor khoá: canManageSession). Người dạy thay vào với vai teacher (publish đầy đủ) nhưng
+// không được quản trị phòng, nên không thể vòng qua kiểm quyền REST của getManageableSession. Lỗi hạ tầng: không cấp quyền.
+func (s *LivestreamService) hasRoomAdminRights(ctx context.Context, session *model.LivestreamSession, userID uuid.UUID, isAdmin bool, role model.ParticipantRole) bool {
+	if role != model.ParticipantRoleTeacher {
+		return false
+	}
+	return userID == session.HostID || isAdmin || s.canManageSession(ctx, userID, false, session) == nil
 }
 
 // EnsureSessionManage (V3-6, issue #58): uy quyen cho canManageSession (host/GV lop/instructor
@@ -832,6 +849,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		log.Printf("[ADMIN-ACTION] user=%s tham gia phien=%s voi tu cach giam sat (khong phai thanh vien lop)", userID, sessionID)
 	}
 
+	roomAdmin := s.hasRoomAdminRights(ctx, session, userID, isAdmin, role)
 	canPublish, canSubscribe, canPublishData := participantGrant(role, session.Settings.WhiteboardLocked)
 	displayName, err := s.participantDisplayName(ctx, userID)
 	if err != nil {
@@ -852,7 +870,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		token, err := s.livekitSvc.CreateJoinToken(ctx, session.RoomName, dto.JoinTokenDTO{
 			Identity:       userID.String(),
 			Name:           displayName,
-			IsHost:         role == model.ParticipantRoleTeacher,
+			IsHost:         roomAdmin,
 			CanPublish:     ptrBool(canPublish),
 			CanSubscribe:   ptrBool(canSubscribe),
 			CanPublishData: ptrBool(canPublishData),
@@ -885,7 +903,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 	token, err := s.livekitSvc.CreateJoinToken(ctx, session.RoomName, dto.JoinTokenDTO{
 		Identity:       userID.String(),
 		Name:           displayName,
-		IsHost:         role == model.ParticipantRoleTeacher,
+		IsHost:         roomAdmin,
 		CanPublish:     ptrBool(canPublish),
 		CanSubscribe:   ptrBool(canSubscribe),
 		CanPublishData: ptrBool(canPublishData),

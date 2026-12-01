@@ -69,7 +69,14 @@ func (s *TeacherLeaveRequestService) Create(ctx context.Context, teacherID uuid.
 		return nil, fmt.Errorf("load session: %w", err)
 	}
 	// Chỉ giảng viên được phân công vào lớp của buổi (hoặc được chỉ định dạy thay buổi đó) mới xin nghỉ; người khác 404.
-	if session == nil || !s.teachesSession(ctx, session, teacherID) {
+	if session == nil {
+		return nil, errLeaveSessionNotFound
+	}
+	teaches, err := s.teachesSession(ctx, session, teacherID)
+	if err != nil {
+		return nil, err
+	}
+	if !teaches {
 		return nil, errLeaveSessionNotFound
 	}
 	if session.Status == model.SessionCancelled {
@@ -94,12 +101,11 @@ func (s *TeacherLeaveRequestService) Create(ctx context.Context, teacherID uuid.
 }
 
 // teachesSession: giảng viên được phân công vào lớp của buổi, hoặc được chỉ định dạy thay đúng buổi này.
-func (s *TeacherLeaveRequestService) teachesSession(ctx context.Context, session *model.ClassSession, teacherID uuid.UUID) bool {
+func (s *TeacherLeaveRequestService) teachesSession(ctx context.Context, session *model.ClassSession, teacherID uuid.UUID) (bool, error) {
 	if session.SubstituteTeacherID != nil && *session.SubstituteTeacherID == teacherID {
-		return true
+		return true, nil
 	}
-	assigned, err := s.classRepo.TeacherClassExists(ctx, session.ClassID, teacherID)
-	return err == nil && assigned
+	return s.classRepo.TeacherClassExists(ctx, session.ClassID, teacherID)
 }
 
 // checkSubstitute: người dạy thay (nếu có) phải là giảng viên khác với người xin nghỉ, và với lớp tổ chức phải là thành viên
