@@ -445,15 +445,22 @@ func (r *ScheduleRepository) GetReminderSettings(ctx context.Context, userID uui
 	return settings, err
 }
 
+// UpsertReminderSetting ghi (user_id, event_type) bằng MỘT câu INSERT ... ON CONFLICT DO UPDATE ... RETURNING. Không
+// dùng Create/Assign(struct) của GORM: cột is_enabled có default:true nên GORM thay false (zero value) bằng giá trị
+// mặc định khi INSERT và bỏ qua nó khi Assign, khiến tắt nhắc lịch từng bị lưu và trả lại thành true. RETURNING nạp lại
+// dòng thật (id cũ khi trùng) vào setting.
 func (r *ScheduleRepository) UpsertReminderSetting(ctx context.Context, setting *model.ReminderSetting) error {
-	return r.db.WithContext(ctx).
-		Where("user_id = ? AND event_type = ?", setting.UserID, setting.EventType).
-		Assign(model.ReminderSetting{
-			RemindBeforeMinutes: setting.RemindBeforeMinutes,
-			Channels:            setting.Channels,
-			IsEnabled:           setting.IsEnabled,
-		}).
-		FirstOrCreate(setting).Error
+	return r.db.WithContext(ctx).Raw(`INSERT INTO reminder_settings
+		(user_id, event_type, remind_before_minutes, channels, is_enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, NOW(), NOW())
+		ON CONFLICT (user_id, event_type) DO UPDATE SET
+			remind_before_minutes = EXCLUDED.remind_before_minutes,
+			channels = EXCLUDED.channels,
+			is_enabled = EXCLUDED.is_enabled,
+			updated_at = NOW()
+		RETURNING id, user_id, event_type, remind_before_minutes, channels, is_enabled, created_at, updated_at`,
+		setting.UserID, setting.EventType, setting.RemindBeforeMinutes, setting.Channels, setting.IsEnabled).
+		Scan(setting).Error
 }
 
 // ============================================================================
