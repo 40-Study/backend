@@ -272,7 +272,7 @@ func TestS6_PublicProfile_TheoCaiDatRiengTu(t *testing.T) {
 		}
 	}
 
-	// private và giá trị lạ: người khác chỉ thấy tên + avatar. (`friends` đã tách ra khối riêng bên dưới:
+	// private và giá trị lạ: người khác chỉ thấy tên đăng nhập + avatar. (`friends` đã tách ra khối riêng bên dưới:
 	// trước khi có tính năng bạn bè nó bị pin là "giống private với MỌI người"; nay bạn ACCEPTED thấy đầy đủ.)
 	for _, vis := range []string{"private", "gia-tri-la"} {
 		owner := ownerOf[vis]
@@ -288,8 +288,9 @@ func TestS6_PublicProfile_TheoCaiDatRiengTu(t *testing.T) {
 				}
 				continue
 			}
-			if !got.IsPrivate || got.UserName != owner.UserName || got.FullName == nil || *got.FullName != full {
-				t.Errorf("visibility=%q %s: phải thấy tên: %+v", vis, w.name, got)
+			// Cài đặt riêng tư của chủ hồ sơ thắng: người khác chỉ thấy tên đăng nhập + avatar, KHÔNG thấy họ tên thật.
+			if !got.IsPrivate || got.UserName != owner.UserName || got.FullName != nil {
+				t.Errorf("visibility=%q %s: chỉ được thấy tên đăng nhập, không thấy họ tên: %+v", vis, w.name, got)
 			}
 			if got.Bio != nil || got.Stats.TotalPoints != 0 || got.Stats.LessonsCompleted != 0 || !got.JoinedAt.IsZero() ||
 				len(got.FeaturedAchievements) != 0 || len(got.Activity) != 0 || len(got.CompletedCourses) != 0 {
@@ -337,8 +338,8 @@ func TestS6_PublicProfile_TheoCaiDatRiengTu(t *testing.T) {
 	}
 	for name, id := range friendsWantPrivate {
 		got, err := svc.GetPublicProfile(ctx, friendsOwner.ID, id, false)
-		if err != nil || got == nil || !got.IsPrivate || got.Bio != nil || got.UserName != friendsOwner.UserName {
-			t.Errorf("friends: %s chỉ được thấy tên + avatar: err=%v got=%+v", name, err, got)
+		if err != nil || got == nil || !got.IsPrivate || got.Bio != nil || got.UserName != friendsOwner.UserName || got.FullName != nil {
+			t.Errorf("friends: %s chỉ được thấy tên đăng nhập + avatar: err=%v got=%+v", name, err, got)
 		}
 	}
 	// Người ĐÃ chặn chủ hồ sơ: hồ sơ biến mất y hệt hồ sơ hidden (404), để không suy ra được mình bị chặn.

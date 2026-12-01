@@ -90,6 +90,9 @@ type UserStatsDTO struct {
 	CoursesCompleted     int `json:"courses_completed"`
 	LessonsCompleted     int `json:"lessons_completed"`
 	TotalStudyTimeMinutes int `json:"total_study_time_minutes"`
+	// WeeklyStudyMinutes: 7 số phút học của 7 ngày gần nhất theo ngày Việt Nam, phần tử cuối là hôm nay (nguồn: phiên học
+	// đã chốt, learning_sessions.active_seconds). Mảng rỗng khi hồ sơ bị rút gọn (is_private).
+	WeeklyStudyMinutes []int `json:"weekly_study_minutes"`
 }
 
 type PublicProfileAchievementDTO struct {

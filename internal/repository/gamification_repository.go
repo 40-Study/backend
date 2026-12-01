@@ -276,8 +276,6 @@ type PublicProfileRow struct {
 	Bio                   *string   `json:"bio"`
 	JoinedAt              time.Time `json:"joined_at"`
 	TotalPoints           int       `json:"total_points"`
-	Level                 int       `json:"level"`
-	LevelProgress         int       `json:"level_progress"`
 	CurrentStreak         int       `json:"current_streak"`
 	LongestStreak         int       `json:"longest_streak"`
 	TotalCheckins         int       `json:"total_checkins"`
@@ -319,8 +317,6 @@ func (r *UserStatsRepository) GetPublicProfile(ctx context.Context, userID uuid.
 			u.bio,
 			u.created_at AS joined_at,
 			COALESCE(up.total_points, 0) AS total_points,
-			COALESCE(up.level, 1) AS level,
-			COALESCE(up.level_progress, 0) AS level_progress,
 			COALESCE(us.current_streak, 0) AS current_streak,
 			COALESCE(us.longest_streak, 0) AS longest_streak,
 			COALESCE(us.total_checkins, 0) AS total_checkins,
@@ -358,6 +354,22 @@ func (r *UserStatsRepository) GetPublicProfile(ctx context.Context, userID uuid.
 		return nil, nil
 	}
 	return &row, nil
+}
+
+// StudySessionRow: một phiên học đã chốt (learning_sessions), đủ để gom phút học theo ngày.
+type StudySessionRow struct {
+	CreatedAt     time.Time
+	ActiveSeconds int
+}
+
+// ListEndedStudySessions: phiên học ĐÃ CHỐT (ended_at có giá trị) của user bắt đầu trong [from, to). Cùng tập phiên mà báo cáo
+// phụ huynh dùng (LearningSessionRepository.ListEnded); phiên đang mở chưa có active_seconds nên chưa được tính.
+func (r *UserStatsRepository) ListEndedStudySessions(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]StudySessionRow, error) {
+	var rows []StudySessionRow
+	err := r.db.WithContext(ctx).Table("learning_sessions").Select("created_at, active_seconds").
+		Where("user_id = ? AND created_at >= ? AND created_at < ? AND ended_at IS NOT NULL", userID, from, to).
+		Scan(&rows).Error
+	return rows, err
 }
 
 func (r *UserStatsRepository) GetPublicProfileAchievements(ctx context.Context, userID uuid.UUID, limit int) ([]PublicProfileAchievementRow, error) {

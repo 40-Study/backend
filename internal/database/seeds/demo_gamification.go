@@ -9,10 +9,6 @@ import (
 	"study.com/v1/internal/repository"
 )
 
-// demoPointsPerLevel: codebase chưa có công thức level nào (không service nào ghi Level), nên seed
-// dùng quy ước đơn giản 500 điểm/level để level và level_progress khớp total_points.
-const demoPointsPerLevel = 500
-
 var demoAchievements = []model.Achievement{
 	{Slug: "buoc-chan-dau-tien", Name: "Bước chân đầu tiên", Description: "Hoàn thành bài học đầu tiên trên 40Study.", Category: "learning", Points: 50, Requirement: "complete_1_lesson", Threshold: 1},
 	{Slug: "hoc-vien-cham-chi", Name: "Học viên chăm chỉ", Description: "Hoàn thành 20 bài học bất kỳ.", Category: "learning", Points: 200, Requirement: "complete_20_lessons", Threshold: 20},
@@ -116,13 +112,14 @@ func (s *Seeder) SeedDemoGamification(users map[string]model.User) error {
 // bài thật và được GHI ĐÈ mỗi lần chạy (Assign): đây là số dẫn xuất, và chưa service nào cập nhật user_streaks, nên chạy
 // lại seed là cách duy nhất để nó khớp lại với lịch sử học sau khi thời gian trôi.
 func (s *Seeder) seedLearnerPointsAndStreak(user model.User, st demoLearnerStat, f demoLearnerFacts, now time.Time) error {
+	level, levelProgress := model.LevelFromPoints(st.TotalPoints)
 	points := model.UserPoint{
 		UserID:         user.ID,
 		TotalPoints:    st.TotalPoints,
 		CurrentPoints:  st.TotalPoints,
 		LifetimePoints: st.TotalPoints,
-		Level:          st.TotalPoints/demoPointsPerLevel + 1,
-		LevelProgress:  st.TotalPoints % demoPointsPerLevel * 100 / demoPointsPerLevel,
+		Level:          level,
+		LevelProgress:  levelProgress,
 	}
 	if err := s.db.Where("user_id = ?", user.ID).Attrs(points).FirstOrCreate(&points).Error; err != nil {
 		return fmt.Errorf("failed to seed user points for %s: %w", user.Email, err)
