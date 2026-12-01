@@ -131,5 +131,8 @@ type SubmissionSnapshotDTO struct {
 	TestCasesPassed int       `json:"test_cases_passed"`
 	TotalTestCases  int       `json:"total_test_cases"`
 	Score           int       `json:"score"` // 0..100, late penalty applied
+	// IsLate / LatePenaltyPercent: same as the submission DTO, so the sandbox can say why 4/4 scored 80.
+	IsLate             bool `json:"is_late"`
+	LatePenaltyPercent int  `json:"late_penalty_percent"`
 	SubmittedAt     string    `json:"submitted_at"`
 }

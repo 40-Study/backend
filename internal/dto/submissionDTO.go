@@ -109,7 +109,8 @@ type ExecuteCodeResponseDTO struct {
 	Stdout string `json:"stdout"`
 	Stderr string `json:"stderr"`
 	Error  string `json:"error,omitempty"`
-	// ExitCode is the program's own exit code (0 when it was killed or never ran).
+	// ExitCode is the program's own exit code: 0 when stopped at the time limit or never ran
+	// (compilation error), 137 when killed for memory.
 	ExitCode int `json:"exit_code"`
 	// StatusID is the Judge0 status (3 ran normally, 5 time limit, 6 compilation error, 7-12 runtime
 	// error). Verdict names the outcome: ACCEPTED, TIME_LIMIT, MEMORY_LIMIT, COMPILATION_ERROR, RUNTIME_ERROR.

@@ -79,7 +79,7 @@ fi
 echo 0 > "$CG/memory.swap.max" 2>/dev/null
 if ! echo $$ > "$CG/cgroup.procs" 2>/dev/null; then
     # Not to our stderr: that is the program's stderr file. PID 1's stderr is the container log.
-    echo "isolate wrapper: WARNING cannot join $CG, running box $BOX without the memory limit" >> /proc/1/fd/2 2>/dev/null
+    echo "isolate wrapper: WARNING cannot join $CG, running box $BOX without the memory limit" 2>/dev/null >> /proc/1/fd/2
     rmdir "$CG" 2>/dev/null
     exec /usr/local/bin/isolate.original "${ARGS[@]}"
 fi
