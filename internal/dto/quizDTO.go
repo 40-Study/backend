@@ -220,6 +220,9 @@ type QuizAttemptDetailDTO struct {
 	// AnswersHidden (QA6, contract C10): true khi giảng viên tắt show_correct_answers và người xem không phải người quản lý
 	// quiz: mọi dòng trong Answers khi đó có correct_answer_ids = null và explanation = null.
 	AnswersHidden bool `json:"answers_hidden"`
+	// SavedAnswers: đáp án đang làm dở đã lưu qua POST /attempts/:attemptId/save-answer, để client khôi phục khi mở lại bài.
+	// Chỉ GET /attempts/:attemptId/progress điền ([] khi chưa lưu gì, đã nộp, hoặc người xem không phải chủ bài làm).
+	SavedAnswers *[]SaveAnswerDTO `json:"saved_answers,omitempty"`
 }
 
 type QuizAttemptAnswerDTO struct {

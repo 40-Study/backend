@@ -1,15 +1,25 @@
 package handler
 
 import (
+	"context"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/service"
 	"study.com/v1/internal/utils"
 )
 
 type ReviewHandler struct {
 	service service.ReviewServiceInterface
+	// isAdmin: admin hệ thống thấy tên thật của người đánh giá bất kể cài đặt hiển thị tên. nil = không ai.
+	isAdmin func(c *fiber.Ctx, userID uuid.UUID) bool
+}
+
+// SetAdminChecker bật "admin thấy tên thật người đánh giá" (gọi ở registerQA2BE3Routes).
+func (h *ReviewHandler) SetAdminChecker(permChecker *middleware.PermissionChecker) {
+	h.isAdmin = func(c *fiber.Ctx, userID uuid.UUID) bool { return isAdminActor(c, permChecker, userID) }
 }
 
 func NewReviewHandler(service service.ReviewServiceInterface) *ReviewHandler {
@@ -78,7 +88,12 @@ func (h *ReviewHandler) GetReviewsByCourse(c *fiber.Ctx) error {
 		}
 	}
 
-	reviews, err := h.service.GetReviewsByCourse(c.Context(), courseID, userID, page, pageSize)
+	// Người xem cho luật hiển thị tên lấy từ token (OptionalAuth), KHÔNG từ query user_id ở trên (ai cũng gửi được id bất kỳ).
+	ctx := context.Context(c.Context())
+	if viewer, ok := c.Locals("user_id").(uuid.UUID); ok && viewer != uuid.Nil {
+		ctx = service.WithAuthorViewer(ctx, viewer, h.isAdmin != nil && h.isAdmin(c, viewer))
+	}
+	reviews, err := h.service.GetReviewsByCourse(ctx, courseID, userID, page, pageSize)
 	if err != nil {
 		return RespondServiceError(c, err, "Failed to retrieve reviews")
 	}

@@ -90,8 +90,8 @@ type EnrollmentRepositoryInterface interface {
 	// SumWatchedSecondsByEnrollmentIDs cong don video_watched_seconds theo tung enrollment
 	// bang DUNG MOT cau GROUP BY (tranh N+1 khi liet ke danh sach ghi danh).
 	SumWatchedSecondsByEnrollmentIDs(ctx context.Context, enrollmentIDs []uuid.UUID) (map[uuid.UUID]int, error)
-	// GetPendingAssignmentsByCourseIDs tra ve cac assignment chua hoan thanh (chua co submission
-	// accepted) cho MOT nguoi dung trong NHIEU khoa, nhom theo course_id. Tranh N+1 khi liet ke
+	// GetPendingAssignmentsByCourseIDs tra ve cac assignment chua lam (chua co bai nop nao)
+	// cho MOT nguoi dung trong NHIEU khoa, nhom theo course_id. Tranh N+1 khi liet ke
 	// danh sach ghi danh.
 	GetPendingAssignmentsByCourseIDs(ctx context.Context, userID uuid.UUID, courseIDs []uuid.UUID) (map[uuid.UUID][]PendingAssignmentInfo, error)
 	// GetByInstructor (P1 QA 260927 teacher): 1 dòng/1 lượt ghi danh khoá của instructorID, kèm
@@ -587,7 +587,11 @@ func (r *EnrollmentRepository) UpdateEnrollmentProgress(ctx context.Context, enr
 // GetPendingAssignmentsByCourseIDs tra ve cac bai tap chua hoan thanh cho mot nguoi dung
 // trong nhieu khoa, nhom theo course_id. Assignment duoc coi la "pending" khi:
 // - is_published = true
-// - Nguoi dung CHUA co submission nao verdict = 'accepted'
+// - Nguoi dung CHUA nop bai nao (moi verdict, ke ca 'pending' dang cho cham)
+//
+// Da nop thi khong con la viec "chua lam", cung dinh nghia "da nop" voi my_submission cua
+// GET /me/assignments. Truoc day chi loai verdict = 'accepted' nen bai da nop dang cho cham
+// (hoac bi cham sai) van bi dem.
 //
 // Path: Assignment -> Class (class.course_id) HOAC Assignment -> Session (session.course_id
 // hoac session.class_id -> class.course_id).
@@ -597,7 +601,7 @@ func (r *EnrollmentRepository) GetPendingAssignmentsByCourseIDs(ctx context.Cont
 		return result, nil
 	}
 
-	// Query: tim tat ca assignment published ma user chua co accepted submission,
+	// Query: tim tat ca assignment published ma user chua nop bai nao,
 	// thuoc ve cac course trong danh sach (qua class hoac session).
 	var rows []struct {
 		ID         uuid.UUID  `gorm:"column:id"`
@@ -628,7 +632,7 @@ func (r *EnrollmentRepository) GetPendingAssignmentsByCourseIDs(ctx context.Cont
 			SELECT 1 FROM submissions sub
 			WHERE sub.assignment_id = a.id
 			  AND sub.user_id = ?
-			  AND sub.verdict = 'accepted'
+			  AND sub.deleted_at IS NULL
 		)`, userID).
 		Order("a.end_time ASC NULLS LAST").
 		Scan(&rows).Error

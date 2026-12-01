@@ -97,6 +97,15 @@ func requireAppErrStatus(t *testing.T, name string, err error, status int) {
 	}
 }
 
+// requireAppErrCode: như requireAppErrStatus và kiểm thêm mã lỗi ổn định mà client dùng để phân biệt các ca 403.
+func requireAppErrCode(t *testing.T, name string, err error, status int, code string) {
+	t.Helper()
+	var known *apperr.KnownError
+	if !errors.As(err, &known) || known.Status != status || known.Code != code {
+		t.Errorf("%s: err=%v, muốn lỗi nghiệp vụ HTTP %d code %s", name, err, status, code)
+	}
+}
+
 func TestS6_Review_ChiHocVienGhiDanhMoiDuocDanhGia(t *testing.T) {
 	f := newS2Fixture(t)
 	ctx := context.Background()
@@ -120,12 +129,16 @@ func TestS6_Review_ChiHocVienGhiDanhMoiDuocDanhGia(t *testing.T) {
 	svc := NewReviewService(repository.NewReviewRepository(f.db), repository.NewCourseRepository(f.db), repository.NewEnrollmentRepository(f.db), nil)
 	req := dto.CreateReviewDTO{Rating: 5, Comment: "Tuyet voi"}
 
-	for name, u := range map[string]model.User{"người chưa ghi danh": stranger, "chủ khoá (không ghi danh)": owner, "đơn đã hoàn tiền": refunded} {
-		got, err := svc.CreateReview(ctx, u.ID, course.ID, req)
+	// Mỗi ca 403 có mã riêng: học viên chưa (hoặc không còn) ghi danh = NOT_ENROLLED, chủ khoá = OWN_COURSE.
+	for name, c := range map[string]struct {
+		u    model.User
+		code string
+	}{"người chưa ghi danh": {stranger, "NOT_ENROLLED"}, "chủ khoá (không ghi danh)": {owner, "OWN_COURSE"}, "đơn đã hoàn tiền": {refunded, "NOT_ENROLLED"}} {
+		got, err := svc.CreateReview(ctx, c.u.ID, course.ID, req)
 		if got != nil {
 			t.Errorf("%s: vẫn tạo được đánh giá", name)
 		}
-		requireAppErrStatus(t, name, err, http.StatusForbidden)
+		requireAppErrCode(t, name, err, http.StatusForbidden, c.code)
 	}
 	var n int64
 	f.db.Model(&model.Review{}).Where("course_id = ?", course.ID).Count(&n)
@@ -141,7 +154,7 @@ func TestS6_Review_ChiHocVienGhiDanhMoiDuocDanhGia(t *testing.T) {
 	if got != nil {
 		t.Errorf("chủ khoá tự ghi danh: vẫn tự đánh giá được khoá của mình")
 	}
-	requireAppErrStatus(t, "chủ khoá tự ghi danh", err, http.StatusForbidden)
+	requireAppErrCode(t, "chủ khoá tự ghi danh", err, http.StatusForbidden, "OWN_COURSE")
 	f.db.Model(&model.Review{}).Where("course_id = ?", course.ID).Count(&n)
 	if n != 0 {
 		t.Fatalf("có %d đánh giá của chủ khoá", n)
@@ -272,7 +285,7 @@ func TestS6_PublicProfile_TheoCaiDatRiengTu(t *testing.T) {
 		}
 	}
 
-	// private và giá trị lạ: người khác chỉ thấy tên + avatar. (`friends` đã tách ra khối riêng bên dưới:
+	// private và giá trị lạ: người khác chỉ thấy tên đăng nhập + avatar. (`friends` đã tách ra khối riêng bên dưới:
 	// trước khi có tính năng bạn bè nó bị pin là "giống private với MỌI người"; nay bạn ACCEPTED thấy đầy đủ.)
 	for _, vis := range []string{"private", "gia-tri-la"} {
 		owner := ownerOf[vis]
@@ -288,8 +301,9 @@ func TestS6_PublicProfile_TheoCaiDatRiengTu(t *testing.T) {
 				}
 				continue
 			}
-			if !got.IsPrivate || got.UserName != owner.UserName || got.FullName == nil || *got.FullName != full {
-				t.Errorf("visibility=%q %s: phải thấy tên: %+v", vis, w.name, got)
+			// Cài đặt riêng tư của chủ hồ sơ thắng: người khác chỉ thấy tên đăng nhập + avatar, KHÔNG thấy họ tên thật.
+			if !got.IsPrivate || got.UserName != owner.UserName || got.FullName != nil {
+				t.Errorf("visibility=%q %s: chỉ được thấy tên đăng nhập, không thấy họ tên: %+v", vis, w.name, got)
 			}
 			if got.Bio != nil || got.Stats.TotalPoints != 0 || got.Stats.LessonsCompleted != 0 || !got.JoinedAt.IsZero() ||
 				len(got.FeaturedAchievements) != 0 || len(got.Activity) != 0 || len(got.CompletedCourses) != 0 {
@@ -337,8 +351,8 @@ func TestS6_PublicProfile_TheoCaiDatRiengTu(t *testing.T) {
 	}
 	for name, id := range friendsWantPrivate {
 		got, err := svc.GetPublicProfile(ctx, friendsOwner.ID, id, false)
-		if err != nil || got == nil || !got.IsPrivate || got.Bio != nil || got.UserName != friendsOwner.UserName {
-			t.Errorf("friends: %s chỉ được thấy tên + avatar: err=%v got=%+v", name, err, got)
+		if err != nil || got == nil || !got.IsPrivate || got.Bio != nil || got.UserName != friendsOwner.UserName || got.FullName != nil {
+			t.Errorf("friends: %s chỉ được thấy tên đăng nhập + avatar: err=%v got=%+v", name, err, got)
 		}
 	}
 	// Người ĐÃ chặn chủ hồ sơ: hồ sơ biến mất y hệt hồ sơ hidden (404), để không suy ra được mình bị chặn.

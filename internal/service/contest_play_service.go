@@ -86,9 +86,21 @@ func (s *ContestService) myParticipation(ctx context.Context, c *model.Contest, 
 	return toParticipation(c, p, aw, now), &p, nil
 }
 
-// Detail — #7.
+// getBySlugOrID: khoá dạng UUID tra theo id trước (deep link/thông báo chỉ mang contest_id), không thấy thì tra như slug —
+// slug do hệ thống sinh từ tiêu đề nên một slug trùng hình dạng UUID vẫn tìm được.
+func (s *ContestService) getBySlugOrID(ctx context.Context, key string) (*model.Contest, error) {
+	if id, err := uuid.Parse(key); err == nil {
+		c, err := s.repo.GetByID(ctx, id)
+		if err != nil || c != nil {
+			return c, err
+		}
+	}
+	return s.repo.GetBySlug(ctx, key)
+}
+
+// Detail — #7. GET /contests/:slug nhận cả slug lẫn id; cùng luật hiển thị (loadPublished) cho cả hai cách tra.
 func (s *ContestService) Detail(ctx context.Context, slug string, actor *ContestActor) (*dto.ContestDetailDTO, error) {
-	c, err := s.repo.GetBySlug(ctx, slug)
+	c, err := s.getBySlugOrID(ctx, slug)
 	if c, err = s.loadPublished(c, err, actor); err != nil {
 		return nil, err
 	}

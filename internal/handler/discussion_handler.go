@@ -30,6 +30,17 @@ type DiscussionHandler struct {
 	svc service.DiscussionServiceInterface
 	// isModerator (review QA2 H1): người kiểm duyệt được xem bài đã ẩn. nil = không ai được (an toàn mặc định).
 	isModerator func(c *fiber.Ctx, userID uuid.UUID) bool
+	// isAdmin: admin hệ thống thấy tên thật của tác giả bất kể cài đặt hiển thị tên. nil = không ai (an toàn mặc định).
+	isAdmin func(c *fiber.Ctx, userID uuid.UUID) bool
+}
+
+// authorViewerCtx gắn người xem đã xác thực (token, qua OptionalAuth/AuthMiddleware) vào ctx để service áp luật hiển thị
+// tên tác giả; khách giữ nguyên ctx.
+func (h *DiscussionHandler) authorViewerCtx(c *fiber.Ctx, ctx context.Context, userID *uuid.UUID) context.Context {
+	if userID == nil {
+		return ctx
+	}
+	return service.WithAuthorViewer(ctx, *userID, h.isAdmin != nil && h.isAdmin(c, *userID))
 }
 
 // SetModeratorChecker bật quyền xem bài đã ẩn cho người có REPORTS_MODERATE (gọi ở registerQA2BE3Routes).
@@ -37,6 +48,7 @@ func (h *DiscussionHandler) SetModeratorChecker(permChecker *middleware.Permissi
 	h.isModerator = func(c *fiber.Ctx, userID uuid.UUID) bool {
 		return actorHasPermission(c, permChecker, userID, "REPORTS_MODERATE")
 	}
+	h.isAdmin = func(c *fiber.Ctx, userID uuid.UUID) bool { return isAdminActor(c, permChecker, userID) }
 }
 
 func NewDiscussionHandler(svc service.DiscussionServiceInterface) *DiscussionHandler {
@@ -90,7 +102,7 @@ func (h *DiscussionHandler) ListPosts(c *fiber.Ctx) error {
 		userID = &uid
 	}
 
-	result, err := h.svc.ListPosts(c.Context(), category, page, pageSize, userID)
+	result, err := h.svc.ListPosts(h.authorViewerCtx(c, c.Context(), userID), category, page, pageSize, userID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -116,7 +128,7 @@ func (h *DiscussionHandler) ListByLesson(c *fiber.Ctx) error {
 		userID = &uid
 	}
 
-	result, err := h.svc.ListPostsByLesson(c.Context(), lessonID, page, limit, userID)
+	result, err := h.svc.ListPostsByLesson(h.authorViewerCtx(c, c.Context(), userID), lessonID, page, limit, userID)
 	if err != nil {
 		return mapDiscussionLessonErr(c, err)
 	}
@@ -140,7 +152,7 @@ func (h *DiscussionHandler) GetPostBySlug(c *fiber.Ctx) error {
 	if userID != nil && h.isModerator != nil && h.isModerator(c, *userID) {
 		ctx = service.WithModeratorView(ctx)
 	}
-	post, err := h.svc.GetPostBySlug(ctx, slug, userID)
+	post, err := h.svc.GetPostBySlug(h.authorViewerCtx(c, ctx, userID), slug, userID)
 	if err != nil {
 		if err.Error() == "post not found" {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "post not found"})

@@ -696,10 +696,13 @@ func (s *AssignmentService) toResponseDTO(a model.Assignment) dto.AssignmentResp
 		endTime = &t
 	}
 
+	className, courseID := assignmentClassContext(a)
 	return dto.AssignmentResponseDTO{
 		ID:                  a.ID,
 		SessionID:           a.SessionID,
 		ClassID:             a.ClassID,
+		ClassName:           className,
+		CourseID:            courseID,
 		Type:                a.Type,
 		Title:               a.Title,
 		Description:         a.Description,
@@ -721,6 +724,25 @@ func (s *AssignmentService) toResponseDTO(a model.Assignment) dto.AssignmentResp
 		GracePeriodMinutes:  a.GracePeriodMinutes,
 		CreatedAt:           a.CreatedAt.Format(time.RFC3339),
 	}
+}
+
+// assignmentClassContext: tên lớp và khoá của bài từ quan hệ ĐÃ nạp sẵn (Class, Session.Class); quan hệ chưa nạp thì nil.
+// Bài theo lớp lấy lớp trực tiếp; bài theo phiên lấy lớp của phiên, khoá ưu tiên course_id của phiên rồi tới của lớp
+// (cùng thứ tự COALESCE với danh sách bài chưa làm của trang khoá học).
+func assignmentClassContext(a model.Assignment) (className *string, courseID *uuid.UUID) {
+	class := a.Class
+	if class == nil && a.Session != nil {
+		class = a.Session.Class
+		courseID = a.Session.CourseID
+	}
+	if class != nil {
+		name := class.Name
+		className = &name
+		if courseID == nil {
+			courseID = class.CourseID
+		}
+	}
+	return className, courseID
 }
 
 func (s *AssignmentService) GetSandbox(ctx context.Context, assignmentID uuid.UUID, userID uuid.UUID) (*dto.SandboxResponseDTO, error) {

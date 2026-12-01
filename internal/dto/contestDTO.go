@@ -219,7 +219,10 @@ type ContestMyResultDTO struct {
 }
 
 type LeaderboardItemDTO struct {
-	Rank             int             `json:"rank"`
+	Rank int `json:"rank"`
+	// UserID: id thí sinh để mở hồ sơ; null khi thí sinh chọn ẩn danh (leaderboard_display = anonymous), trừ với chính
+	// họ và admin — cùng luật hiển thị với user_name/avatar_url.
+	UserID           *uuid.UUID      `json:"user_id"`
 	UserName         string          `json:"user_name"`
 	AvatarURL        *string         `json:"avatar_url"`
 	Score            decimal.Decimal `json:"score"`

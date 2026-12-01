@@ -29,7 +29,12 @@ type ReviewService struct {
 	courseRepo     repository.CourseRepositoryInterface
 	enrollmentRepo repository.EnrollmentRepositoryInterface
 	redis          *redis.Client
+	// authorDisplays: cài đặt hiển thị tên của người đánh giá (author_privacy.go). nil = chưa nối, hiện tên thật.
+	authorDisplays AuthorDisplayReader
 }
+
+// SetAuthorDisplayReader nối cài đặt hiển thị tên của người đánh giá (cùng luật bảng xếp hạng).
+func (s *ReviewService) SetAuthorDisplayReader(r AuthorDisplayReader) { s.authorDisplays = r }
 
 func NewReviewService(repo repository.ReviewRepositoryInterface, courseRepo repository.CourseRepositoryInterface, enrollmentRepo repository.EnrollmentRepositoryInterface, redis *redis.Client) *ReviewService {
 	return &ReviewService{repo: repo, courseRepo: courseRepo, enrollmentRepo: enrollmentRepo, redis: redis}
@@ -39,10 +44,10 @@ func NewReviewService(repo repository.ReviewRepositoryInterface, courseRepo repo
 // Trước đây chỉ cần đăng nhập nên ai cũng chấm sao được khoá chưa từng học (và đơn đã hoàn tiền vẫn
 // giữ được đánh giá): làm sai điểm trung bình hiển thị công khai. Hoàn tiền soft-delete enrollment
 // (admin_order_service.go: revokeEnrollmentsForRefund) nên "đã hoàn tiền" tự rơi vào nhánh này.
-var ErrReviewNotEnrolled = apperr.Forbidden("Bạn cần đăng ký khoá học này mới đánh giá được")
+var ErrReviewNotEnrolled = apperr.ForbiddenCode("NOT_ENROLLED", "Bạn cần đăng ký khoá học này mới đánh giá được")
 
 // ErrReviewOwnCourse: giảng viên (chủ khoá) không được đánh giá khoá của chính mình.
-var ErrReviewOwnCourse = apperr.Forbidden("Bạn không thể đánh giá khoá học của chính mình")
+var ErrReviewOwnCourse = apperr.ForbiddenCode("OWN_COURSE", "Bạn không thể đánh giá khoá học của chính mình")
 
 // recomputeCourseRatingStats (H6) tính lại average_rating/total_reviews thật từ
 // bảng reviews rồi ghi vào courses, gọi sau mỗi lần tạo/xoá review để 2 cột này
@@ -83,17 +88,9 @@ func (s *ReviewService) invalidateRatingCache(ctx context.Context, courseID uuid
 }
 
 func (s *ReviewService) CreateReview(ctx context.Context, userID, courseID uuid.UUID, req dto.CreateReviewDTO) (*dto.ReviewResponseDTO, error) {
-	// S6: phải có ghi danh còn hiệu lực (chưa bị xoá mềm do huỷ/hoàn tiền) — đang học hoặc đã hoàn thành.
-	// Lỗi hạ tầng trả nguyên để không biến sự cố DB thành "chưa ghi danh".
-	enrollment, err := s.enrollmentRepo.GetByUserAndCourse(ctx, userID, courseID)
-	if err != nil {
-		return nil, err
-	}
-	if enrollment == nil {
-		return nil, ErrReviewNotEnrolled
-	}
 	// Lane P (câu hỏi mở 4 của rà soát phân quyền): chủ khoá tự ghi danh khoá miễn phí của mình rồi
-	// tự chấm 5 sao làm sai điểm trung bình công khai — không được đánh giá khoá của chính mình.
+	// tự chấm 5 sao làm sai điểm trung bình công khai — không được đánh giá khoá của chính mình. Kiểm TRƯỚC ghi danh để
+	// chủ khoá luôn nhận OWN_COURSE (dù có tự ghi danh hay không), không lẫn với NOT_ENROLLED của học viên.
 	if s.courseRepo != nil {
 		course, err := s.courseRepo.GetByID(ctx, courseID)
 		if err != nil {
@@ -102,6 +99,15 @@ func (s *ReviewService) CreateReview(ctx context.Context, userID, courseID uuid.
 		if course != nil && course.InstructorID == userID {
 			return nil, ErrReviewOwnCourse
 		}
+	}
+	// S6: phải có ghi danh còn hiệu lực (chưa bị xoá mềm do huỷ/hoàn tiền) — đang học hoặc đã hoàn thành.
+	// Lỗi hạ tầng trả nguyên để không biến sự cố DB thành "chưa ghi danh".
+	enrollment, err := s.enrollmentRepo.GetByUserAndCourse(ctx, userID, courseID)
+	if err != nil {
+		return nil, err
+	}
+	if enrollment == nil {
+		return nil, ErrReviewNotEnrolled
 	}
 
 	// Check if already reviewed
@@ -136,9 +142,9 @@ func (s *ReviewService) CreateReview(ctx context.Context, userID, courseID uuid.
 
 	loaded, _ := s.repo.GetReviewByID(ctx, review.ID)
 	if loaded != nil {
-		return s.mapReviewToDTO(loaded, 0, nil), nil
+		return s.mapReviewToDTO(loaded, 0, nil, revealAuthor), nil
 	}
-	return s.mapReviewToDTO(review, 0, nil), nil
+	return s.mapReviewToDTO(review, 0, nil, revealAuthor), nil
 }
 
 func (s *ReviewService) GetReviewsByCourse(ctx context.Context, courseID uuid.UUID, userID *uuid.UUID, page, pageSize int) (*dto.ReviewListDTO, error) {
@@ -170,6 +176,14 @@ func (s *ReviewService) GetReviewsByCourse(ctx context.Context, courseID uuid.UU
 		userReactions, _ = s.repo.GetUserReactions(ctx, *userID, reviewIDs)
 	}
 
+	authorIDs := make([]uuid.UUID, len(reviews))
+	for i, r := range reviews {
+		authorIDs[i] = r.UserID
+	}
+	present, err := newAuthorPresenter(ctx, s.authorDisplays, authorIDs)
+	if err != nil {
+		return nil, err
+	}
 	data := make([]dto.ReviewResponseDTO, len(reviews))
 	for i, r := range reviews {
 		helpfulCount, _ := s.repo.GetHelpfulCount(ctx, r.ID)
@@ -179,7 +193,7 @@ func (s *ReviewService) GetReviewsByCourse(ctx context.Context, courseID uuid.UU
 				reaction = &rt
 			}
 		}
-		data[i] = *s.mapReviewToDTO(&r, helpfulCount, reaction)
+		data[i] = *s.mapReviewToDTO(&r, helpfulCount, reaction, present)
 	}
 
 	return &dto.ReviewListDTO{
@@ -256,7 +270,7 @@ func (s *ReviewService) UpdateReview(ctx context.Context, reviewID, userID uuid.
 	s.recomputeCourseRatingStats(ctx, review.CourseID)
 
 	helpfulCount, _ := s.repo.GetHelpfulCount(ctx, reviewID)
-	return s.mapReviewToDTO(review, helpfulCount, nil), nil
+	return s.mapReviewToDTO(review, helpfulCount, nil, revealAuthor), nil
 }
 
 func (s *ReviewService) DeleteReview(ctx context.Context, reviewID, userID uuid.UUID) error {
@@ -301,17 +315,15 @@ func (s *ReviewService) RemoveReaction(ctx context.Context, reviewID, userID uui
 // MAPPERS
 // ============================================================================
 
-func (s *ReviewService) mapReviewToDTO(r *model.Review, helpfulCount int, userReaction *string) *dto.ReviewResponseDTO {
-	name := r.User.UserName
-	if r.User.FullName != nil {
-		name = *r.User.FullName
-	}
+// mapReviewToDTO: tên/id/avatar người đánh giá đi qua present (luật hiển thị tên của tác giả theo người xem).
+func (s *ReviewService) mapReviewToDTO(r *model.Review, helpfulCount int, userReaction *string, present authorPresenter) *dto.ReviewResponseDTO {
+	author := present(r.UserID, r.User)
 
 	return &dto.ReviewResponseDTO{
 		ID:           r.ID,
-		UserID:       r.UserID,
-		UserName:     name,
-		AvatarURL:    r.User.AvatarURL,
+		UserID:       author.ID,
+		UserName:     author.Name,
+		AvatarURL:    author.Avatar,
 		CourseID:     r.CourseID,
 		Rating:       r.Rating,
 		Comment:      r.Comment,

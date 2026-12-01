@@ -595,6 +595,9 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	// Plan 261130: học viên/phụ huynh của giảng viên theo MỘT định nghĩa chung với danh bạ GET /teachers/me/contacts.
 	s.Conversation.SetTeacherReach(repos.TeacherReach)
 	s.UserStats.SetFriendshipChecker(s.Friendship)
+	// Tác giả bài diễn đàn/bình luận/đánh giá hiện tên theo leaderboard_display (cùng luật bảng xếp hạng).
+	s.Discussion.SetAuthorDisplayReader(repos.UserPreference)
+	s.Review.SetAuthorDisplayReader(repos.UserPreference)
 	s.Group.SetNotifier(s.Notification)
 	wireCourseReviewNotifications(s)
 	wireClassSelection(s)

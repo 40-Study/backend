@@ -38,6 +38,10 @@ type AssignmentResponseDTO struct {
 	ID           uuid.UUID  `json:"id"`
 	SessionID    *uuid.UUID `json:"session_id,omitempty"`
 	ClassID      *uuid.UUID `json:"class_id,omitempty"`
+	// ClassName/CourseID: lớp của bài (lớp trực tiếp, hoặc lớp của phiên livestream) và khoá của lớp/phiên. Chỉ GET
+	// /me/assignments điền; vắng khi không xác định được (vd lớp không gắn khoá).
+	ClassName    *string    `json:"class_name,omitempty"`
+	CourseID     *uuid.UUID `json:"course_id,omitempty"`
 	Type         string     `json:"type"`
 	Title        string     `json:"title"`
 	Description  string     `json:"description"`
