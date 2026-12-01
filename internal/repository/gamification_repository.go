@@ -432,7 +432,11 @@ func (r *UserStatsRepository) GetPublicProfileCompletedCourses(ctx context.Conte
 
 // CurrentPeriod returns the period string for the given period_type
 func CurrentPeriod(periodType string) string {
-	now := time.Now()
+	return periodAt(periodType, time.Now())
+}
+
+// periodAt: kỳ xếp hạng chứa thời điểm now (dùng chung cho đọc bảng xếp hạng và ghi điểm thưởng).
+func periodAt(periodType string, now time.Time) string {
 	switch periodType {
 	case "weekly":
 		year, week := now.ISOWeek()

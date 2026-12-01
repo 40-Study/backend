@@ -296,6 +296,8 @@ func New() (*App, error) {
 	registerLessonAttachmentRoutes(fiberApp, resources, services, permChecker)
 	// Tệp đính kèm tin nhắn (POST /api/attachments/upload + gắn khi gửi tin) - xem message_attachment_routes.go.
 	registerMessageAttachmentRoutes(fiberApp, resources, services)
+	// Điểm thưởng học tập (user_points, point_transactions, bảng xếp hạng tuần/tháng) - xem point_awards_wiring.go.
+	wirePointAwards(resources, services)
 	// PDF chứng chỉ trong bucket private, certificate_url là presigned URL (service/certificate_pdf_service.go).
 	if services.Certificate != nil && resources.MinioWrapper != nil {
 		services.Certificate.SetPDFStorage(resources.MinioWrapper, resources.Config.MinIOBucketName)

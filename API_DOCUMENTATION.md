@@ -1093,6 +1093,23 @@ font có đủ dấu tiếng Việt), kèm `certificate_url_expires_at`. Hết h
 - Dựng/ký PDF lỗi thì `certificate_url` vắng mặt (danh sách vẫn trả bình thường); lần đọc sau thử lại.
 - `GET /api/certificates/verify/:number` (công khai) không đổi, không có link PDF.
 
+### 20e. Điểm thưởng học tập (2026-12-01)
+
+Trước đây không có gì cộng `user_points.total_points` (chỉ dữ liệu seed). Nay server tự cộng, **mỗi sự kiện một lần
+cho mỗi người** (khoá chống trùng trong `point_transactions`, nên học lại, nộp lại, retry hay gọi song song không cộng
+thêm):
+
+| Sự kiện | Điểm | `point_transactions.type` |
+|---------|------|---------------------------|
+| Bài học chuyển hoàn thành lần đầu (xem video đủ ngưỡng, hoặc đạt quiz của bài) | 10 | `lesson_complete` |
+| Lần làm **chính thức** đạt đầu tiên của một quiz thuộc khoá đang ghi danh (luyện tập, cuộc thi, quiz tự soạn, quiz ngoài khoá không tính) | 20 | `quiz_pass` |
+| Tiến độ khoá chạm 100% (một lần cho mỗi khoá) | 100 | `course_complete` |
+
+Mỗi lần cộng: `total_points`, `current_points`, `lifetime_points` tăng; dòng `point_transactions` ghi `balance` sau
+giao dịch; `leaderboard_entries` tuần và tháng hiện tại tăng `points` (+ `lessons_completed`/`quizzes_completed`), nên
+`GET /api/leaderboard` cả ba kỳ phản ánh ngay. API không đổi shape. Số điểm nằm một chỗ:
+`internal/service/point_award_service.go` (`pointAwardRules`).
+
 ---
 
 ### 20c. Tìm bài học/quiz, đánh giá theo giảng viên, mã lỗi nhóm học (2026-12-01)
