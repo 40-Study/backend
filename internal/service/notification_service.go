@@ -108,8 +108,12 @@ func (s *NotificationService) SendNotification(req dto.CreateNotificationDTO) er
 		return err
 	}
 
-	// Send via WebSocket to each user
+	// Đẩy realtime qua WebSocket, trừ người đã tắt loại này trong cài đặt (bản ghi in-app vẫn được lưu ở trên).
+	muted := s.pushMutedUsers(req.UserIDs, req.NotificationType)
 	for _, n := range notifications {
+		if muted[n.UserID] {
+			continue
+		}
 		if len(n.Data) > 0 {
 			// Lane BE-TRACK: loại có dữ liệu kèm đi thẳng payload đầy đủ; NotifyNewNotification giữ chữ ký cũ cho mọi caller khác.
 			s.notifier.SendNotification(n.UserID, socket.NotificationPayload{ID: n.ID, Title: n.Title, Content: n.Content,
