@@ -616,6 +616,12 @@ func RunPostMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Khoá ngoại point_transactions -> user_points(user_id): DB cũ còn bản trỏ nhầm user_points(id),
+	// xem point_transactions_fk_fix.go.
+	if err := runPointTransactionsFKFix(db); err != nil {
+		return err
+	}
+
 	logNotValidCheckConstraints(db)
 
 	log.Printf("Post-migrations applied: %d statement group(s)\n", len(statements))
