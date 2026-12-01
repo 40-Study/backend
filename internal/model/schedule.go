@@ -61,8 +61,12 @@ type ClassSession struct {
 	LivestreamSessionID *uuid.UUID         `gorm:"type:uuid;index" json:"livestream_session_id,omitempty"`     // Link toi livestream neu co
 	CancelledAt         *time.Time         `json:"cancelled_at,omitempty"`
 	CancelReason        *string            `gorm:"type:text" json:"cancel_reason,omitempty"`
+	// SubstituteTeacherID: giảng viên dạy thay riêng buổi này (không thuộc teacher_classes của lớp). NULL = giảng viên
+	// của lớp tự dạy. Người dạy thay đọc/ghi điểm danh đúng buổi này, không có quyền gì khác trên lớp.
+	SubstituteTeacherID *uuid.UUID `gorm:"type:uuid;index" json:"substitute_teacher_id,omitempty"`
 
 	// Relationships
+	Substitute        *User              `gorm:"foreignKey:SubstituteTeacherID;constraint:OnDelete:SET NULL" json:"-"`
 	Class             Class              `gorm:"foreignKey:ClassID;constraint:OnDelete:CASCADE" json:"-"`
 	Schedule          *ClassSchedule     `gorm:"foreignKey:ScheduleID" json:"-"`
 	LivestreamSession *LivestreamSession `gorm:"foreignKey:LivestreamSessionID" json:"-"`

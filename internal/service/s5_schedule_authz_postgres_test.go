@@ -211,6 +211,24 @@ func TestS5_Schedule_IdCuaLopKhacKhongDiQuaDuoc(t *testing.T) {
 	}
 }
 
+// Điểm danh tách quyền đọc và ghi: đọc theo s5Actor.manager (giảng viên lớp, chủ khoá, người tạo, admin), ghi chỉ giảng viên chính
+// của lớp (coTeacher) và admin. Chủ khoá/người tạo lớp chưa được phân công chỉ xem; người không đọc được nhận mã đọc bị từ chối.
+func s5CanWriteAttendance(e *s4ClassEnv, a s5Actor) bool {
+	return a.isAdmin || a.user.ID == e.coTeacher.ID
+}
+
+func s5WantAttendanceWrite(t *testing.T, what string, e *s4ClassEnv, a s5Actor, err error) {
+	t.Helper()
+	switch {
+	case s5CanWriteAttendance(e, a) && err != nil:
+		t.Errorf("%s / %s: bị chặn nhầm (%v)", what, a.name, err)
+	case !s5CanWriteAttendance(e, a) && a.manager && !errors.Is(err, ErrAttendanceWriteForbidden):
+		t.Errorf("%s / %s: err=%v, muốn ErrAttendanceWriteForbidden", what, a.name, err)
+	case !a.manager && !errors.Is(err, ErrAttendanceReadForbidden):
+		t.Errorf("%s / %s: err=%v, muốn ErrAttendanceReadForbidden", what, a.name, err)
+	}
+}
+
 func TestS5_SessionAttendance_QuyenGhiDocVaHocVienTrongLop(t *testing.T) {
 	e := newS4ClassEnv(t)
 	ctx := context.Background()
@@ -218,8 +236,8 @@ func TestS5_SessionAttendance_QuyenGhiDocVaHocVienTrongLop(t *testing.T) {
 	outsider := e.f.user("outsider")
 	own := model.SessionAttendance{}
 	ses := s5MakeSession(t, e, e.class.ID, 1)
-	// QA4-T07: chỉ điểm danh được từ ngày của buổi; test này về quyền nên đặt buổi vào hôm nay.
-	if err := e.f.db.Model(&model.ClassSession{}).Where("id = ?", ses.ID).Update("date", time.Now().In(sessionDayZone).Format("2006-01-02")).Error; err != nil {
+	// Chỉ điểm danh được từ giờ bắt đầu của buổi; test này về quyền nên đặt buổi vào cả ngày hôm nay (đã bắt đầu từ 00:00).
+	if err := e.f.db.Model(&model.ClassSession{}).Where("id = ?", ses.ID).Updates(map[string]any{"date": time.Now().In(sessionDayZone).Format("2006-01-02"), "start_time": "00:00", "end_time": "23:59"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	own = model.SessionAttendance{SessionID: ses.ID, StudentID: e.student.ID, Status: model.AttendancePresent}
@@ -233,8 +251,8 @@ func TestS5_SessionAttendance_QuyenGhiDocVaHocVienTrongLop(t *testing.T) {
 			if err != nil || len(list) == 0 {
 				t.Errorf("GetSessionAttendances / %s: err=%v, muốn đọc được", a.name, err)
 			}
-		} else if !errors.Is(err, ErrClassNotFound) || list != nil {
-			t.Errorf("GetSessionAttendances / %s: err=%v, muốn ErrClassNotFound (kể cả học viên trong lớp)", a.name, err)
+		} else if !errors.Is(err, ErrAttendanceReadForbidden) || list != nil {
+			t.Errorf("GetSessionAttendances / %s: err=%v, muốn ErrAttendanceReadForbidden (kể cả học viên trong lớp)", a.name, err)
 		}
 
 		// Mark: học viên hợp lệ mỗi lần là một người mới trong lớp để khỏi trùng bản ghi.
@@ -243,20 +261,20 @@ func TestS5_SessionAttendance_QuyenGhiDocVaHocVienTrongLop(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = svc.MarkAttendance(ctx, ses.ID, dto.MarkAttendanceDTO{StudentID: fresh.ID.String(), Status: "present"}, a.user.ID, a.isAdmin)
-		s5WantWrite(t, "MarkAttendance", a, err)
+		s5WantAttendanceWrite(t, "MarkAttendance", e, a, err)
 		fresh2 := e.f.user("fresh2")
 		if err := e.f.db.Create(&model.StudentClass{StudentID: fresh2.ID, ClassID: e.class.ID, Status: "active"}).Error; err != nil {
 			t.Fatal(err)
 		}
 		_, err = svc.BulkMarkAttendance(ctx, ses.ID, dto.BulkMarkAttendanceDTO{Attendances: []dto.MarkAttendanceDTO{{StudentID: fresh2.ID.String(), Status: "late"}}}, a.user.ID, a.isAdmin)
-		s5WantWrite(t, "BulkMarkAttendance", a, err)
+		s5WantAttendanceWrite(t, "BulkMarkAttendance", e, a, err)
 
 		absent := "absent"
 		_, err = svc.UpdateAttendance(ctx, ses.ID, own.ID, dto.UpdateSessionAttendanceDTO{Status: &absent}, a.user.ID, a.isAdmin)
-		s5WantWrite(t, "UpdateAttendance", a, err)
+		s5WantAttendanceWrite(t, "UpdateAttendance", e, a, err)
 		var got model.SessionAttendance
 		e.f.db.First(&got, "id = ?", own.ID)
-		if !a.manager && got.Status != model.AttendancePresent {
+		if !s5CanWriteAttendance(e, a) && got.Status != model.AttendancePresent {
 			t.Errorf("UpdateAttendance / %s: điểm danh bị sửa dù không có quyền (i=%d)", a.name, i)
 		}
 		e.f.db.Model(&model.SessionAttendance{}).Where("id = ?", own.ID).Update("status", model.AttendancePresent)
@@ -265,10 +283,10 @@ func TestS5_SessionAttendance_QuyenGhiDocVaHocVienTrongLop(t *testing.T) {
 	// Học viên không thuộc lớp của buổi: bị từ chối cả Mark lẫn Bulk, không ghi dòng nào.
 	var before, after int64
 	e.f.db.Model(&model.SessionAttendance{}).Count(&before)
-	if _, err := svc.MarkAttendance(ctx, ses.ID, dto.MarkAttendanceDTO{StudentID: outsider.ID.String(), Status: "present"}, e.owner.ID, false); !errors.Is(err, ErrStudentNotInSession) {
+	if _, err := svc.MarkAttendance(ctx, ses.ID, dto.MarkAttendanceDTO{StudentID: outsider.ID.String(), Status: "present"}, e.coTeacher.ID, false); !errors.Is(err, ErrStudentNotInSession) {
 		t.Errorf("Mark học viên ngoài lớp: err=%v, muốn ErrStudentNotInSession", err)
 	}
-	if _, err := svc.BulkMarkAttendance(ctx, ses.ID, dto.BulkMarkAttendanceDTO{Attendances: []dto.MarkAttendanceDTO{{StudentID: outsider.ID.String(), Status: "present"}}}, e.owner.ID, false); !errors.Is(err, ErrStudentNotInSession) {
+	if _, err := svc.BulkMarkAttendance(ctx, ses.ID, dto.BulkMarkAttendanceDTO{Attendances: []dto.MarkAttendanceDTO{{StudentID: outsider.ID.String(), Status: "present"}}}, e.coTeacher.ID, false); !errors.Is(err, ErrStudentNotInSession) {
 		t.Errorf("Bulk học viên ngoài lớp: err=%v, muốn ErrStudentNotInSession", err)
 	}
 	e.f.db.Model(&model.SessionAttendance{}).Count(&after)
@@ -279,7 +297,7 @@ func TestS5_SessionAttendance_QuyenGhiDocVaHocVienTrongLop(t *testing.T) {
 	// Điểm danh của buổi khác không sửa được bằng id đặt vào buổi mình.
 	ses2 := s5MakeSession(t, e, e.class.ID, 2)
 	absent := "absent"
-	if _, err := svc.UpdateAttendance(ctx, ses2.ID, own.ID, dto.UpdateSessionAttendanceDTO{Status: &absent}, e.owner.ID, false); err == nil {
+	if _, err := svc.UpdateAttendance(ctx, ses2.ID, own.ID, dto.UpdateSessionAttendanceDTO{Status: &absent}, e.coTeacher.ID, false); err == nil {
 		t.Errorf("UpdateAttendance với id thuộc buổi khác phải bị từ chối")
 	}
 

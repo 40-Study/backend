@@ -85,7 +85,7 @@ func TestOpenClasses_TeacherNameNeverExposesUserName_Postgres(t *testing.T) {
 	named := f.user("named")
 	fn := "Nguyễn Văn A"
 	f.db.Model(&named).Update("full_name", fn)
-	f.teach(c, named)
+	mustCreate(t, f.db, &model.TeacherClass{TeacherID: named.ID, ClassID: c.ID, Role: "assistant"}) // lớp chỉ có một giảng viên chính
 
 	list, err := f.sel.OpenClasses(context.Background(), course.ID, uuid.Nil)
 	if err != nil || len(list) != 1 || len(list[0].Teachers) != 2 {

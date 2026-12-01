@@ -17,7 +17,7 @@ func TestRemoveTeacherFromClass_ChanTuGoKhoiLopCaNhan(t *testing.T) {
 
 	t.Run("nguoi tao lop ca nhan tu go chinh minh", func(t *testing.T) {
 		e := newS4ClassEnv(t) // e.class không có organization_id: lớp cá nhân
-		if err := e.f.db.Create(&model.TeacherClass{TeacherID: e.creator.ID, ClassID: e.class.ID, Role: "primary"}).Error; err != nil {
+		if err := e.f.db.Create(&model.TeacherClass{TeacherID: e.creator.ID, ClassID: e.class.ID, Role: "assistant"}).Error; err != nil {
 			t.Fatal(err)
 		}
 		err := e.svc.RemoveTeacherFromClass(ctx, e.class.ID, e.creator.ID, e.creator.ID, false)
@@ -45,7 +45,7 @@ func TestRemoveTeacherFromClass_ChanTuGoKhoiLopCaNhan(t *testing.T) {
 		if err := e.f.db.Model(&model.Class{}).Where("id = ?", e.class.ID).Update("organization_id", org.ID).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := e.f.db.Create(&model.TeacherClass{TeacherID: e.creator.ID, ClassID: e.class.ID, Role: "primary"}).Error; err != nil {
+		if err := e.f.db.Create(&model.TeacherClass{TeacherID: e.creator.ID, ClassID: e.class.ID, Role: "assistant"}).Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := e.svc.RemoveTeacherFromClass(ctx, e.class.ID, e.creator.ID, e.creator.ID, false); errors.Is(err, ErrPersonalClassSelfRemoval) {

@@ -76,6 +76,13 @@ type UpdateClassSessionDTO struct {
 	CancelReason *string `json:"cancel_reason"`
 }
 
+// CreateSessionFromScheduleDTO: tạo MỘT buổi thật từ đúng một ngày của lịch lặp (POST /classes/:classId/sessions/from-schedule).
+// Giờ lấy từ lịch; muốn đổi giờ thì sửa buổi sau khi tạo.
+type CreateSessionFromScheduleDTO struct {
+	ScheduleID string `json:"schedule_id" validate:"required,uuid"`
+	Date       string `json:"date" validate:"required"` // YYYY-MM-DD
+}
+
 type GenerateSessionsDTO struct {
 	StartDate string `json:"start_date" validate:"required"`
 	EndDate   string `json:"end_date" validate:"required"`
@@ -110,8 +117,23 @@ type ClassSessionResponseDTO struct {
 	LivestreamSessionID *uuid.UUID `json:"livestream_session_id,omitempty"`
 	CancelledAt         *time.Time `json:"cancelled_at,omitempty"`
 	CancelReason        *string    `json:"cancel_reason,omitempty"`
-	AttendanceCount     int        `json:"attendance_count,omitempty"`
-	CreatedAt           time.Time  `json:"created_at"`
+	// StudentCount: học viên đang học lớp; AttendanceCount: số học viên trong đó đã có dòng điểm danh của buổi này.
+	// AttendanceComplete = có học viên và mọi học viên đều đã có dòng điểm danh (phân biệt đủ với còn thiếu).
+	StudentCount        int        `json:"student_count"`
+	AttendanceCount     int        `json:"attendance_count"`
+	AttendanceComplete  bool       `json:"attendance_complete"`
+	SubstituteTeacherID *uuid.UUID `json:"substitute_teacher_id,omitempty"`
+	// Viewer: quyền của người đang gọi trên buổi này; chỉ có ở chi tiết và danh sách buổi của lớp.
+	Viewer    *SessionViewerDTO `json:"viewer,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+}
+
+// SessionViewerDTO: vai và quyền điểm danh của người gọi trên một buổi, để mobile mở màn chỉ xem khi chỉ có quyền đọc.
+// TeacherRole: primary | assistant | substitute | admin | manager (quản trị tổ chức/chủ khoá/người tạo lớp, chỉ đọc).
+type SessionViewerDTO struct {
+	TeacherRole       string `json:"teacher_role,omitempty"`
+	CanReadAttendance bool   `json:"can_read_attendance"`
+	CanMarkAttendance bool   `json:"can_mark_attendance"`
 }
 
 type ClassSessionListDTO struct {
@@ -203,6 +225,14 @@ type TimetableEntryDTO struct {
 	Room        *string    `json:"room,omitempty"`
 	Topic       *string    `json:"topic,omitempty"`
 	Status      string     `json:"status"`
+	// TeacherRole: vai của giảng viên đang gọi trên mục này (primary | assistant | substitute); chỉ có khi người gọi
+	// xem lịch với vai TEACHER. Buổi mà người gọi dạy thay luôn là substitute dù họ là trợ giảng của lớp.
+	TeacherRole         string     `json:"teacher_role,omitempty"`
+	SubstituteTeacherID *uuid.UUID `json:"substitute_teacher_id,omitempty"`
+	// Tiến độ điểm danh của buổi cụ thể (cùng nghĩa với ClassSessionResponseDTO); vắng ở mục lịch lặp.
+	StudentCount       *int  `json:"student_count,omitempty"`
+	AttendanceCount    *int  `json:"attendance_count,omitempty"`
+	AttendanceComplete *bool `json:"attendance_complete,omitempty"`
 	// EffectiveFrom/EffectiveUntil (B-08): khoảng ngày hiệu lực của lịch lặp tuần (YYYY-MM-DD), để web
 	// không vẽ lịch đã hết hạn mãi mãi. Chỉ có ở mục lịch lặp (schedule_id), không có ở buổi cụ thể.
 	EffectiveFrom  *string `json:"effective_from,omitempty"`

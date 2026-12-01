@@ -442,6 +442,10 @@ func (h *ClassHandler) AssignTeacherToClass(c *fiber.Ctx) error {
 		if status := classErrorStatus(err); status != 0 {
 			return c.Status(status).JSON(classErrorBody(err))
 		}
+		// Một giảng viên chính mỗi lớp, lớp cá nhân chỉ thêm trợ giảng: 409 kèm mã ổn định.
+		if handled, sendErr := respondIfKnownError(c, err); handled {
+			return sendErr
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to assign teacher",
 			"error":   err.Error(),

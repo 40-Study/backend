@@ -30,6 +30,10 @@ func (s *Seeder) SeedDemoClasses(users map[string]model.User, courses map[string
 		}
 	}
 
+	if err := s.seedDemoSubstituteSession(users); err != nil {
+		return err
+	}
+
 	log.Printf("Seeded %d demo classes with schedules, sessions, assignments and grades\n", len(demoClassSpecs()))
 	return nil
 }

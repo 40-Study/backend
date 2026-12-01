@@ -35,6 +35,8 @@ type ClassServiceInterface interface {
 	AssignTeacherToClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, req dto.AssignTeacherDTO) (*dto.TeacherClassResponseDTO, error)
 	AssignTeachersToClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, req dto.AssignTeachersDTO) ([]dto.TeacherClassResponseDTO, error)
 	RemoveTeacherFromClass(ctx context.Context, classID, teacherID, actorUserID uuid.UUID, isAdmin bool) error
+	// ChangeTeacherRole: đổi vai giảng viên đã gán; nâng lên giảng viên chính thì hoán vai với giảng viên chính cũ trong một transaction (xem class_teacher_primary.go).
+	ChangeTeacherRole(ctx context.Context, classID, teacherID, actorUserID uuid.UUID, isAdmin bool, role string) (*dto.TeacherClassResponseDTO, error)
 	GetTeachersByClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, page, pageSize int) (*dto.TeacherClassListResponseDTO, error)
 
 	EnrollStudentToClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, req dto.EnrollStudentDTO) (*dto.StudentClassResponseDTO, error)
@@ -388,7 +390,16 @@ func (s *ClassService) GetOrganizationClasses(ctx context.Context, orgID uuid.UU
 
 func (s *ClassService) GetClassByID(ctx context.Context, id, actorUserID uuid.UUID, isAdmin bool) (*dto.ClassResponseDTO, error) {
 	if err := s.ensureVisible(ctx, id, actorUserID, isAdmin); err != nil {
-		return nil, err
+		// Người dạy thay của một buổi chưa huỷ xem được lớp (chỉ đọc); không được thêm vào teacher_classes.
+		if !errors.Is(err, ErrClassNotFound) {
+			return nil, err
+		}
+		if sub, subErr := s.classRepo.IsSubstituteInClass(ctx, id, actorUserID); subErr != nil || !sub {
+			if subErr != nil {
+				return nil, subErr
+			}
+			return nil, err
+		}
 	}
 	class, err := s.classRepo.GetByID(ctx, id)
 	if err != nil {
@@ -604,9 +615,13 @@ func (s *ClassService) AssignTeacherToClass(ctx context.Context, classID, actorU
 		return nil, errors.New("teacher is already assigned to this class")
 	}
 
-	role := req.Role
-	if role == "" {
-		role = "primary"
+	resolver, err := s.newTeacherRoleResolver(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	role, err := resolver.resolve(req.Role)
+	if err != nil {
+		return nil, err
 	}
 
 	tc := &model.TeacherClass{
@@ -617,7 +632,7 @@ func (s *ClassService) AssignTeacherToClass(ctx context.Context, classID, actorU
 	}
 
 	if err := s.classRepo.AssignTeacher(ctx, tc); err != nil {
-		return nil, err
+		return nil, mapPrimaryUniqueViolation(err)
 	}
 
 	return &dto.TeacherClassResponseDTO{
@@ -636,6 +651,10 @@ func (s *ClassService) AssignTeachersToClass(ctx context.Context, classID, actor
 	}
 
 	// Validate all teachers and check for duplicates
+	resolver, err := s.newTeacherRoleResolver(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
 	tcs := make([]*model.TeacherClass, 0, len(req.Teachers))
 	for _, t := range req.Teachers {
 		// Check teacher exists
@@ -659,9 +678,9 @@ func (s *ClassService) AssignTeachersToClass(ctx context.Context, classID, actor
 			return nil, errors.New("teacher is already assigned to this class: " + t.TeacherID.String())
 		}
 
-		role := t.Role
-		if role == "" {
-			role = "primary"
+		role, err := resolver.resolve(t.Role)
+		if err != nil {
+			return nil, err
 		}
 
 		tcs = append(tcs, &model.TeacherClass{
@@ -673,7 +692,7 @@ func (s *ClassService) AssignTeachersToClass(ctx context.Context, classID, actor
 	}
 
 	if err := s.classRepo.AssignTeachers(ctx, tcs); err != nil {
-		return nil, err
+		return nil, mapPrimaryUniqueViolation(err)
 	}
 
 	result := make([]dto.TeacherClassResponseDTO, len(tcs))
@@ -704,6 +723,9 @@ func (s *ClassService) RemoveTeacherFromClass(ctx context.Context, classID, teac
 		return errors.New("teacher is not assigned to this class")
 	}
 	if err := s.ensureTeacherRemovable(ctx, classID, teacherID, actorUserID); err != nil {
+		return err
+	}
+	if err := s.ensureTeacherRemovableRole(ctx, classID, teacherID); err != nil {
 		return err
 	}
 

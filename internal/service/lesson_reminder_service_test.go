@@ -21,7 +21,7 @@ func TestLessonReminder_AudienceRetryRescheduleCancel_Postgres(t *testing.T) {
 		}
 	}
 	must(f.db.Create(&class).Error)
-	for _, r := range []model.TeacherClass{{TeacherID: host.ID, ClassID: class.ID}, {TeacherID: teacher.ID, ClassID: class.ID}} {
+	for _, r := range []model.TeacherClass{{TeacherID: host.ID, ClassID: class.ID}, {TeacherID: teacher.ID, ClassID: class.ID, Role: "assistant"}} {
 		must(f.db.Create(&r).Error)
 	}
 	for _, r := range []model.StudentClass{{StudentID: student.ID, ClassID: class.ID, Status: "active"}, {StudentID: other.ID, ClassID: class.ID, Status: "dropped"}} {

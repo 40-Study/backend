@@ -4,6 +4,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"study.com/v1/internal/handler"
 	"study.com/v1/internal/middleware"
+	"study.com/v1/internal/repository"
 	"study.com/v1/internal/router"
 	"study.com/v1/internal/service"
 )
@@ -16,4 +17,8 @@ func registerParentTuitionAbsenceRoutes(fiberApp *fiber.App, res *Resources, rep
 
 	absence := service.NewAbsenceRequestService(res.DB, repos.ParentStudent, repos.Schedule, repos.Class, repos.Course, permChecker, services.Notification)
 	router.SetupAbsenceRequestRoutes(fiberApp.Group("/api"), res.Config, handler.NewAbsenceRequestHandler(absence, permChecker), res.Redis)
+
+	// Đơn xin nghỉ của giảng viên (GET/POST /me/leave-requests).
+	leave := service.NewTeacherLeaveRequestService(repository.NewTeacherLeaveRequestRepository(res.DB), repos.Schedule, repos.Class, repos.Teacher)
+	router.SetupTeacherLeaveRequestRoutes(fiberApp.Group("/api"), res.Config, handler.NewTeacherLeaveRequestHandler(leave), res.Redis)
 }
