@@ -999,6 +999,51 @@ sau `AuthMiddleware` — **cần token hợp lệ** (đổi từ public sang yê
 | DELETE | `/api/notifications/:id` | DeleteNotification | Xóa notification |
 | POST | `/api/notifications/send` | SendNotification | Gửi notification |
 
+**Cài đặt thông báo có tác dụng khi gửi (2026-12-01).** Hệ thống chưa có đẩy ra thiết bị (FCM/APNs) hay email cho các
+loại này; thông báo tới người dùng qua bản ghi in-app (`GET /api/notifications`) và sự kiện WebSocket `notification` phát
+lúc tạo. Các cột `push_*` điều khiển sự kiện realtime đó: tắt thì **không phát** `notification` cho loại tương ứng, nhưng
+bản ghi in-app **vẫn được lưu** (không mất thông tin như khoá học bị gỡ, kết quả duyệt khoá).
+
+| Cột | Loại thông báo bị tắt đẩy realtime |
+|-----|-----------------------------------|
+| `push_course_updates` | `course_update`, `new_lesson` |
+| `push_quiz_reminders` | `quiz_reminder` |
+| `push_promotions` (mặc định `false`) | `promotion` (broadcast khuyến mãi còn lọc hẳn người nhận theo cột này như trước) |
+| `push_achievements` | `achievement`, `certificate_earned`, `point_earned` |
+| `push_streak_reminders` | `streak` |
+
+Mọi loại khác (`system`, `payment_*`, `friend_*`, `group_added`, `parent_invitation_*`, `absence_request_*`, `child_*`,
+`lesson_reminder`, `event_reminder`) là thông báo tài khoản/giao dịch/bảo mật hoặc nhắc lịch: luôn được đẩy. Các cột
+`email_*` được lưu nhưng chưa có nơi gửi email tương ứng. Người chưa từng lưu cài đặt dùng giá trị mặc định.
+Sửa kèm: `PUT /api/notifications/settings` lần **đầu tiên** với giá trị `false` (ví dụ `push_course_updates: false`)
+trước đây bị lưu và trả thành `true` (cột mặc định `true`); nay lưu và trả đúng `false`.
+
+**Nhắc lịch `PUT /api/reminders/settings` (2026-12-01).** Gửi `is_enabled: false` nay lưu và trả `false` (trước đây phản
+hồi và lần `GET` sau đều là `true`, cả khi tạo mới lẫn khi tắt cấu hình đang bật). Không gửi `is_enabled` vẫn nghĩa là bật.
+`id` trong phản hồi là id thật của dòng (dòng cũ khi cập nhật).
+
+---
+
+### 20b. Nhắn tin: sự kiện kênh cá nhân và reaction (2026-12-01)
+
+Thêm (không đổi sự kiện cũ). Gói đầy đủ `conversation_message` vẫn chỉ phát ở kênh `conversation:<id>`. Ngoài ra:
+
+| Sự kiện WebSocket | Gửi tới | Khi nào | Payload |
+|-------------------|---------|---------|---------|
+| `conversation_new_message` | kênh cá nhân `user:<id>` của **mọi thành viên còn trong hội thoại trừ người gửi** | sau mỗi `POST /api/conversations/:id/messages` thành công | `{ conversation_id, message_id, sender_id, sender_name, type, preview, is_muted, created_at }`. `preview` = nội dung cắt còn 100 ký tự (+ `…`), rỗng với tin không có chữ; `is_muted` = người nhận đã tắt tiếng hội thoại |
+| `conversation_created` | kênh cá nhân của người còn lại | `POST /api/conversations/direct` tạo DM **mới** (mở lại DM đã có thì không phát) | `{ conversation_id, type: "DIRECT", created_by, created_at }` |
+
+Client chưa mở hội thoại dùng hai sự kiện này để cập nhật danh sách hội thoại / số chưa đọc thay vì poll; khi mở hội
+thoại vẫn đăng ký `conversation:<id>` để nhận tin đầy đủ. Chưa tạo bản ghi `notifications` cho tin nhắn (CHECK
+`notification_type` không có loại tin nhắn).
+
+`DELETE /api/conversations/:id/messages/:messageId/reactions/:emoji`: `:emoji` nay được giải mã phần trăm đúng một lần
+(gửi `👍` dạng `%F0%9F%91%8D`). Trước đây không giải mã nên không khớp reaction nào: API trả 200 nhưng reaction vẫn còn.
+Chuỗi mã hoá hỏng → 400 `Invalid emoji`.
+
+`POST /api/attachments/upload` vẫn trả **501** và `SendMessageRequest` chưa có trường đính kèm: tải tệp/ảnh trong tin
+nhắn là việc tiếp theo (cần bảng tải lên tạm, URL ký cho bucket private, dọn tệp mồ côi), chưa có trong bản này.
+
 ---
 
 ### 21. User Preferences
