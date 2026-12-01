@@ -126,14 +126,22 @@ func (h *GroupHandler) UpdateGroup(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Invalid request body",
+			"code":    "ERR_INVALID_REQUEST",
+		})
+	}
+	// Cùng quy tắc với tạo nhóm (tên 2..200, privacy PUBLIC|PRIVATE|SECRET, max_members 2..1000); trước đây sửa nhóm
+	// không kiểm nên giá trị sai đi thẳng xuống DB.
+	if errs := utils.ValidateStruct(req); len(errs) > 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Validation failed",
+			"code":    "ERR_VALIDATION",
+			"errors":  errs,
 		})
 	}
 
 	result, err := h.groupService.UpdateGroup(c.Context(), userID, groupID, req)
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return groupBadRequest(c, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -157,9 +165,7 @@ func (h *GroupHandler) DeleteGroup(c *fiber.Ctx) error {
 	}
 
 	if err := h.groupService.DeleteGroup(c.Context(), userID, groupID); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return groupBadRequest(c, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -237,7 +243,7 @@ func (h *GroupHandler) JoinGroup(c *fiber.Ctx) error {
 	result, err := h.groupService.JoinGroup(c.Context(), userID, groupID, req.Message)
 	if err != nil {
 		if errors.Is(err, service.ErrGroupNotFound) {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": err.Error()})
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": err.Error(), "code": dto.GroupNotFoundCode})
 		}
 		return groupBadRequest(c, err)
 	}
@@ -263,9 +269,7 @@ func (h *GroupHandler) LeaveGroup(c *fiber.Ctx) error {
 	}
 
 	if err := h.groupService.LeaveGroup(c.Context(), userID, groupID); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return groupBadRequest(c, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -294,7 +298,7 @@ func (h *GroupHandler) ListMembers(c *fiber.Ctx) error {
 	result, err := h.groupService.ListMembers(c.Context(), requesterID, groupID, c.Query("status"), page, limit)
 	if err != nil {
 		if errors.Is(err, service.ErrGroupNotFound) {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": err.Error()})
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": err.Error(), "code": dto.GroupNotFoundCode})
 		}
 		if errors.Is(err, service.ErrGroupForbidden) {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"message": err.Error(), "code": "ERR_FORBIDDEN"})
@@ -343,9 +347,7 @@ func (h *GroupHandler) InviteMembers(c *fiber.Ctx) error {
 
 	result, err := h.groupService.InviteMembers(c.Context(), userID, groupID, req.UserIDs)
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return groupBadRequest(c, err)
 	}
 
 	// 403 CHỈ khi không ai được thêm VÀ mọi người đều bị từ chối vì thiếu quan hệ hợp lệ (đúng hành vi cũ,
@@ -405,9 +407,7 @@ func (h *GroupHandler) UpdateMemberRole(c *fiber.Ctx) error {
 	}
 
 	if err := h.groupService.UpdateMemberRole(c.Context(), userID, groupID, targetUserID, req.Role); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return groupBadRequest(c, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -437,9 +437,7 @@ func (h *GroupHandler) RemoveMember(c *fiber.Ctx) error {
 	}
 
 	if err := h.groupService.RemoveMember(c.Context(), userID, groupID, targetUserID); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return groupBadRequest(c, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -469,9 +467,7 @@ func (h *GroupHandler) BanMember(c *fiber.Ctx) error {
 	}
 
 	if err := h.groupService.BanMember(c.Context(), userID, groupID, targetUserID); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return groupBadRequest(c, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -501,9 +497,7 @@ func (h *GroupHandler) UnbanMember(c *fiber.Ctx) error {
 	}
 
 	if err := h.groupService.UnbanMember(c.Context(), userID, groupID, targetUserID); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return groupBadRequest(c, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -532,9 +526,7 @@ func (h *GroupHandler) ListJoinRequests(c *fiber.Ctx) error {
 
 	result, err := h.groupService.ListJoinRequests(c.Context(), userID, groupID, page, limit)
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return groupBadRequest(c, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -598,9 +590,7 @@ func (h *GroupHandler) RejectRequest(c *fiber.Ctx) error {
 	_ = c.BodyParser(&body)
 
 	if err := h.groupService.RejectRequest(c.Context(), userID, groupID, requestID, body.Reason); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return groupBadRequest(c, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -608,27 +598,31 @@ func (h *GroupHandler) RejectRequest(c *fiber.Ctx) error {
 	})
 }
 
-// groupErrorCodes ánh xạ lỗi nhóm có `code` riêng (contract-api.md §2) cho join/approve.
-var groupErrorCodes = []struct {
-	err  error
-	code string
-}{
-	{service.ErrGroupAlreadyMember, dto.GroupAlreadyMemberCode},
-	{service.ErrGroupBanned, dto.GroupBannedCode},
-	{service.ErrGroupFull, dto.GroupFullCode},
-	{service.ErrGroupJoinRequestExists, dto.GroupJoinRequestExists},
-}
-
-// groupBadRequest trả 400 với message cũ; thêm `code` khi là lỗi nhóm đã định danh.
-func groupBadRequest(c *fiber.Ctx, err error) error {
-	body := fiber.Map{"message": err.Error()}
-	for _, m := range groupErrorCodes {
-		if errors.Is(err, m.err) {
-			body["code"] = m.code
-			break
-		}
+// CancelJoinRequest - DELETE /api/groups/:id/join-request (người xin tự huỷ yêu cầu đang chờ của mình)
+func (h *GroupHandler) CancelJoinRequest(c *fiber.Ctx) error {
+	userID, err := parseUserID(c)
+	if err != nil {
+		return err
 	}
-	return c.Status(fiber.StatusBadRequest).JSON(body)
+
+	groupID, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Invalid group ID",
+			"code":    "ERR_INVALID_REQUEST",
+		})
+	}
+
+	if err := h.groupService.CancelJoinRequest(c.Context(), userID, groupID); err != nil {
+		if errors.Is(err, service.ErrGroupNoPendingRequest) {
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": err.Error(), "code": dto.GroupJoinRequestNotFoundCode})
+		}
+		return RespondServiceError(c, err, internalErrorMessage)
+	}
+
+	return c.JSON(fiber.Map{
+		"message": "Join request cancelled",
+	})
 }
 
 // allRejectedNotAllowed — mọi người bị từ chối đều vì GROUP_INVITE_NOT_ALLOWED (danh sách rỗng thì false).

@@ -97,6 +97,18 @@ const (
 	GroupFullCode             = "GROUP_FULL"
 	GroupAlreadyMemberCode    = "GROUP_ALREADY_MEMBER"
 	GroupJoinRequestExists    = "GROUP_JOIN_REQUEST_EXISTS"
+	GroupNotFoundCode         = "GROUP_NOT_FOUND"
+	// Rời nhóm và quản lý thành viên.
+	GroupNotMemberCode         = "GROUP_NOT_MEMBER"         // người gọi không phải thành viên đang hoạt động
+	GroupOwnerCannotLeaveCode  = "GROUP_OWNER_CANNOT_LEAVE" // chủ nhóm phải chuyển quyền trước khi rời
+	GroupMemberNotFoundCode    = "GROUP_MEMBER_NOT_FOUND"   // người bị thao tác không có trong nhóm
+	GroupOwnerRoleLockedCode   = "GROUP_OWNER_ROLE_LOCKED"
+	GroupCannotRemoveOwnerCode = "GROUP_CANNOT_REMOVE_OWNER"
+	GroupCannotBanOwnerCode    = "GROUP_CANNOT_BAN_OWNER"
+	GroupMemberNotBannedCode   = "GROUP_MEMBER_NOT_BANNED"
+	// Yêu cầu xin vào: không tồn tại/thuộc nhóm khác/không có yêu cầu đang chờ để huỷ; đã được xử lý rồi.
+	GroupJoinRequestNotFoundCode   = "GROUP_JOIN_REQUEST_NOT_FOUND"
+	GroupJoinRequestNotPendingCode = "GROUP_JOIN_REQUEST_NOT_PENDING"
 )
 
 // InviteRejection - mot nguoi bi tu choi khi moi vao nhom.
