@@ -1110,6 +1110,12 @@ giao dịch; `leaderboard_entries` tuần và tháng hiện tại tăng `points`
 `GET /api/leaderboard` cả ba kỳ phản ánh ngay. API không đổi shape. Số điểm nằm một chỗ:
 `internal/service/point_award_service.go` (`pointAwardRules`).
 
+### 20f. Sửa nhỏ: đánh giá, lưu đáp án quiz, vào lại phòng livestream (2026-12-01)
+
+- `GET /api/courses/:courseId/reviews`: `user_reaction` là reaction của **người xem lấy từ token** (route dùng
+  OptionalAuth); query `?user_id=` bị bỏ qua (trước đây ai cũng xem được người khác đã thả reaction gì bằng cách gửi id
+  của họ). Khách không có `user_reaction`. Gửi token hỏng/hết hạn: 401 như các route OptionalAuth khác.
+
 ---
 
 ### 20c. Tìm bài học/quiz, đánh giá theo giảng viên, mã lỗi nhóm học (2026-12-01)
