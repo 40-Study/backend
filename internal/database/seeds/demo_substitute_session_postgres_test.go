@@ -34,6 +34,19 @@ func TestSeedDemoClasses_SubstituteSession_Postgres_OneStableSessionForTeacher2(
 	courses := seedDemoCoursesOnce(t, s, users)
 	teacher1, teacher2 := users["teacher1@demo.com"], users["teacher2@demo.com"]
 
+	// Lớp do người dùng/QA tự tạo (không thuộc spec demo) mà teacher1 dạy, có buổi ngay ngày mai: seed không được đụng vào.
+	foreign := model.Class{Name: "QA tự tạo " + uuid.NewString()[:6], Status: "active"}
+	if err := db.Create(&foreign).Error; err != nil {
+		t.Fatal(err)
+	}
+	foreignSession := model.ClassSession{ClassID: foreign.ID, SessionNumber: 1, Date: demoToday().AddDate(0, 0, 1), StartTime: "05:00", EndTime: "06:00", Status: model.SessionScheduled}
+	if err := db.Create(&foreignSession).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.TeacherClass{TeacherID: teacher1.ID, ClassID: foreign.ID, Role: "primary"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
 	var pickedID uuid.UUID
 	for run := 1; run <= 2; run++ {
 		if err := s.SeedDemoClasses(users, courses); err != nil {
@@ -44,6 +57,9 @@ func TestSeedDemoClasses_SubstituteSession_Postgres_OneStableSessionForTeacher2(
 			t.Fatalf("lần %d: teacher2 dạy thay %d buổi (err %v), muốn đúng 1", run, len(subs), err)
 		}
 		sess := subs[0]
+		if sess.ClassID == foreign.ID {
+			t.Fatal("seed đụng vào buổi của lớp không thuộc spec demo")
+		}
 		if run == 1 {
 			pickedID = sess.ID
 		} else if sess.ID != pickedID {

@@ -28,6 +28,13 @@ func (s *Seeder) seedDemoSubstituteSession(users map[string]model.User) error {
 		return fmt.Errorf("teacher %s not found", demoSubstituteOwner)
 	}
 	today := demoToday().Format("2006-01-02")
+	// Chỉ lớp demo của teacher1 (theo spec): DB dùng chung còn có lớp do QA tự tạo, không được đụng vào buổi của chúng.
+	var classNames []string
+	for _, spec := range demoClassSpecs() {
+		if spec.TeacherEmail == demoSubstituteOwner {
+			classNames = append(classNames, spec.Name)
+		}
+	}
 
 	var existing int64
 	if err := s.db.Model(&model.ClassSession{}).
@@ -42,13 +49,14 @@ func (s *Seeder) seedDemoSubstituteSession(users map[string]model.User) error {
 	err := s.db.Raw(`
 SELECT cs.* FROM class_sessions cs
 JOIN teacher_classes tc ON tc.class_id = cs.class_id AND tc.teacher_id = ?
+JOIN classes c ON c.id = cs.class_id AND c.deleted_at IS NULL AND c.name IN ?
 WHERE cs.deleted_at IS NULL AND cs.status = 'scheduled' AND cs.substitute_teacher_id IS NULL AND cs.date > ?::date
   AND NOT EXISTS (
     SELECT 1 FROM class_sessions o
     JOIN teacher_classes otc ON otc.class_id = o.class_id AND otc.teacher_id = ?
     WHERE o.deleted_at IS NULL AND o.status <> 'cancelled' AND o.date = cs.date
       AND o.start_time < cs.end_time AND o.end_time > cs.start_time)
-ORDER BY cs.date, cs.start_time LIMIT 1`, owner.ID, today, substitute.ID).Scan(&picked).Error
+ORDER BY cs.date, cs.start_time LIMIT 1`, owner.ID, classNames, today, substitute.ID).Scan(&picked).Error
 	if err != nil {
 		return fmt.Errorf("failed to pick substitute session: %w", err)
 	}
