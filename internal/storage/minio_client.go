@@ -104,6 +104,8 @@ type MinioClient struct {
 	client *minio.Client  // Client chuẩn của MinIO SDK cho các thao tác thông thường
 	core   *minio.Core    // Core client cho các thao tác low-level như multipart upload
 	cfg    *config.Config // Configuration của ứng dụng (host, port, credentials, ...)
+	// presignClient ký presigned URL theo host công khai (MINIO_PUBLIC_ENDPOINT); nil = ký bằng client nội bộ.
+	presignClient *minio.Client
 }
 
 // NewMinioClient khởi tạo một MinioClient instance mới
@@ -138,11 +140,18 @@ func NewMinioClient(cfg *config.Config) (*MinioClient, error) {
 		return nil, fmt.Errorf("failed to create minio core client: %w", err)
 	}
 
-	// Trả về MinioClient đã được khởi tạo với cả 2 client và config
+	// Client ký URL theo host công khai (nil khi chưa có MINIO_PUBLIC_ENDPOINT)
+	presignClient, err := newPresignClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// Trả về MinioClient đã được khởi tạo với các client và config
 	return &MinioClient{
-		client: client, // Client thông thường
-		core:   core,   // Core client cho multipart
-		cfg:    cfg,    // Config để dùng cho các method khác
+		client:        client,        // Client thông thường
+		core:          core,          // Core client cho multipart
+		cfg:           cfg,           // Config để dùng cho các method khác
+		presignClient: presignClient, // Client ký presigned URL
 	}, nil
 }
 
@@ -178,7 +187,7 @@ func (m *MinioClient) GetPresignedUploadURL(ctx context.Context, bucket, objectK
 
 	// Generate presigned URL with query params included in signature
 	// Expiry 30 phút để có đủ thời gian upload các parts lớn
-	presignedURL, err := m.client.Presign(
+	presignedURL, err := m.signer().Presign(
 		ctx,
 		"PUT",          // HTTP method
 		bucket,         // Bucket name
@@ -191,15 +200,8 @@ func (m *MinioClient) GetPresignedUploadURL(ctx context.Context, bucket, objectK
 		return "", fmt.Errorf("failed to generate presigned URL: %w", err)
 	}
 
-	// Replace internal endpoint with public endpoint if configured
-	return m.replaceWithPublicEndpoint(presignedURL.String()), nil
-}
-
-// replaceWithPublicEndpoint thay thế internal MinIO endpoint bằng public endpoint
-// Ví dụ: http://localhost:9000/... -> https://cdn.fortex.ai.vn/...
-func (m *MinioClient) replaceWithPublicEndpoint(presignedURL string) string {
-	// QA-B-02: dùng chung PublicizeURL (public_url.go) với URL upload ảnh để hai đường không lệch nhau.
-	return PublicizeURL(m.cfg, presignedURL)
+	// URL đã được ký với host công khai (xem presign_public_client.go), không được đổi host/path sau khi ký.
+	return presignedURL.String(), nil
 }
 
 // ObjectURL trả về URL public đầy đủ để truy cập một object trên MinIO
@@ -209,9 +211,9 @@ func (m *MinioClient) replaceWithPublicEndpoint(presignedURL string) string {
 // V-I (review web): web cần URL này cho file nó vừa upload xong (nội dung .vtt gắn vào lesson
 // content). Cùng format với service.constructFileURL, nhưng đường này TÔN TRỌNG
 // MINIO_PUBLIC_ENDPOINT — URL trả về đây đi thẳng ra browser/tag <track>, còn MinioHost:MinioPort
-// ở production thường là hostname nội bộ (VD: minio:9000) mà browser không resolve được. Dùng lại
-// replaceWithPublicEndpoint để nhất quán với URL presigned của GetPresignedUploadURL /
-// GetPresignedDownloadURL; khi MINIO_PUBLIC_ENDPOINT rỗng thì kết quả giống hệt constructFileURL.
+// ở production thường là hostname nội bộ (VD: minio:9000) mà browser không resolve được. Dùng
+// PublicizeURL cho URL không chữ ký; URL presigned được ký thẳng với host công khai (GetPresignedUploadURL /
+// GetPresignedDownloadURL). Khi MINIO_PUBLIC_ENDPOINT rỗng thì kết quả giống hệt constructFileURL.
 func (m *MinioClient) ObjectURL(bucket, objectKey string) string {
 	return PublicObjectURL(m.cfg, bucket, objectKey)
 }
@@ -321,7 +323,7 @@ func (m *MinioClient) PutObject(ctx context.Context, bucket, objectKey string, r
 // URL này có thời gian hết hạn, sau đó sẽ không thể download được nữa (bảo mật)
 func (m *MinioClient) GetPresignedDownloadURL(ctx context.Context, bucket, objectKey string, expires time.Duration) (string, error) {
 	// Gọi API để tạo presigned GET URL với thời gian hết hạn tùy chỉnh
-	presignedURL, err := m.client.PresignedGetObject(
+	presignedURL, err := m.signer().PresignedGetObject(
 		ctx,       // Context
 		bucket,    // Tên bucket chứa object
 		objectKey, // Tên object cần download
@@ -331,8 +333,8 @@ func (m *MinioClient) GetPresignedDownloadURL(ctx context.Context, bucket, objec
 	if err != nil {
 		return "", fmt.Errorf("failed to generate presigned URL: %w", err)
 	}
-	// Replace internal endpoint with public endpoint if configured
-	return m.replaceWithPublicEndpoint(presignedURL.String()), nil
+	// URL đã được ký với host công khai (xem presign_public_client.go), không được đổi host/path sau khi ký.
+	return presignedURL.String(), nil
 }
 
 // GetPresignedURL là wrapper function đơn giản hóa việc tạo presigned download URL
