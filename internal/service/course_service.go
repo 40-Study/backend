@@ -140,6 +140,19 @@ type CourseService struct {
 	// tính locked/lock_reason/progress theo người đang xem — cùng nguồn dữ liệu mà SectionService
 	// và LessonService đã dùng, không tự tra bằng đường khác.
 	enrollmentRepo repository.EnrollmentRepositoryInterface
+	// intake: đếm học viên đang chờ khai giảng cho response của chủ khoá/admin (nil = không trả intake_subscriber_count).
+	intake IntakePendingCounter
+}
+
+// IntakePendingCounter: số học viên đang chờ khai giảng của khoá (CourseIntakeService).
+type IntakePendingCounter interface {
+	PendingCount(ctx context.Context, courseID uuid.UUID) (int, error)
+}
+
+// WithIntakeCounter nối bộ đếm người chờ khai giảng (setter, không đổi chữ ký constructor).
+func (s *CourseService) WithIntakeCounter(c IntakePendingCounter) *CourseService {
+	s.intake = c
+	return s
 }
 
 func NewCourseService(
@@ -182,6 +195,10 @@ func (s *CourseService) CreateCourse(ctx context.Context, req dto.CreateCourseDT
 	if level == "" {
 		level = "beginner"
 	}
+	deliveryMode := req.DeliveryMode
+	if deliveryMode == "" {
+		deliveryMode = model.CourseDeliveryModeSelfPaced
+	}
 	language := req.Language
 	if language == "" {
 		language = "vi"
@@ -204,6 +221,7 @@ func (s *CourseService) CreateCourse(ctx context.Context, req dto.CreateCourseDT
 		ThumbnailURL:      req.ThumbnailURL,
 		PreviewVideoURL:   req.PreviewVideoURL,
 		Level:             level,
+		DeliveryMode:      deliveryMode,
 		Language:          language,
 		Price:             req.Price,
 		DiscountPrice:     req.DiscountPrice,
@@ -309,6 +327,15 @@ func (s *CourseService) GetCourseByID(ctx context.Context, id, userID uuid.UUID,
 		CourseResponseDTO: *s.toCourseResponseDTO(course),
 		IsEnrolled:        lockInput.Enrolled,
 		EnrollmentID:      lockInput.EnrollmentID,
+	}
+
+	// Chỉ chủ khoá/admin (bypass) thấy số người đang chờ khai giảng; phản hồi công khai (GetCourseBySlug) không có.
+	if bypass && s.intake != nil {
+		pending, err := s.intake.PendingCount(ctx, course.ID)
+		if err != nil {
+			return nil, err
+		}
+		detail.IntakeSubscriberCount = &pending
 	}
 
 	viewer := videoViewer{userID: userID, original: bypass}
@@ -495,6 +522,9 @@ func (s *CourseService) UpdateCourse(ctx context.Context, id, actorUserID uuid.U
 	if req.Level != nil {
 		course.Level = *req.Level
 	}
+	if req.DeliveryMode != nil {
+		course.DeliveryMode = *req.DeliveryMode
+	}
 	if req.Language != nil {
 		course.Language = *req.Language
 	}
@@ -599,6 +629,7 @@ func courseResponseDTO(course *model.Course) *dto.CourseResponseDTO {
 		ThumbnailURL:      course.ThumbnailURL,
 		PreviewVideoURL:   course.PreviewVideoURL,
 		Level:             course.Level,
+		DeliveryMode:      course.DeliveryMode,
 		Language:          course.Language,
 		Price:             course.Price,
 		DiscountPrice:     course.DiscountPrice,

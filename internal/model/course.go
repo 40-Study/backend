@@ -44,16 +44,18 @@ func (Tag) TableName() string {
 
 type Course struct {
 	BaseModel
-	InstructorID      uuid.UUID        `gorm:"type:uuid;not null;index" json:"instructor_id"`
-	CategoryID        *uuid.UUID       `gorm:"type:uuid;index" json:"category_id,omitempty"`
-	Title             string           `gorm:"type:varchar(255);not null" json:"title"`
-	Slug              string           `gorm:"type:varchar(255);uniqueIndex:idx_courses_slug;not null" json:"slug"`
-	ShortDescription  *string          `gorm:"type:varchar(500)" json:"short_description,omitempty"`
-	Description       *string          `gorm:"type:text" json:"description,omitempty"`
-	ThumbnailURL      *string          `gorm:"type:varchar(500);column:thumbnail_url" json:"thumbnail_url,omitempty"`
-	PreviewVideoURL   *string          `gorm:"type:varchar(500);column:preview_video_url" json:"preview_video_url,omitempty"`
-	Level             string           `gorm:"type:varchar(20);default:'beginner';check:level IN ('beginner', 'intermediate', 'advanced', 'all_levels')" json:"level"`
-	Language          string           `gorm:"type:varchar(10);default:'vi'" json:"language"`
+	InstructorID     uuid.UUID  `gorm:"type:uuid;not null;index" json:"instructor_id"`
+	CategoryID       *uuid.UUID `gorm:"type:uuid;index" json:"category_id,omitempty"`
+	Title            string     `gorm:"type:varchar(255);not null" json:"title"`
+	Slug             string     `gorm:"type:varchar(255);uniqueIndex:idx_courses_slug;not null" json:"slug"`
+	ShortDescription *string    `gorm:"type:varchar(500)" json:"short_description,omitempty"`
+	Description      *string    `gorm:"type:text" json:"description,omitempty"`
+	ThumbnailURL     *string    `gorm:"type:varchar(500);column:thumbnail_url" json:"thumbnail_url,omitempty"`
+	PreviewVideoURL  *string    `gorm:"type:varchar(500);column:preview_video_url" json:"preview_video_url,omitempty"`
+	Level            string     `gorm:"type:varchar(20);default:'beginner';check:level IN ('beginner', 'intermediate', 'advanced', 'all_levels')" json:"level"`
+	Language         string     `gorm:"type:varchar(10);default:'vi'" json:"language"`
+	// DeliveryMode: self_paced (mặc định, học video ngay) | cohort (học theo lớp, chỉ bán khi có lớp mở còn chỗ). Xem course_delivery_mode.go.
+	DeliveryMode      string           `gorm:"type:varchar(20);not null;default:'self_paced';check:delivery_mode IN ('self_paced', 'cohort')" json:"delivery_mode"`
 	Price             decimal.Decimal  `gorm:"type:decimal(12,2);default:0;index" json:"price"`
 	DiscountPrice     *decimal.Decimal `gorm:"type:decimal(12,2)" json:"discount_price,omitempty"`
 	DiscountExpiresAt *time.Time       `json:"discount_expires_at,omitempty"`

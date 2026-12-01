@@ -87,7 +87,12 @@ type EnrollmentService struct {
 	videoUploadRepo repository.VideoUploadRepositoryInterface
 	// onLessonCompleted (lane BE-LIVE-GAME, C3): xem SetLessonCompletedHook (enrollment_lesson_completed_hook.go).
 	onLessonCompleted LessonCompletedHook
+	// cohortGate: chặn ghi danh khoá học theo lớp chưa có lớp mở còn chỗ (nil = không chặn). Xem SetCohortGate.
+	cohortGate CohortPurchaseGate
 }
+
+// SetCohortGate nối chặn ghi danh miễn phí khoá học theo lớp khi chưa có lớp mở còn chỗ (409 COURSE_NO_OPEN_CLASS).
+func (s *EnrollmentService) SetCohortGate(g CohortPurchaseGate) { s.cohortGate = g }
 
 func NewEnrollmentService(
 	enrollmentRepo repository.EnrollmentRepositoryInterface,
@@ -142,6 +147,14 @@ func (s *EnrollmentService) Enroll(ctx context.Context, userID, courseID uuid.UU
 	}
 	if existing != nil && !existing.DeletedAt.Valid {
 		return nil, ErrEnrollmentAlreadyExists
+	}
+
+	// Khoá học theo lớp chưa có lớp mở còn chỗ: chưa ghi danh được (sau các lỗi ẩn/ngừng bán/trả phí/đã ghi danh). Lớp học viên chọn
+	// (nếu có) đã được handler kiểm trước nên CLASS_FULL/CLASS_NOT_OPEN thắng.
+	if s.cohortGate != nil {
+		if err := s.cohortGate.EnsureCohortPurchasable(ctx, course); err != nil {
+			return nil, err
+		}
 	}
 
 	if existing != nil && existing.DeletedAt.Valid {

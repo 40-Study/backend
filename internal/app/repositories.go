@@ -44,9 +44,11 @@ type Repositories struct {
 	CartItem *repository.CartItemRepository
 	// ClassSelection: lớp mở / xếp lớp sau mua (chọn lớp khi mua khoá).
 	ClassSelection *repository.ClassSelectionRepository
-	Section        *repository.SectionRepository
-	Lesson         *repository.LessonRepository
-	Enrollment     *repository.EnrollmentRepository
+	// CourseIntake: đăng ký báo khai giảng của khoá học theo lớp.
+	CourseIntake *repository.CourseIntakeRepository
+	Section      *repository.SectionRepository
+	Lesson       *repository.LessonRepository
+	Enrollment   *repository.EnrollmentRepository
 
 	// ===== Video =====
 	VideoUpload *repository.VideoUploadRepository
@@ -197,6 +199,7 @@ func InitRepositories(db *gorm.DB) *Repositories {
 		Tag:            repository.NewTagRepository(db),
 		CartItem:       repository.NewCartItemRepository(db),
 		ClassSelection: repository.NewClassSelectionRepository(db),
+		CourseIntake:   repository.NewCourseIntakeRepository(db),
 		Section:        repository.NewSectionRepository(db),
 		Lesson:         repository.NewLessonRepository(db),
 		Enrollment:     repository.NewEnrollmentRepository(db),

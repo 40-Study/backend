@@ -153,6 +153,24 @@ type ClassService struct {
 	authz             ClassAuthorizer
 	// joinNotifier: báo học viên khi được thêm tay vào lớp (nil = không báo). Xem WithJoinNotifier.
 	joinNotifier ClassJoinNotifier
+	// openNotifier: báo người chờ khai giảng khi một lớp của khoá mở (nil = không báo). Xem WithOpenNotifier.
+	openNotifier ClassOpenedNotifier
+}
+
+// ClassOpenedNotifier: báo học viên đã đăng ký nhận thông báo khai giảng rằng khoá vừa có lớp mở (CourseIntakeService).
+type ClassOpenedNotifier interface {
+	NotifyClassOpened(ctx context.Context, class *model.Class)
+}
+
+// WithOpenNotifier nối bộ báo khai giảng cho CreateClass/UpdateClass (setter như WithJoinNotifier).
+func (s *ClassService) WithOpenNotifier(n ClassOpenedNotifier) *ClassService {
+	s.openNotifier = n
+	return s
+}
+
+// classIsOpen: lớp gắn khoá, đang active và chưa kết thúc — cùng điều kiện "lớp mở" của open-classes (chưa tính chỗ).
+func classIsOpen(class *model.Class, now time.Time) bool {
+	return class.CourseID != nil && class.Status == "active" && !isClassEnded(class, now)
 }
 
 // ClassJoinNotifier: thông báo "đã được xếp vào lớp" cho học viên được giáo viên/tổ chức thêm tay (ClassSelectionService).
@@ -279,6 +297,9 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 	}
 	if err := s.classRepo.CreateWithPrimaryTeacher(ctx, class, primaryTeacher); err != nil {
 		return nil, err
+	}
+	if s.openNotifier != nil && classIsOpen(class, time.Now()) {
+		s.openNotifier.NotifyClassOpened(ctx, class)
 	}
 
 	return s.toClassResponseDTO(ctx, class), nil
@@ -456,6 +477,9 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 		return nil, ErrClassArchived
 	}
 
+	// Trạng thái "mở" TRƯỚC khi sửa (so với sau khi sửa để biết lớp vừa mở: nháp/lưu trữ -> active, gia hạn end_date, đổi khoá).
+	wasOpen, prevCourseID := classIsOpen(class, time.Now()), class.CourseID
+
 	// Validate CourseID exists if being updated
 	if req.CourseID != nil {
 		exists, err := s.courseRepo.Exists(ctx, *req.CourseID)
@@ -513,6 +537,10 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 
 	if err := s.classRepo.Update(ctx, class); err != nil {
 		return nil, err
+	}
+	sameCourse := prevCourseID != nil && class.CourseID != nil && *prevCourseID == *class.CourseID
+	if s.openNotifier != nil && !(wasOpen && sameCourse) && classIsOpen(class, time.Now()) {
+		s.openNotifier.NotifyClassOpened(ctx, class)
 	}
 
 	return s.toClassResponseDTO(ctx, class), nil

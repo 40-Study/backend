@@ -18,6 +18,8 @@ type CreateCourseDTO struct {
 	ThumbnailURL      *string    `json:"thumbnail_url"`
 	PreviewVideoURL   *string    `json:"preview_video_url"`
 	Level             string     `json:"level" validate:"omitempty,oneof=beginner intermediate advanced all_levels"`
+	// DeliveryMode (tuỳ chọn, mặc định self_paced): self_paced | cohort.
+	DeliveryMode      string     `json:"delivery_mode" validate:"omitempty,oneof=self_paced cohort"`
 	Language          string     `json:"language" validate:"omitempty,max=10"`
 	Price             decimal.Decimal `json:"price"`
 	DiscountPrice     *decimal.Decimal `json:"discount_price"`
@@ -37,6 +39,7 @@ type UpdateCourseDTO struct {
 	ThumbnailURL      *string          `json:"thumbnail_url"`
 	PreviewVideoURL   *string          `json:"preview_video_url"`
 	Level             *string          `json:"level" validate:"omitempty,oneof=beginner intermediate advanced all_levels"`
+	DeliveryMode      *string          `json:"delivery_mode" validate:"omitempty,oneof=self_paced cohort"`
 	Language          *string          `json:"language" validate:"omitempty,max=10"`
 	Price             *decimal.Decimal `json:"price"`
 	DiscountPrice     *decimal.Decimal `json:"discount_price"`
@@ -68,6 +71,7 @@ type CourseResponseDTO struct {
 	ThumbnailURL      *string          `json:"thumbnail_url,omitempty"`
 	PreviewVideoURL   *string          `json:"preview_video_url,omitempty"`
 	Level             string           `json:"level"`
+	DeliveryMode      string           `json:"delivery_mode"`
 	Language          string           `json:"language"`
 	Price             decimal.Decimal  `json:"price"`
 	DiscountPrice     *decimal.Decimal `json:"discount_price,omitempty"`
@@ -115,6 +119,9 @@ type CourseDetailDTO struct {
 	// is_enrolled=false, enrollment_id=null để client không phải phân biệt "thiếu trường" với "false".
 	IsEnrolled   bool       `json:"is_enrolled"`
 	EnrollmentID *uuid.UUID `json:"enrollment_id"`
+	// IntakeSubscriberCount: số học viên đang chờ khai giảng (đăng ký báo mở lớp, chưa được báo). CHỈ chủ khoá/admin nhận (GET
+	// /courses/:id); phản hồi công khai không có khoá này.
+	IntakeSubscriberCount *int `json:"intake_subscriber_count,omitempty"`
 }
 
 type CourseListResponseDTO struct {

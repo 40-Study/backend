@@ -37,6 +37,7 @@ type CartCourseInfoDTO struct {
 	Price            decimal.Decimal `json:"price"`
 	DiscountPrice    *decimal.Decimal `json:"discount_price,omitempty"`
 	Level            string          `json:"level"`
+	DeliveryMode     string          `json:"delivery_mode"`
 	InstructorName   string          `json:"instructor_name"`
 	TotalDurationMins int            `json:"total_duration_mins"`
 	TotalLessons     int             `json:"total_lessons"`
