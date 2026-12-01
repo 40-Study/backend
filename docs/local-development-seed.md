@@ -49,12 +49,15 @@ mở được, điện thoại hay máy khác thì không. Đây là cấu hình
 
 - Ngoài `ENVIRONMENT=dev|test`, backend dừng khởi động nếu thiếu `MINIO_PUBLIC_ENDPOINT`
   (`internal/config/minio_public_endpoint.go`).
-- Presigned URL (tài liệu bài học, upload video) được ký theo host `MINIO_HOST:MINIO_PORT`; host nằm trong chữ ký
-  (`X-Amz-SignedHeaders=host`). Nếu `MINIO_PUBLIC_ENDPOINT` khác host đó, đường đi tới MinIO phải chuyển header `Host`
-  về đúng `MINIO_HOST:MINIO_PORT`, không thì MinIO trả `SignatureDoesNotMatch`.
-- Thử trên điện thoại cùng mạng LAN khi backend chạy trên máy (như mục 4): cách đơn giản nhất là đặt
-  `MINIO_HOST=<IP LAN của máy>`, `MINIO_PORT=<cổng MinIO publish ra máy, MINIO_API_HOST_PORT của compose>` và để
-  `MINIO_PUBLIC_ENDPOINT` trống, để host ký và host điện thoại gọi trùng nhau.
+- Presigned URL (tài liệu bài học, đính kèm tin nhắn, PDF chứng chỉ, part upload video) được ký thẳng với host của
+  `MINIO_PUBLIC_ENDPOINT` (`internal/storage/presign_public_client.go`); host nằm trong chữ ký
+  (`X-Amz-SignedHeaders=host`) nên đường đi tới MinIO phải giữ nguyên header `Host` (không viết lại `Host`), không thì
+  MinIO trả `SignatureDoesNotMatch`. Chỉ dùng scheme + host của biến này cho URL ký sẵn: MinIO phải được phục vụ ở gốc
+  của host, tiền tố path (vd `https://cdn/x/minio`) chỉ áp cho URL không chữ ký và backend in cảnh báo khi khởi động.
+- `MINIO_REGION` (mặc định `us-east-1`) phải khớp region của server MinIO; lệch thì mọi URL presigned bị từ chối.
+  Ký URL không gọi mạng tới `MINIO_PUBLIC_ENDPOINT` nên container backend không cần với tới host công khai.
+- Thử trên điện thoại cùng mạng LAN khi backend chạy trên máy (như mục 4): đặt `MINIO_PUBLIC_ENDPOINT` là địa chỉ mà
+  điện thoại mở được, ví dụ `http://<IP LAN của máy>:<MINIO_API_HOST_PORT>`.
 
 ## 3. Seed dữ liệu
 

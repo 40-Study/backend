@@ -32,9 +32,15 @@ func TestPresignedURL_MinioThat_HostCongKhaiKhacNoiBo(t *testing.T) {
 	ctx := t.Context()
 	key := "presign-it/" + time.Now().Format("20060102150405") + ".txt"
 	body := []byte("presign-live-check")
+	mpKey := key + ".mp"
+	t.Cleanup(func() {
+		_ = m.DeleteObject(context.Background(), bucket, key)
+		_ = m.DeleteObject(context.Background(), bucket, mpKey)
+	})
 	if err := m.PutObject(ctx, bucket, key, bytes.NewReader(body), int64(len(body)), "text/plain"); err != nil {
 		t.Fatal(err)
 	}
+	httpClient := &http.Client{Timeout: 15 * time.Second}
 
 	got, err := m.GetPresignedDownloadURL(ctx, bucket, key, time.Minute)
 	if err != nil {
@@ -43,7 +49,7 @@ func TestPresignedURL_MinioThat_HostCongKhaiKhacNoiBo(t *testing.T) {
 	if u, _ := url.Parse(got); u.Host == internal {
 		t.Fatalf("host ký phải là host công khai, url host=%s", u.Host)
 	}
-	resp, err := http.Get(got)
+	resp, err := httpClient.Get(got)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,17 +60,17 @@ func TestPresignedURL_MinioThat_HostCongKhaiKhacNoiBo(t *testing.T) {
 	}
 
 	// Part upload đa phần.
-	mpKey := key + ".mp"
 	uploadID, err := m.InitMultipartUpload(ctx, bucket, mpKey, "text/plain")
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = m.AbortMultipartUpload(context.Background(), bucket, mpKey, uploadID) })
 	partURL, err := m.GetPresignedUploadURL(ctx, bucket, mpKey, uploadID, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req, _ := http.NewRequest(http.MethodPut, partURL, bytes.NewReader(body))
-	presp, err := http.DefaultClient.Do(req)
+	presp, err := httpClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +82,4 @@ func TestPresignedURL_MinioThat_HostCongKhaiKhacNoiBo(t *testing.T) {
 	if _, err := m.CompleteMultipartUpload(ctx, bucket, mpKey, uploadID, []CompletePart{{PartNumber: 1, ETag: etag}}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = m.DeleteObject(context.Background(), bucket, key)
-		_ = m.DeleteObject(context.Background(), bucket, mpKey)
-	})
 }

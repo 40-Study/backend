@@ -120,6 +120,25 @@ func TestPresignedDownload_KyVoiHostCongKhai_ChuKyHopLe(t *testing.T) {
 	}
 }
 
+// Tên file người dùng đặt (tiếng Việt, ký tự đặc biệt) phải qua chữ ký đúng.
+func TestPresignedDownload_KeyCoKyTuDacBiet_ChuKyHopLe(t *testing.T) {
+	pub := newVerifyingServer(t)
+	cfg := unreachableInternalCfg(pub.URL)
+	m, err := NewMinioClient(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"message-attachments/a/tài liệu (1)+x.pdf", "a/b'c!d*e,f;g@h$i&j.pdf"} {
+		got, err := m.GetPresignedDownloadURL(t.Context(), "videos", key, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status := do(t, http.MethodGet, got); status != http.StatusOK {
+			t.Errorf("key=%q: status=%d url=%s", key, status, got)
+		}
+	}
+}
+
 func TestPresignedUploadPart_KyVoiHostCongKhai_ChuKyHopLe(t *testing.T) {
 	pub := newVerifyingServer(t)
 	cfg := unreachableInternalCfg(pub.URL)
