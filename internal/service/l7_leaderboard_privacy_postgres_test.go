@@ -170,6 +170,11 @@ func TestL7_LeaderboardDisplay_Postgres(t *testing.T) {
 			if !strings.Contains(string(raw), AnonymousLearnerLabel) || !strings.Contains(string(raw), *open.FullName) {
 				t.Errorf("%s: BXH thiếu nhãn ẩn danh hoặc tên người công khai: %s", label, raw)
 			}
+			// user_id (để mở hồ sơ) theo cùng luật: người công khai có, người ẩn danh null (id dẫn tới hồ sơ nên không lộ).
+			if strings.Contains(string(raw), anon.ID.String()) || !strings.Contains(string(raw), `"user_id":"`+open.ID.String()+`"`) ||
+				!strings.Contains(string(raw), `"user_id":null`) {
+				t.Errorf("%s: user_id phải có với người công khai và null với người ẩn danh: %s", label, raw)
+			}
 		}
 		check("đang xếp hạng sống", false)
 
@@ -189,6 +194,9 @@ func TestL7_LeaderboardDisplay_Postgres(t *testing.T) {
 				t.Fatalf("Leaderboard(%s): %v", tc.name, err)
 			}
 			raw, _ := json.Marshal(page.Items)
+			if sawID := strings.Contains(string(raw), anon.ID.String()); sawID != tc.wantReal {
+				t.Errorf("Leaderboard(%s): thấy user_id người ẩn danh = %v, muốn %v: %s", tc.name, sawID, tc.wantReal, raw)
+			}
 			sawReal := strings.Contains(string(raw), *anon.FullName)
 			if sawReal != tc.wantReal {
 				t.Errorf("BXH cuộc thi cho %s: thấy tên thật = %v, muốn %v: %s", tc.name, sawReal, tc.wantReal, raw)

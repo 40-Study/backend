@@ -77,7 +77,7 @@ func contestLeaderboardItems(rows []repository.RankedRow, viewer *LeaderboardVie
 	for _, r := range rows {
 		who := presentLeaderboardUser(r.LeaderboardDisplay, r.UserID, r.FullName, r.LoginName, r.AvatarURL, viewer)
 		items = append(items, dto.LeaderboardItemDTO{
-			Rank: r.Rank, UserName: who.DisplayName, AvatarURL: who.AvatarURL, Score: r.Score, TotalPoints: r.TotalPoints,
+			Rank: r.Rank, UserID: who.UserID, UserName: who.DisplayName, AvatarURL: who.AvatarURL, Score: r.Score, TotalPoints: r.TotalPoints,
 			Percentage: r.Percentage, TimeSpentSeconds: r.TimeSpentSeconds, SubmittedAt: r.CompletedAt,
 			IsMe: who.IsMe,
 		})
