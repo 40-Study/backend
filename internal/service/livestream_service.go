@@ -791,13 +791,6 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		return nil, err
 	}
 
-	if session.MaxViewers > 0 {
-		count, _ := s.participantRepo.CountActiveBySession(ctx, sessionID)
-		if count >= session.MaxViewers {
-			return nil, errSessionFull()
-		}
-	}
-
 	// F-5 (issue #58 review vong 2): nguoi da bi kick khoi PHIEN NAY khong duoc vao lai — kiem
 	// TRUOC resolveJoinRole vi day la ly do tu choi cu the hon "khong phai thanh vien" (ho VAN la
 	// hoc sinh cua lop, chi la da bi kick khoi buoi hoc nay).
@@ -807,6 +800,12 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 	}
 	if existing != nil && existing.IsKicked {
 		return nil, ErrParticipantKicked
+	}
+
+	// Phòng đầy chỉ chặn người MỚI: người đang có mặt (mất mạng, tải lại trang, đổi thiết bị) đã được tính trong số
+	// đếm nên vào lại không làm phòng đông thêm; host luôn vào được phòng của mình.
+	if err := s.checkCapacity(ctx, session, userID, existing); err != nil {
+		return nil, err
 	}
 
 	// V3-6 (issue #58): chi nguoi co quan he that voi phien moi vao duoc, va vai tro do SERVER

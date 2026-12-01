@@ -100,6 +100,13 @@ func (r *CertificateRepository) GetCertificateByCourseAndUser(ctx context.Contex
 	return &cert, nil
 }
 
+// SetCertificateURL ghi riêng cột certificate_url (object key của PDF) cho chứng chỉ có ngày cấp issuedAt. Ngày cấp đã
+// đổi (cấp lại sau thu hồi trong lúc PDF đang dựng) thì không ghi: PDF vừa dựng mang ngày cũ, lần đọc sau dựng lại.
+func (r *CertificateRepository) SetCertificateURL(ctx context.Context, id uuid.UUID, issuedAt time.Time, objectKey string) error {
+	return r.db.WithContext(ctx).Model(&model.Certificate{}).Where("id = ? AND issued_at = ?", id, issuedAt).
+		Update("certificate_url", objectKey).Error
+}
+
 func (r *CertificateRepository) UpdateCertificate(ctx context.Context, cert *model.Certificate) error {
 	return r.db.WithContext(ctx).Save(cert).Error
 }

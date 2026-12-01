@@ -41,6 +41,9 @@ type PointTransaction struct {
 	Description string     `gorm:"type:varchar(255)" json:"description"`
 	ReferenceID *uuid.UUID `gorm:"type:uuid" json:"reference_id,omitempty"` // ID của lesson/quiz/course liên quan
 	Balance     int        `gorm:"not null" json:"balance"`                 // Số dư sau giao dịch
+	// AwardKey: khoá chống cộng trùng cho điểm thưởng tự động ("<type>:<user_id>:<reference_id>"), unique nên gọi lại/retry
+	// không cộng lần hai. NULL với giao dịch không cần (đổi quà, admin chỉnh, dữ liệu cũ): Postgres cho nhiều NULL.
+	AwardKey *string `gorm:"type:varchar(120);uniqueIndex:idx_point_transactions_award_key" json:"-"`
 
 	// Relationships
 	User User `gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE" json:"-"`

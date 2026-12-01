@@ -20,8 +20,16 @@ func (s *EnrollmentService) SetLessonCompletedHook(hook LessonCompletedHook) {
 // notifyLessonCompleted: chuỗi ngày học tính "ngày có học", nên mọi lần lưu tiến độ của bài đã completed đều báo
 // (hook idempotent theo ngày) — kể cả ôn lại bài đã xong ở ngày sau vẫn là một ngày có học.
 func (s *EnrollmentService) notifyLessonCompleted(ctx context.Context, userID uuid.UUID, progress *model.LessonProgress, at time.Time) {
-	if s.onLessonCompleted == nil || progress == nil || progress.Status != "completed" {
+	if progress == nil || progress.Status != "completed" {
+		return
+	}
+	if s.onLessonCompleted == nil {
 		return
 	}
 	s.onLessonCompleted(ctx, userID, at)
+}
+
+// SetPointAwards nối điểm thưởng hoàn thành bài/khoá. nil = không cộng điểm.
+func (s *EnrollmentService) SetPointAwards(p *PointAwardService) {
+	s.points = p
 }

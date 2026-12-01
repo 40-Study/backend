@@ -91,6 +91,8 @@ type EnrollmentService struct {
 	cohortGate CohortPurchaseGate
 	// cartRepo: gỡ khoá khỏi giỏ sau khi ghi danh miễn phí (nil = không dọn). Xem SetCartRepo (enrollment_cart_cleanup.go).
 	cartRepo repository.CartItemRepositoryInterface
+	// points: điểm thưởng hoàn thành bài/khoá, nối bằng SetPointAwards. nil = không cộng.
+	points *PointAwardService
 }
 
 // SetCohortGate nối chặn ghi danh miễn phí khoá học theo lớp khi chưa có lớp mở còn chỗ (409 COURSE_NO_OPEN_CLASS).
@@ -416,8 +418,10 @@ func (s *EnrollmentService) UpdateLessonProgress(ctx context.Context, userID, le
 	// F2 (review 260917): doc -> hop nhat -> ghi chay trong transaction, dong lesson_progress bi khoa
 	// FOR UPDATE, nen heartbeat + beacon + nhieu tab tuan tu hoa thay vi ghi de khoang cua nhau.
 	var saved *model.LessonProgress
+	wasCompleted := false
 	write := func() error {
 		return s.enrollmentRepo.WithLessonProgressLock(ctx, userID, lessonID, func(repo repository.EnrollmentRepositoryInterface, progress *model.LessonProgress) error {
+			wasCompleted = progress != nil && progress.Status == "completed"
 			p, err := s.writeLessonProgressLocked(ctx, repo, progress, userID, lessonID, enrollment, req, serverDuration, minVideoPct, hasVideo, now)
 			if err != nil {
 				return err
@@ -428,6 +432,10 @@ func (s *EnrollmentService) UpdateLessonProgress(ctx context.Context, userID, le
 	}
 	if err = retryOnLessonProgressInsertRace(write); err != nil {
 		return nil, err
+	}
+	// Điểm thưởng chỉ khi bài VỪA chuyển completed (heartbeat của bài đã xong không mở transaction cộng điểm nào).
+	if !wasCompleted && saved != nil && saved.Status == "completed" {
+		s.points.LessonCompleted(ctx, userID, lessonID)
 	}
 	s.notifyLessonCompleted(ctx, userID, saved, now)
 	return s.finishLessonProgressStateUpdate(ctx, enrollment, saved, nextLessonUnlocked(lessonOrder, lessonID, sequential, saved.Status))
@@ -485,6 +493,7 @@ func (s *EnrollmentService) CompleteLessonByQuizPass(ctx context.Context, userID
 	if !changed {
 		return nil
 	}
+	s.points.LessonCompleted(ctx, userID, lessonID)
 	return s.recalculateProgress(ctx, enrollment)
 }
 
@@ -1022,9 +1031,13 @@ func (s *EnrollmentService) recalculateProgress(ctx context.Context, enrollment 
 
 	// Auto-complete enrollment when 100%
 	if progressPercent.Equal(decimal.NewFromInt(100)) {
+		firstCompletion := enrollment.CompletedAt == nil
 		enrollment.CompletedAt = &now
 		if err := s.enrollmentRepo.Update(ctx, enrollment); err != nil {
 			return err
+		}
+		if firstCompletion {
+			s.points.CourseCompleted(ctx, enrollment.UserID, enrollment.CourseID)
 		}
 	}
 

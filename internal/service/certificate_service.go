@@ -43,6 +43,8 @@ type CertificateService struct {
 	// parentLinks: cho phụ huynh đã liên kết active xem chứng chỉ của con. nil = không phụ huynh nào
 	// được xem (fail-closed) — nối qua SetParentLinkChecker.
 	parentLinks CertificateParentLinkChecker
+	// pdf: lưu/ký file PDF chứng chỉ (certificate_pdf_service.go). nil = không có PDF (certificate_url như cũ).
+	pdf *certificatePDFFiles
 }
 
 // CertificateParentLinkChecker trả true khi parentID đang là phụ huynh có liên kết ACTIVE của
@@ -143,7 +145,7 @@ func (s *CertificateService) IssueCertificate(ctx context.Context, userID, cours
 			return nil, err
 		} else if reinstated {
 			if loaded, _ := s.repo.GetCertificateByID(ctx, existing.ID); loaded != nil {
-				return s.mapCertToDTO(loaded), nil
+				return s.mapCertToDTO(ctx, loaded), nil
 			}
 		}
 		return nil, &CertificateAlreadyIssuedError{CertificateID: existing.ID}
@@ -158,7 +160,7 @@ func (s *CertificateService) IssueCertificate(ctx context.Context, userID, cours
 
 	loaded, _ := s.repo.GetCertificateByID(ctx, cert.ID)
 	if loaded != nil {
-		return s.mapCertToDTO(loaded), nil
+		return s.mapCertToDTO(ctx, loaded), nil
 	}
 	return &dto.CertificateResponseDTO{
 		ID:                cert.ID,
@@ -290,6 +292,8 @@ func (s *CertificateService) reinstateRevoked(ctx context.Context, cert *model.C
 	cert.RevokedAt = nil
 	cert.EnrollmentID = e.ID
 	cert.IssuedAt = time.Now()
+	// Ngày cấp đổi nên PDF cũ sai ngày: xoá key để lần đọc sau dựng lại.
+	cert.CertificateURL = nil
 	if err := s.repo.UpdateCertificate(ctx, cert); err != nil {
 		return false, fmt.Errorf("reinstate certificate %s: %w", cert.ID, err)
 	}
@@ -329,8 +333,8 @@ func (s *CertificateService) GetMyCertificates(ctx context.Context, userID uuid.
 	}
 
 	data := make([]dto.CertificateResponseDTO, len(certs))
-	for i, c := range certs {
-		data[i] = *s.mapCertToDTO(&c)
+	for i := range certs {
+		data[i] = *s.mapCertToDTO(ctx, &certs[i])
 	}
 
 	return &dto.CertificateListDTO{Data: data, Total: total, Page: page, PageSize: pageSize}, nil
@@ -348,7 +352,7 @@ func (s *CertificateService) GetCertificateByID(ctx context.Context, id, viewerI
 	if !s.canViewCertificate(ctx, cert.UserID, viewerID, isAdmin) {
 		return nil, ErrCertificateNotFound
 	}
-	return s.mapCertToDTO(cert), nil
+	return s.mapCertToDTO(ctx, cert), nil
 }
 
 // canViewCertificate: chủ chứng chỉ, admin hệ thống, hoặc phụ huynh có liên kết active với chủ.
@@ -431,13 +435,14 @@ func (s *CertificateService) SetupCertificateQueues() error {
 	return nil
 }
 
-func (s *CertificateService) mapCertToDTO(c *model.Certificate) *dto.CertificateResponseDTO {
+// mapCertToDTO: certificate_url là presigned URL của PDF (dựng lười lần đầu), xem certificatePDFURL.
+func (s *CertificateService) mapCertToDTO(ctx context.Context, c *model.Certificate) *dto.CertificateResponseDTO {
 	userName := c.User.UserName
 	if c.User.FullName != nil {
 		userName = *c.User.FullName
 	}
 
-	return &dto.CertificateResponseDTO{
+	out := &dto.CertificateResponseDTO{
 		ID:                c.ID,
 		UserID:            c.UserID,
 		UserName:          userName,
@@ -445,8 +450,9 @@ func (s *CertificateService) mapCertToDTO(c *model.Certificate) *dto.Certificate
 		CourseName:        c.Course.Title,
 		EnrollmentID:      c.EnrollmentID,
 		CertificateNumber: c.CertificateNumber,
-		CertificateURL:    c.CertificateURL,
 		IssuedAt:          c.IssuedAt,
 		CreatedAt:         c.CreatedAt,
 	}
+	out.CertificateURL, out.CertificateURLExpiresAt = s.certificatePDFURL(ctx, c)
+	return out
 }

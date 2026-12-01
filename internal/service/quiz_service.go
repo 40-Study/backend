@@ -90,6 +90,13 @@ type QuizService struct {
 	// lessonCompleter (QA 261009, H1): chốt bài học hoàn thành khi học viên ĐỖ quiz chính thức của bài đó. nil = không
 	// chốt gì (test/dựng tay) — nối qua SetLessonCompleter, wireQuizLessonCompletion ở app/services.go.
 	lessonCompleter LessonCompletionRecorder
+	// points: điểm thưởng lần đầu đạt quiz chính thức, nối bằng SetPointAwards. nil = không cộng.
+	points *PointAwardService
+}
+
+// SetPointAwards nối điểm thưởng đạt quiz.
+func (s *QuizService) SetPointAwards(p *PointAwardService) {
+	s.points = p
 }
 
 // LessonCompletionRecorder: ghi tiến độ "bài học đã hoàn thành" từ kết quả quiz. EnrollmentService hiện thực
@@ -558,7 +565,9 @@ const (
 	quizCachePrefix     = "quiz:"
 	quizCacheTTL        = 10 * time.Minute
 	attemptCachePrefix  = "quiz_attempt:"
-	attemptCacheTTL     = 30 * time.Minute
+	// attemptCacheTTL: hạn của nháp đáp án (hash quiz_attempt:<id>), gia hạn mỗi lần lưu; nộp bài thì xoá ngay. Đủ dài
+	// cho mọi giới hạn thời gian làm bài, chỉ để nháp của lần làm bỏ dở không nằm mãi trong Redis.
+	attemptCacheTTL = 24 * time.Hour
 )
 
 func (s *QuizService) invalidateQuizCache(ctx context.Context, quizID uuid.UUID) {
@@ -1327,9 +1336,31 @@ func (s *QuizService) SubmitQuiz(ctx context.Context, quizID, userID uuid.UUID, 
 	if !updated {
 		return nil, ErrQuizAttemptAlreadySubmitted
 	}
+	s.clearSavedAnswers(ctx, attempt.ID)
 
+	s.awardQuizPass(ctx, quiz, attempt)
 	s.completeLessonOnPass(ctx, quiz, attempt)
 	return s.mapAttemptToDTO(attempt), nil
+}
+
+// awardQuizPass: điểm thưởng chỉ cho lần làm CHÍNH THỨC đạt của quiz thuộc khoá mà người làm đang ghi danh và không
+// phải người soạn quiz: quiz tự tạo (standalone) hay quiz trong khoá của chính mình không được dùng để cày điểm.
+func (s *QuizService) awardQuizPass(ctx context.Context, quiz *model.Quiz, attempt *model.QuizAttempt) {
+	if s.points == nil || s.enrollmentRepo == nil || attempt.Mode != QuizAttemptModeOfficial || attempt.IsPassed == nil || !*attempt.IsPassed {
+		return
+	}
+	if quiz.CreatedBy != nil && *quiz.CreatedBy == attempt.UserID {
+		return
+	}
+	courseID, err := s.quizCourseID(ctx, quiz)
+	if err != nil || courseID == nil {
+		return
+	}
+	enrollment, err := s.enrollmentRepo.GetByUserAndCourse(ctx, attempt.UserID, *courseID)
+	if err != nil || enrollment == nil {
+		return
+	}
+	s.points.QuizPassed(ctx, attempt.UserID, quiz.ID)
 }
 
 // completeLessonOnPass (H1): lần làm CHÍNH THỨC đỗ của quiz gắn một bài học chốt bài đó completed — luyện tập và
@@ -1694,7 +1725,22 @@ func (s *QuizService) SaveAnswer(ctx context.Context, attemptID, userID uuid.UUI
 
 	key := attemptCachePrefix + attemptID.String()
 	data, _ := json.Marshal(req)
-	return s.redis.HSet(ctx, key, req.QuestionID, data).Err()
+	_, err = s.redis.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.HSet(ctx, key, req.QuestionID, data)
+		p.Expire(ctx, key, attemptCacheTTL)
+		return nil
+	})
+	return err
+}
+
+// clearSavedAnswers xoá nháp đáp án của attempt vừa nộp. Lỗi chỉ log: bài đã chấm xong, nháp còn sót tự hết hạn.
+func (s *QuizService) clearSavedAnswers(ctx context.Context, attemptID uuid.UUID) {
+	if s.redis == nil {
+		return
+	}
+	if err := s.redis.Del(ctx, attemptCachePrefix+attemptID.String()).Err(); err != nil {
+		log.Printf("[Quiz] không xoá được nháp đáp án của attempt %s: %v", attemptID, err)
+	}
 }
 
 // GetAttemptProgress: như GetAttemptByID (cùng kiểm quyền, kể cả khoá cuộc thi) kèm saved_answers — các đáp án SaveAnswer

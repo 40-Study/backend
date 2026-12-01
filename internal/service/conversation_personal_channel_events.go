@@ -32,14 +32,15 @@ func (s *ConversationService) publishNewMessageToParticipants(ctx context.Contex
 	}
 	for _, p := range recipients {
 		s.notifier.SendToUser(p.UserID, socket.EventConversationNewMessage, socket.ConversationNewMessagePayload{
-			ConversationID: msg.ConversationID,
-			MessageID:      msg.ID,
-			SenderID:       msg.SenderID,
-			SenderName:     msg.SenderName,
-			Type:           msg.Type,
-			Preview:        preview,
-			IsMuted:        p.IsMuted,
-			CreatedAt:      msg.CreatedAt,
+			ConversationID:  msg.ConversationID,
+			MessageID:       msg.ID,
+			SenderID:        msg.SenderID,
+			SenderName:      msg.SenderName,
+			Type:            msg.Type,
+			Preview:         preview,
+			AttachmentCount: len(msg.Attachments),
+			IsMuted:         p.IsMuted,
+			CreatedAt:       msg.CreatedAt,
 		})
 	}
 }

@@ -1052,8 +1052,74 @@ thoại vẫn đăng ký `conversation:<id>` để nhận tin đầy đủ. Chư
 (gửi `👍` dạng `%F0%9F%91%8D`). Trước đây không giải mã nên không khớp reaction nào: API trả 200 nhưng reaction vẫn còn.
 Chuỗi mã hoá hỏng → 400 `Invalid emoji`.
 
-`POST /api/attachments/upload` vẫn trả **501** và `SendMessageRequest` chưa có trường đính kèm: tải tệp/ảnh trong tin
-nhắn là việc tiếp theo (cần bảng tải lên tạm, URL ký cho bucket private, dọn tệp mồ côi), chưa có trong bản này.
+### 20c. Tệp đính kèm tin nhắn (2026-12-01)
+
+Hai bước: tải tệp lên, rồi gửi tin kèm `upload_id`.
+
+**1. `POST /api/attachments/upload`** (cần đăng nhập, `multipart/form-data`, trường `file`) → **201**
+`{ data: { upload_id, file_name, mime_type, file_size, created_at } }`.
+
+- Tối đa **4 MB** (cùng giới hạn body của server). Loại nhận: ảnh `png, jpg/jpeg, gif, webp`, `pdf`, `docx, xlsx, pptx`,
+  `zip`, `txt`. Kiểm cả đuôi lẫn nội dung thật (magic bytes): đuôi `.png` mà ruột là HTML vẫn bị từ chối.
+- Lỗi: 400 `ATTACHMENT_FILE_REQUIRED` (thiếu `file`), 400 `ATTACHMENT_TYPE_NOT_ALLOWED`, 413 `ATTACHMENT_TOO_LARGE`, 401.
+- Tệp vào bucket private; chưa gửi kèm tin nào thì chỉ người tải lên dùng được. Không gửi trong **24 giờ** thì bị job
+  nền xoá (mỗi giờ quét một lần).
+
+**2. `POST /api/conversations/:id/messages`** nhận thêm `attachments: [upload_id, ...]` (tối đa 10, id trùng được gộp).
+`content` có thể bỏ trống khi có tệp. Không gửi `type` thì server tự đặt `IMAGE` (toàn ảnh) hoặc `FILE` (có tệp khác).
+Tin và tệp được ghi trong cùng một transaction: lỗi thì không có tin nào được tạo.
+
+| Lỗi | Khi nào |
+|-----|---------|
+| 404 `ATTACHMENT_NOT_FOUND` | id không tồn tại hoặc **không phải tệp của người gửi** |
+| 409 `ATTACHMENT_ALREADY_USED` | tệp đã gửi trong một tin khác (mỗi lần tải lên gửi được một lần) |
+| 400 `TOO_MANY_ATTACHMENTS` | hơn 10 tệp |
+| 503 `ATTACHMENTS_UNAVAILABLE` | server chưa bật đính kèm |
+
+**Đọc**: mọi đường trả tin (gửi, sửa, danh sách, tìm kiếm, `last_message`, gói WebSocket `conversation_message`) có
+`attachments: [{ id, file_name, file_url, url_expires_at, file_size, mime_type }]`. `file_url` là **presigned URL 15
+phút**, chỉ cấp cho thành viên hội thoại (người ngoài nhận 404 như trước); hết hạn thì đọc lại tin để lấy link mới.
+Gói nhẹ `conversation_new_message` có thêm `attachment_count` (bỏ qua khi 0).
+
+### 20d. File PDF chứng chỉ (2026-12-01)
+
+`GET /api/certificates`, `GET /api/certificates/:id` và `POST /api/certificates` nay trả `certificate_url` dùng
+được: **presigned URL 15 phút** tới file PDF (A4 ngang: họ tên, tên khoá, ngày cấp theo giờ Việt Nam, mã chứng chỉ;
+font có đủ dấu tiếng Việt), kèm `certificate_url_expires_at`. Hết hạn thì gọi lại API để lấy link mới.
+
+- PDF được dựng **lần đầu chứng chỉ được đọc** (kể cả chứng chỉ cấp trước bản này), lưu ở bucket private; cột
+  `certificates.certificate_url` giữ object key, không phải URL.
+- Cấp lại chứng chỉ sau thu hồi (mua lại và học xong) đổi ngày cấp nên PDF được dựng lại.
+- Dựng/ký PDF lỗi thì `certificate_url` vắng mặt (danh sách vẫn trả bình thường); lần đọc sau thử lại.
+- `GET /api/certificates/verify/:number` (công khai) không đổi, không có link PDF.
+
+### 20e. Điểm thưởng học tập (2026-12-01)
+
+Trước đây không có gì cộng `user_points.total_points` (chỉ dữ liệu seed). Nay server tự cộng, **mỗi sự kiện một lần
+cho mỗi người** (khoá chống trùng trong `point_transactions`, nên học lại, nộp lại, retry hay gọi song song không cộng
+thêm):
+
+| Sự kiện | Điểm | `point_transactions.type` |
+|---------|------|---------------------------|
+| Bài học chuyển hoàn thành lần đầu (xem video đủ ngưỡng, hoặc đạt quiz của bài) | 10 | `lesson_complete` |
+| Lần làm **chính thức** đạt đầu tiên của một quiz thuộc khoá đang ghi danh (luyện tập, cuộc thi, quiz tự soạn, quiz ngoài khoá không tính) | 20 | `quiz_pass` |
+| Tiến độ khoá chạm 100% (một lần cho mỗi khoá) | 100 | `course_complete` |
+
+Mỗi lần cộng: `total_points`, `current_points`, `lifetime_points` tăng; dòng `point_transactions` ghi `balance` sau
+giao dịch; `leaderboard_entries` tuần và tháng hiện tại tăng `points` (+ `lessons_completed`/`quizzes_completed`), nên
+`GET /api/leaderboard` cả ba kỳ phản ánh ngay. API không đổi shape. Số điểm nằm một chỗ:
+`internal/service/point_award_service.go` (`pointAwardRules`).
+
+### 20f. Sửa nhỏ: đánh giá, lưu đáp án quiz, vào lại phòng livestream (2026-12-01)
+
+- `GET /api/courses/:courseId/reviews`: `user_reaction` là reaction của **người xem lấy từ token** (route dùng
+  OptionalAuth); query `?user_id=` bị bỏ qua (trước đây ai cũng xem được người khác đã thả reaction gì bằng cách gửi id
+  của họ). Khách không có `user_reaction`. Gửi token hỏng/hết hạn: 401 như các route OptionalAuth khác.
+- Nháp đáp án quiz (`POST /api/attempts/:attemptId/save-answer`, lưu ở Redis) nay có hạn **24 giờ**, gia hạn
+  mỗi lần lưu, và bị xoá khi nộp bài. Trước đây không có hạn và không bao giờ bị xoá. API không đổi.
+- `POST /api/livestream/:id/join`: phòng đầy (`409 SESSION_FULL`) nay chỉ chặn người **mới**. Người đang có mặt
+  trong phòng (rớt mạng, tải lại trang, đổi thiết bị) và host của buổi vào lại được, nhận token mới. Người đã rời
+  phòng (không còn active) tính là người mới. Người bị kick nhận lỗi kick trước khi xét sức chứa.
 
 ---
 

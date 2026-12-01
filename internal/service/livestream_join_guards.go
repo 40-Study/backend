@@ -58,6 +58,19 @@ func errSessionFull() error {
 	return joinConflict(JoinCodeSessionFull, "Phòng học đã đủ người.", "session is full")
 }
 
+// checkCapacity: SESSION_FULL khi phòng có giới hạn và số người đang có mặt đã chạm giới hạn, trừ host và người đang
+// có mặt sẵn (existing active) — họ vào lại không chiếm thêm chỗ.
+func (s *LivestreamService) checkCapacity(ctx context.Context, session *model.LivestreamSession, userID uuid.UUID, existing *model.Participant) error {
+	if session.MaxViewers <= 0 || userID == session.HostID || (existing != nil && existing.IsActive) {
+		return nil
+	}
+	count, _ := s.participantRepo.CountActiveBySession(ctx, session.ID)
+	if count >= session.MaxViewers {
+		return errSessionFull()
+	}
+	return nil
+}
+
 // livestreamUserFinder: đọc hồ sơ người dùng để lấy tên hiển thị (LiveKit display name, user_name trong roster).
 type livestreamUserFinder interface {
 	FindUserByID(ctx context.Context, id uuid.UUID) (*model.User, error)

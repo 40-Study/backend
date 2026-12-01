@@ -49,8 +49,10 @@ type ConversationNewMessagePayload struct {
 	SenderName     string     `json:"sender_name"`
 	Type           string     `json:"type"`
 	Preview        string     `json:"preview"`
-	IsMuted        bool       `json:"is_muted"`
-	CreatedAt      time.Time  `json:"created_at"`
+	// AttachmentCount: số tệp đính kèm (tin chỉ có tệp thì preview rỗng); tệp đầy đủ nằm ở gói conversation_message.
+	AttachmentCount int       `json:"attachment_count,omitempty"`
+	IsMuted         bool      `json:"is_muted"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // ConversationCreatedPayload — payload của EventConversationCreated.

@@ -80,17 +80,12 @@ func (h *ReviewHandler) GetReviewsByCourse(c *fiber.Ctx) error {
 	page := c.QueryInt("page", 1)
 	pageSize := c.QueryInt("page_size", 10)
 
+	// Người xem lấy từ token (route dùng OptionalAuth), không từ ?user_id= (ai cũng gửi được id của người khác): quyết
+	// định user_reaction (reaction của chính người xem) và luật hiển thị tên. Khách: không có user_reaction.
 	var userID *uuid.UUID
-	if uid := c.Query("user_id"); uid != "" {
-		parsed, err := uuid.Parse(uid)
-		if err == nil {
-			userID = &parsed
-		}
-	}
-
-	// Người xem cho luật hiển thị tên lấy từ token (OptionalAuth), KHÔNG từ query user_id ở trên (ai cũng gửi được id bất kỳ).
 	ctx := context.Context(c.Context())
 	if viewer, ok := c.Locals("user_id").(uuid.UUID); ok && viewer != uuid.Nil {
+		userID = &viewer
 		ctx = service.WithAuthorViewer(ctx, viewer, h.isAdmin != nil && h.isAdmin(c, viewer))
 	}
 	reviews, err := h.service.GetReviewsByCourse(ctx, courseID, userID, page, pageSize)

@@ -71,7 +71,13 @@ type ConversationService struct {
 	// teacherReach (nhánh giảng viên <-> học viên/phụ huynh) nối bằng SetTeacherReach, cùng lý do như friendChecker.
 	// nil = chưa nối: nhánh này trả false (đóng, không mở cửa).
 	teacherReach TeacherReachChecker
+	// attachments: tệp đính kèm tin nhắn (gắn khi gửi, presigned URL khi đọc), nối bằng SetMessageAttachments.
+	// nil = chưa bật: tin kèm attachments bị từ chối 503, file_url trả nguyên giá trị đã lưu.
+	attachments *MessageAttachmentService
 }
+
+// SetMessageAttachments bật gửi/đọc tệp đính kèm tin nhắn.
+func (s *ConversationService) SetMessageAttachments(a *MessageAttachmentService) { s.attachments = a }
 
 // TeacherReachChecker: SSOT "giảng viên nhắn được ai" (cùng nguồn với danh bạ GET /teachers/me/contacts). Cài đặt:
 // repository.TeacherReachRepository.
@@ -277,7 +283,7 @@ func (s *ConversationService) SendMessage(ctx context.Context, userID, convID uu
 		msg.Metadata = metadata
 	}
 
-	if err := s.messageRepo.Create(ctx, msg); err != nil {
+	if err := s.createMessage(ctx, msg, userID, req); err != nil {
 		return nil, err
 	}
 
@@ -869,15 +875,10 @@ func (s *ConversationService) toMessageResponse(msg *model.Message) dto.MessageR
 		}
 	}
 
+	// Mọi đường đọc tin (danh sách, gửi, sửa, tìm, tin cuối của hội thoại, gói realtime) đi qua đây nên đều nhận
+	// presigned URL mới; dùng context nền có hạn (attachmentResponse) thay vì luồn ctx qua mọi chữ ký.
 	for _, a := range msg.Attachments {
-		resp.Attachments = append(resp.Attachments, dto.MessageAttachmentResponse{
-			ID:           a.ID,
-			FileName:     a.FileName,
-			FileURL:      a.FileURL,
-			FileSize:     a.FileSize,
-			MimeType:     a.MimeType,
-			ThumbnailURL: a.ThumbnailURL,
-		})
+		resp.Attachments = append(resp.Attachments, s.attachments.attachmentResponse(context.Background(), a))
 	}
 
 	return resp

@@ -18,9 +18,11 @@ type CertificateResponseDTO struct {
 	CourseName        string    `json:"course_name"`
 	EnrollmentID      uuid.UUID `json:"enrollment_id"`
 	CertificateNumber string    `json:"certificate_number"`
-	CertificateURL    *string   `json:"certificate_url,omitempty"`
-	IssuedAt          time.Time `json:"issued_at"`
-	CreatedAt         time.Time `json:"created_at"`
+	// CertificateURL: presigned URL tải PDF chứng chỉ, hết hạn lúc CertificateURLExpiresAt (đọc lại để lấy link mới).
+	CertificateURL          *string    `json:"certificate_url,omitempty"`
+	CertificateURLExpiresAt *time.Time `json:"certificate_url_expires_at,omitempty"`
+	IssuedAt                time.Time  `json:"issued_at"`
+	CreatedAt               time.Time  `json:"created_at"`
 }
 
 type CertificateListDTO struct {
