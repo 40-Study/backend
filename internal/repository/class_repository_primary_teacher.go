@@ -54,12 +54,18 @@ func (r *ClassRepository) SetTeacherRole(ctx context.Context, classID, teacherID
 	return res.RowsAffected == 1, res.Error
 }
 
-// SwapPrimaryTeacher: khoá mọi dòng giảng viên của lớp (FOR UPDATE) để hai lần đổi đồng thời xếp hàng, hạ người chính cũ TRƯỚC
-// rồi mới nâng người mới (unique index một giảng viên chính được kiểm sau từng câu lệnh).
+// SwapPrimaryTeacher: các lần đổi của cùng một lớp xếp hàng bằng khoá tư vấn theo lớp (đến hết transaction), nên không có hai
+// transaction cùng giữ khoá dòng một lúc. Trước đây chỉ có SELECT ... FOR UPDATE không ORDER BY: hai transaction khoá các
+// dòng theo thứ tự quét khác nhau (dòng vừa UPDATE đổi vị trí vật lý) nên chờ nhau vòng tròn và Postgres báo deadlock 40P01.
+// Sau khi vào hàng, vẫn khoá dòng theo id để các thao tác dòng đơn lẻ khác (gỡ/đổi vai) không đảo thứ tự. Hạ người chính cũ
+// TRƯỚC rồi mới nâng người mới (unique index một giảng viên chính được kiểm sau từng câu lệnh).
 func (r *ClassRepository) SwapPrimaryTeacher(ctx context.Context, classID, teacherID uuid.UUID) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "class-primary-teacher|"+classID.String()).Error; err != nil {
+			return err
+		}
 		var rows []model.TeacherClass
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("class_id = ?", classID).Find(&rows).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("class_id = ?", classID).Order("id").Find(&rows).Error; err != nil {
 			return err
 		}
 		// Người được nâng phải còn trong lớp: nếu đã bị gỡ giữa chừng, bỏ cả transaction thay vì hạ người chính cũ rồi không ai lên thay.
