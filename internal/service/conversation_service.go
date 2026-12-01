@@ -189,6 +189,7 @@ func (s *ConversationService) CreateDirectConversation(ctx context.Context, user
 	if err := s.fillDirectBlocked(ctx, &resp, conv, userID); err != nil {
 		return nil, err
 	}
+	s.publishConversationCreated(conv, userID)
 	return &resp, nil
 }
 
@@ -298,6 +299,7 @@ func (s *ConversationService) SendMessage(ctx context.Context, userID, convID uu
 	// Broadcast via WebSocket to conversation channel
 	channelName := "conversation:" + convID.String()
 	s.notifier.SendToChannel(channelName, socket.EventConversationMessage, resp)
+	s.publishNewMessageToParticipants(ctx, userID, resp)
 
 	return &resp, nil
 }

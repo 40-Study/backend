@@ -2,6 +2,7 @@ package socket
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -30,7 +31,35 @@ const (
 	// EventConversationBlockedChanged: DM 1-1 vừa bị khoá/mở khoá do chặn/bỏ chặn. Gửi tới kênh user:<id> của
 	// CẢ HAI người với cùng một payload (ConversationBlockedChangedPayload), không nói ai chặn ai.
 	EventConversationBlockedChanged = "conversation_blocked_changed"
+	// EventConversationNewMessage: gói nhẹ (ConversationNewMessagePayload) gửi tới kênh user:<id> của MỌI thành viên
+	// khác người gửi khi có tin mới, để client chưa mở/chưa đăng ký kênh conversation:<id> vẫn cập nhật danh sách
+	// hội thoại và số tin chưa đọc. Tin đầy đủ vẫn chỉ phát ở conversation:<id> (EventConversationMessage).
+	EventConversationNewMessage = "conversation_new_message"
+	// EventConversationCreated: DM 1-1 vừa được tạo MỚI; gửi tới kênh user:<id> của người còn lại
+	// (ConversationCreatedPayload). Mở lại DM đã có thì không phát.
+	EventConversationCreated = "conversation_created"
 )
+
+// ConversationNewMessagePayload — payload của EventConversationNewMessage. Preview là nội dung đã cắt ngắn
+// (rỗng với tin không có chữ); IsMuted là trạng thái tắt tiếng hội thoại của chính người nhận.
+type ConversationNewMessagePayload struct {
+	ConversationID uuid.UUID  `json:"conversation_id"`
+	MessageID      uuid.UUID  `json:"message_id"`
+	SenderID       *uuid.UUID `json:"sender_id,omitempty"`
+	SenderName     string     `json:"sender_name"`
+	Type           string     `json:"type"`
+	Preview        string     `json:"preview"`
+	IsMuted        bool       `json:"is_muted"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
+// ConversationCreatedPayload — payload của EventConversationCreated.
+type ConversationCreatedPayload struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	Type           string    `json:"type"`
+	CreatedBy      uuid.UUID `json:"created_by"`
+	CreatedAt      time.Time `json:"created_at"`
+}
 
 // ConversationBlockedChangedPayload — payload của EventConversationBlockedChanged. IsBlocked đúng bằng cờ
 // is_blocked của GET /conversations/:id (có chặn ở BẤT KỲ chiều nào): hai phía thấy giá trị giống hệt nhau.
