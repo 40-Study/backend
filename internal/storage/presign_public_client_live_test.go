@@ -1,3 +1,5 @@
+//go:build minio_live
+
 package storage
 
 import (
@@ -14,14 +16,19 @@ import (
 	"study.com/v1/internal/config"
 )
 
-// Kiểm với MinIO thật. Chỉ chạy khi đặt MINIO_PRESIGN_IT_INTERNAL (host:port nội bộ), MINIO_PRESIGN_IT_PUBLIC (URL công
-// khai, host khác chuỗi nội bộ, vd http://localhost:9000 so với 127.0.0.1:9000), MINIO_PRESIGN_IT_ACCESS_KEY,
-// MINIO_PRESIGN_IT_SECRET_KEY và MINIO_PRESIGN_IT_BUCKET (bucket đã tồn tại).
+// Kiểm với MinIO thật; chỉ biên dịch khi có build tag minio_live nên không bao giờ chạy hay SKIP trong `go test` thường.
+// Chạy:
+//
+//	MINIO_PRESIGN_IT_INTERNAL=127.0.0.1:9000 MINIO_PRESIGN_IT_PUBLIC=http://localhost:9000 \
+//	MINIO_PRESIGN_IT_ACCESS_KEY=... MINIO_PRESIGN_IT_SECRET_KEY=... MINIO_PRESIGN_IT_BUCKET=<bucket đã tồn tại> \
+//	go test -tags minio_live ./internal/storage/ -run MinioThat -v
+//
+// Host nội bộ và công khai phải khác chuỗi (127.0.0.1 so với localhost) để tái hiện lỗi đổi host sau khi ký.
 func TestPresignedURL_MinioThat_HostCongKhaiKhacNoiBo(t *testing.T) {
 	internal, public := os.Getenv("MINIO_PRESIGN_IT_INTERNAL"), os.Getenv("MINIO_PRESIGN_IT_PUBLIC")
 	access, secret, bucket := os.Getenv("MINIO_PRESIGN_IT_ACCESS_KEY"), os.Getenv("MINIO_PRESIGN_IT_SECRET_KEY"), os.Getenv("MINIO_PRESIGN_IT_BUCKET")
 	if internal == "" || public == "" || access == "" || secret == "" || bucket == "" {
-		t.Skip("đặt MINIO_PRESIGN_IT_{INTERNAL,PUBLIC,ACCESS_KEY,SECRET_KEY,BUCKET} để chạy với MinIO thật")
+		t.Fatal("đặt MINIO_PRESIGN_IT_{INTERNAL,PUBLIC,ACCESS_KEY,SECRET_KEY,BUCKET} khi chạy với tag minio_live")
 	}
 	host, port, _ := strings.Cut(internal, ":")
 	cfg := config.Config{MinioHost: host, MinioPort: port, MinioAccessKey: access, MinioSecretKey: secret, MinioPublicEndpoint: public}
