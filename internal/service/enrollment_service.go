@@ -89,6 +89,8 @@ type EnrollmentService struct {
 	onLessonCompleted LessonCompletedHook
 	// cohortGate: chặn ghi danh khoá học theo lớp chưa có lớp mở còn chỗ (nil = không chặn). Xem SetCohortGate.
 	cohortGate CohortPurchaseGate
+	// cartRepo: gỡ khoá khỏi giỏ sau khi ghi danh miễn phí (nil = không dọn). Xem SetCartRepo (enrollment_cart_cleanup.go).
+	cartRepo repository.CartItemRepositoryInterface
 }
 
 // SetCohortGate nối chặn ghi danh miễn phí khoá học theo lớp khi chưa có lớp mở còn chỗ (409 COURSE_NO_OPEN_CLASS).
@@ -187,6 +189,7 @@ func (s *EnrollmentService) Enroll(ctx context.Context, userID, courseID uuid.UU
 		if err := s.courseRepo.IncrementTotalStudents(ctx, courseID, 1); err != nil {
 			return nil, err
 		}
+		s.removeEnrolledFromCart(ctx, userID, courseID)
 		// Re-enroll vua reset tien do hoc tren bang enrollments, nhung KHONG xoa lesson_progress cu
 		// (cac dong do thuoc ban ghi enrollment duoc khoi phuc) — nguoi hoc quay lai van dang co
 		// 5640s da xem, tra 0 o day la noi doi.
@@ -211,6 +214,7 @@ func (s *EnrollmentService) Enroll(ctx context.Context, userID, courseID uuid.UU
 	if err := s.courseRepo.IncrementTotalStudents(ctx, courseID, 1); err != nil {
 		return nil, err
 	}
+	s.removeEnrolledFromCart(ctx, userID, courseID)
 
 	// Ghi danh vua tao: chua the co ban ghi lesson_progress nao, nhung van gan tuong minh qua
 	// setWatchedSeconds de moi noi tao DTO deu di qua cung mot duong.

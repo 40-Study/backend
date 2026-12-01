@@ -688,9 +688,10 @@ func wireClassSelection(s *Services) {
 	s.Class.WithOpenNotifier(s.CourseIntake)
 }
 
-// newEnrollmentService dựng EnrollmentService kèm chặn ghi danh khoá học theo lớp chưa có lớp mở còn chỗ.
+// newEnrollmentService dựng EnrollmentService kèm chặn ghi danh khoá học theo lớp chưa có lớp mở còn chỗ và dọn giỏ sau ghi danh.
 func newEnrollmentService(repos *Repositories, gate service.CohortPurchaseGate) *service.EnrollmentService {
 	svc := service.NewEnrollmentService(repos.Enrollment, repos.Course, repos.Lesson, repos.VideoUpload)
 	svc.SetCohortGate(gate)
+	svc.SetCartRepo(repos.CartItem)
 	return svc
 }
