@@ -61,6 +61,7 @@ type Config struct {
 	MinioSecretKey      string `mapstructure:"MINIO_SECRET_KEY"`
 	MinioUseSSL         bool   `mapstructure:"MINIO_USE_SSL"`
 	MinioPublicEndpoint string `mapstructure:"MINIO_PUBLIC_ENDPOINT"` // Public URL for presigned URLs (e.g., https://cdn.fortex.ai.vn)
+	MinioRegion         string `mapstructure:"MINIO_REGION"`          // Region MinIO dùng để ký presigned URL theo host công khai; phải khớp MINIO_REGION của server (mặc định us-east-1)
 
 	// Minio Buckets
 	MinioBucketImages string `mapstructure:"MINIO_BUCKET_IMAGES"`
@@ -261,6 +262,7 @@ func LoadConfig() (*Config, error) {
 	// QA-B-02: phải có default thì viper.Unmarshal mới thấy biến môi trường MINIO_PUBLIC_ENDPOINT khi file .env
 	// không khai báo khoá này (AutomaticEnv chỉ áp cho khoá viper đã biết). Rỗng = giữ URL nội bộ như cũ.
 	viper.SetDefault("MINIO_PUBLIC_ENDPOINT", "")
+	viper.SetDefault("MINIO_REGION", "us-east-1")
 	// Lane BE-LIVE-GAME (C3): default để Unmarshal thấy biến môi trường (cùng lý do QA-B-02 ở trên).
 	viper.SetDefault("LIVEKIT_EGRESS_ENABLED", false)
 	viper.SetDefault("LIVEKIT_EGRESS_S3_ENDPOINT", "")

@@ -11,7 +11,8 @@ import (
 //   - nội bộ: MINIO_HOST:MINIO_PORT, backend dùng để gọi SDK (trong Docker thường là "minio:9000");
 //   - công khai: MINIO_PUBLIC_ENDPOINT, trình duyệt dùng để mở file (VD: http://localhost:9000, https://cdn...).
 // QA-B-02 (261110): POST /api/upload từng trả URL nội bộ http://minio:9000/... nên ảnh bìa vỡ trên trình duyệt.
-// Mọi URL đi ra client phải qua PublicizeURL; mọi URL client gửi ngược lại (xoá file) đi qua InternalizeURL.
+// Mọi URL KHÔNG chữ ký đi ra client phải qua PublicizeURL; mọi URL client gửi ngược lại (xoá file) đi qua InternalizeURL.
+// URL presigned KHÔNG được đi qua PublicizeURL: đổi host sau khi ký làm hỏng chữ ký (xem presign_public_client.go).
 
 // internalBaseURL: "http(s)://MINIO_HOST:MINIO_PORT", không có dấu "/" cuối.
 func internalBaseURL(cfg *config.Config) string {
