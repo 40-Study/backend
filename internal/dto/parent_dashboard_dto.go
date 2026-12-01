@@ -151,6 +151,7 @@ type ChildAssignmentDto struct {
 	BestVerdict     *string    `json:"best_verdict,omitempty"`
 	TestCasesPassed int        `json:"test_cases_passed"`
 	TotalTestCases  int        `json:"total_test_cases"`
+	BestScore       int        `json:"best_score"` // 0..100 of the best submission, late penalty applied
 	SubmissionCount int        `json:"submission_count"`
 	LastSubmittedAt *time.Time `json:"last_submitted_at,omitempty"`
 }

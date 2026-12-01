@@ -124,5 +124,6 @@ type SubmissionSnapshotDTO struct {
 	Verdict         string    `json:"verdict"`
 	TestCasesPassed int       `json:"test_cases_passed"`
 	TotalTestCases  int       `json:"total_test_cases"`
+	Score           int       `json:"score"` // 0..100, late penalty applied
 	SubmittedAt     string    `json:"submitted_at"`
 }

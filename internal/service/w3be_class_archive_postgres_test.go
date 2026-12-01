@@ -70,6 +70,8 @@ func TestW3BE_LopLuuTru_ChiDoc_Postgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tạo bài tập để nộp: %v", err)
 	}
+	// Bài lập trình cần ít nhất một test case trước khi công bố.
+	mustCreate(t, e.db, &model.TestCase{AssignmentID: published.ID, Input: "1", ExpectedOutput: "1"})
 	if _, err := assignments.Publish(ctx, published.ID, nil); err != nil {
 		t.Fatalf("công bố bài tập: %v", err)
 	}

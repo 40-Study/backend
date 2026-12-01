@@ -77,7 +77,7 @@ func (r *SubmissionRepository) studentSubmissionSummary(studentID uuid.UUID) *go
 		Select(`s0.assignment_id,
 			BOOL_OR(s0.verdict = ?) AS accepted,
 			(SELECT b.verdict FROM submissions b WHERE b.assignment_id = s0.assignment_id AND b.user_id = s0.user_id AND b.deleted_at IS NULL
-			 ORDER BY b.test_cases_passed DESC, b.created_at DESC LIMIT 1) AS best_verdict`, model.VerdictAccepted).
+			 ORDER BY b.score DESC, b.test_cases_passed DESC, b.created_at DESC LIMIT 1) AS best_verdict`, model.VerdictAccepted).
 		Where("s0.user_id = ? AND s0.deleted_at IS NULL", studentID).
 		Group("s0.assignment_id, s0.user_id")
 }

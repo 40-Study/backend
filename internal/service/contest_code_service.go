@@ -18,9 +18,19 @@ var ErrJudgeUnavailable = cerr(503, "JUDGE_UNAVAILABLE", "Máy chấm đang khô
 
 // CodeLanguageID is shared by contest grading and the free sandbox. Unknown values are rejected.
 func CodeLanguageID(language string) (int, bool) {
-	ids := map[string]int{"python": 71, "python3": 71, "javascript": 63, "js": 63, "c": 50, "cpp": 54, "c++": 54, "java": 62, "go": 60, "typescript": 74, "ts": 74, "rust": 73, "ruby": 72, "php": 68, "c#": 51, "cs": 51, "swift": 83, "kotlin": 78, "sql": 82}
-	id, ok := ids[strings.ToLower(strings.TrimSpace(language))]
+	id, ok := codeLanguageIDs[strings.ToLower(strings.TrimSpace(language))]
 	return id, ok
+}
+
+var codeLanguageIDs = map[string]int{"python": 71, "python3": 71, "javascript": 63, "js": 63, "c": 50, "cpp": 54, "c++": 54, "java": 62, "go": 60, "typescript": 74, "ts": 74, "rust": 73, "ruby": 72, "php": 68, "c#": 51, "cs": 51, "swift": 83, "kotlin": 78, "sql": 82}
+
+// judgeableLanguageNames: every normalised language name the judge runs.
+func judgeableLanguageNames() []string {
+	names := make([]string, 0, len(codeLanguageIDs))
+	for name := range codeLanguageIDs {
+		names = append(names, name)
+	}
+	return names
 }
 func validateCodeProblems(problems []dto.ContestCodeProblemInput) error {
 	if len(problems) < 1 || len(problems) > 10 {
@@ -30,8 +40,8 @@ func validateCodeProblems(problems []dto.ContestCodeProblemInput) error {
 		if len([]rune(strings.TrimSpace(p.Title))) < 2 || len([]rune(p.Title)) > 255 || strings.TrimSpace(p.Description) == "" || len(p.Description) > 30000 {
 			return invalidField("problems", "Nhập tiêu đề và đề bài hợp lệ cho mỗi bài code.")
 		}
-		if p.Points < 1 || p.Points > 1000 || p.TimeLimit < 1 || p.TimeLimit > 10 || p.MemoryLimit < 32 || p.MemoryLimit > 256 {
-			return invalidField("problems", "Điểm 1–1000, CPU 1–10 giây, bộ nhớ 32–256 MB.")
+		if p.Points < 1 || p.Points > 1000 || p.TimeLimit < 1 || p.TimeLimit > 10 || p.MemoryLimit < minJudgeMemoryMB || p.MemoryLimit > 256 {
+			return invalidField("problems", "Điểm 1–1000, CPU 1–10 giây, bộ nhớ 64–256 MB.")
 		}
 		if p.Difficulty != "EASY" && p.Difficulty != "MEDIUM" && p.Difficulty != "HARD" {
 			return invalidField("problems", "Độ khó không hợp lệ.")
@@ -221,7 +231,7 @@ func (s *ContestService) JudgeCode(ctx context.Context, id uuid.UUID, a *Contest
 	if !ok {
 		return nil, invalidField("language", "Ngôn ngữ không được hỗ trợ.")
 	}
-	if req.RequestID == uuid.Nil || req.ProblemID == uuid.Nil || strings.TrimSpace(req.Code) == "" || len(req.Code) > 60000 || len(req.Stdin) > 16000 {
+	if req.RequestID == uuid.Nil || req.ProblemID == uuid.Nil || invalidSourceCode(req.Code, req.Stdin) {
 		return nil, invalidField("code", "Mã nguồn hoặc đầu vào không hợp lệ.")
 	}
 	c, p, err := s.codeAccess(ctx, id, a)

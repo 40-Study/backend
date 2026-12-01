@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"gorm.io/datatypes"
 )
 
 type AssignmentDifficulty string
@@ -103,10 +104,26 @@ type Submission struct {
 	MemoryUsed      int               `gorm:"default:0" json:"memory_used"`
 	TestCasesPassed int               `gorm:"default:0" json:"test_cases_passed"`
 	TotalTestCases  int               `gorm:"default:0" json:"total_test_cases"`
+	// Late submission: IsLate when submitted after end_time + grace period; LatePenaltyPercent is the
+	// share taken off the score (late days x assignment.late_penalty_percent, at most 100).
+	IsLate             bool `gorm:"default:false" json:"is_late"`
+	// Score: 0..100, passed*100/total less the late penalty. Written with every verdict
+	// (SubmissionRepository, submissionScoreExpr) and read as is by every screen.
+	Score              int  `gorm:"default:0" json:"score"`
+	LatePenaltyPercent int  `gorm:"default:0" json:"late_penalty_percent"`
+	// CompileOutput: compiler output of a compilation_error, cut to 16000 bytes. Never runtime output.
+	CompileOutput *string `gorm:"type:text" json:"compile_output,omitempty"`
+	// TestResults: per-test results (dto.ContestCodeTestResult); hidden tests carry only number,
+	// hidden, status and time.
+	TestResults datatypes.JSON `gorm:"type:jsonb" json:"tests,omitempty"`
 
 	Assignment *Assignment `gorm:"foreignKey:AssignmentID" json:"-"`
 	User       *User       `gorm:"foreignKey:UserID" json:"-"`
 }
+
+// SubmissionScoreSQL: the stored score rule over a submissions row's own columns (passed*100/total less
+// late_penalty_percent). Used once to backfill rows graded before the column existed.
+const SubmissionScoreSQL = `CASE WHEN total_test_cases > 0 THEN (test_cases_passed * 100 / total_test_cases) * (100 - LEAST(GREATEST(late_penalty_percent, 0), 100)) / 100 ELSE 0 END`
 
 func (Submission) TableName() string {
 	return "submissions"

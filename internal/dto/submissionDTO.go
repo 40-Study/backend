@@ -29,7 +29,13 @@ type SubmissionResponseDTO struct {
 	MemoryUsed      int                `json:"memory_used"`
 	TestCasesPassed int                `json:"test_cases_passed"`
 	TotalTestCases  int                `json:"total_test_cases"`
-	CreatedAt       string             `json:"created_at"`
+	// IsLate / LatePenaltyPercent: see model.Submission. Score already has the penalty applied.
+	IsLate             bool   `json:"is_late"`
+	LatePenaltyPercent int    `json:"late_penalty_percent"`
+	// CompileOutput / Tests: see model.Submission (optional, absent before grading).
+	CompileOutput string                  `json:"compile_output,omitempty"`
+	Tests         []ContestCodeTestResult `json:"tests,omitempty"`
+	CreatedAt     string                  `json:"created_at"`
 }
 
 type SubmissionListDTO struct {
@@ -58,7 +64,12 @@ type Judge0ResponseDTO struct {
 	Message       string          `json:"message"`
 	Status        Judge0StatusDTO `json:"status"`
 	Time          string          `json:"time"`
+	WallTime      string          `json:"wall_time"`
 	Memory        int             `json:"memory"`
+	ExitCode      *int            `json:"exit_code"`
+	// MemoryExceeded is derived by the backend (Judge0 1.13 has no memory-limit status): the run died
+	// at or over its memory limit.
+	MemoryExceeded bool `json:"-"`
 }
 
 type Judge0StatusDTO struct {
@@ -95,10 +106,15 @@ type ExecuteCodeDTO struct {
 }
 
 type ExecuteCodeResponseDTO struct {
-	Stdout   string `json:"stdout"`
-	Stderr   string `json:"stderr"`
-	Error    string `json:"error,omitempty"`
-	ExitCode int    `json:"exit_code"`
+	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr"`
+	Error  string `json:"error,omitempty"`
+	// ExitCode is the program's own exit code (0 when it was killed or never ran).
+	ExitCode int `json:"exit_code"`
+	// StatusID is the Judge0 status (3 ran normally, 5 time limit, 6 compilation error, 7-12 runtime
+	// error). Verdict names the outcome: ACCEPTED, TIME_LIMIT, MEMORY_LIMIT, COMPILATION_ERROR, RUNTIME_ERROR.
+	StatusID int    `json:"status_id"`
+	Verdict  string `json:"verdict"`
 	Time     string `json:"time"`
 	Memory   int    `json:"memory"`
 }

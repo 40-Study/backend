@@ -81,9 +81,10 @@ func SetupAssignmentRoutes(api fiber.Router, cfg *config.Config, h *handler.Assi
 func SetupSubmissionRoutes(api fiber.Router, cfg *config.Config, h *handler.SubmissionHandler, redis *redis.Client) {
 	submissions := api.Group("/submissions")
 	submissions.Use(middleware.AuthMiddleware(cfg, redis))
-	submissions.Post("/", h.Submit)
-	submissions.Post("/run", h.RunCode)
-	submissions.Post("/run-custom", h.RunCustomCode)
+	// Mỗi lần nộp/chạy đẩy job vào Judge0 dùng chung: giới hạn theo người dùng như bài học và cuộc thi.
+	submissions.Post("/", contestUserRateLimit(redis, "rl:assignment:submit", 10), h.Submit)
+	submissions.Post("/run", contestUserRateLimit(redis, "rl:assignment:run", 20), h.RunCode)
+	submissions.Post("/run-custom", contestUserRateLimit(redis, "rl:assignment:run", 20), h.RunCustomCode)
 	submissions.Post("/execute", middleware.SameOriginRequired(cfg.ResolvedAllowedOrigins()), contestUserRateLimit(redis, "rl:code:execute", 20), h.ExecuteCode) // Free sandbox - no assignment required
 	submissions.Get("/:id", h.GetByID)
 	submissions.Get("/assignment/:assignmentId", h.GetByAssignment)

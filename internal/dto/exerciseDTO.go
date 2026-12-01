@@ -17,14 +17,14 @@ type CreateExerciseDTO struct {
 	Language       []string `json:"language" validate:"required,min=1"`
 	StarterCode    string   `json:"starter_code,omitempty"`
 	TimeLimit      int      `json:"time_limit,omitempty" validate:"omitempty,min=1,max=20"`
-	MemoryLimit    int      `json:"memory_limit,omitempty" validate:"omitempty,min=16,max=1500"`
+	MemoryLimit    int      `json:"memory_limit,omitempty" validate:"omitempty,min=64,max=1500"`
 	PassPercentage int      `json:"pass_percentage,omitempty" validate:"omitempty,min=1,max=100"`
 }
 
 // Giới hạn chấm của bài tập (dùng chung cho tạo và sửa):
 //   - time_limit: giây CPU mỗi test, 1..20 — Judge0 MAX_CPU_TIME_LIMIT=20 (judge/judge0.conf) và
 //     createJudge0Request cũng bỏ qua giá trị > 20.
-//   - memory_limit: MB, 16..1500 — Judge0 MAX_MEMORY_LIMIT=1536000 KB.
+//   - memory_limit: MB, 64..1500 (64: mọi ngôn ngữ của máy chấm khởi động được dưới giới hạn bộ nhớ thật) — Judge0 MAX_MEMORY_LIMIT=1536000 KB.
 //   - pass_percentage: % test cần đạt, 1..100.
 // Giá trị ngoài khoảng trả 400 thay vì lưu một giới hạn máy chấm sẽ từ chối hoặc lặng lẽ bỏ qua.
 
@@ -35,7 +35,7 @@ type UpdateExerciseDTO struct {
 	Language       *[]string `json:"language"`
 	StarterCode    *string   `json:"starter_code"`
 	TimeLimit      *int      `json:"time_limit" validate:"omitnil,min=1,max=20"`
-	MemoryLimit    *int      `json:"memory_limit" validate:"omitnil,min=16,max=1500"`
+	MemoryLimit    *int      `json:"memory_limit" validate:"omitnil,min=64,max=1500"`
 	PassPercentage *int      `json:"pass_percentage" validate:"omitnil,min=1,max=100"`
 }
 

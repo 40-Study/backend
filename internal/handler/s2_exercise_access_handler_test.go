@@ -19,12 +19,16 @@ import (
 type s2ExerciseSvc struct {
 	service.ExerciseServiceInterface
 	canManage        bool
+	canRead          bool
 	gotIncludeHidden []bool
 	mutated          bool
 }
 
 func (s *s2ExerciseSvc) CanManage(context.Context, uuid.UUID, uuid.UUID, bool) (bool, error) {
 	return s.canManage, nil
+}
+func (s *s2ExerciseSvc) CanRead(context.Context, uuid.UUID, uuid.UUID, bool) (bool, error) {
+	return s.canManage || s.canRead, nil
 }
 func (s *s2ExerciseSvc) GetExerciseByID(_ context.Context, _ uuid.UUID, includeHidden bool) (*dto.ExerciseDetailDTO, error) {
 	s.gotIncludeHidden = append(s.gotIncludeHidden, includeHidden)
@@ -73,9 +77,9 @@ func TestS2_ExerciseHandler_TestCaseAnChiChoNguoiQuanLy(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		canManage bool
-	}{{"học viên", false}, {"người quản lý", true}} {
+	}{{"học viên đã ghi danh", false}, {"người quản lý", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := &s2ExerciseSvc{canManage: tc.canManage}
+			svc := &s2ExerciseSvc{canManage: tc.canManage, canRead: true}
 			app := s2ExerciseApp(svc)
 			id := uuid.NewString()
 			for _, path := range []string{"/exercises/" + id, "/exercises/" + id + "/testcases"} {
@@ -92,6 +96,22 @@ func TestS2_ExerciseHandler_TestCaseAnChiChoNguoiQuanLy(t *testing.T) {
 				t.Fatalf("service phải được gọi 2 lần, nhận %v", svc.gotIncludeHidden)
 			}
 		})
+	}
+}
+
+// Người không mở được bài học nào chứa bài tập (chưa ghi danh khoá trả phí) nhận 404 như id không tồn tại,
+// service đọc đề/test không được gọi.
+func TestExerciseHandler_ReadRequiresLessonAccess(t *testing.T) {
+	svc := &s2ExerciseSvc{}
+	app := s2ExerciseApp(svc)
+	id := uuid.NewString()
+	for _, path := range []string{"/exercises/" + id, "/exercises/" + id + "/testcases"} {
+		if res, err := app.Test(httptest.NewRequest("GET", path, nil), -1); err != nil || res.StatusCode != fiber.StatusNotFound {
+			t.Fatalf("%s bởi người chưa ghi danh: %v %v, muốn 404", path, res, err)
+		}
+	}
+	if len(svc.gotIncludeHidden) != 0 {
+		t.Fatalf("service đọc bài tập vẫn bị gọi: %v", svc.gotIncludeHidden)
 	}
 }
 
