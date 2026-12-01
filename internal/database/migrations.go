@@ -258,6 +258,12 @@ func RunPostMigrations(db *gorm.DB) error {
 			sql:  buildCheckConstraintSQL("courses", "chk_courses_status", "status", model.CourseStatuses),
 		},
 		{
+			// Hình thức học của khoá (2026-12-01): AutoMigrate thêm cột delivery_mode NOT NULL DEFAULT 'self_paced' (mọi khoá
+			// cũ = self_paced) và CHECK khi thiếu theo TÊN; khối này đồng bộ CHECK với model.CourseDeliveryModes (SSOT).
+			name: "chk_courses_delivery_mode to model.CourseDeliveryModes",
+			sql:  buildCheckConstraintSQL("courses", "chk_courses_delivery_mode", "delivery_mode", model.CourseDeliveryModes),
+		},
+		{
 			// Phase 3: FK cho courses.reviewed_by (cột do AutoMigrate thêm, không kèm FK).
 			name: "fk courses.reviewed_by -> users (phase-3 approval)",
 			sql:  buildForeignKeySQL("courses", "fk_courses_reviewed_by", "reviewed_by"),

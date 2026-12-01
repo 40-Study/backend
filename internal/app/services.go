@@ -47,11 +47,13 @@ type Services struct {
 	Cart     *service.CartService
 	// ClassSelection: chọn lớp khi mua khoá (lớp mở, kiểm lựa chọn, xếp lớp sau thanh toán + thông báo).
 	ClassSelection *service.ClassSelectionService
-	CourseService  *service.CourseService
-	Section        *service.SectionService
-	Lesson         *service.LessonService
-	LessonContent  *service.LessonContentService
-	Enrollment     *service.EnrollmentService
+	// CourseIntake: đăng ký nhận thông báo khai giảng của khoá học theo lớp (+ báo khi lớp mở).
+	CourseIntake  *service.CourseIntakeService
+	CourseService *service.CourseService
+	Section       *service.SectionService
+	Lesson        *service.LessonService
+	LessonContent *service.LessonContentService
+	Enrollment    *service.EnrollmentService
 
 	// ===== Upload & Video =====
 	Upload          *service.UploadService
@@ -347,6 +349,7 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	// (Payment) — cả 2 hàm dựng bản tx-bound của các repo này tại chỗ (từ txRepo.TxDB()) mỗi khi
 	// cần. paymentEventRepo (Minor, review vòng 4b/5): xóa hẳn khỏi tham số NewPaymentService.
 	classSelectionSvc := service.NewClassSelectionService(repos.ClassSelection, repos.Class)
+	courseIntakeSvc := service.NewCourseIntakeService(repos.CourseIntake, classSelectionSvc)
 	orderSvc := service.NewOrderService(
 		repos.Order,
 		repos.OrderItem,
@@ -449,15 +452,16 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		// ===== Course Management =====
 		Category:       service.NewCategoryService(repos.Category),
 		Tag:            service.NewTagService(repos.Tag),
-		Cart:           service.NewCartService(repos.CartItem, repos.Course, repos.Enrollment).WithClassSelection(classSelectionSvc, repos.ClassSelection),
+		Cart:           service.NewCartService(repos.CartItem, repos.Course, repos.Enrollment).WithClassSelection(classSelectionSvc, repos.ClassSelection).WithCohortGate(classSelectionSvc),
 		ClassSelection: classSelectionSvc,
+		CourseIntake:   courseIntakeSvc,
 		// C-1 (review vòng 2): toán hạng repos.Enrollment thêm vào để GetCourseByID tính được
 		// locked/lock_reason/progress theo người đang xem (xem service.NewCourseService).
-		CourseService: service.NewCourseService(repos.Course, repos.Category, repos.Tag, repos.Enrollment),
+		CourseService: service.NewCourseService(repos.Course, repos.Category, repos.Tag, repos.Enrollment).WithIntakeCounter(courseIntakeSvc),
 		Section:       service.NewSectionService(repos.Section, repos.Course, repos.Enrollment),
 		Lesson:        service.NewLessonService(repos.Lesson, repos.Section, repos.Course, repos.Enrollment).WithUploadOwnership(uploadSvc),
 		LessonContent: service.NewLessonContentService(repos.Lesson, repos.Section, repos.Course, repos.Enrollment, uploadSvc),
-		Enrollment:    service.NewEnrollmentService(repos.Enrollment, repos.Course, repos.Lesson, repos.VideoUpload),
+		Enrollment:    newEnrollmentService(repos, classSelectionSvc),
 
 		// ===== Upload & Video =====
 		Upload:          service.NewUploadService(resources.MinioClient, resources.Config),
@@ -679,4 +683,15 @@ func coinTransactionServiceOrNil(svc *service.TransactionService) service.Transa
 func wireClassSelection(s *Services) {
 	s.ClassSelection.SetNotifier(s.Notification)
 	s.Class.WithJoinNotifier(s.ClassSelection)
+	// Khoá học theo lớp: lớp mở -> báo người đã đăng ký nhận thông báo khai giảng.
+	s.CourseIntake.SetNotifier(s.Notification)
+	s.Class.WithOpenNotifier(s.CourseIntake)
+}
+
+// newEnrollmentService dựng EnrollmentService kèm chặn ghi danh khoá học theo lớp chưa có lớp mở còn chỗ và dọn giỏ sau ghi danh.
+func newEnrollmentService(repos *Repositories, gate service.CohortPurchaseGate) *service.EnrollmentService {
+	svc := service.NewEnrollmentService(repos.Enrollment, repos.Course, repos.Lesson, repos.VideoUpload)
+	svc.SetCohortGate(gate)
+	svc.SetCartRepo(repos.CartItem)
+	return svc
 }

@@ -28,13 +28,14 @@ type CourseBrief struct {
 	Title        string
 	Status       string
 	InstructorID uuid.UUID
+	DeliveryMode string
 }
 
 // GetCourseBrief trả nil khi khoá không tồn tại (kể cả đã xoá mềm).
 func (r *ClassSelectionRepository) GetCourseBrief(ctx context.Context, courseID uuid.UUID) (*CourseBrief, error) {
 	var c CourseBrief
 	res := r.db.WithContext(ctx).Model(&model.Course{}).
-		Select("id", "title", "status", "instructor_id").Where("id = ?", courseID).Limit(1).Scan(&c)
+		Select("id", "title", "status", "instructor_id", "delivery_mode").Where("id = ?", courseID).Limit(1).Scan(&c)
 	if res.Error != nil {
 		return nil, res.Error
 	}

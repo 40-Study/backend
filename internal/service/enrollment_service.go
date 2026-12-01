@@ -87,7 +87,14 @@ type EnrollmentService struct {
 	videoUploadRepo repository.VideoUploadRepositoryInterface
 	// onLessonCompleted (lane BE-LIVE-GAME, C3): xem SetLessonCompletedHook (enrollment_lesson_completed_hook.go).
 	onLessonCompleted LessonCompletedHook
+	// cohortGate: chặn ghi danh khoá học theo lớp chưa có lớp mở còn chỗ (nil = không chặn). Xem SetCohortGate.
+	cohortGate CohortPurchaseGate
+	// cartRepo: gỡ khoá khỏi giỏ sau khi ghi danh miễn phí (nil = không dọn). Xem SetCartRepo (enrollment_cart_cleanup.go).
+	cartRepo repository.CartItemRepositoryInterface
 }
+
+// SetCohortGate nối chặn ghi danh miễn phí khoá học theo lớp khi chưa có lớp mở còn chỗ (409 COURSE_NO_OPEN_CLASS).
+func (s *EnrollmentService) SetCohortGate(g CohortPurchaseGate) { s.cohortGate = g }
 
 func NewEnrollmentService(
 	enrollmentRepo repository.EnrollmentRepositoryInterface,
@@ -144,6 +151,14 @@ func (s *EnrollmentService) Enroll(ctx context.Context, userID, courseID uuid.UU
 		return nil, ErrEnrollmentAlreadyExists
 	}
 
+	// Khoá học theo lớp chưa có lớp mở còn chỗ: chưa ghi danh được (sau các lỗi ẩn/ngừng bán/trả phí/đã ghi danh). Lớp học viên chọn
+	// (nếu có) đã được handler kiểm trước nên CLASS_FULL/CLASS_NOT_OPEN thắng.
+	if s.cohortGate != nil {
+		if err := s.cohortGate.EnsureCohortPurchasable(ctx, course); err != nil {
+			return nil, err
+		}
+	}
+
 	if existing != nil && existing.DeletedAt.Valid {
 		// Re-enroll: khôi phục bản ghi cũ thay vì INSERT mới (tránh vi phạm unique index),
 		// đồng thời reset tiến trình học về trạng thái ban đầu.
@@ -174,6 +189,7 @@ func (s *EnrollmentService) Enroll(ctx context.Context, userID, courseID uuid.UU
 		if err := s.courseRepo.IncrementTotalStudents(ctx, courseID, 1); err != nil {
 			return nil, err
 		}
+		s.removeEnrolledFromCart(ctx, userID, courseID)
 		// Re-enroll vua reset tien do hoc tren bang enrollments, nhung KHONG xoa lesson_progress cu
 		// (cac dong do thuoc ban ghi enrollment duoc khoi phuc) — nguoi hoc quay lai van dang co
 		// 5640s da xem, tra 0 o day la noi doi.
@@ -198,6 +214,7 @@ func (s *EnrollmentService) Enroll(ctx context.Context, userID, courseID uuid.UU
 	if err := s.courseRepo.IncrementTotalStudents(ctx, courseID, 1); err != nil {
 		return nil, err
 	}
+	s.removeEnrolledFromCart(ctx, userID, courseID)
 
 	// Ghi danh vua tao: chua the co ban ghi lesson_progress nao, nhung van gan tuong minh qua
 	// setWatchedSeconds de moi noi tao DTO deu di qua cung mot duong.

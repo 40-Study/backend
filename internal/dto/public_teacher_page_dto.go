@@ -25,6 +25,7 @@ type PublicTeacherCourseDTO struct {
 	ShortDescription  *string          `json:"short_description"`
 	ThumbnailURL      *string          `json:"thumbnail_url"`
 	Level             string           `json:"level"`
+	DeliveryMode      string           `json:"delivery_mode"`
 	Price             decimal.Decimal  `json:"price"`
 	DiscountPrice     *decimal.Decimal `json:"discount_price"`
 	IsFree            bool             `json:"is_free"`

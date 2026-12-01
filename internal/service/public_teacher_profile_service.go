@@ -104,6 +104,7 @@ func toPublicTeacherCourseDTO(c model.Course) dto.PublicTeacherCourseDTO {
 		ShortDescription:  c.ShortDescription,
 		ThumbnailURL:      c.ThumbnailURL,
 		Level:             c.Level,
+		DeliveryMode:      c.DeliveryMode,
 		Price:             c.Price,
 		DiscountPrice:     c.DiscountPrice,
 		IsFree:            c.IsFree,

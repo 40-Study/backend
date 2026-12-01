@@ -212,6 +212,9 @@ func completeOrderFulfillment(
 		}
 	}
 
+	// Khoá đã ghi danh không còn nằm trong giỏ (cả buy_now, nơi tạo đơn không đụng giỏ). Lỗi không làm hỏng fulfillment.
+	removeFulfilledFromCartTx(ctx, tx, order.UserID, items)
+
 	// item 24: voucher usage log (bảng vouchers) thay cho coupon usage (bảng coupons đã bỏ —
 	// xem comment VoucherID/CouponID tại model.Order). used_count đã reserve lúc tạo đơn
 	// (H2-05) — ở đây chỉ ghi log.

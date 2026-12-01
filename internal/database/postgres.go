@@ -125,6 +125,7 @@ func Migrate(db *gorm.DB) error {
 		// ===== 9. Cart & Wishlist (phụ thuộc User, Course) =====
 		&model.Wishlist{},
 		&model.CartItem{},
+		&model.CourseIntakeSubscription{}, // đăng ký báo khai giảng của khoá học theo lớp
 
 		// ===== 10. Quiz & Assessment (phụ thuộc Course) =====
 		&model.Quiz{},

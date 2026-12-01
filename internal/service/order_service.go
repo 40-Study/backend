@@ -346,6 +346,19 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 		return nil, err
 	}
 
+	// Khoá học theo lớp chưa có lớp mở còn chỗ: không tạo đơn (cả cart lẫn buy_now). Khoá đã chọn lớp hợp lệ (ở trên) bỏ qua; lớp
+	// đầy/đóng đã trả CLASS_FULL/CLASS_NOT_OPEN từ bước trước, nên lỗi lớp thắng.
+	if s.classSelection != nil {
+		for i := range courses {
+			if classPicks[courses[i].ID] != nil {
+				continue
+			}
+			if err := s.classSelection.EnsureCohortPurchasable(ctx, &courses[i]); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	// Giá hiệu lực (khuyến mãi nếu có) — phải KHỚP tổng giỏ hàng (cart_service), xem
 	// Course.EffectivePrice. Smoke test 11/09: giỏ 499.000đ nhưng đơn tính 999.000đ.
 	subtotal := decimal.Zero

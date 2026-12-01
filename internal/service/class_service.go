@@ -153,6 +153,27 @@ type ClassService struct {
 	authz             ClassAuthorizer
 	// joinNotifier: báo học viên khi được thêm tay vào lớp (nil = không báo). Xem WithJoinNotifier.
 	joinNotifier ClassJoinNotifier
+	// openNotifier: báo người chờ khai giảng khi khoá có lớp mở còn chỗ (nil = không báo). Xem WithOpenNotifier.
+	openNotifier ClassOpenedNotifier
+}
+
+// ClassOpenedNotifier: báo học viên đã đăng ký nhận thông báo khai giảng khi khoá GIỜ mua được (CourseIntakeService). Tự kiểm
+// "có lớp mở còn chỗ" và idempotent, nên gọi sau mọi thao tác có thể mở lớp hoặc nhả chỗ.
+type ClassOpenedNotifier interface {
+	NotifyIfCourseOpen(ctx context.Context, courseID uuid.UUID)
+}
+
+// WithOpenNotifier nối bộ báo khai giảng cho tạo/sửa lớp và gỡ học viên khỏi lớp (setter như WithJoinNotifier).
+func (s *ClassService) WithOpenNotifier(n ClassOpenedNotifier) *ClassService {
+	s.openNotifier = n
+	return s
+}
+
+// notifyIntakeIfCourseOpen: sau khi thao tác lớp đã ghi xong, báo người chờ khai giảng nếu khoá của lớp giờ có lớp mở còn chỗ.
+func (s *ClassService) notifyIntakeIfCourseOpen(ctx context.Context, class *model.Class) {
+	if s.openNotifier != nil && class != nil && class.CourseID != nil {
+		s.openNotifier.NotifyIfCourseOpen(ctx, *class.CourseID)
+	}
 }
 
 // ClassJoinNotifier: thông báo "đã được xếp vào lớp" cho học viên được giáo viên/tổ chức thêm tay (ClassSelectionService).
@@ -280,6 +301,7 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 	if err := s.classRepo.CreateWithPrimaryTeacher(ctx, class, primaryTeacher); err != nil {
 		return nil, err
 	}
+	s.notifyIntakeIfCourseOpen(ctx, class)
 
 	return s.toClassResponseDTO(ctx, class), nil
 }
@@ -514,6 +536,8 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 	if err := s.classRepo.Update(ctx, class); err != nil {
 		return nil, err
 	}
+	// Bật lớp, gia hạn end_date, tăng max_students hay đổi khoá đều có thể làm khoá mua được trở lại.
+	s.notifyIntakeIfCourseOpen(ctx, class)
 
 	return s.toClassResponseDTO(ctx, class), nil
 }
@@ -850,7 +874,12 @@ func (s *ClassService) RemoveStudentFromClass(ctx context.Context, classID, stud
 		return errors.New("student is not enrolled in this class")
 	}
 
-	return s.classRepo.RemoveStudent(ctx, classID, studentID)
+	if err := s.classRepo.RemoveStudent(ctx, classID, studentID); err != nil {
+		return err
+	}
+	// Gỡ học viên nhả một chỗ: lớp đang đầy có thể còn chỗ trở lại.
+	s.notifyIntakeIfCourseOpen(ctx, class)
+	return nil
 }
 
 func (s *ClassService) GetStudentsByClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, page, pageSize int) (*dto.StudentClassListResponseDTO, error) {

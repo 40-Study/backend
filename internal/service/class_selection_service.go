@@ -126,10 +126,7 @@ func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewe
 			d.Teachers = []dto.OpenClassTeacher{}
 		}
 		if c.MaxStudents != nil {
-			left := *c.MaxStudents - d.StudentCount
-			if left < 0 {
-				left = 0
-			}
+			left := seatsLeft(*c.MaxStudents, d.StudentCount)
 			d.SeatsLeft = &left
 			d.IsFull = left == 0
 		}
@@ -188,7 +185,7 @@ func (s *ClassSelectionService) ResolveClassPick(ctx context.Context, courseID, 
 		if err != nil {
 			return nil, err
 		}
-		if counts[classID] >= *class.MaxStudents {
+		if seatsLeft(*class.MaxStudents, counts[classID]) == 0 {
 			return nil, apperr.ConflictCode(ClassFullCode, "Lớp "+class.Name+" của khoá "+course.Title+" vừa hết chỗ, vui lòng chọn lớp khác").WithFields(fields)
 		}
 	}

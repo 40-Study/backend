@@ -20,9 +20,11 @@ import (
 func TestWireClassSelection_ManualEnrollWritesStudentNotification(t *testing.T) {
 	db := pgtest.IsolatedSchema(t, database.Migrate)
 	repos := InitRepositories(db)
+	classSelection := service.NewClassSelectionService(repos.ClassSelection, repos.Class)
 	s := &Services{
 		Class:          service.NewClassService(repos.Class, repos.Course, repos.Teacher, repos.Student, repos.ParentStudent),
-		ClassSelection: service.NewClassSelectionService(repos.ClassSelection, repos.Class),
+		ClassSelection: classSelection,
+		CourseIntake:   service.NewCourseIntakeService(repos.CourseIntake, classSelection),
 		Notification:   service.NewNotificationService(repos.Notification, socket.NewNotifier(socket.NewHub())),
 	}
 	wireClassSelection(s)

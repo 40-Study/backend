@@ -28,6 +28,8 @@ type CartService struct {
 	// classPicks/classSelRepo: kiểm tra + ghi lớp đã chọn (setter, nil = tính năng chọn lớp tắt: class_id bị bỏ qua).
 	classPicks   ClassPickResolver
 	classSelRepo *repository.ClassSelectionRepository
+	// cohortGate: chặn thêm khoá học theo lớp chưa có lớp mở còn chỗ (setter, nil = không chặn). Xem WithCohortGate.
+	cohortGate CohortPurchaseGate
 }
 
 func NewCartService(cartRepo repository.CartItemRepositoryInterface, courseRepo repository.CourseRepositoryInterface, enrollmentRepo repository.EnrollmentRepositoryInterface) *CartService {
@@ -41,6 +43,12 @@ func NewCartService(cartRepo repository.CartItemRepositoryInterface, courseRepo 
 // WithClassSelection nối kiểm tra lớp và kho ghi lớp cho giỏ hàng (setter để không đổi chữ ký constructor).
 func (s *CartService) WithClassSelection(picks ClassPickResolver, repo *repository.ClassSelectionRepository) *CartService {
 	s.classPicks, s.classSelRepo = picks, repo
+	return s
+}
+
+// WithCohortGate nối chặn mua khoá học theo lớp khi chưa có lớp mở còn chỗ (409 COURSE_NO_OPEN_CLASS).
+func (s *CartService) WithCohortGate(g CohortPurchaseGate) *CartService {
+	s.cohortGate = g
 	return s
 }
 
@@ -64,6 +72,13 @@ func (s *CartService) AddToCart(ctx context.Context, userID uuid.UUID, req dto.A
 	var pickedClass *model.Class
 	if req.ClassID != nil && s.classPicks != nil {
 		if pickedClass, err = s.classPicks.ResolveClassPick(ctx, req.CourseID, *req.ClassID); err != nil {
+			return nil, err
+		}
+	}
+
+	// Khoá học theo lớp chưa có lớp mở còn chỗ: chưa cho vào giỏ. Lớp đã chọn (hợp lệ, ở trên) chứng tỏ có lớp mở nên bỏ qua.
+	if pickedClass == nil && s.cohortGate != nil {
+		if err := s.cohortGate.EnsureCohortPurchasable(ctx, course); err != nil {
 			return nil, err
 		}
 	}
@@ -222,6 +237,7 @@ func toCartCourseInfoDTO(course *model.Course) *dto.CartCourseInfoDTO {
 		ThumbnailURL:      getStringPointer(course.ThumbnailURL),
 		Price:             course.Price,
 		Level:             course.Level,
+		DeliveryMode:      course.DeliveryMode,
 		TotalDurationMins: course.TotalDurationMins,
 		TotalLessons:      course.TotalLessons,
 		AverageRating:     course.AverageRating,
