@@ -1348,6 +1348,32 @@ Thông báo (`notification_type` mới): `absence_request_created` cho giảng v
 `absence_request_approved` / `absence_request_rejected` cho phụ huynh gửi đơn. `reference_type = "absence_request"`,
 `reference_id` = id đơn.
 
+### Lịch dạy của giảng viên (Discord: đơn xin nghỉ, trạng thái buổi, buổi từ lịch lặp, quyền điểm danh, giảng viên chính)
+
+Chỉ thêm trường mới, không đổi trường đang dùng.
+
+**Đơn xin nghỉ của giảng viên** (`teacher_leave_requests`): giảng viên xin nghỉ MỘT buổi của lớp mình được phân công (hoặc buổi mình được chỉ định dạy thay), có thể đề xuất người dạy thay. Chỉ thấy/rút đơn của chính mình. Trạng thái `pending`, `approved`, `rejected`, `cancelled`; đơn mới luôn `pending` (duyệt/từ chối chưa có API).
+
+| Method | Path | Body / query | Thành công |
+|---|---|---|---|
+| GET | `/api/me/leave-requests` | `?status=&page=&page_size=` (page_size tối đa 50) | `200` `data: { items[], total, page, page_size }` |
+| POST | `/api/me/leave-requests` | `{ "session_id": "<uuid>", "reason": "...", "substitute_teacher_id": "<uuid>" }` (reason bắt buộc, ≤ 1000; người dạy thay tuỳ chọn) | `201` `data` = đơn |
+| GET | `/api/me/leave-requests/:id` | | `200` `data` = đơn |
+| POST | `/api/me/leave-requests/:id/cancel` | rút đơn còn `pending` | `200` `data` = đơn |
+
+Một đơn: `{ id, teacher_id, session_id, class_id, class_name, session_number, session_date (YYYY-MM-DD), start_time, end_time, reason, status, substitute_teacher_id?, substitute_teacher_name?, review_note?, reviewed_by?, reviewed_at?, created_at, updated_at }`.
+Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự đề cử mình, không phải giảng viên, hoặc với lớp tổ chức không phải thành viên tổ chức), `400 ERR_INVALID_STATUS`, `404 ERR_NOT_FOUND` (buổi không thuộc lớp mình dạy, hoặc đơn của người khác), `409 ERR_SESSION_CANCELLED`, `409 ERR_SESSION_ALREADY_ENDED`, `409 ERR_LEAVE_REQUEST_DUPLICATE` (đã có đơn `pending`/`approved` cho buổi, DB chặn kể cả gửi đồng thời), `409 ERR_LEAVE_REQUEST_NOT_PENDING` (rút đơn đã xử lý).
+
+**Trạng thái buổi** suy ra lúc đọc từ giờ Việt Nam, dùng chung cho `GET /classes/:classId/sessions[/:id]`, phản hồi tạo/sửa buổi và các mục buổi của `/me/timetable?sessions_from&sessions_to`: buổi chưa huỷ/chưa hoàn tất thành `in_progress` từ đúng giờ bắt đầu và `completed` từ đúng giờ kết thúc (cột `status` không bị ghi lại). Thêm vào buổi: `student_count` (học viên đang học), `attendance_count` (số người trong đó đã có dòng điểm danh), `attendance_complete` (có học viên và đủ mọi người); cùng ba trường (con trỏ, chỉ khi người gọi là TEACHER) ở mục buổi của timetable.
+
+**Buổi thật từ một ngày của lịch lặp**: `POST /api/classes/:classId/sessions/from-schedule` `{ "schedule_id": "<uuid>", "date": "YYYY-MM-DD" }` (quyền như tạo buổi). Giờ lấy từ lịch, đổi giờ bằng `PUT .../sessions/:id`. `201 { data: buổi, created: true }` khi vừa tạo; gọi lại cùng (lịch, ngày), kể cả đồng thời, `200 { data: buổi cũ, created: false }`; buổi lẻ chưa gắn lịch ở đúng khung giờ đó được gắn vào lịch thay vì tạo trùng. Buổi mang `schedule_id` + `date` để client ẩn lần dự kiến. Lỗi: `400 SCHEDULE_DATE_MISMATCH` (sai thứ, ngoài hiệu lực, lịch đã tắt), `404` (lịch không thuộc lớp), `409 SESSION_OCCURRENCE_CANCELLED` (ngày đó đã huỷ có chủ ý), `409` trùng giờ như tạo buổi.
+
+**Quyền điểm danh theo buổi** (`GET/POST /sessions/:sessionId/attendances`, `/bulk`, `PUT /:id`): đọc = giảng viên chính, trợ giảng, người dạy thay đúng buổi đó, admin, chủ/quản trị tổ chức của lớp, người tạo lớp/chủ khoá; ghi = giảng viên chính, người dạy thay của buổi, admin (kể cả bổ sung sau khi buổi kết thúc; ghi trước NGÀY của buổi vẫn `422 ERR_SESSION_NOT_STARTED`). Trợ giảng, chủ/quản trị tổ chức, người tạo lớp và chủ khoá chỉ xem. Người không có quan hệ nào `403 ATTENDANCE_READ_FORBIDDEN` (trước đây 404); chỉ có quyền xem mà ghi `403 ATTENDANCE_WRITE_FORBIDDEN`. Chi tiết và danh sách buổi trả thêm `viewer: { teacher_role: primary|assistant|substitute|admin|manager, can_read_attendance, can_mark_attendance }` để mobile mở màn chỉ xem.
+
+**Người dạy thay**: `class_sessions.substitute_teacher_id` (nullable, trả ở buổi và mục timetable). `/me/timetable` của giảng viên thêm `teacher_role` (`primary|assistant|substitute`, buổi dạy thay luôn là `substitute`) và gồm cả buổi mình dạy thay dù lớp không thuộc `teacher_classes`; người dạy thay mở được chi tiết buổi và điểm danh đúng buổi đó. Chưa có API gán người dạy thay (dữ liệu demo seed sẵn cho `teacher2@demo.com`).
+
+**Một giảng viên chính mỗi lớp**: `teacher_classes.role = 'primary'` tối đa một dòng mỗi lớp (service kiểm + unique index một phần `uq_teacher_classes_one_primary`; lúc migrate nếu dữ liệu cũ còn lớp có nhiều giảng viên chính thì bỏ qua index và ghi log, không sửa dòng nào). `POST /classes/:id/teachers` không nêu `role`: `primary` nếu lớp chưa có, ngược lại `assistant` (trước đây luôn `primary`). `role: primary` khi lớp đã có: `409 PRIMARY_TEACHER_EXISTS` (lớp cá nhân: `409 PERSONAL_CLASS_ASSISTANT_ONLY`; lớp cá nhân chỉ thêm trợ giảng). Đổi giảng viên chính: `PUT /api/classes/:id/teachers/:teacherId` `{ "role": "primary" }` hoán vai với giảng viên chính cũ trong một transaction (lớp cá nhân `409 PERSONAL_CLASS_ASSISTANT_ONLY`; hạ người chính duy nhất xuống `assistant`, hay gỡ người đó khi lớp còn giảng viên khác: `409 PRIMARY_TEACHER_REQUIRED`). Luồng đơn/duyệt phân công lớp tổ chức chưa có.
+
 ### QA5 contract notes (backend-qa5)
 
 - **C1** `GET /api/assignments?session_id=` và `GET /api/classes/:classId/assignments`: mỗi bài có `my_submission: null | { id, status, score, max_score, submitted_at }` (bài nộp mới nhất của người gọi). `status` = `graded` khi đã có điểm (`score`/`max_score` là số), `submitted` khi đã nộp mà chưa chấm (`score`/`max_score` null).
