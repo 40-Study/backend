@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -287,5 +288,45 @@ func TestAssignmentSubmit_CompileOutputAndPerTestResults(t *testing.T) {
 	raw, _ := json.Marshal(row)
 	if strings.Contains(string(raw), "secret-hidden") || !strings.Contains(string(raw), `"tests":[`) {
 		t.Fatalf("GET /submissions/:id body: %s", raw)
+	}
+}
+
+func TestAssignmentSubmit_NoTestCasesNeverReportsJudgeBusy(t *testing.T) {
+	judge := &stallingJudge{status: 3}
+	e := newLiveJudgeEnv(t, judge)
+	if err := e.f.db.Where("assignment_id = ?", e.assignment.ID).Delete(&model.TestCase{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Published before tests were required: every submit is stored pending for the teacher, none waits
+	// for a grading that never comes.
+	for i := 0; i < 3; i++ {
+		sub, err := e.submit("print(input())")
+		if err != nil || sub.Verdict != model.VerdictPending {
+			t.Fatalf("submit %d to a code assignment without tests: %+v err=%v", i, sub, err)
+		}
+	}
+	if n := e.submissionCount(t); n != 3 || judge.calls != 0 {
+		t.Fatalf("rows=%d judge calls=%d, want 3 pending rows and no judge call", n, judge.calls)
+	}
+}
+
+func TestAssignmentSubmit_LateQuizScoreMatchesStoredScore(t *testing.T) {
+	e := newLiveJudgeEnv(t, &stallingJudge{status: 3})
+	quiz := `{"type":"multiple_choice","questions":[{"question":"1+1","answers":["1","2"],"correctIndex":1},{"question":"2+2","answers":["4","5"],"correctIndex":0}]}`
+	e.setAssignment(t, map[string]interface{}{"language": pq.StringArray{"json"}, "starter_code": quiz,
+		"end_time": time.Now().Add(-30 * time.Hour), "allow_late_submission": true, "late_penalty_percent": 10, "max_late_days": 3})
+	sub, err := e.svc.Submit(context.Background(), false, dto.CreateSubmissionDTO{AssignmentID: e.assignment.ID.String(), UserID: e.student.ID.String(), Language: "json", Code: `{"answers":[1,0]}`})
+	if err != nil || sub.LatePenaltyPercent != 20 {
+		t.Fatalf("late quiz submit: %+v err=%v", sub, err)
+	}
+	row := waitForGradedSubmission(t, e.f.db, sub.ID)
+	var saved struct {
+		Score int `json:"score"`
+	}
+	if err := json.Unmarshal([]byte(row.Code), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if row.Score != 80 || saved.Score != 80 {
+		t.Fatalf("late quiz: column score=%d, score in saved answers=%d, want both 80", row.Score, saved.Score)
 	}
 }

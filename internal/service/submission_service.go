@@ -323,13 +323,18 @@ func (s *SubmissionService) Submit(ctx context.Context, isAdmin bool, req dto.Cr
 
 	// QA6 S6-01 (C11): ngôn ngữ máy chấm không chạy được -> giữ bài ở "pending" chờ giảng viên chấm tay, không chấm.
 	judged := isNonJudgeSubmissionLanguage(submission.Language) || codeLanguageJudgeable(submission.Language)
+	var tests []model.TestCase
+	if codeLanguageJudgeable(submission.Language) {
+		if tests, err = s.testCaseRepo.GetByAssignment(ctx, assignmentID); err != nil {
+			return nil, err
+		}
+		// No test cases (published before tests were required): nothing reaches the judge and the row
+		// stays pending for the teacher, so there is no grading to wait for.
+		judged = len(tests) > 0
+	}
 	if judged && codeLanguageJudgeable(submission.Language) {
 		// One code submission per student and assignment is graded at a time: a burst of submits
 		// cannot fill the shared Judge0 queue.
-		tests, err := s.testCaseRepo.GetByAssignment(ctx, assignmentID)
-		if err != nil {
-			return nil, err
-		}
 		created, err := s.repo.CreateUnlessJudging(ctx, submission, time.Now().Add(-judgeBudget(len(tests), assignment.TimeLimit)), judgeableLanguageNames())
 		if err != nil {
 			return nil, err
@@ -555,6 +560,8 @@ func (s *SubmissionService) processMultipleChoiceSubmission(ctx context.Context,
 	}
 
 	// Update submission with score in Code field (JSON with results)
+	// Same late penalty as the stored submissions.score column, so a late quiz shows one number.
+	score = score * (100 - min(max(submission.LatePenaltyPercent, 0), 100)) / 100
 	resultJSON, _ := json.Marshal(map[string]interface{}{
 		"answers": studentSubmission.Answers,
 		"score":   score,

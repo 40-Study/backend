@@ -77,7 +77,12 @@ if ! mkdir "$CG" 2>/dev/null || ! echo $((MEM_KB * 1024)) > "$CG/memory.max" 2>/
     exec /usr/local/bin/isolate.original "${ARGS[@]}"
 fi
 echo 0 > "$CG/memory.swap.max" 2>/dev/null
-echo $$ > "$CG/cgroup.procs"
+if ! echo $$ > "$CG/cgroup.procs" 2>/dev/null; then
+    # Not to our stderr: that is the program's stderr file. PID 1's stderr is the container log.
+    echo "isolate wrapper: WARNING cannot join $CG, running box $BOX without the memory limit" >> /proc/1/fd/2 2>/dev/null
+    rmdir "$CG" 2>/dev/null
+    exec /usr/local/bin/isolate.original "${ARGS[@]}"
+fi
 # The OOM killer must pick the submission, never this wrapper (it still has to write the result).
 # isolate and the program start from 0 again, so they stay killable.
 echo -1000 > /proc/$$/oom_score_adj 2>/dev/null
