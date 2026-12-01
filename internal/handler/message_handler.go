@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"net/url"
 	"strconv"
 
 	"github.com/gofiber/fiber/v2"
@@ -569,7 +570,14 @@ func (h *MessageHandler) RemoveReaction(c *fiber.Ctx) error {
 		})
 	}
 
-	emoji := c.Params("emoji")
+	// Fiber không giải mã %XX của tham số đường dẫn: client gửi emoji đã mã hoá (👍 -> %F0%9F%91%8D) mà không giải
+	// mã thì không khớp dòng nào, DELETE trả 200 nhưng reaction vẫn còn. Giải mã đúng một lần.
+	emoji, unescapeErr := url.PathUnescape(c.Params("emoji"))
+	if unescapeErr != nil || emoji == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"message": "Invalid emoji",
+		})
+	}
 
 	if err := h.convService.RemoveReaction(c.Context(), userID, convID, messageID, emoji); err != nil {
 		if handled, werr := writeConversationAccessError(c, err); handled {

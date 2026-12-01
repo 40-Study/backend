@@ -18,6 +18,7 @@ type NotificationRepositoryInterface interface {
 	CreateBatch(notifications []model.Notification) error
 	Delete(id, userID uuid.UUID) error
 	GetSettingsByUserID(userID uuid.UUID) (*model.NotificationSettings, error)
+	GetSettingsByUserIDs(userIDs []uuid.UUID) ([]model.NotificationSettings, error)
 	UpsertSettings(settings *model.NotificationSettings) error
 }
 
@@ -119,6 +120,42 @@ func (r *NotificationRepository) GetSettingsByUserID(userID uuid.UUID) (*model.N
 	return &settings, nil
 }
 
+// GetSettingsByUserIDs trả các dòng cài đặt đã lưu của nhóm user; user chưa lưu bao giờ không có dòng (dùng mặc định).
+func (r *NotificationRepository) GetSettingsByUserIDs(userIDs []uuid.UUID) ([]model.NotificationSettings, error) {
+	var rows []model.NotificationSettings
+	if len(userIDs) == 0 {
+		return rows, nil
+	}
+	err := r.db.Where("user_id IN ?", userIDs).Find(&rows).Error
+	return rows, err
+}
+
+// UpsertSettings lưu cài đặt thông báo. Dòng đã có: Save ghi đủ mọi cột kể cả false. Dòng mới: các cột bool có
+// default:true nên INSERT của GORM thay false (zero value) bằng giá trị mặc định và ghi đè cả struct; vì vậy ghi lại
+// các cột cài đặt ngay sau INSERT (cùng transaction) rồi trả struct về đúng giá trị người dùng chọn.
 func (r *NotificationRepository) UpsertSettings(settings *model.NotificationSettings) error {
-	return r.db.Save(settings).Error
+	if settings.ID != uuid.Nil {
+		return r.db.Save(settings).Error
+	}
+	prefs := *settings
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(settings).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(settings).Updates(map[string]interface{}{
+			"email_course_updates":  prefs.EmailCourseUpdates,
+			"email_promotions":      prefs.EmailPromotions,
+			"email_recommendations": prefs.EmailRecommendations,
+			"push_course_updates":   prefs.PushCourseUpdates,
+			"push_quiz_reminders":   prefs.PushQuizReminders,
+			"push_promotions":       prefs.PushPromotions,
+			"push_achievements":     prefs.PushAchievements,
+			"push_streak_reminders": prefs.PushStreakReminders,
+		}).Error; err != nil {
+			return err
+		}
+		prefs.BaseModel = settings.BaseModel
+		*settings = prefs
+		return nil
+	})
 }
