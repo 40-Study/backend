@@ -64,18 +64,32 @@ func TestReminderSetting_TatNhacLuuVaTraFalse_Postgres(t *testing.T) {
 		t.Errorf("id phản hồi %s khác id trong DB %s", resp.ID, row.ID)
 	}
 
-	// Bật lại và thiếu is_enabled (mặc định bật) vẫn hoạt động; dòng không bị nhân đôi.
+	// Đã tắt rồi PUT không gửi is_enabled (chỉ đổi phút nhắc): giữ nguyên false, không tự bật lại.
 	resp, err = svc.UpdateReminderSetting(ctx, u.ID, dto.UpdateReminderSettingDTO{EventType: "class", RemindBeforeMinutes: []int32{15, 60}, Channels: []string{"push"}})
-	if err != nil || !resp.IsEnabled {
-		t.Fatalf("PUT không gửi is_enabled phải bật lại: %+v err=%v", resp, err)
+	if err != nil {
+		t.Fatalf("PUT không gửi is_enabled: %v", err)
 	}
 	row = stored(u.ID, "class")
-	if !row.IsEnabled || len(row.RemindBeforeMinutes) != 2 {
-		t.Errorf("DB sau khi bật lại: %+v", row)
+	if resp.IsEnabled || row.IsEnabled {
+		t.Errorf("cấu hình đã tắt, PUT thiếu is_enabled phải giữ false: phản hồi=%v DB=%v", resp.IsEnabled, row.IsEnabled)
 	}
+	if len(row.RemindBeforeMinutes) != 2 {
+		t.Errorf("phút nhắc phải được cập nhật: %+v", row)
+	}
+
+	// Bật lại tường minh.
+	if resp, err = svc.UpdateReminderSetting(ctx, u.ID, dto.UpdateReminderSettingDTO{EventType: "class", RemindBeforeMinutes: []int32{15}, Channels: []string{"push"}, IsEnabled: &on}); err != nil || !resp.IsEnabled || !stored(u.ID, "class").IsEnabled {
+		t.Fatalf("PUT is_enabled=true phải bật lại: %+v err=%v", resp, err)
+	}
+
+	// Cấu hình MỚI không gửi is_enabled: mặc định bật.
+	if resp, err = svc.UpdateReminderSetting(ctx, u.ID, dto.UpdateReminderSettingDTO{EventType: "livestream", RemindBeforeMinutes: []int32{10}, Channels: []string{"push"}}); err != nil || !resp.IsEnabled || !stored(u.ID, "livestream").IsEnabled {
+		t.Fatalf("cấu hình mới thiếu is_enabled phải bật: %+v err=%v", resp, err)
+	}
+
 	var n int64
 	f.db.Model(&model.ReminderSetting{}).Where("user_id = ?", u.ID).Count(&n)
-	if n != 2 {
-		t.Errorf("có %d dòng reminder_settings, muốn 2 (class + quiz)", n)
+	if n != 3 {
+		t.Errorf("có %d dòng reminder_settings, muốn 3 (class + quiz + livestream)", n)
 	}
 }

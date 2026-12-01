@@ -1019,7 +1019,7 @@ Sửa kèm: `PUT /api/notifications/settings` lần **đầu tiên** với giá 
 trước đây bị lưu và trả thành `true` (cột mặc định `true`); nay lưu và trả đúng `false`.
 
 **Nhắc lịch `PUT /api/reminders/settings` (2026-12-01).** Gửi `is_enabled: false` nay lưu và trả `false` (trước đây phản
-hồi và lần `GET` sau đều là `true`, cả khi tạo mới lẫn khi tắt cấu hình đang bật). Không gửi `is_enabled` vẫn nghĩa là bật.
+hồi và lần `GET` sau đều là `true`, cả khi tạo mới lẫn khi tắt cấu hình đang bật). Không gửi `is_enabled`: cấu hình mới được bật, cấu hình đã có **giữ nguyên** trạng thái đang lưu (không tự bật lại).
 `id` trong phản hồi là id thật của dòng (dòng cũ khi cập nhật).
 
 ---

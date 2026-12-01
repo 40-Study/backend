@@ -56,7 +56,7 @@ type ScheduleRepositoryInterface interface {
 
 	// ReminderSetting
 	GetReminderSettings(ctx context.Context, userID uuid.UUID) ([]model.ReminderSetting, error)
-	UpsertReminderSetting(ctx context.Context, setting *model.ReminderSetting) error
+	UpsertReminderSetting(ctx context.Context, setting *model.ReminderSetting, isEnabled *bool) error
 
 	// Timetable
 	GetStudentClassIDs(ctx context.Context, studentID uuid.UUID) ([]uuid.UUID, error)
@@ -447,19 +447,19 @@ func (r *ScheduleRepository) GetReminderSettings(ctx context.Context, userID uui
 
 // UpsertReminderSetting ghi (user_id, event_type) bằng MỘT câu INSERT ... ON CONFLICT DO UPDATE ... RETURNING. Không
 // dùng Create/Assign(struct) của GORM: cột is_enabled có default:true nên GORM thay false (zero value) bằng giá trị
-// mặc định khi INSERT và bỏ qua nó khi Assign, khiến tắt nhắc lịch từng bị lưu và trả lại thành true. RETURNING nạp lại
-// dòng thật (id cũ khi trùng) vào setting.
-func (r *ScheduleRepository) UpsertReminderSetting(ctx context.Context, setting *model.ReminderSetting) error {
+// mặc định khi INSERT và bỏ qua nó khi Assign, khiến tắt nhắc lịch từng bị lưu và trả lại thành true. isEnabled = nil
+// (client không gửi): dòng mới bật, dòng đã có GIỮ giá trị đang lưu. RETURNING nạp lại dòng thật vào setting.
+func (r *ScheduleRepository) UpsertReminderSetting(ctx context.Context, setting *model.ReminderSetting, isEnabled *bool) error {
 	return r.db.WithContext(ctx).Raw(`INSERT INTO reminder_settings
 		(user_id, event_type, remind_before_minutes, channels, is_enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, NOW(), NOW())
+		VALUES (?, ?, ?, ?, COALESCE(CAST(? AS boolean), true), NOW(), NOW())
 		ON CONFLICT (user_id, event_type) DO UPDATE SET
 			remind_before_minutes = EXCLUDED.remind_before_minutes,
 			channels = EXCLUDED.channels,
-			is_enabled = EXCLUDED.is_enabled,
+			is_enabled = COALESCE(CAST(? AS boolean), reminder_settings.is_enabled),
 			updated_at = NOW()
 		RETURNING id, user_id, event_type, remind_before_minutes, channels, is_enabled, created_at, updated_at`,
-		setting.UserID, setting.EventType, setting.RemindBeforeMinutes, setting.Channels, setting.IsEnabled).
+		setting.UserID, setting.EventType, setting.RemindBeforeMinutes, setting.Channels, isEnabled, isEnabled).
 		Scan(setting).Error
 }
 

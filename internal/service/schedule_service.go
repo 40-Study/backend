@@ -1340,13 +1340,9 @@ func (s *ScheduleService) UpdateReminderSetting(ctx context.Context, userID uuid
 		EventType:           req.EventType,
 		RemindBeforeMinutes: pq.Int32Array(req.RemindBeforeMinutes),
 		Channels:            pq.StringArray(req.Channels),
-		IsEnabled:           true,
 	}
-	if req.IsEnabled != nil {
-		setting.IsEnabled = *req.IsEnabled
-	}
-
-	if err := s.repo.UpsertReminderSetting(ctx, setting); err != nil {
+	// Không gửi is_enabled: cấu hình mới bật, cấu hình đã có giữ nguyên trạng thái bật/tắt đang lưu.
+	if err := s.repo.UpsertReminderSetting(ctx, setting, req.IsEnabled); err != nil {
 		return nil, err
 	}
 
