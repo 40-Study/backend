@@ -15,6 +15,11 @@ import (
 
 func TestClassCreatedByBackfill_GiangVienPrimarySomNhat_ChayLaiKhongDoiGi(t *testing.T) {
 	db := pgtest.IsolatedSchema(t, Migrate)
+	// Dữ liệu cũ có nhiều giảng viên chính một lớp: dựng lại tình trạng trước khi có unique index một giảng viên chính (migrate sẽ bỏ
+	// qua index khi gặp dữ liệu như vậy, xem teacher_primary_unique.go).
+	if err := db.Exec(`DROP INDEX IF EXISTS ` + teacherPrimaryUniqueIndex).Error; err != nil {
+		t.Fatal(err)
+	}
 	first, second, assistant, realOwner := backfillUser(t, db, "first"), backfillUser(t, db, "second"),
 		backfillUser(t, db, "assistant"), backfillUser(t, db, "owner")
 	now := time.Now()
