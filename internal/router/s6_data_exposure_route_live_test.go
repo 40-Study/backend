@@ -209,10 +209,14 @@ func TestS6_ReviewRoute_ChiHocVienGhiDanhTungVai(t *testing.T) {
 	path := "/api/courses/" + e.course.ID.String() + "/reviews"
 	body := `{"rating":5,"comment":"Rat hay"}`
 
-	for _, who := range []string{"stranger", "teacher"} {
+	// Hai ca 403 có mã riêng để client không phải đọc câu chữ: người chưa ghi danh NOT_ENROLLED, chủ khoá OWN_COURSE.
+	for who, want := range map[string]struct{ code, text string }{
+		"stranger": {"NOT_ENROLLED", "đăng ký khoá học"},
+		"teacher":  {"OWN_COURSE", "khoá học của chính mình"},
+	} {
 		status, raw := e.do(t, who, "POST", path, body)
-		if status != fiber.StatusForbidden || !strings.Contains(raw, "đăng ký khoá học") {
-			t.Errorf("%s đánh giá khoá chưa ghi danh: %d %s, muốn 403 kèm thông báo tiếng Việt", who, status, raw)
+		if status != fiber.StatusForbidden || !strings.Contains(raw, `"code":"`+want.code+`"`) || !strings.Contains(raw, want.text) {
+			t.Errorf("%s đánh giá: %d %s, muốn 403 code %s kèm thông báo tiếng Việt", who, status, raw, want.code)
 		}
 	}
 	if status, raw := e.do(t, "", "POST", path, body); status != fiber.StatusUnauthorized {

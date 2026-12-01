@@ -97,6 +97,15 @@ func requireAppErrStatus(t *testing.T, name string, err error, status int) {
 	}
 }
 
+// requireAppErrCode: như requireAppErrStatus và kiểm thêm mã lỗi ổn định mà client dùng để phân biệt các ca 403.
+func requireAppErrCode(t *testing.T, name string, err error, status int, code string) {
+	t.Helper()
+	var known *apperr.KnownError
+	if !errors.As(err, &known) || known.Status != status || known.Code != code {
+		t.Errorf("%s: err=%v, muốn lỗi nghiệp vụ HTTP %d code %s", name, err, status, code)
+	}
+}
+
 func TestS6_Review_ChiHocVienGhiDanhMoiDuocDanhGia(t *testing.T) {
 	f := newS2Fixture(t)
 	ctx := context.Background()
@@ -120,12 +129,16 @@ func TestS6_Review_ChiHocVienGhiDanhMoiDuocDanhGia(t *testing.T) {
 	svc := NewReviewService(repository.NewReviewRepository(f.db), repository.NewCourseRepository(f.db), repository.NewEnrollmentRepository(f.db), nil)
 	req := dto.CreateReviewDTO{Rating: 5, Comment: "Tuyet voi"}
 
-	for name, u := range map[string]model.User{"người chưa ghi danh": stranger, "chủ khoá (không ghi danh)": owner, "đơn đã hoàn tiền": refunded} {
-		got, err := svc.CreateReview(ctx, u.ID, course.ID, req)
+	// Mỗi ca 403 có mã riêng: học viên chưa (hoặc không còn) ghi danh = NOT_ENROLLED, chủ khoá = OWN_COURSE.
+	for name, c := range map[string]struct {
+		u    model.User
+		code string
+	}{"người chưa ghi danh": {stranger, "NOT_ENROLLED"}, "chủ khoá (không ghi danh)": {owner, "OWN_COURSE"}, "đơn đã hoàn tiền": {refunded, "NOT_ENROLLED"}} {
+		got, err := svc.CreateReview(ctx, c.u.ID, course.ID, req)
 		if got != nil {
 			t.Errorf("%s: vẫn tạo được đánh giá", name)
 		}
-		requireAppErrStatus(t, name, err, http.StatusForbidden)
+		requireAppErrCode(t, name, err, http.StatusForbidden, c.code)
 	}
 	var n int64
 	f.db.Model(&model.Review{}).Where("course_id = ?", course.ID).Count(&n)
@@ -141,7 +154,7 @@ func TestS6_Review_ChiHocVienGhiDanhMoiDuocDanhGia(t *testing.T) {
 	if got != nil {
 		t.Errorf("chủ khoá tự ghi danh: vẫn tự đánh giá được khoá của mình")
 	}
-	requireAppErrStatus(t, "chủ khoá tự ghi danh", err, http.StatusForbidden)
+	requireAppErrCode(t, "chủ khoá tự ghi danh", err, http.StatusForbidden, "OWN_COURSE")
 	f.db.Model(&model.Review{}).Where("course_id = ?", course.ID).Count(&n)
 	if n != 0 {
 		t.Fatalf("có %d đánh giá của chủ khoá", n)

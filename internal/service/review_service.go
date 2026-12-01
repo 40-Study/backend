@@ -39,10 +39,10 @@ func NewReviewService(repo repository.ReviewRepositoryInterface, courseRepo repo
 // Trước đây chỉ cần đăng nhập nên ai cũng chấm sao được khoá chưa từng học (và đơn đã hoàn tiền vẫn
 // giữ được đánh giá): làm sai điểm trung bình hiển thị công khai. Hoàn tiền soft-delete enrollment
 // (admin_order_service.go: revokeEnrollmentsForRefund) nên "đã hoàn tiền" tự rơi vào nhánh này.
-var ErrReviewNotEnrolled = apperr.Forbidden("Bạn cần đăng ký khoá học này mới đánh giá được")
+var ErrReviewNotEnrolled = apperr.ForbiddenCode("NOT_ENROLLED", "Bạn cần đăng ký khoá học này mới đánh giá được")
 
 // ErrReviewOwnCourse: giảng viên (chủ khoá) không được đánh giá khoá của chính mình.
-var ErrReviewOwnCourse = apperr.Forbidden("Bạn không thể đánh giá khoá học của chính mình")
+var ErrReviewOwnCourse = apperr.ForbiddenCode("OWN_COURSE", "Bạn không thể đánh giá khoá học của chính mình")
 
 // recomputeCourseRatingStats (H6) tính lại average_rating/total_reviews thật từ
 // bảng reviews rồi ghi vào courses, gọi sau mỗi lần tạo/xoá review để 2 cột này
@@ -83,17 +83,9 @@ func (s *ReviewService) invalidateRatingCache(ctx context.Context, courseID uuid
 }
 
 func (s *ReviewService) CreateReview(ctx context.Context, userID, courseID uuid.UUID, req dto.CreateReviewDTO) (*dto.ReviewResponseDTO, error) {
-	// S6: phải có ghi danh còn hiệu lực (chưa bị xoá mềm do huỷ/hoàn tiền) — đang học hoặc đã hoàn thành.
-	// Lỗi hạ tầng trả nguyên để không biến sự cố DB thành "chưa ghi danh".
-	enrollment, err := s.enrollmentRepo.GetByUserAndCourse(ctx, userID, courseID)
-	if err != nil {
-		return nil, err
-	}
-	if enrollment == nil {
-		return nil, ErrReviewNotEnrolled
-	}
 	// Lane P (câu hỏi mở 4 của rà soát phân quyền): chủ khoá tự ghi danh khoá miễn phí của mình rồi
-	// tự chấm 5 sao làm sai điểm trung bình công khai — không được đánh giá khoá của chính mình.
+	// tự chấm 5 sao làm sai điểm trung bình công khai — không được đánh giá khoá của chính mình. Kiểm TRƯỚC ghi danh để
+	// chủ khoá luôn nhận OWN_COURSE (dù có tự ghi danh hay không), không lẫn với NOT_ENROLLED của học viên.
 	if s.courseRepo != nil {
 		course, err := s.courseRepo.GetByID(ctx, courseID)
 		if err != nil {
@@ -102,6 +94,15 @@ func (s *ReviewService) CreateReview(ctx context.Context, userID, courseID uuid.
 		if course != nil && course.InstructorID == userID {
 			return nil, ErrReviewOwnCourse
 		}
+	}
+	// S6: phải có ghi danh còn hiệu lực (chưa bị xoá mềm do huỷ/hoàn tiền) — đang học hoặc đã hoàn thành.
+	// Lỗi hạ tầng trả nguyên để không biến sự cố DB thành "chưa ghi danh".
+	enrollment, err := s.enrollmentRepo.GetByUserAndCourse(ctx, userID, courseID)
+	if err != nil {
+		return nil, err
+	}
+	if enrollment == nil {
+		return nil, ErrReviewNotEnrolled
 	}
 
 	// Check if already reviewed
