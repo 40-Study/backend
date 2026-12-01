@@ -40,6 +40,22 @@ Thiếu nhóm `RABBITMQ_*` thì backend vẫn chạy nhưng báo `403 username o
 not allowed`, kèm theo đó là queue bài tập / chứng chỉ / lời mời phụ huynh không
 hoạt động.
 
+### URL file cho điện thoại/máy khác (`MINIO_PUBLIC_ENDPOINT`)
+
+Mọi URL file trả cho client (ảnh upload, presigned tải tài liệu bài học, URL upload video) dựng từ
+`MINIO_PUBLIC_ENDPOINT`; để trống thì dùng địa chỉ nội bộ `MINIO_HOST:MINIO_PORT` (`internal/storage/public_url.go`).
+Với `MINIO_HOST=localhost` và biến này trống, URL có dạng `http://localhost:9000/...`: chỉ chính máy chạy backend
+mở được, điện thoại hay máy khác thì không. Đây là cấu hình, không phải lỗi code.
+
+- Ngoài `ENVIRONMENT=dev|test`, backend dừng khởi động nếu thiếu `MINIO_PUBLIC_ENDPOINT`
+  (`internal/config/minio_public_endpoint.go`).
+- Presigned URL (tài liệu bài học, upload video) được ký theo host `MINIO_HOST:MINIO_PORT`; host nằm trong chữ ký
+  (`X-Amz-SignedHeaders=host`). Nếu `MINIO_PUBLIC_ENDPOINT` khác host đó, đường đi tới MinIO phải chuyển header `Host`
+  về đúng `MINIO_HOST:MINIO_PORT`, không thì MinIO trả `SignatureDoesNotMatch`.
+- Thử trên điện thoại cùng mạng LAN khi backend chạy trên máy (như mục 4): cách đơn giản nhất là đặt
+  `MINIO_HOST=<IP LAN của máy>`, `MINIO_PORT=<cổng MinIO publish ra máy, MINIO_API_HOST_PORT của compose>` và để
+  `MINIO_PUBLIC_ENDPOINT` trống, để host ký và host điện thoại gọi trùng nhau.
+
 ## 3. Seed dữ liệu
 
 ```bash

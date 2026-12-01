@@ -968,7 +968,7 @@ path/body field nào — chỉ thêm kiểm quyền.
 
 | Method | Path | Handler | Mô tả |
 |--------|------|---------|-------|
-| GET | `/api/discussions` | ListPosts | Lấy posts (public) — `?category=` lọc theo chuyên mục; `category=general` gồm cả bài `general` và bài chưa phân loại (category NULL/rỗng), khớp số đếm chip "Chung" của web |
+| GET | `/api/discussions` | ListPosts | Lấy posts (public, đăng nhập tuỳ chọn để có `user_vote`) — `?category=` lọc theo chuyên mục; `category=general` gồm cả bài `general` và bài chưa phân loại (category NULL/rỗng), khớp số đếm chip "Chung" của web |
 | GET | `/api/discussions/:slug` | GetPostBySlug | Post theo slug |
 | POST | `/api/discussions` | CreatePost | Tạo post — nhận thêm `lesson_id` (optional, Phase 1 §5) |
 | GET | `/api/lessons/:lessonId/discussions` | ListByLesson | Hỏi đáp theo bài (Phase 1 §5) — `?page=&limit=`, cùng shape `ListPosts`, **yêu cầu đăng nhập (xem CAO-5 dưới)** |
@@ -982,7 +982,8 @@ TRƯỚC ĐÂY đăng ký "public" (không auth) — nhưng handler đã viết 
 để tính `user_vote` (đúng như `ListPosts`), nên trên đường public thật, `user_id` không bao giờ
 được điền và `user_vote` LUÔN sai/rỗng ngay cả với chính người đang đăng nhập. Route này giờ nằm
 sau `AuthMiddleware` — **cần token hợp lệ** (đổi từ public sang yêu cầu đăng nhập), đổi lại
-`user_vote` tính đúng. `GET /api/discussions` (không theo lesson) KHÔNG đổi, vẫn public.
+`user_vote` tính đúng. `GET /api/discussions` (không theo lesson) vẫn public, nay đăng nhập tuỳ chọn để trả `user_vote`
+(xem mục "API học viên" 12/2026).
 
 ---
 
@@ -1518,6 +1519,46 @@ cần `can_view_progress`). `reference_type: "user"`, `reference_id` = id con. D
 achievement_id?, achievement_name? }`. Mốc chuỗi ngày học: `StreakService.RecordActivity` (C3) gửi `child_achievement` sau khi ghi chuỗi khi chạm mốc 3, 7, 14, 30, 60, 100, 365 ngày (`achievement_id` vắng, `achievement_name` = "Chuỗi N ngày học liên tục").
 Thông báo đơn xin phép vắng (`absence_request_created`/`approved`/`rejected`) cũng kèm `data`: `{ child_id, child_name,
 session_id, request_id }`; `reference_type: "absence_request"`, `reference_id` = id đơn như cũ.
+
+### API học viên: hồ sơ, bài tập, diễn đàn, đánh giá, cuộc thi (12/2026)
+
+Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi hành vi ghi rõ bên dưới (`full_name` của hồ sơ, `pending_assignments`).
+
+- `GET /api/users/:id/public-profile`
+  - **Đổi hành vi:** với người xem không phải chính chủ hay admin, `full_name` **không còn trả** khi hồ sơ bị rút gọn
+    (`is_private: true`: `profile_visibility` = `private`, hoặc `friends` mà người xem không phải bạn) hoặc khi chủ hồ sơ chọn
+    `leaderboard_display` = `username`/`anonymous` (kể cả hồ sơ công khai). Hiển thị `user_name` thay thế. Chính chủ và admin
+    vẫn thấy `full_name`.
+  - `stats.level`, `stats.level_progress` suy ra từ `stats.total_points`: 500 điểm một cấp, `level = total_points / 500 + 1`,
+    `level_progress = (total_points % 500) * 100 / 500` (0-99). Không còn đọc cột `user_points.level` (trước nay không đường
+    nào cập nhật nên đứng yên ở 1/0 với mọi user ngoài seed).
+  - `stats.weekly_study_minutes`: mảng 7 số nguyên, phút học của 7 ngày gần nhất theo ngày Việt Nam (UTC+7), phần tử cuối là
+    hôm nay. Nguồn: `active_seconds` của các phiên học đã chốt (`learning_sessions`, cùng nguồn với "phút học" của báo cáo
+    phụ huynh), gom theo ngày bắt đầu phiên, mỗi ngày = tổng giây / 60 (làm tròn xuống). Phiên còn mở chưa được tính. Hồ sơ
+    rút gọn trả `[]`.
+- `GET /api/enrollments?status=active`, field `pending_assignments` của mỗi khoá: **đổi hành vi**, nay chỉ gồm bài học viên
+  **chưa nộp lần nào**. Bài đã nộp (kể cả đang chờ chấm `pending` hoặc bị chấm sai) không còn được đếm; bài nộp đã xoá thì
+  coi như chưa nộp. Trước đây chỉ loại bài có bài nộp `accepted`.
+- `GET /api/me/assignments`: mỗi phần tử thêm `class_name` (lớp của bài; bài theo phiên livestream lấy lớp của phiên) và
+  `course_id` (khoá của phiên, không có thì khoá của lớp). Vắng khi không xác định được (vd lớp không gắn khoá).
+- `GET /api/discussions`: gắn đăng nhập tuỳ chọn như `GET /api/discussions/:slug`. Có token hợp lệ thì mỗi bài có
+  `user_vote` (`upvote`/`downvote`, vắng khi chưa vote). Không token vẫn `200` như cũ; token hỏng/hết hạn: `401` (giống route
+  chi tiết).
+- `POST /api/courses/:courseId/reviews`: hai lỗi 403 có mã riêng, câu `message` giữ nguyên:
+  `403 { "code": "OWN_COURSE", "message": "Bạn không thể đánh giá khoá học của chính mình" }` (chủ khoá, có hay không tự ghi
+  danh: kiểm trước ghi danh) và `403 { "code": "NOT_ENROLLED", "message": "Bạn cần đăng ký khoá học này mới đánh giá được" }`.
+- `GET /api/contests/:slug`: tham số nhận cả **id (UUID)** lẫn slug. UUID tra theo id trước, không thấy thì tra như slug.
+  Cùng luật hiển thị: bản nháp của người khác hay id không có trả `404 CONTEST_NOT_FOUND`.
+- `GET /api/contests/:id/leaderboard`: mỗi dòng thêm `user_id` để mở hồ sơ. `null` khi thí sinh chọn ẩn danh
+  (`leaderboard_display = anonymous`), trừ với chính họ và admin (cùng luật với `user_name`/`avatar_url`).
+- `GET /api/attempts/:attemptId/progress`: thêm `saved_answers: [{ question_id, selected_answer_ids?, text_answer? }]`, các
+  đáp án đã lưu qua `POST /api/attempts/:attemptId/save-answer` (mỗi câu giữ bản lưu mới nhất, xếp theo `question_id`), để
+  client khôi phục bài đang làm. `[]` khi chưa lưu gì, bài đã nộp, hoặc người xem không phải chủ bài làm. Hai route này
+  **không phục vụ cuộc thi**: với quiz gắn cuộc thi, thí sinh nhận `403 QUIZ_LOCKED_BY_CONTEST` ở cả hai; bài thi cuộc thi
+  nộp một lần qua `POST /api/contests/:id/submit` và hiện chưa có lưu nháp phía server.
+- `GET /api/lessons/:lessonId/attachments`: host của `url` lấy từ `MINIO_PUBLIC_ENDPOINT` (trống thì là
+  `MINIO_HOST:MINIO_PORT`). URL `http://localhost:9000/...` nghĩa là môi trường chưa đặt biến này; xem
+  `docs/local-development-seed.md` (mục cấu hình `.env`).
 
 ---
 
