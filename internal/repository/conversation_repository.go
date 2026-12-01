@@ -32,6 +32,7 @@ type ConversationParticipantRepositoryInterface interface {
 	UpdateMuted(ctx context.Context, convID, userID uuid.UUID, muted bool) error
 	UpdatePinned(ctx context.Context, convID, userID uuid.UUID, pinned bool) error
 	IncrementUnreadExcept(ctx context.Context, convID, senderID uuid.UUID) error
+	ListActiveRecipients(ctx context.Context, convID, excludeUserID uuid.UUID) ([]ParticipantRecipient, error)
 	GetTotalUnread(ctx context.Context, userID uuid.UUID) (int, error)
 	GetUnreadCounts(ctx context.Context, userID uuid.UUID) ([]struct {
 		ConversationID uuid.UUID
@@ -231,6 +232,23 @@ func (r *ConversationParticipantRepository) UpdatePinned(ctx context.Context, co
 	return r.db.WithContext(ctx).Model(&model.ConversationParticipant{}).
 		Where("conversation_id = ? AND user_id = ?", convID, userID).
 		Update("is_pinned", pinned).Error
+}
+
+// ParticipantRecipient: phần tối thiểu của một thành viên cần để phát sự kiện tới kênh cá nhân của họ.
+type ParticipantRecipient struct {
+	UserID  uuid.UUID
+	IsMuted bool
+}
+
+// ListActiveRecipients: user_id + is_muted của các thành viên còn trong hội thoại (left_at IS NULL) trừ excludeUserID.
+// Chỉ chọn hai cột, không preload User: gọi trên MỖI tin gửi đi.
+func (r *ConversationParticipantRepository) ListActiveRecipients(ctx context.Context, convID, excludeUserID uuid.UUID) ([]ParticipantRecipient, error) {
+	var out []ParticipantRecipient
+	err := r.db.WithContext(ctx).Model(&model.ConversationParticipant{}).
+		Select("user_id", "is_muted").
+		Where("conversation_id = ? AND left_at IS NULL AND user_id <> ?", convID, excludeUserID).
+		Scan(&out).Error
+	return out, err
 }
 
 func (r *ConversationParticipantRepository) IncrementUnreadExcept(ctx context.Context, convID, senderID uuid.UUID) error {

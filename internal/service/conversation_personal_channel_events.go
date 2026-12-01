@@ -19,7 +19,7 @@ const conversationPreviewRunes = 100
 // (chưa mở hội thoại, hội thoại mới) vẫn biết có tin mới. Lỗi đọc thành viên chỉ log: tin đã lưu và đã phát ở kênh
 // hội thoại, sự kiện phụ này không được làm hỏng việc gửi.
 func (s *ConversationService) publishNewMessageToParticipants(ctx context.Context, senderID uuid.UUID, msg dto.MessageResponse) {
-	participants, err := s.participantRepo.ListByConversationID(ctx, msg.ConversationID)
+	recipients, err := s.participantRepo.ListActiveRecipients(ctx, msg.ConversationID, senderID)
 	if err != nil {
 		log.Printf("[conversation] không đọc được thành viên hội thoại %s để phát tin mới lên kênh cá nhân: %v", msg.ConversationID, err)
 		return
@@ -30,10 +30,7 @@ func (s *ConversationService) publishNewMessageToParticipants(ctx context.Contex
 			preview += "…"
 		}
 	}
-	for _, p := range participants {
-		if p.UserID == senderID {
-			continue
-		}
+	for _, p := range recipients {
 		s.notifier.SendToUser(p.UserID, socket.EventConversationNewMessage, socket.ConversationNewMessagePayload{
 			ConversationID: msg.ConversationID,
 			MessageID:      msg.ID,
