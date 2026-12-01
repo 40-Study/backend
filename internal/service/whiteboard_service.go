@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,6 +28,8 @@ type WhiteboardService struct {
 	// livestreamSvc (V3-6, issue #58): nguon su that duy nhat cho "nguoi nay co quan he gi voi
 	// phien khong" — xem LivestreamService.EnsureSessionMember.
 	livestreamSvc LivestreamServiceInterface
+	// isAdmin: xem SetAdminCheck.
+	isAdmin func(ctx context.Context, userID uuid.UUID) bool
 }
 
 func NewWhiteboardService(
@@ -46,7 +47,7 @@ func NewWhiteboardService(
 }
 
 func (s *WhiteboardService) GetSnapshot(ctx context.Context, userID, sessionID uuid.UUID) (*dto.WhiteboardSnapshotResponseDTO, error) {
-	if err := s.livestreamSvc.EnsureSessionMember(ctx, sessionID, userID); err != nil {
+	if err := s.ensureBoardMember(ctx, sessionID, userID); err != nil {
 		return nil, err
 	}
 
@@ -85,7 +86,7 @@ func (s *WhiteboardService) SaveSnapshot(ctx context.Context, userID uuid.UUID, 
 		return err
 	}
 
-	if err := s.livestreamSvc.EnsureSessionMember(ctx, sessionID, userID); err != nil {
+	if err := s.ensureBoardMember(ctx, sessionID, userID); err != nil {
 		return err
 	}
 
@@ -98,7 +99,11 @@ func (s *WhiteboardService) SaveSnapshot(ctx context.Context, userID uuid.UUID, 
 		return err
 	}
 	if session != nil && session.Settings.WhiteboardLocked {
-		if err := s.livestreamSvc.EnsureSessionManage(ctx, sessionID, userID); err != nil {
+		allowed, err := s.canWriteLockedBoard(ctx, sessionID, userID)
+		if err != nil {
+			return err
+		}
+		if !allowed {
 			return ErrWhiteboardLocked
 		}
 	}
@@ -125,7 +130,7 @@ func (s *WhiteboardService) SaveSnapshot(ctx context.Context, userID uuid.UUID, 
 }
 
 func (s *WhiteboardService) BroadcastEvent(ctx context.Context, userID, sessionID uuid.UUID, event dto.WhiteboardEventDTO, livekitSvc LivekitServiceInterface) error {
-	if err := s.livestreamSvc.EnsureSessionMember(ctx, sessionID, userID); err != nil {
+	if err := s.ensureBoardMember(ctx, sessionID, userID); err != nil {
 		return err
 	}
 
@@ -140,11 +145,12 @@ func (s *WhiteboardService) BroadcastEvent(ctx context.Context, userID, sessionI
 	// Bảng khoá chỉ chặn người thường (sự kiện bị bỏ, giữ hành vi cũ); host/GV lớp/instructor khoá vẫn phát được,
 	// trước đây sự kiện của chính người khoá bảng cũng bị bỏ.
 	if session.Settings.WhiteboardLocked {
-		if err := s.livestreamSvc.EnsureSessionManage(ctx, sessionID, userID); err != nil {
-			if IsForbiddenErr(err) || errors.Is(err, ErrClassNotFound) {
-				return nil
-			}
+		allowed, err := s.canWriteLockedBoard(ctx, sessionID, userID)
+		if err != nil {
 			return err
+		}
+		if !allowed {
+			return nil
 		}
 	}
 

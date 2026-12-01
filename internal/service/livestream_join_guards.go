@@ -12,9 +12,9 @@ import (
 	"study.com/v1/internal/model"
 )
 
-// ErrLivekitUnavailable: LiveKit đã cấu hình nhưng không trả lời (sai địa chỉ, chưa chạy, mạng). Khác
-// ErrLivekitNotConfigured (thiếu biến môi trường). Handler trả 503 ERR_LIVE_UNAVAILABLE kèm reason LIVEKIT_UNREACHABLE;
-// startSession trả lỗi này TRƯỚC khi ghi DB nên phiên vẫn "scheduled".
+// ErrLivekitUnavailable: LiveKit đã cấu hình nhưng không gọi được ở tầng mạng (sai địa chỉ, chưa chạy, timeout) —
+// xem isLivekitUnreachable. Khác ErrLivekitNotConfigured (thiếu biến môi trường). Handler trả 503 ERR_LIVE_UNAVAILABLE
+// kèm reason LIVEKIT_UNREACHABLE; startSession trả lỗi này TRƯỚC khi ghi DB nên phiên vẫn "scheduled".
 var ErrLivekitUnavailable = errors.New("livekit server is unreachable")
 
 // Mã lỗi ổn định của POST /livestream/:id/join khi phiên không vào được (409). Trường "error" giữ chuỗi cũ (trước đây

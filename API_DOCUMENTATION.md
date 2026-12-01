@@ -1254,9 +1254,14 @@ Thông báo (`notification_type` mới): `absence_request_created` cho giảng v
 `LIVEKIT_NODE_IP` hoặc `LIVEKIT_NODE_PORT` trả `503` với `{ "code": "ERR_LIVE_UNAVAILABLE", "message": "Dịch vụ học trực tuyến hiện chưa sẵn sàng. ..." }`
 (không còn `500` "missing API key"). Khởi động API ghi log `[LIVEKIT] CHƯA CẤU HÌNH, thiếu: ...`.
 
-LiveKit **đã cấu hình nhưng không gọi được** (sai `LIVEKIT_NODE_IP`/`LIVEKIT_NODE_PORT`, LiveKit chưa chạy) khi
-`POST /api/livestream/:id/start`: `503` với cùng `code` và thêm `"reason": "LIVEKIT_UNREACHABLE"`; buổi vẫn `scheduled`
-(trước: `500`). Dev cục bộ: xem `docs/livekit-local-development.md`.
+`POST /api/livestream/:id/start` khi LiveKit đã cấu hình nhưng tạo phòng lỗi (trước: `500`; buổi luôn giữ `scheduled`):
+
+- Lỗi mạng (không phân giải được host, connection refused, timeout; vd sai `LIVEKIT_NODE_IP`/`LIVEKIT_NODE_PORT`,
+  LiveKit chưa chạy): `503` `{ "code": "ERR_LIVE_UNAVAILABLE", "reason": "LIVEKIT_UNREACHABLE", "message": ... }`.
+- LiveKit trả lời nhưng từ chối (sai khoá/secret, request không hợp lệ) hoặc request bị huỷ: `502`
+  `{ "code": "ERR_LIVE_ROOM_FAILED", "reason": "LIVEKIT_REQUEST_FAILED", "message": ... }`.
+
+Dev cục bộ: xem `docs/livekit-local-development.md`.
 
 ### Vào phòng, chat và bảng trắng livestream (12/2026)
 
@@ -1284,7 +1289,10 @@ Các endpoint livestream khác trả "không có buổi" (`ErrSessionNotFound`) 
 
 - Bảng khoá: host, giáo viên lớp, instructor khoá vẫn phát được sự kiện (`POST /api/whiteboard/:sessionId/event`); người
   khác vẫn bị bỏ qua lặng lẽ như cũ (`200`, không phát).
+- Admin hệ thống (quyền `SYSTEM_SETTINGS_MANAGE`) đọc, lưu, phát sự kiện bảng trắng của mọi buổi, kể cả khi bảng khoá
+  (khớp quyền giám sát khi `join`). Học sinh lưu snapshot khi bảng khoá: `403` `message: WHITEBOARD_LOCKED` (như cũ).
 - `version` của snapshot do server giữ: lần lưu đầu là `1`, mỗi lần lưu sau tăng 1. `version` client gửi bị bỏ qua.
+  Lưu là một câu upsert theo `session_id`, nên hai lần lưu đầu cùng lúc không còn trả `500`.
 
 **Chat (LiveKit data channel)**
 

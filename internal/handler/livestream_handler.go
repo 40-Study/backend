@@ -45,6 +45,8 @@ func NewLivestreamHandler(svc service.LivestreamServiceInterface, permChecker *m
 }
 
 // livestreamUnavailableMessage: câu tiếng Việt hiển thị thẳng cho người dùng khi dịch vụ học trực tuyến chưa sẵn sàng.
+const livestreamRoomFailedMessage = "Không tạo được phòng học trực tuyến. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
+
 const livestreamUnavailableMessage = "Dịch vụ học trực tuyến hiện chưa sẵn sàng. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
 
 // respondForbiddenOrError (V3-6/V3-7, issue #58) gom MOT cho duy nhat viec phan loai loi cua moi
@@ -76,6 +78,11 @@ func respondForbiddenOrError(c *fiber.Ctx, err error) error {
 		// xử lý như nhau, reason giúp người vận hành phân biệt với trường hợp thiếu cấu hình.
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 			"code": "ERR_LIVE_UNAVAILABLE", "reason": "LIVEKIT_UNREACHABLE", "message": livestreamUnavailableMessage,
+		})
+	case errors.Is(err, service.ErrLivekitRequestFailed):
+		// LiveKit trả lời nhưng từ chối/lỗi (sai khoá, request không hợp lệ, bị huỷ): lỗi phía upstream, không phải "không gọi được".
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
+			"code": "ERR_LIVE_ROOM_FAILED", "reason": "LIVEKIT_REQUEST_FAILED", "message": livestreamRoomFailedMessage,
 		})
 	case errors.Is(err, service.ErrSessionNotFound):
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"code": apperr.NotFoundCode, "message": "Không tìm thấy buổi học.", "error": err.Error()})

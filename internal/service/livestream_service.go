@@ -598,12 +598,12 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 		Metadata:        string(settingsJSON),
 	}
 	if _, err := s.livekitSvc.CreateRoom(ctx, livekitReq); err != nil {
-		if errors.Is(err, ErrLivekitNotConfigured) {
-			return nil, fmt.Errorf("failed to create livekit room: %w", err)
+		// Chưa ghi DB nên phiên vẫn "scheduled". Lỗi mạng -> 503, lỗi khác của LiveKit -> 502 (xem classifyCreateRoomError).
+		kind := classifyCreateRoomError(err)
+		if kind != ErrLivekitNotConfigured {
+			log.Printf("[LIVEKIT] tạo phòng %s thất bại: %v", session.RoomName, err)
 		}
-		// LiveKit đã cấu hình nhưng không gọi được: 503 thay vì 500, chưa ghi DB nên phiên vẫn "scheduled".
-		log.Printf("[LIVEKIT] tạo phòng %s thất bại: %v", session.RoomName, err)
-		return nil, fmt.Errorf("failed to create livekit room: %w", ErrLivekitUnavailable)
+		return nil, fmt.Errorf("failed to create livekit room: %w", kind)
 	}
 
 	if err := s.repo.StartSession(ctx, session.ID); err != nil {

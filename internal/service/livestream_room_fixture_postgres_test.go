@@ -1,7 +1,7 @@
 package service
 
-// Fixture Postgres thật (schema tạm) cho vào phòng, chat và bảng trắng của một buổi live: một lớp có host, một giáo
-// viên lớp, một học sinh lớp; LiveKit giả ghi lại token đã cấp và các gói data channel đã phát.
+// Fixture Postgres thật (schema tạm) cho vào phòng, chat và bảng trắng của một buổi live: một lớp (thuộc một khoá có
+// instructor) có host, một giáo viên lớp, một học sinh lớp; LiveKit giả ghi lại token đã cấp và các gói data channel đã phát.
 
 import (
 	"context"
@@ -88,6 +88,7 @@ type liveRoomFixture struct {
 	svc                     *LivestreamService
 	classID                 uuid.UUID
 	host, teacher, student  uuid.UUID
+	instructor              uuid.UUID // instructor của khoá chứa lớp
 	studentFullName, hostFN string
 }
 
@@ -98,7 +99,10 @@ func newLiveRoomFixture(t *testing.T) *liveRoomFixture {
 	f.host = f.user(f.hostFN)
 	f.teacher = f.user("Thầy Trợ Giảng")
 	f.student = f.user(f.studentFullName)
-	class := model.Class{Name: "Lớp live " + uuid.NewString()[:8]}
+	f.instructor = f.user("Giảng Viên Khoá")
+	course := model.Course{InstructorID: f.instructor, Title: "Khoá live", Slug: "qa-live-" + uuid.NewString(), Status: model.CourseStatusPublished}
+	mustCreate(t, db, &course)
+	class := model.Class{Name: "Lớp live " + uuid.NewString()[:8], CourseID: &course.ID}
 	mustCreate(t, db, &class)
 	f.classID = class.ID
 	mustCreate(t, db, &model.TeacherClass{TeacherID: f.teacher, ClassID: class.ID})

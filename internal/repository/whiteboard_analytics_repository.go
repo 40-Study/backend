@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"study.com/v1/internal/model"
 )
 
@@ -37,27 +38,21 @@ func (r *WhiteboardRepository) GetSnapshot(ctx context.Context, sessionID uuid.U
 	return &snapshot, nil
 }
 
+// SaveSnapshot ghi snapshot bằng MỘT câu upsert theo session_id (unique): hai lần lưu đầu chạy đồng thời không còn
+// đụng unique index rồi trả 500 như kiểu "đọc rồi mới tạo" trước đây. Lần lưu đầu version = 1; mỗi lần sau tăng 1.
+// Dòng đã xoá mềm (DeleteSnapshot) được dùng lại như bản mới: bỏ deleted_at, version về 1.
 func (r *WhiteboardRepository) SaveSnapshot(ctx context.Context, snapshot *model.WhiteboardSnapshot) error {
-	var existing model.WhiteboardSnapshot
-	err := r.db.WithContext(ctx).
-		Where("session_id = ?", snapshot.SessionID).
-		First(&existing).Error
-
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return r.db.WithContext(ctx).Create(snapshot).Error
-		}
-		return err
-	}
-
-	return r.db.WithContext(ctx).
-		Model(&model.WhiteboardSnapshot{}).
-		Where("session_id = ?", snapshot.SessionID).
-		Updates(map[string]interface{}{
-			"snapshot_data": snapshot.SnapshotData,
-			"version":       gorm.Expr("version + 1"),
+	snapshot.Version = 1
+	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "session_id"}},
+		DoUpdates: clause.Assignments(map[string]interface{}{
+			"snapshot_data": gorm.Expr("EXCLUDED.snapshot_data"),
+			"version":       gorm.Expr("CASE WHEN whiteboard_snapshots.deleted_at IS NULL THEN whiteboard_snapshots.version + 1 ELSE 1 END"),
 			"saved_at":      gorm.Expr("CURRENT_TIMESTAMP"),
-		}).Error
+			"updated_at":    gorm.Expr("CURRENT_TIMESTAMP"),
+			"deleted_at":    nil,
+		}),
+	}).Create(snapshot).Error
 }
 
 func (r *WhiteboardRepository) DeleteSnapshot(ctx context.Context, sessionID uuid.UUID) error {

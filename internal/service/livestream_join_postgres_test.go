@@ -112,28 +112,3 @@ func TestLivestreamJoin_DisplayNameComesFromProfileNotBody(t *testing.T) {
 		t.Errorf("roster user_name = %q, muốn %q", list[0].UserName, f.studentFullName)
 	}
 }
-
-func TestLivestreamStart_LivekitUnreachableKeepsSessionScheduled(t *testing.T) {
-	f := newLiveRoomFixture(t)
-	ctx := context.Background()
-	f.lk.createRoomErr = errors.New(`twirp error internal: failed to do request: dial tcp: lookup host.docker.internal: no such host`)
-	s := f.session(model.LivestreamStatusScheduled, time.Minute, 100, false)
-
-	_, err := f.svc.Start(ctx, f.host, false, s.ID)
-	if !errors.Is(err, ErrLivekitUnavailable) {
-		t.Fatalf("err = %v, muốn ErrLivekitUnavailable", err)
-	}
-	var got model.LivestreamSession
-	if err := f.db.First(&got, "id = ?", s.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != model.LivestreamStatusScheduled || got.StartedAt != nil {
-		t.Fatalf("trạng thái sau khi start lỗi = %s (started_at %v), muốn scheduled", got.Status, got.StartedAt)
-	}
-
-	// Thiếu cấu hình vẫn là lỗi riêng của nó.
-	f.lk.createRoomErr = ErrLivekitNotConfigured
-	if _, err := f.svc.Start(ctx, f.host, false, s.ID); !errors.Is(err, ErrLivekitNotConfigured) || errors.Is(err, ErrLivekitUnavailable) {
-		t.Fatalf("thiếu cấu hình: err = %v", err)
-	}
-}

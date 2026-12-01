@@ -51,6 +51,8 @@ func TestRespondForbiddenOrError_JoinAndStartFailuresHaveStableCodes(t *testing.
 			WithFields(map[string]any{"error": "session has ended"}), fiber.StatusConflict, service.JoinCodeSessionEnded, map[string]any{"error": "session has ended"}},
 		{"LiveKit không gọi được", fmt.Errorf("failed to create livekit room: %w", service.ErrLivekitUnavailable),
 			fiber.StatusServiceUnavailable, "ERR_LIVE_UNAVAILABLE", map[string]any{"reason": "LIVEKIT_UNREACHABLE"}},
+		{"LiveKit từ chối request", fmt.Errorf("failed to create livekit room: %w", service.ErrLivekitRequestFailed),
+			fiber.StatusBadGateway, "ERR_LIVE_ROOM_FAILED", map[string]any{"reason": "LIVEKIT_REQUEST_FAILED"}},
 	}
 	for _, c := range cases {
 		app := fiber.New()
