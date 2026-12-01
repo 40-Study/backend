@@ -524,6 +524,12 @@ func RunPostMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Unique index "một giảng viên chính mỗi lớp": dò lớp có nhiều giảng viên chính trước, có thì bỏ qua và ghi log,
+	// xem teacher_primary_unique.go.
+	if err := runTeacherPrimaryUnique(db); err != nil {
+		return err
+	}
+
 	logNotValidCheckConstraints(db)
 
 	log.Printf("Post-migrations applied: %d statement group(s)\n", len(statements))

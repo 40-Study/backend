@@ -41,6 +41,16 @@ type ClassRepositoryInterface interface {
 	AssignTeacher(ctx context.Context, tc *model.TeacherClass) error
 	AssignTeachers(ctx context.Context, tcs []*model.TeacherClass) error
 	RemoveTeacher(ctx context.Context, classID, teacherID uuid.UUID) error
+	// GetTeacherRole: vai (primary/assistant) của giảng viên trong lớp; "" khi chưa được phân công.
+	GetTeacherRole(ctx context.Context, classID, teacherID uuid.UUID) (string, error)
+	// GetPrimaryTeacherID: giảng viên chính hiện tại của lớp; nil khi lớp chưa có.
+	GetPrimaryTeacherID(ctx context.Context, classID uuid.UUID) (*uuid.UUID, error)
+	// SwapPrimaryTeacher đặt teacherID làm giảng viên chính và hạ giảng viên chính cũ (nếu có) xuống trợ giảng trong MỘT transaction.
+	SwapPrimaryTeacher(ctx context.Context, classID, teacherID uuid.UUID) error
+	// CountOtherPrimaryTeachers: số giảng viên chính của lớp không kể teacherID (dữ liệu cũ có thể có nhiều hơn một).
+	CountOtherPrimaryTeachers(ctx context.Context, classID, teacherID uuid.UUID) (int64, error)
+	// SetTeacherRole đổi vai một giảng viên của lớp, không hoán vai; false khi giảng viên không thuộc lớp.
+	SetTeacherRole(ctx context.Context, classID, teacherID uuid.UUID, role string) (bool, error)
 	GetTeachers(ctx context.Context, classID uuid.UUID, page, pageSize int) ([]model.TeacherClass, int64, error)
 	GetTeacherCount(ctx context.Context, classID uuid.UUID) (int64, error)
 

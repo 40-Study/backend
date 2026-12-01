@@ -32,6 +32,7 @@ func SetupClassRoutes(
 
 		// Teacher-Class
 		classes.Post("/:id/teachers", classHandler.AssignTeacherToClass)
+		classes.Put("/:id/teachers/:teacherId", classHandler.ChangeTeacherRole)
 		classes.Delete("/:id/teachers/:teacherId", classHandler.RemoveTeacherFromClass)
 		classes.Get("/:id/teachers", classHandler.GetTeachersByClass)
 		classes.Get("/:id/assignable-teachers", classHandler.SearchAssignableTeachers)

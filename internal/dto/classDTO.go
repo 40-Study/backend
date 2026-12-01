@@ -83,6 +83,11 @@ type AssignTeacherDTO struct {
 	Role      string    `json:"role" validate:"omitempty,oneof=primary assistant"`
 }
 
+// ChangeTeacherRoleDTO — PUT /classes/:id/teachers/:teacherId: đổi vai giảng viên đã gán. role=primary hoán vai với giảng viên chính cũ.
+type ChangeTeacherRoleDTO struct {
+	Role string `json:"role" validate:"required,oneof=primary assistant"`
+}
+
 type AssignTeachersDTO struct {
 	Teachers []AssignTeacherDTO `json:"teachers" validate:"required,min=1,dive"`
 }
