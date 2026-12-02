@@ -117,6 +117,8 @@ func (f *pfFixture) assign(ownerType string, ownerID, tierID uuid.UUID, paidUnti
 	f.t.Helper()
 	sub, err := f.svc.Assign(context.Background(), f.admin.ID, dto.PlatformFeeAssignRequest{
 		OwnerType: ownerType, OwnerID: ownerID, TierID: tierID, Period: model.PlatformFeePeriodMonthly, PaidUntil: paidUntil,
+		// Dữ liệu test cần hạn ngắn; luật báo trước 30 ngày có test riêng.
+		ForceShortNotice: true,
 	})
 	if err != nil {
 		f.t.Fatalf("gán mức phí: %v", err)
@@ -132,6 +134,24 @@ func (f *pfFixture) expire(subID uuid.UUID, ago time.Duration) {
 		f.t.Fatalf("đặt hết hạn: %v", err)
 	}
 	f.advance(0)
+}
+
+func (f *pfFixture) invoice(id uuid.UUID) model.PlatformFeeInvoice {
+	f.t.Helper()
+	var inv model.PlatformFeeInvoice
+	if err := f.db.First(&inv, "id = ?", id).Error; err != nil {
+		f.t.Fatalf("đọc hoá đơn: %v", err)
+	}
+	return inv
+}
+
+func (f *pfFixture) review(bankTxnID string) model.PlatformFeePaymentReview {
+	f.t.Helper()
+	var rv model.PlatformFeePaymentReview
+	if err := f.db.First(&rv, "bank_transaction_id = ?", bankTxnID).Error; err != nil {
+		f.t.Fatalf("đọc khoản đối soát %s: %v", bankTxnID, err)
+	}
+	return rv
 }
 
 func (f *pfFixture) sub(id uuid.UUID) model.PlatformSubscription {
@@ -418,7 +438,9 @@ func TestPlatformFee_OrgExpiryBlocksClassStudents(t *testing.T) {
 	}
 }
 
-func TestPlatformFee_OldInvoicePaidAfterReassignCreditsCurrentSubscription(t *testing.T) {
+// Bỏ áp phí huỷ hoá đơn chờ. Tiền tới theo mã cũ (kể cả sau khi gán lại) không bao giờ tự cộng hạn: vào hàng đối soát;
+// admin chọn cộng hạn thì cộng vào đăng ký hiện tại của cùng chủ.
+func TestPlatformFee_OldInvoiceAfterReassignGoesToReview(t *testing.T) {
 	f := newPFFixture(t)
 	ctx := context.Background()
 	teacher := f.user("pf-reassign")
@@ -432,20 +454,30 @@ func TestPlatformFee_OldInvoicePaidAfterReassignCreditsCurrentSubscription(t *te
 	if err := f.svc.Unassign(ctx, first.ID); err != nil {
 		t.Fatalf("bỏ áp: %v", err)
 	}
-	// Chưa gán lại: tiền vào hoá đơn cũ không tự ghi nhận (để admin đối soát), giao dịch không bị tiêu thụ.
+	if got := f.invoice(inv.ID); got.Status != model.PlatformInvoiceCancelled || got.CancelReason == nil || *got.CancelReason != model.PlatformInvoiceCancelUnassigned {
+		t.Fatalf("bỏ áp phải huỷ hoá đơn chờ (UNASSIGNED): %+v", got)
+	}
 	txn := "PF-TX-" + uuid.NewString()[:8]
 	f.bank.pay(inv.PaymentCode, txn, "500000", f.now)
-	if _, err := f.svc.VerifyInvoiceAdmin(ctx, inv.ID); !errors.Is(err, ErrPlatformFeeSubNotFound) {
-		t.Fatalf("chủ không còn đăng ký: err=%v", err)
-	}
 	paidUntil := f.now.Add(10 * 24 * time.Hour).Truncate(time.Second)
 	second := f.assign(model.PlatformFeeTargetTeacher, teacher.ID, tier.ID, &paidUntil)
 	got, err := f.svc.VerifyInvoiceAdmin(ctx, inv.ID)
-	if err != nil || got.Status != model.PlatformInvoicePaid || got.SubscriptionID != second.ID {
-		t.Fatalf("hoá đơn cũ phải cộng vào đăng ký hiện tại: %+v err=%v", got, err)
+	if err != nil || got.Status != model.PlatformInvoiceCancelled || !got.ReviewPending {
+		t.Fatalf("hoá đơn đã huỷ không được tự ghi nhận, phải vào đối soát: %+v err=%v", got, err)
+	}
+	if s := f.sub(second.ID); !s.PaidUntil.Equal(paidUntil) {
+		t.Fatalf("không được cộng hạn: %s", s.PaidUntil)
+	}
+	rv := f.review(txn)
+	out, err := f.svc.ResolvePaymentReview(ctx, f.admin.ID, rv.ID, dto.PlatformFeeResolveReviewRequest{Action: model.PlatformPaymentReviewExtend})
+	if err != nil || out.Status != model.PlatformPaymentReviewResolved {
+		t.Fatalf("admin cộng hạn: %+v err=%v", out, err)
 	}
 	if s := f.sub(second.ID); !s.PaidUntil.Equal(addMonthsClamped(paidUntil, 1)) {
-		t.Fatalf("hạn đăng ký hiện tại: %s", s.PaidUntil)
+		t.Fatalf("cộng hạn vào đăng ký hiện tại: %s", s.PaidUntil)
+	}
+	if _, err := f.svc.ResolvePaymentReview(ctx, f.admin.ID, rv.ID, dto.PlatformFeeResolveReviewRequest{Action: model.PlatformPaymentReviewExtend}); !errors.Is(err, ErrPlatformFeeReviewResolved) {
+		t.Fatalf("xử lý lại phải bị từ chối: %v", err)
 	}
 }
 
@@ -456,8 +488,7 @@ func TestPlatformFee_SalesBlockedForLockedPartner(t *testing.T) {
 	course := f.course(teacher)
 	tier := f.tier(model.PlatformFeeTargetTeacher)
 	sub := f.assign(model.PlatformFeeTargetTeacher, teacher.ID, tier.ID, nil)
-	SetCourseSalesPartnerGate(f.lock)
-	t.Cleanup(func() { SetCourseSalesPartnerGate(nil) })
+	ctx = WithPartnerGate(ctx, f.lock)
 	if err := ensureCoursePartnerActive(ctx, course.ID); err != nil {
 		t.Fatalf("còn hạn phải bán được: %v", err)
 	}
@@ -479,10 +510,15 @@ func TestPlatformFee_JobStillServesExpiringWhenManyLocked(t *testing.T) {
 	soon := f.user("pf-soon")
 	pu := f.now.Add(5 * 24 * time.Hour)
 	f.assign(model.PlatformFeeTargetTeacher, soon.ID, tier.ID, &pu)
-	due, err := f.repo.ListSubscriptionsDue(ctx, f.now, f.now.AddDate(0, 0, 30), 500)
+	expired, err := f.repo.ListExpiredUnprocessed(ctx, f.now, nil, 500)
 	if err != nil {
 		t.Fatalf("liệt kê: %v", err)
 	}
+	expiring, err := f.repo.ListExpiringSubscriptions(ctx, f.now, f.now.AddDate(0, 0, 30), nil, 500)
+	if err != nil {
+		t.Fatalf("liệt kê: %v", err)
+	}
+	due := append(expired, expiring...)
 	for _, d := range due {
 		if d.ID == ls.ID {
 			t.Fatal("đăng ký đã khoá và đã báo khoá không được chiếm lượt job nữa")
@@ -509,8 +545,7 @@ func TestPlatformFee_LearningListingsAndPublicListsHideLockedTeacher(t *testing.
 	}
 	tier := f.tier(model.PlatformFeeTargetTeacher)
 	sub := f.assign(model.PlatformFeeTargetTeacher, teacher.ID, tier.ID, nil)
-	SetCourseSalesPartnerGate(f.lock)
-	t.Cleanup(func() { SetCourseSalesPartnerGate(nil) })
+	ctx = WithPartnerGate(ctx, f.lock)
 
 	sections := NewSectionService(repository.NewSectionRepository(f.db), repository.NewCourseRepository(f.db), repository.NewEnrollmentRepository(f.db))
 	profiles := repository.NewPublicTeacherProfileRepository(f.db)

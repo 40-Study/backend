@@ -183,7 +183,8 @@ func IsForbiddenErr(err error) bool {
 		errors.Is(err, ErrNotSessionMember) ||
 		errors.Is(err, ErrCannotKickHost) ||
 		errors.Is(err, ErrParticipantKicked) ||
-		errors.Is(err, ErrWhiteboardLocked)
+		errors.Is(err, ErrWhiteboardLocked) ||
+		IsPlatformFeeLockError(err)
 }
 
 // ForbiddenCode (D4, issue #58 review vong 2): anh xa MOT sentinel uy quyen sang ma loi CO DINH
@@ -192,6 +193,10 @@ func IsForbiddenErr(err error) bool {
 // hien thi dung thong bao. Dung thong nhat o moi handler livestream/chat/whiteboard.
 func ForbiddenCode(err error) string {
 	switch {
+	case errors.Is(err, ErrPartnerLocked):
+		return ErrPartnerLocked.Code
+	case errors.Is(err, ErrPartnerFeeExpiredManage):
+		return ErrPartnerFeeExpiredManage.Code
 	case errors.Is(err, ErrParticipantKicked):
 		return "KICKED"
 	case errors.Is(err, ErrWhiteboardLocked):
@@ -242,6 +247,9 @@ func (s *LivestreamService) canManageClass(ctx context.Context, userID, classID 
 func (s *LivestreamService) canManageSession(ctx context.Context, userID uuid.UUID, isAdmin bool, session *model.LivestreamSession) error {
 	if session == nil {
 		return ErrSessionNotFound
+	}
+	if !isAdmin && s.partnerGate != nil && s.partnerGate.ClassLocked(ctx, session.ClassID) {
+		return ErrPartnerFeeExpiredManage
 	}
 	if userID == session.HostID {
 		return nil
@@ -774,11 +782,11 @@ func (s *LivestreamService) EnsureSessionMember(ctx context.Context, sessionID, 
 	if session == nil {
 		return ErrSessionNotFound
 	}
-	if userID == session.HostID {
-		return nil
-	}
 	if err := s.partnerSessionGate(ctx, userID, session); err != nil {
 		return err
+	}
+	if userID == session.HostID {
+		return nil
 	}
 
 	// R2-2 (issue #58 review vong 3, BLOCKER): F-5 (vong 2) chi chan nguoi bi kick o duong Join —
@@ -890,9 +898,11 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		log.Printf("[ADMIN-ACTION] user=%s tham gia phien=%s voi tu cach giam sat (khong phai thanh vien lop)", userID, sessionID)
 	}
 
-	// Phí sàn: lớp của đối tác đang hết hạn -> học viên không vào phòng (giảng viên bị chặn ở tầng API).
-	if role != model.ParticipantRoleTeacher && !isAdmin && s.partnerGate != nil && s.partnerGate.ClassLocked(ctx, session.ClassID) {
-		return nil, ErrPartnerLocked
+	// Phí sàn: lớp của đối tác đang hết hạn -> không ai (trừ admin) vào phòng, kể cả host / giảng viên.
+	if !isAdmin {
+		if err := s.partnerSessionGate(ctx, userID, session); err != nil {
+			return nil, err
+		}
 	}
 
 	// Phiên đã kết thúc/huỷ không cấp token; chưa live chỉ vào sớm trong khung giờ (host 30 phút, người khác 10 phút).
@@ -1318,14 +1328,15 @@ func ptrToStr(s *string) string {
 // SetPartnerGate nối kiểm tra khoá phí sàn cho Join (gọi một lần lúc khởi tạo).
 func (s *LivestreamService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }
 
-// partnerSessionGate: người không phải host của phiên thuộc lớp của đối tác đang hết hạn phí sàn -> ErrPartnerLocked
-// (xem chi tiết phiên, người tham gia, bản ghi, chat, bảng trắng). Host/giảng viên của đối tác đó bị chặn ở tầng API.
+// partnerSessionGate: phiên thuộc lớp của đối tác đang hết hạn phí sàn -> học viên nhận ErrPartnerLocked, host nhận
+// ErrPartnerFeeExpiredManage (xem chi tiết phiên, người tham gia, bản ghi, chat, bảng trắng). Host cũng bị chặn ở đây
+// vì đổi vai / rời tổ chức thì middleware không còn chặn host.
 func (s *LivestreamService) partnerSessionGate(ctx context.Context, userID uuid.UUID, session *model.LivestreamSession) error {
-	if s.partnerGate == nil || session == nil || userID == session.HostID {
+	if s.partnerGate == nil || session == nil || !s.partnerGate.ClassLocked(ctx, session.ClassID) {
 		return nil
 	}
-	if s.partnerGate.ClassLocked(ctx, session.ClassID) {
-		return ErrPartnerLocked
+	if userID == session.HostID {
+		return ErrPartnerFeeExpiredManage
 	}
-	return nil
+	return ErrPartnerLocked
 }

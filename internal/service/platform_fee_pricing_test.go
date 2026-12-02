@@ -63,14 +63,14 @@ func TestExtendPaidUntil(t *testing.T) {
 
 	// Còn hạn: cộng dồn từ hạn cũ.
 	current := time.Date(2026, 12, 20, 0, 0, 0, 0, loc)
-	start, end := extendPaidUntil(current, paidAt, paidAt, 3)
+	start, end, _ := extendPaidUntil(current, paidAt, paidAt, 3, 0)
 	if !start.Equal(current) || !end.Equal(time.Date(2027, 3, 20, 0, 0, 0, 0, loc)) {
 		t.Fatalf("còn hạn: start=%s end=%s", start, end)
 	}
 
 	// Đã hết hạn: tính từ lúc trả tiền.
 	expired := time.Date(2026, 11, 1, 0, 0, 0, 0, loc)
-	start, end = extendPaidUntil(expired, paidAt, paidAt.Add(24*time.Hour), 1)
+	start, end, _ = extendPaidUntil(expired, paidAt, paidAt.Add(24*time.Hour), 1, 20)
 	if !start.Equal(paidAt) || !end.Equal(time.Date(2027, 1, 3, 10, 0, 0, 0, loc)) {
 		t.Fatalf("hết hạn: start=%s end=%s", start, end)
 	}
@@ -78,7 +78,7 @@ func TestExtendPaidUntil(t *testing.T) {
 	// Hết hạn, tiền vào 05/01 nhưng tới 10/02 mới ghi nhận (kỳ tháng đã trôi qua): tính từ lúc ghi nhận, không trả
 	// về hạn trong quá khứ.
 	late := time.Date(2027, 2, 10, 8, 0, 0, 0, loc)
-	start, end = extendPaidUntil(time.Date(2027, 1, 1, 0, 0, 0, 0, loc), time.Date(2027, 1, 5, 0, 0, 0, 0, loc), late, 1)
+	start, end, _ = extendPaidUntil(time.Date(2027, 1, 1, 0, 0, 0, 0, loc), time.Date(2027, 1, 5, 0, 0, 0, 0, loc), late, 1, 0)
 	if !start.Equal(late) || !end.Equal(time.Date(2027, 3, 10, 8, 0, 0, 0, loc)) {
 		t.Fatalf("ghi nhận muộn: start=%s end=%s", start, end)
 	}
@@ -86,6 +86,16 @@ func TestExtendPaidUntil(t *testing.T) {
 	// Cuối tháng: 31/01 + 1 tháng = 28/02 (không tràn sang tháng 3).
 	if got := addMonthsClamped(time.Date(2027, 1, 31, 9, 0, 0, 0, loc), 1); !got.Equal(time.Date(2027, 2, 28, 9, 0, 0, 0, loc)) {
 		t.Fatalf("clamp cuối tháng: %s", got)
+	}
+
+	// Neo ngày: trả tháng liên tục từ 31/01 cho 28/02 rồi 31/03, 30/04 — không trượt dần về 28.
+	cur, anchor := time.Date(2027, 1, 31, 9, 0, 0, 0, loc), 0
+	for _, want := range []time.Time{time.Date(2027, 2, 28, 9, 0, 0, 0, loc), time.Date(2027, 3, 31, 9, 0, 0, 0, loc),
+		time.Date(2027, 4, 30, 9, 0, 0, 0, loc), time.Date(2027, 5, 31, 9, 0, 0, 0, loc)} {
+		_, cur, anchor = extendPaidUntil(cur, cur.Add(-48*time.Hour), cur.Add(-48*time.Hour), 1, anchor)
+		if !cur.Equal(want) || anchor != 31 {
+			t.Fatalf("neo ngày: %s (neo %d) muốn %s", cur, anchor, want)
+		}
 	}
 }
 

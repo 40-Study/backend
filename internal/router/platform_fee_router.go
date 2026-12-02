@@ -6,6 +6,7 @@ import (
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/handler"
 	"study.com/v1/internal/middleware"
+	"study.com/v1/internal/model"
 )
 
 // SetupPlatformFeeRoutes — phí sàn theo kỳ.
@@ -14,7 +15,7 @@ import (
 // phép của middleware.PlatformFeeLock nên đối tác đang bị khoá vẫn xem và đóng phí được.
 // Admin (SYSTEM_SETTINGS_MANAGE, cùng quyền với cấu hình % phí sàn): /admin/platform-fee/*.
 // Middleware gắn trên từng route (không group.Use) để không lan sang route khác cùng tiền tố.
-func SetupPlatformFeeRoutes(api fiber.Router, cfg *config.Config, h *handler.PlatformFeeHandler, rdb *redis.Client, permChecker *middleware.PermissionChecker) {
+func SetupPlatformFeeRoutes(api fiber.Router, cfg *config.Config, h *handler.PlatformFeeHandler, rdb *redis.Client, permChecker *middleware.PermissionChecker, auditRec middleware.AuditRecorder) {
 	auth := middleware.AuthMiddleware(cfg, rdb)
 	verifyLimit := contestUserRateLimit(rdb, "rl:platform-fee:verify", 20)
 
@@ -31,8 +32,13 @@ func SetupPlatformFeeRoutes(api fiber.Router, cfg *config.Config, h *handler.Pla
 	api.Delete("/admin/platform-fee/tiers/:id", auth, admin, h.AdminDeleteTier)
 	api.Get("/admin/platform-fee/owners", auth, admin, h.AdminSearchOwners)
 	api.Get("/admin/platform-fee/subscriptions", auth, admin, h.AdminListSubscriptions)
-	api.Post("/admin/platform-fee/subscriptions", auth, admin, h.AdminAssign)
-	api.Delete("/admin/platform-fee/subscriptions/:id", auth, admin, h.AdminUnassign)
+	api.Post("/admin/platform-fee/subscriptions", auth, admin,
+		middleware.Audit(auditRec, model.AuditActionPlatformFeeAssign, "platform_subscription", ""), h.AdminAssign)
+	api.Delete("/admin/platform-fee/subscriptions/:id", auth, admin,
+		middleware.Audit(auditRec, model.AuditActionPlatformFeeUnassign, "platform_subscription", "id"), h.AdminUnassign)
 	api.Get("/admin/platform-fee/invoices", auth, admin, h.AdminListInvoices)
 	api.Post("/admin/platform-fee/invoices/:id/verify", auth, admin, verifyLimit, h.AdminVerifyInvoice)
+	api.Get("/admin/platform-fee/payment-reviews", auth, admin, h.AdminListPaymentReviews)
+	api.Post("/admin/platform-fee/payment-reviews/:id/resolve", auth, admin,
+		middleware.Audit(auditRec, model.AuditActionPlatformFeeReviewResolve, "platform_fee_payment_review", "id"), h.AdminResolvePaymentReview)
 }

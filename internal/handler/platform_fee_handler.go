@@ -2,10 +2,13 @@ package handler
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/service"
 	"study.com/v1/internal/utils"
@@ -236,6 +239,41 @@ func (h *PlatformFeeHandler) AdminAssign(c *fiber.Ctx) error {
 	if err != nil {
 		return h.fail(c, err)
 	}
+	meta := map[string]any{"owner_type": req.OwnerType, "tier_id": req.TierID.String(), "paid_until": out.PaidUntil,
+		"force_short_notice": req.ForceShortNotice}
+	middleware.SetAuditMeta(c, meta)
+	middleware.SetAuditTarget(c, out.ID.String())
+	return c.JSON(fiber.Map{"data": out})
+}
+
+// GET /admin/platform-fee/payment-reviews — khoản chuyển cần đối soát (status OPEN | RESOLVED, rỗng = tất cả).
+func (h *PlatformFeeHandler) AdminListPaymentReviews(c *fiber.Ctx) error {
+	out, err := h.svc.ListPaymentReviews(c.Context(), strings.ToUpper(c.Query("status")), c.QueryInt("page", 1), c.QueryInt("page_size", 20))
+	if err != nil {
+		return h.fail(c, err)
+	}
+	return c.JSON(fiber.Map{"data": out})
+}
+
+// POST /admin/platform-fee/payment-reviews/:id/resolve — EXTEND (ghi nhận hoá đơn, cộng hạn) hoặc REFUND (đã hoàn tiền).
+func (h *PlatformFeeHandler) AdminResolvePaymentReview(c *fiber.Ctx) error {
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok {
+		return h.fail(c, fiber.ErrUnauthorized)
+	}
+	id, ok, err := platformFeePathID(c, "id", "Mã khoản đối soát")
+	if !ok {
+		return err
+	}
+	var req dto.PlatformFeeResolveReviewRequest
+	if ok, err := platformFeeBody(c, &req); !ok {
+		return err
+	}
+	out, err := h.svc.ResolvePaymentReview(c.Context(), userID, id, req)
+	if err != nil {
+		return h.fail(c, err)
+	}
+	middleware.SetAuditMeta(c, map[string]any{"action": req.Action, "invoice_id": out.InvoiceID.String(), "amount": out.Amount.String()})
 	return c.JSON(fiber.Map{"data": out})
 }
 
@@ -284,8 +322,10 @@ func (h *PlatformFeeHandler) AdminVerifyInvoice(c *fiber.Ctx) error {
 // respondPartnerLocked: học viên thao tác trên khoá/lớp của đối tác hết hạn phí sàn -> 403 PARTNER_FEE_EXPIRED.
 // Dùng ở các handler học tập có nhánh lỗi riêng (không đi qua RespondServiceError).
 func respondPartnerLocked(c *fiber.Ctx, err error) (bool, error) {
-	if !errors.Is(err, service.ErrPartnerLocked) {
-		return false, nil
+	for _, known := range []*apperr.KnownError{service.ErrPartnerLocked, service.ErrPartnerFeeExpiredManage} {
+		if errors.Is(err, known) {
+			return true, c.Status(fiber.StatusForbidden).JSON(fiber.Map{"code": known.Code, "message": known.Message})
+		}
 	}
-	return true, c.Status(fiber.StatusForbidden).JSON(fiber.Map{"code": service.ErrPartnerLocked.Code, "message": service.ErrPartnerLocked.Message})
+	return false, nil
 }

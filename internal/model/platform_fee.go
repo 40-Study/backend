@@ -81,6 +81,9 @@ type PlatformSubscription struct {
 	// khoá). Gia hạn làm paid_until đổi nên chuỗi nhắc bắt đầu lại; job không gửi trùng một mốc.
 	NoticePaidUntil *time.Time `gorm:"type:timestamptz" json:"-"`
 	NoticeLevel     *int       `json:"-"`
+	// AnchorDay — ngày neo của chu kỳ (1..31, theo giờ Việt Nam): gia hạn liên tục luôn rơi về ngày này (kẹp cuối
+	// tháng), nên trả tháng từ 31/01 cho 28/02 rồi 31/03, không trượt dần về 28. nil = lấy ngày của hạn hiện tại.
+	AnchorDay *int `json:"-"`
 
 	Tier *PlatformFeeTier `gorm:"foreignKey:TierID" json:"tier,omitempty"`
 }
@@ -122,7 +125,59 @@ type PlatformFeeInvoice struct {
 	BankTransactionID *string    `gorm:"type:varchar(255)" json:"-"`
 	PeriodStart       *time.Time `gorm:"type:timestamptz" json:"period_start,omitempty"`
 	PeriodEnd         *time.Time `gorm:"type:timestamptz" json:"period_end,omitempty"`
+	// ExpiresAt — hoá đơn chờ quá hạn này không còn trả được (giá / kỳ có thể đã đổi); nil (dòng cũ) = created_at + 30
+	// ngày. Hết hạn thì bị huỷ (lý do EXPIRED) và đối tác tạo hoá đơn mới theo giá hiện hành.
+	ExpiresAt *time.Time `gorm:"type:timestamptz;index" json:"expires_at,omitempty"`
+	// CancelledAt / CancelReason — lúc và lý do huỷ (PlatformInvoiceCancel*).
+	CancelledAt  *time.Time `gorm:"type:timestamptz;index" json:"cancelled_at,omitempty"`
+	CancelReason *string    `gorm:"type:varchar(20)" json:"cancel_reason,omitempty"`
+	// LastCheckedAt — lần job đối chiếu ngân hàng gần nhất; job xoay vòng theo cột này nên không hoá đơn nào bị bỏ đói.
+	LastCheckedAt *time.Time `gorm:"type:timestamptz" json:"-"`
 }
+
+// Lý do huỷ hoá đơn phí sàn.
+const (
+	PlatformInvoiceCancelSuperseded  = "SUPERSEDED"   // đã trả một hoá đơn khác của cùng đăng ký
+	PlatformInvoiceCancelTierChanged = "TIER_CHANGED" // admin đổi mức / sửa giá mức
+	PlatformInvoiceCancelUnassigned  = "UNASSIGNED"   // admin bỏ áp phí
+	PlatformInvoiceCancelExpired     = "EXPIRED"      // quá hạn trả của hoá đơn
+)
+
+// Trạng thái / lý do / cách xử lý của khoản chuyển cần admin đối soát.
+const (
+	PlatformPaymentReviewOpen     = "OPEN"
+	PlatformPaymentReviewResolved = "RESOLVED"
+
+	PlatformPaymentReviewInvoiceCancelled = "INVOICE_CANCELLED" // tiền vào cho hoá đơn đã huỷ / hết hạn
+	PlatformPaymentReviewAmountMismatch   = "AMOUNT_MISMATCH"   // số tiền không khớp hoá đơn
+	PlatformPaymentReviewNoSubscription   = "NO_SUBSCRIPTION"   // chủ không còn bị áp phí
+
+	PlatformPaymentReviewExtend = "EXTEND" // admin ghi nhận: trả hoá đơn, cộng hạn
+	PlatformPaymentReviewRefund = "REFUND" // admin hoàn tiền ngoài hệ thống: chỉ đóng mục, không cộng hạn
+)
+
+// PlatformFeePaymentReview — khoản chuyển khoản nhắc mã hoá đơn phí sàn nhưng KHÔNG được tự ghi nhận (hoá đơn đã huỷ /
+// hết hạn, sai số tiền, chủ không còn đăng ký). Không bao giờ tự cộng hạn: admin quyết định cộng hạn hoặc hoàn tiền.
+// Mỗi giao dịch ngân hàng chỉ có một mục (unique).
+type PlatformFeePaymentReview struct {
+	ID                uuid.UUID       `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	InvoiceID         uuid.UUID       `gorm:"type:uuid;not null;index" json:"invoice_id"`
+	OwnerType         string          `gorm:"type:varchar(10);not null" json:"owner_type"`
+	OwnerID           uuid.UUID       `gorm:"type:uuid;not null;index" json:"owner_id"`
+	BankTransactionID string          `gorm:"type:varchar(255);not null;uniqueIndex" json:"bank_transaction_id"`
+	Amount            decimal.Decimal `gorm:"type:decimal(12,2);not null" json:"amount"`
+	TransactionAt     *time.Time      `gorm:"type:timestamptz" json:"transaction_at,omitempty"`
+	Reason            string          `gorm:"type:varchar(20);not null" json:"reason"`
+	Status            string          `gorm:"type:varchar(10);not null;default:'OPEN';index" json:"status"`
+	Resolution        *string         `gorm:"type:varchar(10)" json:"resolution,omitempty"`
+	Note              *string         `gorm:"type:text" json:"note,omitempty"`
+	ResolvedBy        *uuid.UUID      `gorm:"type:uuid" json:"resolved_by,omitempty"`
+	ResolvedAt        *time.Time      `gorm:"type:timestamptz" json:"resolved_at,omitempty"`
+}
+
+func (PlatformFeePaymentReview) TableName() string { return "platform_fee_payment_reviews" }
 
 func (PlatformFeeInvoice) TableName() string { return "platform_fee_invoices" }
 

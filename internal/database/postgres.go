@@ -230,6 +230,7 @@ func Migrate(db *gorm.DB) error {
 		&model.PlatformFeeTier{},
 		&model.PlatformSubscription{},
 		&model.PlatformFeeInvoice{},
+		&model.PlatformFeePaymentReview{},
 
 		// ===== 24. Groups (phụ thuộc User, Organization) =====
 		&model.Group{},

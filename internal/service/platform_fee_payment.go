@@ -17,8 +17,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/grpc"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
 )
@@ -36,14 +38,25 @@ var (
 )
 
 const (
-	// platformFeeSweepWindow — hoá đơn chờ tạo trong khoảng này được job nền đối chiếu. Job kỳ tạo hoá đơn 30 ngày trước
-	// hạn nên cửa sổ dài hơn đơn hàng; hoá đơn cũ hơn vẫn được ghi nhận khi đối tác bấm kiểm tra.
-	platformFeeSweepWindow = 40 * 24 * time.Hour
-	// platformFeeSweepMaxLookups — trần số hoá đơn mỗi lượt.
+	// platformFeeInvoiceGrace — hoá đơn chờ quá hạn trả chừng này mới bị job huỷ, để khoản chuyển sát hạn (tiền vào
+	// trước hạn, ngân hàng / job ghi nhận sau) vẫn được tự ghi nhận.
+	platformFeeInvoiceGrace = 24 * time.Hour
+	// platformFeeReviewWindow — hoá đơn bị huỷ trong khoảng này vẫn được job dò khoản chuyển theo mã cũ để đưa vào hàng
+	// đối soát (không bao giờ tự cộng hạn).
+	platformFeeReviewWindow = 7 * 24 * time.Hour
+	// platformFeeSweepMaxLookups — trần số hoá đơn mỗi lượt (xoay vòng theo last_checked_at).
 	platformFeeSweepMaxLookups = 50
 	// platformFeeSweepMaxBankErrors — ngân hàng lỗi liên tiếp chừng này lần thì dừng lượt.
 	platformFeeSweepMaxBankErrors = 3
 )
+
+// platformFeeInvoiceExpiry — hạn trả của hoá đơn (dòng cũ chưa có expires_at: created_at + 30 ngày).
+func platformFeeInvoiceExpiry(inv *model.PlatformFeeInvoice) time.Time {
+	if inv.ExpiresAt != nil {
+		return *inv.ExpiresAt
+	}
+	return inv.CreatedAt.Add(repository.PlatformInvoiceTTL)
+}
 
 // generatePlatformFeePaymentCode: mã nội dung chuyển khoản của hoá đơn phí sàn (cùng khuôn mã PAY của đơn hàng).
 func generatePlatformFeePaymentCode() string {
@@ -74,73 +87,88 @@ func (s *PlatformFeeService) VerifyInvoiceAdmin(ctx context.Context, id uuid.UUI
 	return s.verifyInvoice(ctx, inv)
 }
 
-// verifyInvoice: hoá đơn PENDING hoặc CANCELLED (bị huỷ khi admin đổi mức nhưng đối tác đã lỡ chuyển theo mã cũ: vẫn
-// ghi nhận, không để mất tiền) được đối chiếu; PAID trả nguyên.
+// verifyInvoice đối chiếu một hoá đơn với ngân hàng. Chỉ hoá đơn PENDING được tự ghi nhận, và chỉ với khoản chuyển
+// tới trước hạn trả của hoá đơn. Khoản chuyển cho hoá đơn đã huỷ / hết hạn, hoặc sai số tiền, KHÔNG bao giờ tự cộng hạn:
+// được ghi vào hàng đối soát (platform_fee_payment_reviews) và báo admin để cộng hạn hoặc hoàn tiền.
 func (s *PlatformFeeService) verifyInvoice(ctx context.Context, inv *model.PlatformFeeInvoice) (*dto.PlatformFeeInvoiceResponse, error) {
 	if inv.Status == model.PlatformInvoicePaid {
 		return platformFeeInvoiceResponse(inv), nil
 	}
-	if s.bank == nil {
-		log.Printf("[PLATFORM-FEE] verify %s: chưa cấu hình dịch vụ tra cứu ngân hàng", inv.ID)
-		return nil, ErrPlatformFeeBankUnavailable
-	}
 	now := s.now()
-	lookupCtx, cancel := context.WithTimeout(ctx, bankLookupTimeout)
-	result, err := s.bank.CheckTransaction(lookupCtx, inv.PaymentCode, startOfBankDay(inv.CreatedAt.Add(-time.Minute)), endOfBankDay(now))
-	cancel()
+	txns, err := s.lookupInvoiceTransactions(ctx, inv, now)
 	if err != nil {
-		log.Printf("[PLATFORM-FEE] verify %s: tra cứu ngân hàng lỗi: %v", inv.ID, err)
-		return nil, ErrPlatformFeeBankUnavailable
+		return nil, err
 	}
-	if result.Status == "error" {
-		log.Printf("[PLATFORM-FEE] verify %s: ngân hàng trả lỗi: %s", inv.ID, result.ErrorMessage)
-		return nil, ErrPlatformFeeBankUnavailable
-	}
-	txns := result.AllTransactions()
 	if len(txns) == 0 {
 		return platformFeeInvoiceResponse(inv), nil
 	}
+	if inv.Status != model.PlatformInvoicePending {
+		return s.reviewResponse(ctx, inv, txns, model.PlatformPaymentReviewInvoiceCancelled)
+	}
+	expiry := platformFeeInvoiceExpiry(inv)
 	var (
-		chosen   string
+		chosen   *grpc.BankTransaction
 		paidAt   = now
 		matching bool
+		late     []grpc.BankTransaction
+		wrong    []grpc.BankTransaction
 	)
-	for _, t := range txns {
+	for i := range txns {
+		t := txns[i]
 		amount, err := decimal.NewFromString(t.Amount)
 		if err != nil || !amount.Equal(inv.Amount) || t.TransactionID == "" || (t.Currency != "" && t.Currency != inv.Currency) {
+			wrong = append(wrong, t)
 			continue
 		}
 		matching = true
-		var used int64
-		if err := s.repo.DB().WithContext(ctx).Model(&model.BankTransactionUsage{}).
-			Where("bank_transaction_id = ?", t.TransactionID).Count(&used).Error; err != nil {
+		free, err := s.bankTxnFree(ctx, t.TransactionID)
+		if err != nil {
 			return nil, err
 		}
-		if used > 0 {
+		if !free {
 			continue
 		}
-		chosen = t.TransactionID
 		// Hạn được tính từ lúc tiền vào (không phải lúc bấm kiểm tra): trả trước hạn mà kiểm tra sau hạn vẫn được cộng
 		// dồn đúng. Ngày giao dịch không đọc được hoặc ở tương lai thì dùng thời điểm hiện tại.
-		if at, ok := parseBankTransactionDate(t.TransactionDate); ok && at.Before(now) {
-			paidAt = at
+		at := now
+		if parsed, ok := parseBankTransactionDate(t.TransactionDate); ok && parsed.Before(now) {
+			at = parsed
 		}
+		if !at.Before(expiry) {
+			late = append(late, t)
+			continue
+		}
+		chosen, paidAt = &t, at
 		break
 	}
-	if chosen == "" {
+	if chosen == nil {
+		if len(late) > 0 {
+			// Tiền tới sau hạn trả: giá / kỳ có thể đã đổi, không tự ghi nhận.
+			return s.reviewResponse(ctx, inv, late, model.PlatformPaymentReviewInvoiceCancelled)
+		}
 		if !matching {
 			log.Printf("[PLATFORM-FEE] verify %s: có %d khoản nhắc mã nhưng không khoản nào đúng số tiền %s", inv.ID, len(txns), inv.Amount)
+			s.recordReviews(ctx, inv, wrong, model.PlatformPaymentReviewAmountMismatch)
 			return nil, ErrPlatformFeeAmountMismatch
 		}
-		// Mọi khoản đúng số tiền đều đã được dùng cho khoản thanh toán khác: coi như chưa thấy khoản mới.
+		// Mọi khoản đúng số tiền đều đã được dùng / đã vào hàng đối soát: coi như chưa thấy khoản mới.
 		return platformFeeInvoiceResponse(inv), nil
 	}
-	paid, paidUntil, err := s.payInvoice(ctx, inv.ID, chosen, paidAt)
+	paid, paidUntil, err := s.payInvoice(ctx, inv.ID, chosen.TransactionID, paidAt, false)
 	if errors.Is(err, errPlatformFeeInvoiceProcessed) || errors.Is(err, errPlatformFeeTxnUsed) {
 		fresh, rerr := s.repo.GetInvoice(ctx, inv.ID)
-		if rerr == nil && fresh != nil {
-			return platformFeeInvoiceResponse(fresh), nil
+		if rerr != nil || fresh == nil {
+			return nil, err
 		}
+		if fresh.Status == model.PlatformInvoiceCancelled {
+			// Hoá đơn vừa bị huỷ (trả hoá đơn khác, đổi mức) giữa lúc tra và lúc ghi: đưa khoản này vào đối soát.
+			return s.reviewResponse(ctx, fresh, []grpc.BankTransaction{*chosen}, model.PlatformPaymentReviewInvoiceCancelled)
+		}
+		return platformFeeInvoiceResponse(fresh), nil
+	}
+	if errors.Is(err, ErrPlatformFeeSubNotFound) {
+		s.recordReviews(ctx, inv, []grpc.BankTransaction{*chosen}, model.PlatformPaymentReviewNoSubscription)
+		return nil, err
 	}
 	if err != nil {
 		return nil, err
@@ -150,72 +178,139 @@ func (s *PlatformFeeService) verifyInvoice(ctx context.Context, inv *model.Platf
 	return out, nil
 }
 
-// payInvoice ghi nhận hoá đơn đã trả bằng giao dịch bankTxnID lúc paidAt, trong MỘT transaction:
-//  1. chuyển hoá đơn sang PAID có điều kiện (chỉ một request/job thắng; bên thua RowsAffected=0 -> huỷ toàn bộ);
-//  2. tiêu thụ giao dịch ngân hàng (unique: một giao dịch không trả được hai khoản);
-//  3. khoá dòng đăng ký, cộng dồn paid_until, mở khoá, đặt lại chuỗi nhắc hạn.
-func (s *PlatformFeeService) payInvoice(ctx context.Context, invoiceID uuid.UUID, bankTxnID string, paidAt time.Time) (*model.PlatformFeeInvoice, time.Time, error) {
+// lookupInvoiceTransactions: các khoản ghi có nhắc mã thanh toán của hoá đơn, từ ngày tạo hoá đơn tới hôm nay. Cửa sổ
+// bị chặn vì hoá đơn chờ hết hạn sau 30 ngày và hoá đơn huỷ chỉ được dò thêm 7 ngày.
+func (s *PlatformFeeService) lookupInvoiceTransactions(ctx context.Context, inv *model.PlatformFeeInvoice, now time.Time) ([]grpc.BankTransaction, error) {
+	if s.bank == nil {
+		log.Printf("[PLATFORM-FEE] verify %s: chưa cấu hình dịch vụ tra cứu ngân hàng", inv.ID)
+		return nil, ErrPlatformFeeBankUnavailable
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, bankLookupTimeout)
+	defer cancel()
+	result, err := s.bank.CheckTransaction(lookupCtx, inv.PaymentCode, startOfBankDay(inv.CreatedAt.Add(-time.Minute)), endOfBankDay(now))
+	if err != nil {
+		log.Printf("[PLATFORM-FEE] verify %s: tra cứu ngân hàng lỗi: %v", inv.ID, err)
+		return nil, ErrPlatformFeeBankUnavailable
+	}
+	if result.Status == "error" {
+		log.Printf("[PLATFORM-FEE] verify %s: ngân hàng trả lỗi: %s", inv.ID, result.ErrorMessage)
+		return nil, ErrPlatformFeeBankUnavailable
+	}
+	return result.AllTransactions(), nil
+}
+
+// bankTxnFree: giao dịch chưa được dùng cho khoản thanh toán nào và chưa nằm trong hàng đối soát.
+func (s *PlatformFeeService) bankTxnFree(ctx context.Context, txnID string) (bool, error) {
+	var used int64
+	if err := s.repo.DB().WithContext(ctx).Model(&model.BankTransactionUsage{}).
+		Where("bank_transaction_id = ?", txnID).Count(&used).Error; err != nil {
+		return false, err
+	}
+	if used > 0 {
+		return false, nil
+	}
+	reviewed, err := s.repo.PaymentReviewExists(ctx, txnID)
+	return !reviewed, err
+}
+
+// payInvoice ghi nhận hoá đơn đã trả bằng giao dịch bankTxnID lúc paidAt (một transaction), rồi báo đối tác.
+// allowCancelled chỉ dành cho admin xử lý hàng đối soát.
+func (s *PlatformFeeService) payInvoice(ctx context.Context, invoiceID uuid.UUID, bankTxnID string, paidAt time.Time, allowCancelled bool) (*model.PlatformFeeInvoice, time.Time, error) {
 	var (
-		inv       model.PlatformFeeInvoice
+		inv       *model.PlatformFeeInvoice
 		paidUntil time.Time
 	)
-	now := s.now()
 	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Thứ tự khoá: đăng ký rồi mới tới hoá đơn, cùng thứ tự với Assign/Unassign (khoá đăng ký rồi huỷ hoá đơn chờ),
-		// để hai luồng không khoá chéo nhau (deadlock).
-		if err := tx.First(&inv, "id = ?", invoiceID).Error; err != nil {
-			return err
-		}
-		if inv.Status == model.PlatformInvoicePaid {
-			return errPlatformFeeInvoiceProcessed
-		}
-		sub, err := repository.LockSubscriptionTx(tx, inv.SubscriptionID)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// Admin đã bỏ áp rồi gán lại sau khi hoá đơn được tạo: tiền vẫn cộng vào đăng ký hiện tại của cùng chủ.
-			sub, err = repository.LockSubscriptionByOwnerTx(tx, inv.OwnerType, inv.OwnerID)
-			if err == nil && sub == nil {
-				// Chủ không còn bị áp phí: không tự ghi nhận, admin đối soát tay (giao dịch chưa bị tiêu thụ).
-				return ErrPlatformFeeSubNotFound
-			}
-		}
-		if err != nil {
-			return err
-		}
-		guard := tx.Model(&model.PlatformFeeInvoice{}).
-			Where("id = ? AND status IN ?", invoiceID, []string{model.PlatformInvoicePending, model.PlatformInvoiceCancelled}).
-			Updates(map[string]any{"status": model.PlatformInvoicePaid, "paid_at": paidAt, "bank_transaction_id": bankTxnID,
-				"subscription_id": sub.ID})
-		if guard.Error != nil {
-			return guard.Error
-		}
-		if guard.RowsAffected == 0 {
-			return errPlatformFeeInvoiceProcessed
-		}
-		if err := tx.Create(&model.BankTransactionUsage{BankTransactionID: bankTxnID,
-			ReferenceType: model.BankTransactionReferencePlatformInvoice, ReferenceID: invoiceID}).Error; err != nil {
-			if errors.Is(err, gorm.ErrDuplicatedKey) {
-				return errPlatformFeeTxnUsed
-			}
-			return err
-		}
-		start, end := extendPaidUntil(sub.PaidUntil, paidAt, now, inv.Months)
-		paidUntil = end
-		if err := tx.Model(&model.PlatformSubscription{}).Where("id = ?", sub.ID).Updates(map[string]any{
-			"paid_until": end, "status": model.PlatformSubscriptionActive, "locked_at": nil,
-			"notice_paid_until": nil, "notice_level": nil,
-		}).Error; err != nil {
-			return err
-		}
-		inv.SubscriptionID = sub.ID
-		inv.Status = model.PlatformInvoicePaid
-		inv.PaidAt = &paidAt
-		inv.PeriodStart, inv.PeriodEnd = &start, &end
-		return tx.Model(&model.PlatformFeeInvoice{}).Where("id = ?", inv.ID).
-			Updates(map[string]any{"period_start": start, "period_end": end}).Error
+		var err error
+		inv, paidUntil, err = s.payInvoiceTx(tx, invoiceID, bankTxnID, paidAt, allowCancelled)
+		return err
 	})
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	s.afterInvoicePaid(ctx, inv, paidUntil)
+	return inv, paidUntil, nil
+}
+
+// payInvoiceTx, trong transaction tx:
+//  1. khoá dòng đăng ký TRƯỚC (cùng thứ tự với Assign / Unassign / createInvoice: đăng ký rồi mới tới hoá đơn, nên
+//     các luồng không khoá chéo nhau);
+//  2. chuyển hoá đơn sang PAID có điều kiện (chỉ PENDING; admin đối soát được phép CANCELLED) — chỉ một bên thắng;
+//  3. tiêu thụ giao dịch ngân hàng (unique: một giao dịch không trả được hai khoản);
+//  4. cộng dồn paid_until theo ngày neo, mở khoá, đặt lại chuỗi nhắc hạn;
+//  5. huỷ mọi hoá đơn chờ khác của đăng ký (giá / kỳ của chúng không còn đúng sau lần gia hạn này).
+func (s *PlatformFeeService) payInvoiceTx(tx *gorm.DB, invoiceID uuid.UUID, bankTxnID string, paidAt time.Time, allowCancelled bool) (*model.PlatformFeeInvoice, time.Time, error) {
+	now := s.now()
+	var inv model.PlatformFeeInvoice
+	if err := tx.First(&inv, "id = ?", invoiceID).Error; err != nil {
+		return nil, time.Time{}, err
+	}
+	if inv.Status == model.PlatformInvoicePaid {
+		return nil, time.Time{}, errPlatformFeeInvoiceProcessed
+	}
+	sub, err := repository.LockSubscriptionTx(tx, inv.SubscriptionID)
+	if errors.Is(err, gorm.ErrRecordNotFound) && allowCancelled {
+		// Admin đối soát hoá đơn của đăng ký đã bị bỏ áp rồi gán lại: cộng vào đăng ký hiện tại của cùng chủ.
+		var current model.PlatformSubscription
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			First(&current, "owner_type = ? AND owner_id = ?", inv.OwnerType, inv.OwnerID).Error
+		sub = &current
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, time.Time{}, ErrPlatformFeeSubNotFound
+	}
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	payable := []string{model.PlatformInvoicePending}
+	if allowCancelled {
+		payable = append(payable, model.PlatformInvoiceCancelled)
+	}
+	guard := tx.Model(&model.PlatformFeeInvoice{}).Where("id = ? AND status IN ?", invoiceID, payable).
+		Updates(map[string]any{"status": model.PlatformInvoicePaid, "paid_at": paidAt, "bank_transaction_id": bankTxnID,
+			"subscription_id": sub.ID})
+	if guard.Error != nil {
+		return nil, time.Time{}, guard.Error
+	}
+	if guard.RowsAffected == 0 {
+		return nil, time.Time{}, errPlatformFeeInvoiceProcessed
+	}
+	if err := tx.Create(&model.BankTransactionUsage{BankTransactionID: bankTxnID,
+		ReferenceType: model.BankTransactionReferencePlatformInvoice, ReferenceID: invoiceID}).Error; err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return nil, time.Time{}, errPlatformFeeTxnUsed
+		}
+		return nil, time.Time{}, err
+	}
+	anchor := 0
+	if sub.AnchorDay != nil {
+		anchor = *sub.AnchorDay
+	}
+	start, end, anchor := extendPaidUntil(sub.PaidUntil, paidAt, now, inv.Months, anchor)
+	if err := tx.Model(&model.PlatformSubscription{}).Where("id = ?", sub.ID).Updates(map[string]any{
+		"paid_until": end, "anchor_day": anchor, "status": model.PlatformSubscriptionActive, "locked_at": nil,
+		"notice_paid_until": nil, "notice_level": nil,
+	}).Error; err != nil {
+		return nil, time.Time{}, err
+	}
+	if err := tx.Model(&model.PlatformFeeInvoice{}).Where("id = ?", inv.ID).
+		Updates(map[string]any{"period_start": start, "period_end": end}).Error; err != nil {
+		return nil, time.Time{}, err
+	}
+	if err := repository.CancelPendingInvoicesTx(tx, model.PlatformInvoiceCancelSuperseded, now,
+		"subscription_id = ? AND id <> ?", sub.ID, inv.ID); err != nil {
+		return nil, time.Time{}, err
+	}
+	inv.SubscriptionID = sub.ID
+	inv.Status = model.PlatformInvoicePaid
+	inv.PaidAt = &paidAt
+	inv.BankTransactionID = &bankTxnID
+	inv.PeriodStart, inv.PeriodEnd = &start, &end
+	return &inv, end, nil
+}
+
+// afterInvoicePaid — sau commit: bỏ cache khoá, báo đối tác, đẩy sự kiện thanh toán.
+func (s *PlatformFeeService) afterInvoicePaid(ctx context.Context, inv *model.PlatformFeeInvoice, paidUntil time.Time) {
 	s.lock.Invalidate(inv.OwnerType, inv.OwnerID)
 	if sub, err := s.repo.GetSubscription(ctx, inv.SubscriptionID); err == nil && sub != nil {
 		s.notifyOwnerTyped(ctx, sub, "payment_success", "Đã nhận phí sàn",
@@ -223,100 +318,6 @@ func (s *PlatformFeeService) payInvoice(ctx context.Context, invoiceID uuid.UUID
 				formatPlatformFeeDate(paidUntil)), &inv.ID)
 	}
 	if s.onPaid != nil {
-		s.onPaid(&inv, paidUntil)
+		s.onPaid(inv, paidUntil)
 	}
-	return &inv, paidUntil, nil
-}
-
-// PlatformFeeSweepResult — số liệu một lượt đối chiếu hoá đơn phí sàn.
-type PlatformFeeSweepResult struct {
-	Checked, Paid, Errors, BankErrors int
-	BankDown                          bool
-}
-
-// ReconcilePendingInvoices đối chiếu các hoá đơn đang chờ với ngân hàng (job nền), để hoá đơn đã chuyển khoản được
-// ghi nhận và mở khoá dù đối tác đã đóng trang thanh toán.
-func (s *PlatformFeeService) ReconcilePendingInvoices(ctx context.Context, now time.Time) PlatformFeeSweepResult {
-	var res PlatformFeeSweepResult
-	if s.bank == nil {
-		return res
-	}
-	pending, err := s.repo.ListPendingInvoicesSince(ctx, now.Add(-platformFeeSweepWindow), platformFeeSweepMaxLookups)
-	if err != nil {
-		res.Errors++
-		log.Printf("[PLATFORM-FEE-SWEEP] liệt kê hoá đơn chờ lỗi: %v", err)
-		return res
-	}
-	consecutive := 0
-	for i := range pending {
-		if ctx.Err() != nil {
-			return res
-		}
-		out, err := s.verifyInvoice(ctx, &pending[i])
-		res.Checked++
-		switch {
-		case errors.Is(err, ErrPlatformFeeBankUnavailable):
-			res.Errors++
-			res.BankErrors++
-			consecutive++
-			if consecutive >= platformFeeSweepMaxBankErrors {
-				res.BankDown = true
-				return res
-			}
-			continue
-		case err != nil:
-			res.Errors++
-		case out != nil && out.Status == model.PlatformInvoicePaid:
-			res.Paid++
-		}
-		consecutive = 0
-	}
-	return res
-}
-
-// ===== Thông báo =====
-
-// platformFeeRecipients: giảng viên (chính user) hoặc mọi chủ (ORG_OWNER) của tổ chức.
-func (s *PlatformFeeService) platformFeeRecipients(ctx context.Context, sub *model.PlatformSubscription) []uuid.UUID {
-	if sub.OwnerType == model.PlatformFeeTargetTeacher {
-		return []uuid.UUID{sub.OwnerID}
-	}
-	ids, err := s.repo.OrgOwnerUserIDs(ctx, sub.OwnerID)
-	if err != nil {
-		log.Printf("[PLATFORM-FEE] tra chủ tổ chức %s lỗi: %v", sub.OwnerID, err)
-	}
-	return ids
-}
-
-func (s *PlatformFeeService) notifyOwner(ctx context.Context, sub *model.PlatformSubscription, title, content string) {
-	s.notifyOwnerTyped(ctx, sub, "system", title, content, nil)
-}
-
-// notifyOwnerTyped gửi thông báo in-app cho đối tác. Lỗi chỉ ghi log: thông báo hỏng không được đổi kết quả thanh toán.
-func (s *PlatformFeeService) notifyOwnerTyped(ctx context.Context, sub *model.PlatformSubscription, notificationType, title, content string, invoiceID *uuid.UUID) {
-	if s.notifications == nil || sub == nil {
-		return
-	}
-	recipients := s.platformFeeRecipients(ctx, sub)
-	if len(recipients) == 0 {
-		return
-	}
-	refType, refID := "platform_subscription", sub.ID
-	if invoiceID != nil {
-		refType, refID = model.BankTransactionReferencePlatformInvoice, *invoiceID
-	}
-	if err := s.notifications.SendNotification(dto.CreateNotificationDTO{Title: title, Content: content,
-		NotificationType: notificationType, ReferenceType: &refType, ReferenceID: &refID, UserIDs: recipients}); err != nil {
-		log.Printf("[PLATFORM-FEE] gửi thông báo cho đăng ký %s lỗi: %v", sub.ID, err)
-	}
-}
-
-func platformFeePeriodLabel(period string) string {
-	switch period {
-	case model.PlatformFeePeriodQuarterly:
-		return "1 quý"
-	case model.PlatformFeePeriodYearly:
-		return "1 năm"
-	}
-	return "1 tháng"
 }

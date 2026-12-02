@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
 )
 
 // platformFeeNoticeLevels — các mốc nhắc (số ngày trước hạn), từ xa tới gần. 0 = thông báo đã khoá.
@@ -41,66 +42,43 @@ func platformFeeNoticeLevel(daysLeft int, locked bool) int {
 	return level
 }
 
-// RunPeriodJob — một lượt job kỳ tại thời điểm now.
+// RunPeriodJob — một lượt job kỳ tại thời điểm now. Duyệt hết đăng ký sắp hết hạn và đăng ký hết hạn chưa xử lý theo
+// trang keyset (paid_until, id), nên số đăng ký lớn không làm mốc nhắc của đăng ký ở cuối danh sách bị bỏ lỡ.
 func (s *PlatformFeeService) RunPeriodJob(ctx context.Context, now time.Time) PlatformFeePeriodResult {
 	var res PlatformFeePeriodResult
 	horizon := now.AddDate(0, 0, platformFeeNoticeLevels[0])
-	subs, err := s.repo.ListSubscriptionsDue(ctx, now, horizon, platformFeePeriodJobBatch)
-	if err != nil {
-		res.Errors++
-		log.Printf("[PLATFORM-FEE-JOB] liệt kê đăng ký sắp hết hạn lỗi: %v", err)
-		return res
+	pages := []func(after *repository.SubscriptionCursor) ([]model.PlatformSubscription, error){
+		func(after *repository.SubscriptionCursor) ([]model.PlatformSubscription, error) {
+			return s.repo.ListExpiringSubscriptions(ctx, now, horizon, after, platformFeePeriodJobBatch)
+		},
+		func(after *repository.SubscriptionCursor) ([]model.PlatformSubscription, error) {
+			return s.repo.ListExpiredUnprocessed(ctx, now, after, platformFeePeriodJobBatch)
+		},
 	}
-	for i := range subs {
-		if ctx.Err() != nil {
-			return res
-		}
-		sub := &subs[i]
-		locked := !now.Before(sub.PaidUntil)
-		days := platformFeeDaysLeft(sub.PaidUntil, now)
-
-		var invoiceAmount string
-		inv, created, err := s.createInvoice(ctx, sub.ID, sub.Period, nil)
-		if err != nil {
-			res.Errors++
-			log.Printf("[PLATFORM-FEE-JOB] tạo hoá đơn cho đăng ký %s lỗi: %v", sub.ID, err)
-		} else {
-			invoiceAmount = platformFeeVND(inv.Amount)
-			if created {
-				res.Invoices++
+	for _, page := range pages {
+		var after *repository.SubscriptionCursor
+		for {
+			if ctx.Err() != nil {
+				return res
 			}
-		}
-
-		if locked && sub.Status != model.PlatformSubscriptionLocked {
-			upd := s.repo.DB().WithContext(ctx).Model(&model.PlatformSubscription{}).
-				Where("id = ? AND status = ? AND paid_until <= ?", sub.ID, model.PlatformSubscriptionActive, now).
-				Updates(map[string]any{"status": model.PlatformSubscriptionLocked, "locked_at": now})
-			if upd.Error != nil {
+			subs, err := page(after)
+			if err != nil {
 				res.Errors++
-				log.Printf("[PLATFORM-FEE-JOB] ghi khoá đăng ký %s lỗi: %v", sub.ID, upd.Error)
-			} else if upd.RowsAffected > 0 {
-				res.Locked++
-				s.lock.Invalidate(sub.OwnerType, sub.OwnerID)
+				log.Printf("[PLATFORM-FEE-JOB] liệt kê đăng ký tới hạn lỗi: %v", err)
+				break
 			}
+			for i := range subs {
+				if ctx.Err() != nil {
+					return res
+				}
+				s.processDueSubscription(ctx, &subs[i], now, &res)
+			}
+			if len(subs) < platformFeePeriodJobBatch {
+				break
+			}
+			last := subs[len(subs)-1]
+			after = &repository.SubscriptionCursor{PaidUntil: last.PaidUntil, ID: last.ID}
 		}
-
-		level := platformFeeNoticeLevel(days, locked)
-		if level < 0 || !s.claimNotice(ctx, sub, level) {
-			continue
-		}
-		res.Notices++
-		if locked {
-			s.notifyOwner(ctx, sub, "Phí sàn đã hết hạn: tài khoản tạm khoá",
-				fmt.Sprintf("Phí sàn hết hạn ngày %s. Mọi chức năng giảng dạy tạm khoá và học viên tạm thời không học được. "+
-					"Vào trang Phí sàn để thanh toán, tài khoản mở lại ngay khi nhận được tiền.", formatPlatformFeeDate(sub.PaidUntil)))
-			continue
-		}
-		content := fmt.Sprintf("Phí sàn của bạn hết hạn ngày %s (còn %d ngày).", formatPlatformFeeDate(sub.PaidUntil), days)
-		if invoiceAmount != "" {
-			content += fmt.Sprintf(" Hoá đơn gia hạn %s (%s) đã sẵn sàng ở trang Phí sàn.", platformFeePeriodLabel(sub.Period), invoiceAmount)
-		}
-		content += " Hết hạn mà chưa gia hạn thì tài khoản bị khoá và học viên không học được."
-		s.notifyOwner(ctx, sub, fmt.Sprintf("Phí sàn sắp hết hạn (còn %d ngày)", days), content)
 	}
 
 	stale, err := s.repo.ListLockedButPaid(ctx, now, platformFeePeriodJobBatch)
@@ -120,6 +98,55 @@ func (s *PlatformFeeService) RunPeriodJob(ctx context.Context, now time.Time) Pl
 		s.lock.Invalidate(stale[i].OwnerType, stale[i].OwnerID)
 	}
 	return res
+}
+
+// processDueSubscription — một đăng ký tới hạn: tạo sẵn hoá đơn gia hạn, ghi khoá khi hết hạn, gửi mốc nhắc chưa gửi.
+func (s *PlatformFeeService) processDueSubscription(ctx context.Context, sub *model.PlatformSubscription, now time.Time, res *PlatformFeePeriodResult) {
+	locked := !now.Before(sub.PaidUntil)
+	days := platformFeeDaysLeft(sub.PaidUntil, now)
+
+	var invoiceAmount string
+	inv, created, err := s.createInvoice(ctx, sub.ID, sub.Period, nil)
+	if err != nil {
+		res.Errors++
+		log.Printf("[PLATFORM-FEE-JOB] tạo hoá đơn cho đăng ký %s lỗi: %v", sub.ID, err)
+	} else {
+		invoiceAmount = platformFeeVND(inv.Amount)
+		if created {
+			res.Invoices++
+		}
+	}
+
+	if locked && sub.Status != model.PlatformSubscriptionLocked {
+		upd := s.repo.DB().WithContext(ctx).Model(&model.PlatformSubscription{}).
+			Where("id = ? AND status = ? AND paid_until <= ?", sub.ID, model.PlatformSubscriptionActive, now).
+			Updates(map[string]any{"status": model.PlatformSubscriptionLocked, "locked_at": now})
+		if upd.Error != nil {
+			res.Errors++
+			log.Printf("[PLATFORM-FEE-JOB] ghi khoá đăng ký %s lỗi: %v", sub.ID, upd.Error)
+		} else if upd.RowsAffected > 0 {
+			res.Locked++
+			s.lock.Invalidate(sub.OwnerType, sub.OwnerID)
+		}
+	}
+
+	level := platformFeeNoticeLevel(days, locked)
+	if level < 0 || !s.claimNotice(ctx, sub, level) {
+		return
+	}
+	res.Notices++
+	if locked {
+		s.notifyOwner(ctx, sub, "Phí sàn đã hết hạn: tài khoản tạm khoá",
+			fmt.Sprintf("Phí sàn hết hạn ngày %s. Mọi chức năng giảng dạy tạm khoá và học viên tạm thời không học được. "+
+				"Vào trang Phí sàn để thanh toán, tài khoản mở lại ngay khi nhận được tiền.", formatPlatformFeeDate(sub.PaidUntil)))
+		return
+	}
+	content := fmt.Sprintf("Phí sàn của bạn hết hạn ngày %s (còn %d ngày).", formatPlatformFeeDate(sub.PaidUntil), days)
+	if invoiceAmount != "" {
+		content += fmt.Sprintf(" Hoá đơn gia hạn %s (%s) đã sẵn sàng ở trang Phí sàn.", platformFeePeriodLabel(sub.Period), invoiceAmount)
+	}
+	content += " Hết hạn mà chưa gia hạn thì tài khoản bị khoá và học viên không học được."
+	s.notifyOwner(ctx, sub, fmt.Sprintf("Phí sàn sắp hết hạn (còn %d ngày)", days), content)
 }
 
 // claimNotice ghi nhận mốc nhắc level cho hạn hiện tại của sub bằng UPDATE có điều kiện; chỉ một instance thắng nên

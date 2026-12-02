@@ -99,19 +99,6 @@ func LockSubscriptionTx(tx *gorm.DB, id uuid.UUID) (*model.PlatformSubscription,
 	return &s, nil
 }
 
-// LockSubscriptionByOwnerTx khoá dòng đăng ký hiện tại của chủ sở hữu (nil khi chủ không còn đăng ký).
-func LockSubscriptionByOwnerTx(tx *gorm.DB, ownerType string, ownerID uuid.UUID) (*model.PlatformSubscription, error) {
-	var s model.PlatformSubscription
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "owner_type = ? AND owner_id = ?", ownerType, ownerID).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &s, nil
-}
-
 // SubscriptionFilter — bộ lọc danh sách đăng ký của admin.
 type SubscriptionFilter struct {
 	OwnerType string
@@ -144,26 +131,6 @@ func (r *PlatformFeeRepository) ListSubscriptions(ctx context.Context, f Subscri
 	err := q.Preload("Tier", func(db *gorm.DB) *gorm.DB { return db.Unscoped() }).
 		Order("paid_until ASC").Offset((f.Page - 1) * f.PageSize).Limit(f.PageSize).Find(&out).Error
 	return out, total, err
-}
-
-// ListSubscriptionsDue: đăng ký job kỳ còn việc phải làm, lấy thành hai nhóm riêng để đăng ký đã khoá từ lâu không
-// chiếm hết lượt của đăng ký sắp hết hạn:
-//   - sắp hết hạn: now < paid_until <= horizon (nhắc 30/7/1 ngày, tạo hoá đơn gia hạn);
-//   - đã hết hạn nhưng chưa xử lý xong: chưa ghi LOCKED, hoặc chưa báo khoá cho hạn hiện tại.
-func (r *PlatformFeeRepository) ListSubscriptionsDue(ctx context.Context, now, horizon time.Time, limit int) ([]model.PlatformSubscription, error) {
-	var expiring, expired []model.PlatformSubscription
-	base := func() *gorm.DB {
-		return r.db.WithContext(ctx).Preload("Tier", func(db *gorm.DB) *gorm.DB { return db.Unscoped() })
-	}
-	if err := base().Where("paid_until > ? AND paid_until <= ?", now, horizon).Order("paid_until ASC").Limit(limit).Find(&expiring).Error; err != nil {
-		return nil, err
-	}
-	if err := base().Where(`paid_until <= ? AND (status <> ? OR notice_level IS NULL OR notice_level <> 0
-		OR notice_paid_until IS NULL OR notice_paid_until <> paid_until)`, now, model.PlatformSubscriptionLocked).
-		Order("paid_until ASC").Limit(limit).Find(&expired).Error; err != nil {
-		return nil, err
-	}
-	return append(expiring, expired...), nil
 }
 
 // ListLockedButPaid: đăng ký còn ghi LOCKED nhưng đã có hạn mới (vd admin sửa hạn): job đưa về ACTIVE.
@@ -221,17 +188,6 @@ func (r *PlatformFeeRepository) ListInvoices(ctx context.Context, subscriptionID
 	var out []model.PlatformFeeInvoice
 	err := q.Order("created_at DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&out).Error
 	return out, total, err
-}
-
-// ListPendingInvoicesSince: hoá đơn chưa trả (chờ, hoặc đã huỷ vì đổi mức nhưng đối tác có thể vẫn chuyển khoản) tạo
-// sau mốc since, cho job đối chiếu ngân hàng. Hoá đơn chờ trước, rồi cũ nhất trước.
-func (r *PlatformFeeRepository) ListPendingInvoicesSince(ctx context.Context, since time.Time, limit int) ([]model.PlatformFeeInvoice, error) {
-	var out []model.PlatformFeeInvoice
-	err := r.db.WithContext(ctx).
-		Where("status IN ? AND created_at > ?", []string{model.PlatformInvoicePending, model.PlatformInvoiceCancelled}, since).
-		Order(clause.Expr{SQL: "CASE WHEN status = ? THEN 0 ELSE 1 END, created_at ASC", Vars: []any{model.PlatformInvoicePending}}).
-		Limit(limit).Find(&out).Error
-	return out, err
 }
 
 // ===== Chủ sở hữu =====
@@ -351,3 +307,19 @@ func (r *PlatformFeeRepository) LivestreamClass(ctx context.Context, sessionID u
 	err := r.db.WithContext(ctx).Raw("SELECT class_id AS id FROM livestream_sessions WHERE id = ?", sessionID).Scan(&row).Error
 	return row.ID, err
 }
+
+// StudentInLockedOrgClassOfCourse: học viên đang ở (active) một lớp của khoá courseID thuộc trung tâm đã hết hạn phí sàn.
+func (r *PlatformFeeRepository) StudentInLockedOrgClassOfCourse(ctx context.Context, userID, courseID uuid.UUID) (bool, error) {
+	var exists bool
+	err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (
+		SELECT 1 FROM student_classes sc
+		JOIN classes c ON c.id = sc.class_id AND c.deleted_at IS NULL
+		JOIN platform_subscriptions ps ON ps.owner_type = 'ORG' AND ps.owner_id = c.organization_id AND ps.paid_until <= now()
+		WHERE sc.student_id = ? AND c.course_id = ? AND (sc.status = 'active' OR sc.status = '' OR sc.status IS NULL))`,
+		userID, courseID).Scan(&exists).Error
+	return exists, err
+}
+
+// ClassOfLockedOrgSQL — điều kiện (trên bảng classes, không alias) "lớp thuộc trung tâm đang hết hạn phí sàn".
+const ClassOfLockedOrgSQL = `EXISTS (SELECT 1 FROM platform_subscriptions ps
+	WHERE ps.owner_type = 'ORG' AND ps.owner_id = classes.organization_id AND ps.paid_until <= now())`

@@ -292,6 +292,9 @@ func (s *AssignmentService) GetByID(ctx context.Context, id uuid.UUID, includeHi
 func (s *AssignmentService) GetBySession(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID uuid.UUID, page, pageSize int) (*dto.AssignmentListDTO, error) {
 	// Chủ phiên/admin thấy cả bản nháp; thành viên phiên chỉ thấy bản đã publish; người ngoài
 	// nhận 404 (không lộ phiên có tồn tại hay không).
+	if g := activePartnerGate(ctx); !isAdmin && g != nil && g.SessionLocked(ctx, sessionID) {
+		return nil, ErrPartnerLocked
+	}
 	canManage := isAdmin
 	if !canManage {
 		var err error
@@ -332,6 +335,9 @@ func (s *AssignmentService) GetByClass(ctx context.Context, actorID uuid.UUID, i
 	if s.orgAccess == nil {
 		return nil, ErrClassNotFound
 	}
+	if !isAdmin && classPartnerLocked(ctx, classID) {
+		return nil, ErrPartnerLocked
+	}
 	audience, err := s.orgAccess.ClassAudience(ctx, classID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
@@ -366,6 +372,18 @@ func (s *AssignmentService) GetMine(ctx context.Context, actorID uuid.UUID, page
 	assignments, total, err := s.repo.GetVisibleToStudent(ctx, actorID, page, pageSize)
 	if err != nil {
 		return nil, err
+	}
+	// Phí sàn: bỏ bài của lớp / phiên thuộc đối tác đang hết hạn (học viên không làm được tới khi đối tác gia hạn).
+	if g := activePartnerGate(ctx); g != nil {
+		kept := assignments[:0]
+		for _, a := range assignments {
+			if g.AssignmentLocked(ctx, a.ID) {
+				total--
+				continue
+			}
+			kept = append(kept, a)
+		}
+		assignments = kept
 	}
 	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments)
 	if err != nil {
@@ -637,6 +655,10 @@ func (s *AssignmentService) CanView(ctx context.Context, assignmentID, userID uu
 	}
 	if isAdmin {
 		return true, nil
+	}
+	// Phí sàn: bài tập của lớp / phiên thuộc đối tác hết hạn không xem / nộp được (kể cả người quản lý đã đổi vai).
+	if g := activePartnerGate(ctx); g != nil && g.AssignmentLocked(ctx, assignmentID) {
+		return false, ErrPartnerLocked
 	}
 	if manage, err := s.repo.CanManage(ctx, assignmentID, userID); err != nil || manage {
 		return manage, err

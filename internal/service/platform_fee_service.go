@@ -33,7 +33,10 @@ var (
 	ErrPlatformFeeSubNotFound  = &apperr.KnownError{Status: 404, Code: "PLATFORM_FEE_SUBSCRIPTION_NOT_FOUND", Message: "Không tìm thấy đăng ký phí sàn."}
 	ErrPlatformFeeInvoiceNF    = apperr.NotFound("Không tìm thấy hoá đơn phí sàn.")
 	ErrPlatformFeeBadPaidUntil = apperr.BadRequestCode("PLATFORM_FEE_INVALID_DUE", "Hạn đóng phí phải ở tương lai.")
-	ErrPlatformFeeNotPartner   = apperr.ForbiddenCode("PLATFORM_FEE_NOT_PARTNER", "Chỉ giảng viên hoặc chủ trung tâm mới có phí sàn.")
+	// ErrPlatformFeeShortNotice — luật đã chốt: đối tác được báo trước ít nhất 30 ngày trước khi bị khoá.
+	ErrPlatformFeeShortNotice = apperr.BadRequestCode("PLATFORM_FEE_SHORT_NOTICE",
+		"Hạn đóng phí phải cách hôm nay ít nhất 30 ngày (luật báo trước 30 ngày). Chọn \"cho phép hạn ngắn\" nếu thật sự cần.")
+	ErrPlatformFeeNotPartner = apperr.ForbiddenCode("PLATFORM_FEE_NOT_PARTNER", "Chỉ giảng viên hoặc chủ trung tâm mới có phí sàn.")
 )
 
 // platformFeeNotifications — phần NotificationService dùng ở đây.
@@ -119,7 +122,8 @@ func (s *PlatformFeeService) CreateTier(ctx context.Context, req dto.PlatformFee
 }
 
 // UpdateTier sửa mức phí. Không đổi được đối tượng (target) khi mức đang được gán: đăng ký của giảng viên không được
-// trỏ sang mức của trung tâm. Hoá đơn đang chờ giữ giá đã chốt lúc tạo.
+// trỏ sang mức của trung tâm. Đổi giá thì hoá đơn đang chờ của mức bị huỷ (lý do TIER_CHANGED): đối tác tạo hoá đơn
+// mới theo giá mới, không trả được theo giá cũ.
 func (s *PlatformFeeService) UpdateTier(ctx context.Context, id uuid.UUID, req dto.PlatformFeeTierRequest) (*dto.PlatformFeeTierResponse, error) {
 	if err := validatePlatformFeePrices(req.MonthlyPrice, req.QuarterlyPrice, req.YearlyPrice); err != nil {
 		return nil, err
@@ -140,12 +144,22 @@ func (s *PlatformFeeService) UpdateTier(ctx context.Context, id uuid.UUID, req d
 			return nil, ErrPlatformFeeTierTarget
 		}
 	}
+	repriced := !tier.MonthlyPrice.Equal(req.MonthlyPrice) || !tier.QuarterlyPrice.Equal(req.QuarterlyPrice) || !tier.YearlyPrice.Equal(req.YearlyPrice)
 	tier.Target, tier.Name, tier.Scale, tier.Description = req.Target, strings.TrimSpace(req.Name), strings.TrimSpace(req.Scale), req.Description
 	tier.MonthlyPrice, tier.QuarterlyPrice, tier.YearlyPrice = req.MonthlyPrice, req.QuarterlyPrice, req.YearlyPrice
 	if req.IsActive != nil {
 		tier.IsActive = *req.IsActive
 	}
-	if err := s.repo.DB().WithContext(ctx).Save(tier).Error; err != nil {
+	err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(tier).Error; err != nil {
+			return err
+		}
+		if !repriced {
+			return nil
+		}
+		return repository.CancelPendingInvoicesTx(tx, model.PlatformInvoiceCancelTierChanged, s.now(), "tier_id = ?", tier.ID)
+	})
+	if err != nil {
 		return nil, err
 	}
 	return platformFeeTierResponse(tier), nil
@@ -175,6 +189,10 @@ func (s *PlatformFeeService) DeleteTier(ctx context.Context, id uuid.UUID) error
 // Assign gán hoặc đổi mức cho một đối tác. Gán lần đầu: hạn kỳ đầu = paid_until gửi lên, mặc định now + 30 ngày
 // (không có dùng thử: đây là thời gian báo trước, đối tác phải trả trước hạn này để không bị khoá). Đổi mức: giữ hạn đã
 // trả, chỉ đổi khi admin gửi paid_until. Hoá đơn đang chờ của mức cũ bị huỷ (giá không còn đúng); hoá đơn đã trả giữ.
+//
+// Luật báo trước 30 ngày: hạn gán lần đầu, hoặc hạn bị rút ngắn, phải >= now + 30 ngày, trừ khi admin gửi
+// force_short_notice (handler ghi nhật ký quản trị). Gia hạn thêm (kể cả cho đối tác đang bị khoá) không bị giới hạn.
+// Thông báo "đã gán mức" đã nêu hạn nên được tính là mốc nhắc tương ứng: đối tác không nhận thêm mốc 30 ngày trùng lặp.
 func (s *PlatformFeeService) Assign(ctx context.Context, actorID uuid.UUID, req dto.PlatformFeeAssignRequest) (*dto.PlatformSubscriptionResponse, error) {
 	now := s.now()
 	period := req.Period
@@ -187,6 +205,7 @@ func (s *PlatformFeeService) Assign(ctx context.Context, actorID uuid.UUID, req 
 	if req.PaidUntil != nil && !req.PaidUntil.After(now) {
 		return nil, ErrPlatformFeeBadPaidUntil
 	}
+	shortNotice := req.PaidUntil != nil && req.PaidUntil.Before(now.Add(platformFeeFirstDueDefault))
 	tier, err := s.repo.GetTier(ctx, req.TierID)
 	if err != nil {
 		return nil, err
@@ -213,6 +232,9 @@ func (s *PlatformFeeService) Assign(ctx context.Context, actorID uuid.UUID, req 
 		var sub model.PlatformSubscription
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sub, "owner_type = ? AND owner_id = ?", req.OwnerType, req.OwnerID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if shortNotice && !req.ForceShortNotice {
+				return ErrPlatformFeeShortNotice
+			}
 			paidUntil := now.Add(platformFeeFirstDueDefault)
 			if req.PaidUntil != nil {
 				paidUntil = *req.PaidUntil
@@ -229,8 +251,13 @@ func (s *PlatformFeeService) Assign(ctx context.Context, actorID uuid.UUID, req 
 			return err
 		}
 		oldTierID := sub.TierID
+		if shortNotice && req.PaidUntil.Before(sub.PaidUntil) && !req.ForceShortNotice {
+			return ErrPlatformFeeShortNotice
+		}
 		updates := map[string]any{"tier_id": tier.ID, "period": period, "assigned_by": actorID}
 		if req.PaidUntil != nil {
+			// Admin đặt hạn mới: neo chu kỳ theo hạn mới.
+			updates["anchor_day"] = nil
 			updates["paid_until"] = *req.PaidUntil
 			updates["status"] = model.PlatformSubscriptionActive
 			updates["locked_at"] = nil
@@ -239,9 +266,7 @@ func (s *PlatformFeeService) Assign(ctx context.Context, actorID uuid.UUID, req 
 			return err
 		}
 		if oldTierID != tier.ID {
-			if err := tx.Model(&model.PlatformFeeInvoice{}).
-				Where("subscription_id = ? AND status = ?", sub.ID, model.PlatformInvoicePending).
-				Update("status", model.PlatformInvoiceCancelled).Error; err != nil {
+			if err := repository.CancelPendingInvoicesTx(tx, model.PlatformInvoiceCancelTierChanged, now, "subscription_id = ?", sub.ID); err != nil {
 				return err
 			}
 		}
@@ -256,24 +281,31 @@ func (s *PlatformFeeService) Assign(ctx context.Context, actorID uuid.UUID, req 
 	if err != nil {
 		return nil, err
 	}
-	s.notifyOwner(ctx, sub, "Phí sàn: bạn đã được gán mức phí",
-		fmt.Sprintf("Mức phí sàn của bạn: %s. Hạn đóng phí: %s. Vào trang Phí sàn để chọn kỳ và thanh toán.",
-			tier.Name, formatPlatformFeeDate(sub.PaidUntil)))
+	content := fmt.Sprintf("Mức phí sàn của bạn: %s. Hạn đóng phí: %s. Vào trang Phí sàn để chọn kỳ và thanh toán.",
+		tier.Name, formatPlatformFeeDate(sub.PaidUntil))
+	if level := platformFeeNoticeLevel(platformFeeDaysLeft(sub.PaidUntil, now), false); level >= 0 && s.claimNotice(ctx, sub, level) {
+		content += fmt.Sprintf(" Còn %d ngày; hết hạn mà chưa đóng phí thì tài khoản bị khoá và học viên không học được.",
+			platformFeeDaysLeft(sub.PaidUntil, now))
+	}
+	s.notifyOwner(ctx, sub, "Phí sàn: bạn đã được gán mức phí", content)
 	return s.subscriptionResponse(ctx, sub)
 }
 
-// Unassign bỏ áp phí sàn cho đối tác (không còn bị khoá). Hoá đơn đang chờ bị huỷ; lịch sử hoá đơn đã trả giữ.
+// Unassign bỏ áp phí sàn cho đối tác (không còn bị khoá). Hoá đơn đang chờ bị huỷ (lý do UNASSIGNED; tiền tới sau đó
+// theo mã cũ vào hàng đối soát); lịch sử hoá đơn đã trả giữ. Khoá dòng đăng ký TRƯỚC rồi mới đụng hoá đơn — cùng thứ tự
+// với payInvoiceTx — nên chạy song song với job đối chiếu không deadlock.
 func (s *PlatformFeeService) Unassign(ctx context.Context, subID uuid.UUID) error {
-	sub, err := s.repo.GetSubscription(ctx, subID)
-	if err != nil {
-		return err
-	}
-	if sub == nil {
-		return ErrPlatformFeeSubNotFound
-	}
-	err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.PlatformFeeInvoice{}).Where("subscription_id = ? AND status = ?", sub.ID, model.PlatformInvoicePending).
-			Update("status", model.PlatformInvoiceCancelled).Error; err != nil {
+	var sub *model.PlatformSubscription
+	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		sub, err = repository.LockSubscriptionTx(tx, subID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrPlatformFeeSubNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := repository.CancelPendingInvoicesTx(tx, model.PlatformInvoiceCancelUnassigned, s.now(), "subscription_id = ?", sub.ID); err != nil {
 			return err
 		}
 		return tx.Delete(&model.PlatformSubscription{}, "id = ?", sub.ID).Error
@@ -355,8 +387,8 @@ func (s *PlatformFeeService) MyInvoices(ctx context.Context, owner PlatformFeeOw
 	return platformFeeInvoiceList(invs, total, page, pageSize), nil
 }
 
-// CreateInvoice tạo (hoặc trả lại) hoá đơn đang chờ cho kỳ chọn. Mỗi đăng ký chỉ có tối đa một hoá đơn chờ cho mỗi kỳ
-// (khoá dòng đăng ký khi tạo), nên bấm nhiều lần không sinh nhiều mã thanh toán.
+// CreateInvoice tạo (hoặc trả lại) hoá đơn đang chờ cho kỳ chọn. Mỗi đăng ký chỉ có tối đa một hoá đơn chờ còn hạn trả
+// cho mỗi kỳ (khoá dòng đăng ký khi tạo), nên bấm nhiều lần không sinh nhiều mã thanh toán.
 func (s *PlatformFeeService) CreateInvoice(ctx context.Context, owner PlatformFeeOwner, actorID uuid.UUID, period string) (*dto.PlatformFeeInvoiceResponse, error) {
 	sub, err := s.repo.GetSubscriptionByOwner(ctx, owner.Type, owner.ID)
 	if err != nil {
@@ -387,6 +419,12 @@ func (s *PlatformFeeService) createInvoice(ctx context.Context, subID uuid.UUID,
 		if err != nil {
 			return err
 		}
+		now := s.now()
+		// Hoá đơn chờ đã quá hạn trả của kỳ này bị huỷ (giá có thể đã cũ); chỉ dùng lại hoá đơn còn hạn.
+		if err := repository.CancelPendingInvoicesTx(tx, model.PlatformInvoiceCancelExpired, now,
+			"subscription_id = ? AND period = ? AND COALESCE(expires_at, created_at + interval '30 days') <= ?", sub.ID, period, now); err != nil {
+			return err
+		}
 		if err := tx.Where("subscription_id = ? AND period = ? AND status = ?", sub.ID, period, model.PlatformInvoicePending).
 			Order("created_at DESC").First(&inv).Error; err == nil {
 			return nil
@@ -407,6 +445,8 @@ func (s *PlatformFeeService) createInvoice(ctx context.Context, subID uuid.UUID,
 		inv = model.PlatformFeeInvoice{SubscriptionID: sub.ID, OwnerType: sub.OwnerType, OwnerID: sub.OwnerID, TierID: tier.ID,
 			TierName: tier.Name, Period: period, Months: months, Amount: amount, Currency: "VND",
 			Status: model.PlatformInvoicePending, PaymentCode: generatePlatformFeePaymentCode(), CreatedBy: createdBy}
+		expires := now.Add(repository.PlatformInvoiceTTL)
+		inv.ExpiresAt = &expires
 		created = true
 		return tx.Create(&inv).Error
 	})
@@ -501,7 +541,8 @@ func platformFeeInvoiceResponse(inv *model.PlatformFeeInvoice) *dto.PlatformFeeI
 		Status: inv.Status, PaymentCode: inv.PaymentCode,
 		BankTransferInfo: &dto.BankTransferInfo{BankName: bankName, AccountNumber: accountNumber, AccountName: accountName,
 			Content: "40STUDY " + inv.PaymentCode},
-		CreatedAt: inv.CreatedAt, PaidAt: inv.PaidAt, PeriodStart: inv.PeriodStart, PeriodEnd: inv.PeriodEnd}
+		CreatedAt: inv.CreatedAt, PaidAt: inv.PaidAt, PeriodStart: inv.PeriodStart, PeriodEnd: inv.PeriodEnd,
+		ExpiresAt: platformFeeInvoiceExpiry(inv), CancelledAt: inv.CancelledAt, CancelReason: inv.CancelReason}
 }
 
 func platformFeeInvoiceList(invs []model.PlatformFeeInvoice, total int64, page, pageSize int) *dto.PlatformFeeInvoiceListResponse {

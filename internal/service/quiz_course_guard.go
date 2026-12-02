@@ -113,7 +113,8 @@ func (s *QuizService) EnsureQuizCourseEditable(ctx context.Context, quizID uuid.
 		return err
 	}
 	for _, course := range courses {
-		if err := ensureCourseEditable(course); err != nil {
+		// Chỉ luật chờ duyệt ở đây (không có người gọi); khoá phí sàn của chủ khoá kiểm ở nhánh có actor bên dưới.
+		if err := ensureCourseEditable(ctx, course, true); err != nil {
 			return err
 		}
 	}
@@ -146,7 +147,7 @@ func (s *QuizService) EnsureNewQuizCourseEditable(ctx context.Context, userID uu
 			}
 			return ErrQuizCourseNotOwner
 		}
-		if err := ensureCourseEditable(course); err != nil {
+		if err := ensureCourseEditable(ctx, course, isAdmin); err != nil {
 			return err
 		}
 	}

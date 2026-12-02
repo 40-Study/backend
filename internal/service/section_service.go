@@ -65,7 +65,7 @@ func (s *SectionService) validateCourseOwnership(ctx context.Context, courseID, 
 	if course.InstructorID != actorUserID && !isAdmin {
 		return ErrNotSectionCourseOwner
 	}
-	return ensureCourseEditable(course)
+	return ensureCourseEditable(ctx, course, isAdmin)
 }
 
 func (s *SectionService) CreateSection(ctx context.Context, courseID, actorUserID uuid.UUID, req dto.CreateSectionDTO) (*dto.SectionResponseDTO, error) {

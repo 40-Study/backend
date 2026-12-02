@@ -98,7 +98,7 @@ func (s *LessonService) checkSectionCourseOwnership(ctx context.Context, section
 	if course.InstructorID != actorUserID && !isAdmin {
 		return nil, ErrNotLessonCourseOwner
 	}
-	if err := ensureCourseEditable(course); err != nil {
+	if err := ensureCourseEditable(ctx, course, isAdmin); err != nil {
 		return nil, err
 	}
 	return section, nil
@@ -135,7 +135,7 @@ func requireLessonCourseOwnerOrAdmin(ctx context.Context, sectionRepo repository
 	}
 	// Q5: chặn ở ĐÂY là chặn luôn mọi thao tác ghi nội dung bài (LessonContentService dùng chung
 	// hàm này cho create/update/delete/reorder content), không phải sửa từng service.
-	return ensureCourseEditable(course)
+	return ensureCourseEditable(ctx, course, isAdmin)
 }
 
 func (s *LessonService) CreateLesson(ctx context.Context, sectionID, actorUserID uuid.UUID, req dto.CreateLessonDTO) (*dto.LessonResponseDTO, error) {

@@ -65,6 +65,10 @@ const (
 	AuditActionTagUpdate    = "tag.update"
 	AuditActionTagDelete    = "tag.delete"
 	AuditActionCourseDelete = "course.delete"
+
+	AuditActionPlatformFeeAssign        = "platform_fee.assign"
+	AuditActionPlatformFeeUnassign      = "platform_fee.unassign"
+	AuditActionPlatformFeeReviewResolve = "platform_fee.review_resolve"
 )
 
 // AuditActions: toàn bộ mã hành động hợp lệ, theo thứ tự nhóm trong bảng của phase 8.
@@ -90,6 +94,7 @@ var AuditActions = []string{
 	AuditActionContestApprove, AuditActionContestReject, AuditActionContestCancel,
 	AuditActionContestPrizesUpdate, AuditActionContestFinalize,
 	AuditActionTagCreate, AuditActionTagUpdate, AuditActionTagDelete, AuditActionCourseDelete,
+	AuditActionPlatformFeeAssign, AuditActionPlatformFeeUnassign, AuditActionPlatformFeeReviewResolve,
 }
 
 // AuditLog là một dòng nhật ký hoạt động quản trị. Chỉ-thêm (append-only): không có đường update

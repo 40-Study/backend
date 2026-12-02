@@ -317,7 +317,7 @@ func New() (*App, error) {
 	// Tệp đính kèm tin nhắn (POST /api/attachments/upload + gắn khi gửi tin) - xem message_attachment_routes.go.
 	registerMessageAttachmentRoutes(fiberApp, resources, services)
 	// Phí sàn theo kỳ: /platform-fee/*, /admin/platform-fee/* và job kỳ - xem platform_fee_routes.go.
-	registerPlatformFeeRoutes(fiberApp, resources, platformFee, permChecker)
+	registerPlatformFeeRoutes(fiberApp, resources, platformFee, permChecker, services.AuditLog)
 	// Điểm thưởng học tập (user_points, point_transactions, bảng xếp hạng tuần/tháng) - xem point_awards_wiring.go.
 	wirePointAwards(resources, services)
 	// PDF chứng chỉ trong bucket private, certificate_url là presigned URL (service/certificate_pdf_service.go).

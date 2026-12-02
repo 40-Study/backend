@@ -56,6 +56,9 @@ type PlatformFeeAssignRequest struct {
 	TierID    uuid.UUID  `json:"tier_id" validate:"required"`
 	Period    string     `json:"period" validate:"omitempty,oneof=MONTHLY QUARTERLY YEARLY"`
 	PaidUntil *time.Time `json:"paid_until"`
+	// ForceShortNotice: cho phép hạn đóng phí còn dưới 30 ngày (mặc định bị từ chối vì luật báo trước 30 ngày). Được
+	// ghi nhật ký quản trị.
+	ForceShortNotice bool `json:"force_short_notice"`
 }
 
 type PlatformSubscriptionResponse struct {
@@ -118,6 +121,49 @@ type PlatformFeeInvoiceResponse struct {
 	PeriodEnd        *time.Time        `json:"period_end,omitempty"`
 	// PaidUntil: hạn của đăng ký sau lần trả này (chỉ có ở kết quả kiểm tra thanh toán vừa hoàn tất).
 	PaidUntil *time.Time `json:"paid_until,omitempty"`
+	// ExpiresAt: sau mốc này hoá đơn chờ không còn trả được (bị huỷ, lý do EXPIRED).
+	ExpiresAt    time.Time  `json:"expires_at"`
+	CancelledAt  *time.Time `json:"cancelled_at,omitempty"`
+	CancelReason *string    `json:"cancel_reason,omitempty"`
+	// ReviewPending: đã thấy khoản chuyển theo mã này nhưng không tự ghi nhận được (hoá đơn đã huỷ / hết hạn, sai số
+	// tiền): đang chờ quản trị viên đối soát. Chỉ có ở kết quả kiểm tra thanh toán.
+	ReviewPending bool `json:"review_pending,omitempty"`
+}
+
+// PlatformFeePaymentReviewResponse — khoản chuyển cần admin đối soát.
+type PlatformFeePaymentReviewResponse struct {
+	ID                uuid.UUID       `json:"id"`
+	InvoiceID         uuid.UUID       `json:"invoice_id"`
+	PaymentCode       string          `json:"payment_code"`
+	InvoiceStatus     string          `json:"invoice_status"`
+	InvoiceAmount     decimal.Decimal `json:"invoice_amount"`
+	OwnerType         string          `json:"owner_type"`
+	OwnerID           uuid.UUID       `json:"owner_id"`
+	OwnerName         string          `json:"owner_name"`
+	BankTransactionID string          `json:"bank_transaction_id"`
+	Amount            decimal.Decimal `json:"amount"`
+	TransactionAt     *time.Time      `json:"transaction_at,omitempty"`
+	Reason            string          `json:"reason"`
+	Status            string          `json:"status"`
+	Resolution        *string         `json:"resolution,omitempty"`
+	Note              *string         `json:"note,omitempty"`
+	ResolvedBy        *uuid.UUID      `json:"resolved_by,omitempty"`
+	ResolvedAt        *time.Time      `json:"resolved_at,omitempty"`
+	CreatedAt         time.Time       `json:"created_at"`
+}
+
+type PlatformFeePaymentReviewListResponse struct {
+	Items    []PlatformFeePaymentReviewResponse `json:"items"`
+	Total    int64                              `json:"total"`
+	Page     int                                `json:"page"`
+	PageSize int                                `json:"page_size"`
+}
+
+// PlatformFeeResolveReviewRequest — admin xử lý khoản chuyển cần đối soát: EXTEND = ghi nhận hoá đơn (cộng hạn theo kỳ
+// của hoá đơn), REFUND = đã hoàn tiền ngoài hệ thống (chỉ đóng mục). Cả hai đều tiêu thụ giao dịch ngân hàng.
+type PlatformFeeResolveReviewRequest struct {
+	Action string  `json:"action" validate:"required,oneof=EXTEND REFUND"`
+	Note   *string `json:"note" validate:"omitempty,max=1000"`
 }
 
 type PlatformFeeInvoiceListResponse struct {

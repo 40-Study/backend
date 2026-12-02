@@ -73,8 +73,8 @@ func (m *platformFeeModule) lockMiddleware(res *Resources) fiber.Handler {
 
 // registerPlatformFeeRoutes: API phí sàn + job kỳ (mỗi giờ: tạo hoá đơn trước hạn, nhắc hạn 30/7/1 ngày, ghi khoá) +
 // job đối chiếu ngân hàng (mỗi 5 phút) để hoá đơn đã chuyển khoản được ghi nhận và mở khoá dù đối tác không bấm kiểm tra.
-func registerPlatformFeeRoutes(fiberApp *fiber.App, res *Resources, m *platformFeeModule, permChecker *middleware.PermissionChecker) {
-	router.SetupPlatformFeeRoutes(fiberApp.Group("/api"), res.Config, handler.NewPlatformFeeHandler(m.Service), res.Redis, permChecker)
+func registerPlatformFeeRoutes(fiberApp *fiber.App, res *Resources, m *platformFeeModule, permChecker *middleware.PermissionChecker, auditRec middleware.AuditRecorder) {
+	router.SetupPlatformFeeRoutes(fiberApp.Group("/api"), res.Config, handler.NewPlatformFeeHandler(m.Service), res.Redis, permChecker, auditRec)
 	if res.Queue == nil {
 		return
 	}
@@ -84,8 +84,9 @@ func registerPlatformFeeRoutes(fiberApp *fiber.App, res *Resources, m *platformF
 		log.Printf("Warning: register platform fee period job: %v", err)
 	}
 	if err := res.Queue.Schedule("platform_fee_reconcile", asynq_queue.EveryInterval(5*time.Minute), func(ctx context.Context, _ []byte) error {
-		if r := m.Service.ReconcilePendingInvoices(ctx, time.Now()); r.Paid+r.Errors > 0 {
-			log.Printf("[PLATFORM-FEE-SWEEP] kiểm %d hoá đơn, ghi nhận %d, lỗi %d (ngân hàng lỗi %d)", r.Checked, r.Paid, r.Errors, r.BankErrors)
+		if r := m.Service.ReconcilePendingInvoices(ctx, time.Now()); r.Paid+r.Expired+r.Errors > 0 {
+			log.Printf("[PLATFORM-FEE-SWEEP] kiểm %d hoá đơn, ghi nhận %d, huỷ quá hạn %d, lỗi %d (ngân hàng lỗi %d)",
+				r.Checked, r.Paid, r.Expired, r.Errors, r.BankErrors)
 		}
 		return nil
 	}, "low"); err != nil {

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"study.com/v1/internal/apperr"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -43,6 +44,9 @@ func classErrorStatus(err error) int {
 	case errors.Is(err, service.ErrClassNotFound):
 		// S4: lớp không tồn tại hoặc người gọi không xem được lớp — không phân biệt để không dò được id.
 		return fiber.StatusNotFound
+	case service.IsPlatformFeeLockError(err):
+		// Phí sàn: lớp của đối tác hết hạn (PARTNER_FEE_EXPIRED cho học viên, PLATFORM_FEE_EXPIRED cho người quản lý).
+		return fiber.StatusForbidden
 	case errors.Is(err, service.ErrNotClassTeacher),
 		errors.Is(err, service.ErrNotClassOwner),
 		errors.Is(err, service.ErrNotCourseInstructor),
@@ -91,6 +95,10 @@ func assignmentWriteFail(c *fiber.Ctx, err error) error {
 // mà không so khớp chuỗi tiếng Anh (cùng kiểu ROLE_IN_USE ở role_handler).
 func classErrorBody(err error) fiber.Map {
 	body := fiber.Map{"message": err.Error()}
+	var known *apperr.KnownError
+	if service.IsPlatformFeeLockError(err) && errors.As(err, &known) {
+		body["code"] = known.Code
+	}
 	switch {
 	case errors.Is(err, service.ErrTeacherNotOrgMember):
 		body["code"] = "TEACHER_NOT_ORG_MEMBER"

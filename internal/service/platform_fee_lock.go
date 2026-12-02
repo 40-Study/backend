@@ -32,11 +32,22 @@ const (
 var ErrPartnerLocked = apperr.ForbiddenCode("PARTNER_FEE_EXPIRED",
 	"Nội dung này đang tạm khoá vì đơn vị giảng dạy chưa gia hạn phí sàn. Bạn sẽ học tiếp được ngay khi đơn vị gia hạn.")
 
-// PartnerGate — phần các service học tập dùng để chặn học viên. nil = không chặn (test, hoặc chưa nối).
+// PartnerGate — phần các service dùng để chặn theo phí sàn. nil = không chặn (test, hoặc chưa nối).
+//
+// Luật sở hữu (đã chốt 03/12/2026): khoá học thuộc giảng viên chủ khoá (đăng ký TEACHER của instructor_id); trung tâm
+// chỉ sở hữu LỚP (classes.organization_id). Trung tâm hết hạn thì lớp của trung tâm bị khoá, kể cả việc học nội dung
+// khoá học qua lớp đó; bản thân khoá học vẫn theo đăng ký của giảng viên chủ khoá.
 type PartnerGate interface {
 	CourseLocked(ctx context.Context, courseID uuid.UUID) bool
 	ClassLocked(ctx context.Context, classID uuid.UUID) bool
 	AssignmentLocked(ctx context.Context, assignmentID uuid.UUID) bool
+	// SessionLocked: lớp của phiên live bị khoá.
+	SessionLocked(ctx context.Context, sessionID uuid.UUID) bool
+	// TeacherLocked: đăng ký TEACHER của user đã hết hạn.
+	TeacherLocked(ctx context.Context, userID uuid.UUID) bool
+	// LearnerCourseLocked: học viên học khoá này bị chặn — giảng viên chủ khoá hết hạn, hoặc học viên đang ở một lớp
+	// của khoá thuộc trung tâm đã hết hạn.
+	LearnerCourseLocked(ctx context.Context, userID, courseID uuid.UUID) bool
 }
 
 type lockCacheEntry struct {
@@ -148,6 +159,46 @@ func (l *PlatformFeeLock) ClassLocked(ctx context.Context, classID uuid.UUID) bo
 	return l.teacherLocked(ctx, owner.TeacherID)
 }
 
+// SessionLocked: lớp của phiên live bị khoá.
+func (l *PlatformFeeLock) SessionLocked(ctx context.Context, sessionID uuid.UUID) bool {
+	if l == nil {
+		return false
+	}
+	classID, err := l.repo.LivestreamClass(ctx, sessionID)
+	if err != nil {
+		log.Printf("[PLATFORM-FEE] tra lớp của phiên %s lỗi (cho qua): %v", sessionID, err)
+		return false
+	}
+	return classID != nil && l.ClassLocked(ctx, *classID)
+}
+
+// TeacherLocked: đăng ký TEACHER của user đã hết hạn.
+func (l *PlatformFeeLock) TeacherLocked(ctx context.Context, userID uuid.UUID) bool {
+	if l == nil {
+		return false
+	}
+	return l.teacherLocked(ctx, &userID)
+}
+
+// LearnerCourseLocked — xem PartnerGate.
+func (l *PlatformFeeLock) LearnerCourseLocked(ctx context.Context, userID, courseID uuid.UUID) bool {
+	if l == nil {
+		return false
+	}
+	if l.CourseLocked(ctx, courseID) {
+		return true
+	}
+	if userID == uuid.Nil {
+		return false
+	}
+	via, err := l.repo.StudentInLockedOrgClassOfCourse(ctx, userID, courseID)
+	if err != nil {
+		log.Printf("[PLATFORM-FEE] tra lớp trung tâm của học viên %s lỗi (cho qua): %v", userID, err)
+		return false
+	}
+	return via
+}
+
 // AssignmentLocked: lớp của bài tập bị khoá.
 func (l *PlatformFeeLock) AssignmentLocked(ctx context.Context, assignmentID uuid.UUID) bool {
 	if l == nil {
@@ -162,20 +213,4 @@ func (l *PlatformFeeLock) AssignmentLocked(ctx context.Context, assignmentID uui
 		return false
 	}
 	return l.ClassLocked(ctx, *classID)
-}
-
-// coursePartnerGate — cổng phí sàn theo khoá cho các đường BÁN khoá (giỏ hàng, tạo đơn, ghi danh miễn phí) và mọi đường
-// HỌC đi qua gatherLessonLockInput. Biến gói, nối một lần lúc khởi động (SetCourseSalesPartnerGate), để không phải đổi
-// chữ ký các service đang được nhiều lane sửa.
-var coursePartnerGate PartnerGate
-
-// SetCourseSalesPartnerGate nối kiểm tra khoá phí sàn cho đường bán khoá. nil = không chặn.
-func SetCourseSalesPartnerGate(g PartnerGate) { coursePartnerGate = g }
-
-// ensureCoursePartnerActive: khoá của giảng viên đang hết hạn phí sàn không bán / ghi danh mới được (ErrPartnerLocked).
-func ensureCoursePartnerActive(ctx context.Context, courseID uuid.UUID) error {
-	if coursePartnerGate != nil && coursePartnerGate.CourseLocked(ctx, courseID) {
-		return ErrPartnerLocked
-	}
-	return nil
 }

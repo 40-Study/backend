@@ -163,8 +163,9 @@ func gatherLessonLockInput(
 ) (LessonLockInput, error) {
 	// Phí sàn: mọi đường học (danh sách chương/bài, tiến độ, phiên học, quiz, nội dung) đi qua đây, nên khoá của
 	// giảng viên hết hạn chặn học viên một chỗ cho tất cả. Chủ khoá/admin (bypassLock) không bị chặn ở đây.
+	// Chặn cả khi học qua lớp của trung tâm đã hết hạn (ensureLearnerCourseActive).
 	if !bypassLock {
-		if err := ensureCoursePartnerActive(ctx, courseID); err != nil {
+		if err := ensureLearnerCourseActive(ctx, userID, courseID); err != nil {
 			return LessonLockInput{}, err
 		}
 	}
