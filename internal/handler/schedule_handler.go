@@ -460,11 +460,14 @@ func (h *ScheduleHandler) CancelSession(c *fiber.Ctx) error {
 	var body struct {
 		CancelReason string `json:"cancel_reason"`
 	}
-	if err := c.BodyParser(&body); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Invalid request body",
-			"error":   err.Error(),
-		})
+	// Lý do huỷ không bắt buộc: DELETE không body (web gửi khi không nhập lý do) không có Content-Type, BodyParser trả 422.
+	if len(c.Body()) > 0 {
+		if err := c.BodyParser(&body); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"message": "Invalid request body",
+				"error":   err.Error(),
+			})
+		}
 	}
 
 	actor, isAdmin, ok := h.scheduleActor(c)

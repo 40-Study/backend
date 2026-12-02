@@ -174,3 +174,17 @@ func (r *ScheduleRepository) ClassAudience(ctx context.Context, classID uuid.UUI
 	err = r.conn(ctx).Raw(`SELECT student_id FROM student_classes WHERE class_id = ? AND status = 'active'`, classID).Scan(&students).Error
 	return teachers, students, err
 }
+
+// TeacherHasOverlappingSession: giảng viên có buổi chưa huỷ (của lớp chưa xoá, ở bất kỳ lớp nào họ dạy) cùng ngày, giao
+// khoảng [start, end). Dùng khi đề xuất lịch cho lớp chưa tạo: người tạo lớp sẽ là giảng viên của lớp.
+func (r *ScheduleRepository) TeacherHasOverlappingSession(ctx context.Context, teacherID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error) {
+	var count int64
+	err := r.conn(ctx).
+		Table("class_sessions AS cs").
+		Where("cs.deleted_at IS NULL AND EXISTS (SELECT 1 FROM classes c WHERE c.id = cs.class_id AND c.deleted_at IS NULL)").
+		Where("cs.date = ?::date AND cs.status <> ?", date.Format("2006-01-02"), model.SessionCancelled).
+		Where("cs.start_time < ?::time AND cs.end_time > ?::time", string(end), string(start)).
+		Where("cs.class_id IN (SELECT tc.class_id FROM teacher_classes tc WHERE tc.teacher_id = ?)", teacherID).
+		Count(&count).Error
+	return count > 0, err
+}

@@ -192,10 +192,14 @@ func (s *ScheduleService) ProposeSchedule(ctx context.Context, actorID uuid.UUID
 		for _, l := range chunk {
 			item.Lessons = append(item.Lessons, dto.ProposedLessonDTO{ID: l.ID, Title: l.Title, SectionID: l.SectionID, SectionTitle: l.SectionTitle})
 		}
+		// Lớp đã có: trùng buổi của lớp hoặc của giảng viên lớp. Lớp chưa tạo: trùng buổi của người đề xuất (sẽ là giảng viên).
 		if req.ClassID != nil {
-			if item.Conflict, err = s.repo.HasOverlappingSession(ctx, *req.ClassID, at.date, at.slot.start, at.slot.end, nil); err != nil {
-				return nil, err
-			}
+			item.Conflict, err = s.repo.HasOverlappingSession(ctx, *req.ClassID, at.date, at.slot.start, at.slot.end, nil)
+		} else {
+			item.Conflict, err = s.repo.TeacherHasOverlappingSession(ctx, actorID, at.date, at.slot.start, at.slot.end)
+		}
+		if err != nil {
+			return nil, err
 		}
 		out.Sessions = append(out.Sessions, item)
 		out.EndDate = item.Date

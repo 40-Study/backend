@@ -54,6 +54,7 @@ type ScheduleRepositoryInterface interface {
 	ExtendClassPlanTo(ctx context.Context, classID uuid.UUID, date time.Time) error
 	SetClassDates(ctx context.Context, classID uuid.UUID, start, end time.Time) error
 	ClassAudience(ctx context.Context, classID uuid.UUID) (teachers, students []uuid.UUID, err error)
+	TeacherHasOverlappingSession(ctx context.Context, teacherID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error)
 
 	// SessionAttendance
 	CreateAttendance(ctx context.Context, attendance *model.SessionAttendance) error

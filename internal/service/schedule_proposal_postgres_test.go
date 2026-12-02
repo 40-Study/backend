@@ -171,6 +171,15 @@ func TestProposeSchedule_RejectsAndFlagsConflicts(t *testing.T) {
 	if p.Sessions[0].Conflict || !p.Sessions[1].Conflict {
 		t.Fatalf("conflict = %v/%v, muốn false/true", p.Sessions[0].Conflict, p.Sessions[1].Conflict)
 	}
+	// Lớp chưa tạo (đề xuất theo course_id): kiểm buổi của chính người đề xuất, ở đây chủ khoá cũng dạy lớp khác.
+	mustCreate(t, e.f.db, &model.TeacherClass{TeacherID: e.owner.ID, ClassID: other.ID, Role: "assistant"})
+	pc, err := e.svc.ProposeSchedule(ctx, e.owner.ID, false, dto.ScheduleProposalRequestDTO{CourseID: &e.course.ID, StartDate: ymd(mon), Slots: slots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pc.Sessions[0].Conflict || !pc.Sessions[1].Conflict {
+		t.Fatalf("course_id: conflict = %v/%v, muốn false/true", pc.Sessions[0].Conflict, pc.Sessions[1].Conflict)
+	}
 }
 
 func TestConfirmSchedulePlan_SavesEditedPlanInOneGo(t *testing.T) {
