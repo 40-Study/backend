@@ -113,6 +113,12 @@ func (s *LivestreamRecordingService) Stop(ctx context.Context, userID uuid.UUID,
 	if _, err := s.access.ManageableSession(ctx, userID, isAdmin, sessionID); err != nil {
 		return nil, err
 	}
+	return s.StopAsSystem(ctx, sessionID)
+}
+
+// StopAsSystem dừng bản ghi đang mở của phiên KHÔNG xét quyền người gọi: chỉ cho job nền đóng phòng hết giờ
+// (LivestreamService.EndAsSystem). Không gọi từ handler.
+func (s *LivestreamRecordingService) StopAsSystem(ctx context.Context, sessionID uuid.UUID) (*dto.RecordingActionResponse, error) {
 	if s.egress == nil {
 		return nil, ErrRecordingUnavailable
 	}

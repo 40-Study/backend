@@ -62,9 +62,6 @@ func (s *ScheduleService) CreateSessionFromSchedule(ctx context.Context, classID
 	if got.Status == model.SessionCancelled {
 		return nil, false, ErrScheduleOccurrenceCancelled
 	}
-	if created {
-		s.scheduleSessionReminder(ctx, got, classID)
-	}
 	s.invalidateSessionCache(ctx, classID)
 	out, err := s.sessionResponse(ctx, got)
 	return out, created, err
