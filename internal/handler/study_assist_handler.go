@@ -81,9 +81,14 @@ func (h *StudyAssistHandler) Generate(c *fiber.Ctx) error {
 	if c.BodyParser(&in) != nil {
 		return aiBadBody(c)
 	}
-	key, _, _, err := h.authorize(c, in.StudyScope, true)
+	key, _, teacher, err := h.authorize(c, in.StudyScope, true)
 	if err != nil {
 		return studyError(c, err)
+	}
+	// Generate ghi bản chép lời + học liệu dùng chung cho cả lớp (SaveContext), nên chỉ giáo viên phụ trách
+	// (hoặc admin) được gọi, giống SaveContext. Học sinh không ghi được ngữ cảnh của người khác.
+	if !teacher {
+		return studyError(c, apperr.ForbiddenCode("STUDY_TEACHER_ONLY", "Chỉ giáo viên phụ trách được tạo câu hỏi từ nội dung bài giảng."))
 	}
 	pool, err := h.svc.Generate(c.Context(), key, in)
 	if err != nil {
