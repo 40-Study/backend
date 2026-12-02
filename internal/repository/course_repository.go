@@ -50,8 +50,10 @@ type CourseFilterDBParams struct {
 	MinPrice     *float64
 	MaxPrice     *float64
 	TagIDs       []uuid.UUID
-	Page         int
-	PageSize     int
+	// HideLockedPartners: bỏ khoá của giảng viên đang hết hạn phí sàn (cửa hàng công khai).
+	HideLockedPartners bool
+	Page               int
+	PageSize           int
 }
 
 // ErrCourseHasEnrollments — xem service.ErrCourseHasEnrollments.
@@ -115,6 +117,9 @@ func (r *CourseRepository) GetAll(ctx context.Context, params CourseFilterDBPara
 	if len(params.TagIDs) > 0 {
 		query = query.Joins("JOIN course_tags ON course_tags.course_id = courses.id").
 			Where("course_tags.tag_id IN ?", params.TagIDs)
+	}
+	if params.HideLockedPartners {
+		query = query.Where("NOT " + CourseOfLockedPartnerSQL)
 	}
 	query = utils.ApplyAccentInsensitiveKeywordSearch(query, params.Keyword, "courses.title", "courses.short_description")
 

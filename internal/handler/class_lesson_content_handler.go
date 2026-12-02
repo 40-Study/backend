@@ -243,6 +243,9 @@ func (h *ClassLessonContentHandler) GetContentScheduleForClass(c *fiber.Ctx) err
 	isAdmin := isAdminActor(c, h.permChecker, userID)
 	result, err := h.service.GetContentScheduleForClass(c.Context(), classID, userID, isAdmin, page, pageSize)
 	if err != nil {
+		if handled, resp := respondPartnerLocked(c, err); handled {
+			return resp
+		}
 		if status := clcErrorStatus(err); status != 0 {
 			return c.Status(status).JSON(classErrorBody(err))
 		}

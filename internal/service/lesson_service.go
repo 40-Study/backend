@@ -50,7 +50,12 @@ type LessonService struct {
 	// uploads: kiểm chủ file phụ đề khi ghi subtitle_url (review S1 M1). Gắn qua WithUploadOwnership
 	// để không phải đổi chữ ký NewLessonService; nil chỉ trong test không ghi subtitle_url.
 	uploads uploadOwnership
+	// partnerGate: chặn học viên khi giảng viên chủ khoá hết hạn phí sàn. nil = không chặn.
+	partnerGate PartnerGate
 }
+
+// SetPartnerGate nối kiểm tra khoá phí sàn (gọi một lần lúc khởi tạo).
+func (s *LessonService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }
 
 // WithUploadOwnership gắn bộ kiểm chủ upload dùng khi ghi subtitle_url.
 func (s *LessonService) WithUploadOwnership(u uploadOwnership) *LessonService {
@@ -300,6 +305,9 @@ func (s *LessonService) resolveLessonByIDLock(ctx context.Context, lesson *model
 	}
 	sequential := course != nil && course.Sequential
 	bypass = isAdmin || (course != nil && course.InstructorID == userID)
+	if !bypass && s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, courseID) {
+		return false, false, nil, nil, ErrPartnerLocked
+	}
 	lockInput, err := gatherLessonLockInput(ctx, s.enrollmentRepo, userID, courseID, sequential, bypass)
 	if err != nil {
 		return false, false, nil, nil, err

@@ -138,6 +138,9 @@ func (h *LessonContentHandler) GetContent(c *fiber.Ctx) error {
 	isAdmin := isAdminActor(c, h.permChecker, userID)
 	contents, err := h.service.GetContentsByLessonID(c.Context(), lessonID, userID, isAdmin)
 	if err != nil {
+		if handled, resp := respondPartnerLocked(c, err); handled {
+			return resp
+		}
 		if err == service.ErrLessonLocked {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 				"message": "LESSON_LOCKED",

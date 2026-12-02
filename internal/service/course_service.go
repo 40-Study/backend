@@ -142,6 +142,8 @@ type CourseService struct {
 	enrollmentRepo repository.EnrollmentRepositoryInterface
 	// intake: đếm học viên đang chờ khai giảng cho response của chủ khoá/admin (nil = không trả intake_subscriber_count).
 	intake IntakePendingCounter
+	// partnerGate: ẩn khoá của giảng viên hết hạn phí sàn với người chưa ghi danh. nil = không ẩn.
+	partnerGate PartnerGate
 }
 
 // IntakePendingCounter: số học viên đang chờ khai giảng của khoá (CourseIntakeService).
@@ -273,8 +275,10 @@ func (s *CourseService) GetAllCourses(ctx context.Context, params dto.CourseFilt
 		MinPrice:     params.MinPrice,
 		MaxPrice:     params.MaxPrice,
 		TagIDs:       params.TagIDs,
-		Page:         params.Page,
-		PageSize:     params.PageSize,
+		// Cửa hàng công khai: ẩn khoá của giảng viên đang hết hạn phí sàn.
+		HideLockedPartners: params.HideLockedPartners,
+		Page:               params.Page,
+		PageSize:           params.PageSize,
 	}
 
 	courses, total, err := s.courseRepo.GetAll(ctx, dbParams)
@@ -315,6 +319,11 @@ func (s *CourseService) GetCourseByID(ctx context.Context, id, userID uuid.UUID,
 	// liệu của (người dùng, khoá học), không đổi giữa các bài — lặp lại trong vòng lặp là N+1
 	// truy vấn trên chính endpoint này. Cùng cách SectionService.GetAllSections đang làm.
 	bypass := isAdmin || course.InstructorID == userID
+	// Phí sàn: route này trả cả nội dung bài (video) cho người đã ghi danh, nên khoá của giảng viên hết hạn chặn hẳn
+	// (PARTNER_FEE_EXPIRED) với mọi người trừ chủ khoá/admin.
+	if !bypass && s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, course.ID) {
+		return nil, ErrPartnerLocked
+	}
 	lockInput, err := gatherLessonLockInput(ctx, s.enrollmentRepo, userID, course.ID, course.Sequential, bypass)
 	if err != nil {
 		return nil, err
@@ -391,6 +400,11 @@ func (s *CourseService) GetCourseBySlug(ctx context.Context, slug string, viewer
 		return nil, err
 	}
 	if course.Status != model.CourseStatusPublished && !canViewCourse(course, viewerID, isAdmin, enrollment != nil) {
+		return nil, ErrCourseHidden
+	}
+	// Phí sàn: khoá của giảng viên đang hết hạn ẩn khỏi cửa hàng; học viên đã ghi danh vẫn thấy trang khoá (bài học bị
+	// chặn ở GetContentsByLessonID với mã PARTNER_FEE_EXPIRED để web báo tạm khoá).
+	if enrollment == nil && !isAdmin && course.InstructorID != viewerID && s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, course.ID) {
 		return nil, ErrCourseHidden
 	}
 
@@ -738,3 +752,6 @@ func (s *CourseService) toLessonResponseDTO(lesson *model.Lesson, contents []mod
 
 	return resp
 }
+
+// SetPartnerGate nối kiểm tra khoá phí sàn (ẩn khoá của đối tác hết hạn khỏi trang chi tiết công khai).
+func (s *CourseService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }

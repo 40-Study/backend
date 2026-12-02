@@ -142,6 +142,8 @@ type CourseFilterParams struct {
 	MinPrice   *float64   `query:"min_price"`
 	MaxPrice   *float64   `query:"max_price"`
 	TagIDs     []uuid.UUID `query:"tag_ids"`
+	// HideLockedPartners: chỉ handler cửa hàng công khai đặt (không đọc từ query).
+	HideLockedPartners bool `query:"-"`
 	Page       int        `query:"page"`
 	PageSize   int        `query:"page_size"`
 }

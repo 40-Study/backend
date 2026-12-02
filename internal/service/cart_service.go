@@ -67,6 +67,9 @@ func (s *CartService) AddToCart(ctx context.Context, userID uuid.UUID, req dto.A
 	if isCourseNotForSale(course.Status) {
 		return nil, ErrCourseNotForSale
 	}
+	if err := ensureCoursePartnerActive(ctx, course.ID); err != nil {
+		return nil, err
+	}
 
 	// Lớp chọn kèm theo (tuỳ chọn): sai/đầy thì từ chối TRƯỚC khi vào giỏ.
 	var pickedClass *model.Class

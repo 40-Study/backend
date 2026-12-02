@@ -34,6 +34,9 @@ func respondLessonLockError(c *fiber.Ctx, svcErr error) (resp error, handled boo
 	if svcErr == service.ErrCourseHidden {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "Quiz not found"}), true
 	}
+	if handled, resp := respondPartnerLocked(c, svcErr); handled {
+		return resp, true
+	}
 	if svcErr == service.ErrLessonLocked {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 			"message": "LESSON_LOCKED",
@@ -52,6 +55,9 @@ func respondLessonLockError(c *fiber.Ctx, svcErr error) (resp error, handled boo
 // (respondLessonLockError). Mọi route quiz gọi hàm này TRƯỚC nhánh lỗi chung, để khoá cuộc thi không
 // bị nuốt thành 400/404/500 và web phân biệt được "quiz đang dùng cho cuộc thi".
 func respondQuizGateError(c *fiber.Ctx, svcErr error) (resp error, handled bool) {
+	if handled, resp := respondPartnerLocked(c, svcErr); handled {
+		return resp, true
+	}
 	switch {
 	case errors.Is(svcErr, service.ErrQuizNotFound):
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "Quiz not found"}), true

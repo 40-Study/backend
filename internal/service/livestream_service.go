@@ -79,6 +79,8 @@ type LivestreamService struct {
 	parentRecordingViewer ParentRecordingViewer
 	// users: xem SetUserFinder (tên hiển thị khi vào phòng lấy từ hồ sơ, không từ body).
 	users livestreamUserFinder
+	// partnerGate: chặn học viên vào phòng khi đối tác của lớp hết hạn phí sàn. nil = không chặn.
+	partnerGate PartnerGate
 }
 
 func NewLivestreamService(
@@ -423,6 +425,9 @@ func (s *LivestreamService) Create(ctx context.Context, hostID uuid.UUID, req dt
 // ensureMemberOfSession la phan than dung chung cho GetByID/GetParticipants/EnsureSessionMember —
 // giu MOT dinh nghia "thanh vien" duy nhat (resolveJoinRole), khong lam lai o tung noi goi.
 func (s *LivestreamService) ensureMemberOfSession(ctx context.Context, userID uuid.UUID, session *model.LivestreamSession) error {
+	if err := s.partnerSessionGate(ctx, userID, session); err != nil {
+		return err
+	}
 	// R3-5 (issue #58 review vong 3): truoc day chi uy quyen cho resolveJoinRole, khong kiem
 	// IsKicked nhu EnsureSessionMember (duong gac cua chat/bang trang) — hai dinh nghia "thanh
 	// vien phien" lech nhau ngay trong cung file (dung rui ro R2-9 da canh bao): nguoi bi kick
@@ -772,6 +777,9 @@ func (s *LivestreamService) EnsureSessionMember(ctx context.Context, sessionID, 
 	if userID == session.HostID {
 		return nil
 	}
+	if err := s.partnerSessionGate(ctx, userID, session); err != nil {
+		return err
+	}
 
 	// R2-2 (issue #58 review vong 3, BLOCKER): F-5 (vong 2) chi chan nguoi bi kick o duong Join —
 	// EnsureSessionMember la cong gac cua chat gui/doc VA bang trang doc/ghi/broadcast, khong kiem
@@ -880,6 +888,11 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		// admin "hoc" lop nay).
 		role = model.ParticipantRoleTeacher
 		log.Printf("[ADMIN-ACTION] user=%s tham gia phien=%s voi tu cach giam sat (khong phai thanh vien lop)", userID, sessionID)
+	}
+
+	// Phí sàn: lớp của đối tác đang hết hạn -> học viên không vào phòng (giảng viên bị chặn ở tầng API).
+	if role != model.ParticipantRoleTeacher && !isAdmin && s.partnerGate != nil && s.partnerGate.ClassLocked(ctx, session.ClassID) {
+		return nil, ErrPartnerLocked
 	}
 
 	// Phiên đã kết thúc/huỷ không cấp token; chưa live chỉ vào sớm trong khung giờ (host 30 phút, người khác 10 phút).
@@ -1300,4 +1313,19 @@ func ptrToStr(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// SetPartnerGate nối kiểm tra khoá phí sàn cho Join (gọi một lần lúc khởi tạo).
+func (s *LivestreamService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }
+
+// partnerSessionGate: người không phải host của phiên thuộc lớp của đối tác đang hết hạn phí sàn -> ErrPartnerLocked
+// (xem chi tiết phiên, người tham gia, bản ghi, chat, bảng trắng). Host/giảng viên của đối tác đó bị chặn ở tầng API.
+func (s *LivestreamService) partnerSessionGate(ctx context.Context, userID uuid.UUID, session *model.LivestreamSession) error {
+	if s.partnerGate == nil || session == nil || userID == session.HostID {
+		return nil
+	}
+	if s.partnerGate.ClassLocked(ctx, session.ClassID) {
+		return ErrPartnerLocked
+	}
+	return nil
 }

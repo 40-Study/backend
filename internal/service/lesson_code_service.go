@@ -26,6 +26,9 @@ func (s *ExerciseService) lessonExerciseAccess(ctx context.Context, lessonID, ex
 		return ErrJudgeUnavailable
 	}
 	contents, err := s.lessonAccess.GetContentsByLessonID(ctx, lessonID, userID, admin)
+	if errors.Is(err, ErrPartnerLocked) {
+		return cerr(403, ErrPartnerLocked.Code, ErrPartnerLocked.Message)
+	}
 	if err != nil {
 		return cerr(403, "LESSON_LOCKED", "Bạn chưa được phép làm bài tập này.")
 	}

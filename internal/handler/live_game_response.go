@@ -21,6 +21,9 @@ func liveGameOK(c *fiber.Ctx, data interface{}) error {
 }
 
 func respondLiveGameError(c *fiber.Ctx, err error) error {
+	if handled, resp := respondPartnerLocked(c, err); handled {
+		return resp
+	}
 	switch {
 	case errors.Is(err, service.ErrRecordingUnavailable), errors.Is(err, service.ErrEgressNotConfigured):
 		return liveGameFail(c, fiber.StatusServiceUnavailable, "RECORDING_UNAVAILABLE", service.ErrRecordingUnavailable.Error())

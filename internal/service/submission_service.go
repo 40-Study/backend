@@ -181,6 +181,19 @@ type SubmissionService struct {
 	orgAccess     assignmentOrgAccess
 	// points: điểm thưởng lần đầu đạt một bài tập, nối bằng SetPointAwards. nil = không cộng.
 	points *PointAwardService
+	// partnerGate: chặn nộp/chạy bài khi đối tác của lớp hết hạn phí sàn. nil = không chặn.
+	partnerGate PartnerGate
+}
+
+// SetPartnerGate nối kiểm tra khoá phí sàn (gọi một lần lúc khởi tạo).
+func (s *SubmissionService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }
+
+// requirePartnerActive: lớp của bài thuộc đối tác đang hết hạn phí sàn -> ErrPartnerLocked (admin không bị chặn).
+func (s *SubmissionService) requirePartnerActive(ctx context.Context, assignmentID uuid.UUID, isAdmin bool) error {
+	if !isAdmin && s.partnerGate != nil && s.partnerGate.AssignmentLocked(ctx, assignmentID) {
+		return ErrPartnerLocked
+	}
+	return nil
 }
 
 func NewSubmissionService(
@@ -268,6 +281,9 @@ func (s *SubmissionService) Submit(ctx context.Context, isAdmin bool, req dto.Cr
 	}
 
 	if err := s.requireViewable(ctx, assignmentID, userID, isAdmin); err != nil {
+		return nil, err
+	}
+	if err := s.requirePartnerActive(ctx, assignmentID, isAdmin); err != nil {
 		return nil, err
 	}
 
@@ -685,6 +701,9 @@ func (s *SubmissionService) RunCode(ctx context.Context, requesterID uuid.UUID, 
 	if err := s.requireViewable(ctx, assignmentID, requesterID, isAdmin); err != nil {
 		return nil, err
 	}
+	if err := s.requirePartnerActive(ctx, assignmentID, isAdmin); err != nil {
+		return nil, err
+	}
 
 	assignment, err := s.assignmentSvc.GetByID(ctx, assignmentID, false)
 	if err != nil {
@@ -830,6 +849,9 @@ func (s *SubmissionService) RunCustomCode(ctx context.Context, requesterID uuid.
 		return nil, errInvalidSourceCode()
 	}
 	if err := s.requireViewable(ctx, assignmentID, requesterID, isAdmin); err != nil {
+		return nil, err
+	}
+	if err := s.requirePartnerActive(ctx, assignmentID, isAdmin); err != nil {
 		return nil, err
 	}
 

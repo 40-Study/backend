@@ -128,6 +128,9 @@ func (s *EnrollmentService) Enroll(ctx context.Context, userID, courseID uuid.UU
 	if isCourseNotForSale(course.Status) {
 		return nil, ErrCourseNotForSale
 	}
+	if err := ensureCoursePartnerActive(ctx, course.ID); err != nil {
+		return nil, err
+	}
 	// C-06: endpoint tự-ghi-danh chỉ dành cho khóa MIỄN PHÍ. Khóa trả phí phải đi qua
 	// payment_service.CheckAndProcessPayment (lane khác) sau khi đơn hàng completed.
 	//
