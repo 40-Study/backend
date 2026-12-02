@@ -51,7 +51,7 @@ func classErrorStatus(err error) int {
 		errors.Is(err, service.ErrClassDeleteAdminOnly):
 		return fiber.StatusForbidden
 	case errors.Is(err, service.ErrTeacherNotOrgMember), errors.Is(err, service.ErrStudentNotEnrolledInCourse):
-		// 400 (không 422): web (api-client) bỏ code/message của 422 và chỉ hiện "dữ liệu không hợp lệ" chung.
+		// 400 kèm mã ổn định (classErrorBody): lỗi dữ liệu đầu vào của người gọi, không phải vi phạm luật nghiệp vụ của lớp.
 		return fiber.StatusBadRequest
 	case errors.Is(err, service.ErrClassArchived):
 		// W3-BE: ghi vào lớp đã lưu trữ.
