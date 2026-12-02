@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"study.com/v1/internal/aiharness"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	grpcclient "study.com/v1/internal/grpc"
@@ -68,6 +69,15 @@ func logAIError(op string, err error) error {
 // Health: AI tắt/chưa cấu hình -> healthy:false (200, không 503) để web hiển thị trạng thái thay vì lỗi.
 func (s *AIAssistantService) Health(ctx context.Context) dto.AIHealthResponse {
 	out := dto.AIHealthResponse{Healthy: false, ModelsStatus: map[string]string{}}
+	if client := aiharness.ForFlow(harnessFlowChat); client != nil {
+		hctx, cancel := context.WithTimeout(ctx, aiHealthTimeout)
+		ok := client.Healthy(hctx)
+		cancel()
+		if ok {
+			out.Healthy = true
+			out.ModelsStatus["ai_harness"] = "ready"
+		}
+	}
 	if s.backend == nil {
 		return out
 	}
@@ -80,7 +90,9 @@ func (s *AIAssistantService) Health(ctx context.Context) dto.AIHealthResponse {
 		}
 		return out
 	}
-	out.Healthy = resp.GetHealthy()
+	if resp.GetHealthy() {
+		out.Healthy = true
+	}
 	for k, v := range resp.GetModelsStatus() {
 		out.ModelsStatus[k] = v
 	}
@@ -124,8 +136,16 @@ func chatRequest(userID uuid.UUID, req dto.AIChatRequest) (*ai.ChatRequest, stri
 
 // Chat: một câu hỏi -> một câu trả lời trọn.
 func (s *AIAssistantService) Chat(ctx context.Context, userID uuid.UUID, req dto.AIChatRequest) (*dto.AIChatResponse, error) {
+	return s.ChatWithRole(ctx, userID, "STUDENT", req)
+}
+
+// ChatWithRole: như Chat nhưng truyền vai trò đã xác thực cho AI harness.
+func (s *AIAssistantService) ChatWithRole(ctx context.Context, userID uuid.UUID, role string, req dto.AIChatRequest) (*dto.AIChatResponse, error) {
 	if err := validateChat(&req); err != nil {
 		return nil, err
+	}
+	if out, ok := harnessChat(ctx, userID, role, req); ok { // AI harness khi cờ "chat" bật
+		return out, nil
 	}
 	if s.backend == nil {
 		return nil, ErrAIUnavailable
@@ -148,14 +168,28 @@ func (s *AIAssistantService) Chat(ctx context.Context, userID uuid.UUID, req dto
 // Fiber đã return). Người gọi PHẢI gọi cancel khi kết thúc. Trả kèm session_id gốc của client (header
 // X-AI-Session-Id + event cuối).
 func (s *AIAssistantService) OpenChatStream(userID uuid.UUID, req dto.AIChatRequest) (grpcclient.AIChatStream, string, context.CancelFunc, error) {
+	return s.OpenChatStreamWithRole(userID, "STUDENT", req)
+}
+
+// OpenChatStreamWithRole: như OpenChatStream nhưng truyền active_role đã xác thực từ JWT cho AI harness.
+func (s *AIAssistantService) OpenChatStreamWithRole(userID uuid.UUID, role string, req dto.AIChatRequest) (grpcclient.AIChatStream, string, context.CancelFunc, error) {
 	if err := validateChat(&req); err != nil {
 		return nil, "", nil, err
 	}
-	if s.backend == nil {
-		return nil, "", nil, ErrAIUnavailable
-	}
 	in, sessionID := chatRequest(userID, req)
 	ctx, cancel := context.WithTimeout(context.Background(), aiStreamTimeout)
+	// AI harness khi cờ "chat" bật; lỗi harness -> mở luồng gRPC cũ ngay trong Recv đầu tiên.
+	var legacy func() (grpcclient.AIChatStream, error)
+	if s.backend != nil {
+		legacy = func() (grpcclient.AIChatStream, error) { return s.backend.ChatStream(ctx, in) }
+	}
+	if stream := newHarnessChatStream(ctx, userID, role, req, sessionID, legacy); stream != nil {
+		return stream, sessionID, cancel, nil
+	}
+	if s.backend == nil {
+		cancel()
+		return nil, "", nil, ErrAIUnavailable
+	}
 	stream, err := s.backend.ChatStream(ctx, in)
 	if err != nil {
 		cancel()
