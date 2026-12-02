@@ -102,7 +102,8 @@ func New() (*App, error) {
 		if err := rabbitmq_queue.SetupInvitationQueues(resources.RabbitMQ); err != nil {
 			log.Printf("Warning: Failed to setup invitation queues: %v", err)
 		} else {
-			invitationWorker := rabbitmq_queue.NewInvitationWorker(resources.RabbitMQ, resources.Config, services.Notification)
+			invitationWorker := rabbitmq_queue.NewInvitationWorker(resources.RabbitMQ, resources.Config, services.Notification).
+				WithEmailStore(repos.ParentInvitation)
 			utils.SafeGo(func() {
 				if err := invitationWorker.Start(context.Background()); err != nil {
 					log.Printf("Warning: Failed to start invitation worker: %v", err)

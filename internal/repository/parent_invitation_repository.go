@@ -25,6 +25,13 @@ type ParentInvitationRepositoryInterface interface {
 	UpdateStatus(ctx context.Context, id uuid.UUID, status string, respondedAt *time.Time) error                          // cập nhật trạng thái lời mời
 	UpdateInviteeUserID(ctx context.Context, id uuid.UUID, userID uuid.UUID) error                                        // cập nhật ID người được mời
 	ExpireOldInvitations(ctx context.Context) (int64, error)
+
+	// Theo dõi gửi email lời mời (worker RabbitMQ).
+	BeginEmailAttempt(ctx context.Context, id uuid.UUID, lease time.Duration) (attempts int, claimed bool, err error) // +1 lần thử và thuê lời mời trong `lease` nếu còn cần gửi
+	MarkEmailSent(ctx context.Context, id uuid.UUID) error
+	ScheduleEmailRetry(ctx context.Context, id uuid.UUID, reason string, delay time.Duration) error
+	ReleaseEmailLease(ctx context.Context, id uuid.UUID, reason string) error
+	MarkEmailFailed(ctx context.Context, id uuid.UUID, reason string) error
 }
 
 func NewParentInvitationRepository(db *gorm.DB) ParentInvitationRepositoryInterface {
@@ -111,4 +118,62 @@ func (r *ParentInvitationRepository) ExpireOldInvitations(ctx context.Context) (
 		"status": model.ParentInvitationStatusExpired,
 	})
 	return result.RowsAffected, result.Error
+}
+
+// emailClaimClockTolerance: bản retry từ delay queue có thể tới sớm hơn email_next_attempt_at vài giây (đồng hồ broker và
+// DB lệch nhau); không có dung sai này bản retry hợp lệ sẽ bị coi là bản trùng và rơi mất.
+const emailClaimClockTolerance = "5 seconds"
+
+// BeginEmailAttempt tăng số lần thử và trả về số lần mới, đồng thời đặt email_next_attempt_at = now + lease: một "hợp
+// đồng thuê" để bản message trùng/redeliver tới trong lúc bản đầu còn đang gửi không claim được. Chỉ claim khi email
+// chưa gửi/chưa hỏng, lời mời còn hiệu lực (không bị huỷ/hết hạn/đã phản hồi) và không còn hợp đồng thuê. claimed=false
+// -> bỏ qua message. Mốc thời gian dùng đồng hồ DB.
+func (r *ParentInvitationRepository) BeginEmailAttempt(ctx context.Context, id uuid.UUID, lease time.Duration) (int, bool, error) {
+	var attempts []int
+	err := r.db.WithContext(ctx).Raw(
+		`UPDATE parent_invitations
+		 SET email_attempts = email_attempts + 1,
+		     email_next_attempt_at = now() + make_interval(secs => ?),
+		     updated_at = now()
+		 WHERE id = ? AND email_status = ? AND status IN ?
+		   AND (email_next_attempt_at IS NULL OR email_next_attempt_at <= now() + interval '`+emailClaimClockTolerance+`')
+		 RETURNING email_attempts`,
+		lease.Seconds(), id, model.InvitationEmailStatusPending, []string{model.ParentInvitationStatusInvited, model.ParentInvitationStatusPending},
+	).Scan(&attempts).Error
+	if err != nil || len(attempts) == 0 {
+		return 0, false, err
+	}
+	return attempts[0], true, nil
+}
+
+func (r *ParentInvitationRepository) MarkEmailSent(ctx context.Context, id uuid.UUID) error {
+	return r.db.WithContext(ctx).Model(&model.ParentInvitation{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"email_status":          model.InvitationEmailStatusSent,
+		"email_next_attempt_at": nil,
+		"email_last_error":      nil,
+	}).Error
+}
+
+// ScheduleEmailRetry ghi lần thử kế tiếp = now (DB) + delay; trong khoảng đó mọi bản trùng bị chặn bởi hợp đồng thuê.
+func (r *ParentInvitationRepository) ScheduleEmailRetry(ctx context.Context, id uuid.UUID, reason string, delay time.Duration) error {
+	return r.db.WithContext(ctx).Model(&model.ParentInvitation{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"email_next_attempt_at": gorm.Expr("now() + make_interval(secs => ?)", delay.Seconds()),
+		"email_last_error":      reason,
+	}).Error
+}
+
+// ReleaseEmailLease nhả hợp đồng thuê để message được requeue claim lại ngay (số lần thử đã tăng nên vẫn bị chặn trên).
+func (r *ParentInvitationRepository) ReleaseEmailLease(ctx context.Context, id uuid.UUID, reason string) error {
+	return r.db.WithContext(ctx).Model(&model.ParentInvitation{}).Where("id = ? AND email_status = ?", id, model.InvitationEmailStatusPending).Updates(map[string]interface{}{
+		"email_next_attempt_at": nil,
+		"email_last_error":      reason,
+	}).Error
+}
+
+func (r *ParentInvitationRepository) MarkEmailFailed(ctx context.Context, id uuid.UUID, reason string) error {
+	return r.db.WithContext(ctx).Model(&model.ParentInvitation{}).Where("id = ? AND email_status = ?", id, model.InvitationEmailStatusPending).Updates(map[string]interface{}{
+		"email_status":          model.InvitationEmailStatusFailed,
+		"email_next_attempt_at": nil,
+		"email_last_error":      reason,
+	}).Error
 }

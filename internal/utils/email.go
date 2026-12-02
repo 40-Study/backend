@@ -255,6 +255,12 @@ func ChangePasswordNotify(cfg *config.Config, to string) error {
 }
 
 func SendInvitationEmail(cfg *config.Config, to string, studentName string, relationship string, token string) error {
+	if !IsValidEmail(to) {
+		return ErrInvalidEmailAddress
+	}
+	if IsReservedEmailDomain(to) {
+		return ErrReservedEmailDomain
+	}
 	frontendURL := cfg.FrontendURL
 	if frontendURL == "" {
 		frontendURL = "http://localhost:3000"
