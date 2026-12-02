@@ -1370,8 +1370,9 @@ mã chuyển khoản (`403`) và khi ghi danh: tiền đã về mà liên kết 
 treo), đơn có dòng `order_status_histories.to_status = 'buyer_link_inactive'` để admin xử lý.
 
 Đơn phụ huynh tạo: con xem và thanh toán được (`/orders/:id/payment-intent`) nhưng **không huỷ** (`POST /orders/:id/cancel`
-của con: `403 ERR_ORDER_CREATED_BY_PARENT`) và không đổi giá (con mua lại cùng khoá khi giá đã đổi: `409
-ERR_ORDER_IN_PROGRESS`, đơn giữ nguyên). Phụ huynh **đã đặt đơn** huỷ bằng `POST /:orderId/cancel` (body tuỳ chọn
+của con: `403 ERR_ORDER_CREATED_BY_PARENT`) và không đổi giá (con mua lại cùng khoá mà không trả lại nguyên đơn được, vd giá đã đổi: `409
+ERR_ORDER_IN_PROGRESS` kèm `"created_by_parent": true`, message "Đơn này do phụ huynh tạo, nhờ phụ huynh huỷ nếu muốn
+tự mua.", đơn giữ nguyên). Phụ huynh **đã đặt đơn** huỷ bằng `POST /:orderId/cancel` (body tuỳ chọn
 `{ "reason" }`): `200 { order_id, status: "cancelled" }`; đơn con tự tạo hoặc phụ huynh khác đặt `403
 ERR_NOT_ORDER_PURCHASER`; đơn không phải của con `404`; đơn đã trả/đang đối chiếu như huỷ đơn thường (`409`), đơn không còn
 huỷ được `409 ERR_ORDER_NOT_CANCELLABLE`.

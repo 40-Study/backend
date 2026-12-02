@@ -37,7 +37,19 @@ const (
 
 // ErrParentCreatedOrder: con (chủ đơn) huỷ đơn phụ huynh đã đặt cho mình. Con vẫn xem và thanh toán được.
 var ErrParentCreatedOrder = apperr.ForbiddenCode("ERR_ORDER_CREATED_BY_PARENT",
-	"Đơn này do phụ huynh tạo cho bạn nên chỉ phụ huynh huỷ được. Bạn vẫn có thể thanh toán đơn.")
+	"Đơn này do phụ huynh tạo, nhờ phụ huynh huỷ nếu muốn tự mua. Bạn vẫn có thể thanh toán đơn.")
+
+// ErrParentOrderPending: con tự mua khoá mà phụ huynh đã đặt đơn chờ thanh toán cho khoá đó, và không trả lại nguyên đơn
+// được (khác voucher, giá đã đổi, đơn đang xử lý...). Vẫn là ErrOrderInProgress (errors.Is) nên mã lỗi giữ nguyên;
+// handler thêm created_by_parent để web nói rõ ai huỷ được đơn.
+var ErrParentOrderPending error = parentOrderPendingError{}
+
+type parentOrderPendingError struct{}
+
+func (parentOrderPendingError) Error() string {
+	return "Đơn này do phụ huynh tạo, nhờ phụ huynh huỷ nếu muốn tự mua."
+}
+func (parentOrderPendingError) Unwrap() error { return ErrOrderInProgress }
 
 // CancelOrderAsPurchaser: phụ huynh huỷ đơn CHÍNH MÌNH đã đặt cho con (gọi sau khi đã kiểm liên kết). Đơn không phải
 // của con: 404; đơn con tự tạo hoặc phụ huynh khác đặt: 403 (phụ huynh không huỷ thay con).

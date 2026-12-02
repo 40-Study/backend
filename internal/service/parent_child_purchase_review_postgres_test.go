@@ -104,8 +104,8 @@ func TestParentBuy_ChildCannotCancelOrRepriceParentOrder_ParentCan_Postgres(t *t
 	if err := f.db.Model(&model.Course{}).Where("id = ?", course.ID).Update("price", 200000).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.orders.CreateOrder(ctx, f.child.ID, buyNow(course.ID)); !errors.Is(err, ErrOrderInProgress) {
-		t.Fatalf("con mua lại khi giá đổi: %v, muốn ErrOrderInProgress (không đổi giá đơn phụ huynh)", err)
+	if _, err := f.orders.CreateOrder(ctx, f.child.ID, buyNow(course.ID)); !errors.Is(err, ErrOrderInProgress) || !errors.Is(err, ErrParentOrderPending) {
+		t.Fatalf("con mua lại khi giá đổi: %v, muốn ErrParentOrderPending (vẫn là ErrOrderInProgress), không đổi giá đơn phụ huynh", err)
 	}
 	var saved model.Order
 	f.db.First(&saved, "id = ?", order.ID)
