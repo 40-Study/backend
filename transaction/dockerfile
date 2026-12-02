@@ -12,6 +12,9 @@ RUN python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. transacti
 
 FROM python:3.11-slim
 
+# Giờ Việt Nam cho log và mọi datetime không chỉ rõ múi giờ (statement_cache tính ngày theo +07 tường minh).
+ENV TZ=Asia/Ho_Chi_Minh
+
 WORKDIR /app
 
 COPY --from=builder /root/.local /root/.local

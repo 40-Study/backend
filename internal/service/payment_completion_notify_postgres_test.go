@@ -270,6 +270,95 @@ func caseTestPaymentNotify_CoinPurchaseVerifyAndSweep(t *testing.T, f *orderFixt
 	}
 }
 
+// newCoinFixture: gói xu 10.000đ riêng của test, CoinService nối bank + notifier.
+func (f *orderFixture) newCoinFixture(t *testing.T, bank TransactionServiceInterface) (*CoinService, model.CoinPackage, *fakePaymentPusher) {
+	pkg := model.CoinPackage{Name: "RT xu " + uuid.NewString()[:6], CoinAmount: 50, Price: decimal.NewFromInt(10000), Currency: "VND", IsActive: true}
+	if err := f.db.Create(&pkg).Error; err != nil {
+		t.Fatal(err)
+	}
+	coin := NewCoinService(repository.NewCoinWalletRepository(f.db), repository.NewCoinTransactionRepository(f.db),
+		repository.NewCoinPackageRepository(f.db), repository.NewCoinPurchaseRepository(f.db), bank)
+	notifier, pusher := f.completionNotifier()
+	coin.SetCompletionNotifier(notifier)
+	return coin, pkg, pusher
+}
+
+func (f *orderFixture) coinPurchase(t *testing.T, coin *CoinService, pkg model.CoinPackage) (uuid.UUID, model.CoinPurchase) {
+	user := f.user()
+	p, err := coin.CreatePurchase(context.Background(), user, dto.CreateCoinPurchaseRequest{PackageID: pkg.ID, PaymentMethod: "bank_transfer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored model.CoinPurchase
+	if err := f.db.First(&stored, "id = ?", p.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	return user, stored
+}
+
+// Request thua cuộc đua với job (lượt mua vừa được hoàn tất ở chỗ khác) nhận kết quả đã hoàn tất, không lỗi, không báo lại.
+func caseTestCoinVerify_LosingTheRaceReturnsCompleted(t *testing.T, f *orderFixture) {
+	ctx := context.Background()
+	bank := &l9CodeBank{results: map[string]*grpc.CheckTransactionResult{}}
+	coin, pkg, pusher := f.newCoinFixture(t, bank)
+	user, stale := f.coinPurchase(t, coin, pkg)
+	ref := *stale.PaymentReference
+	bank.results[ref] = &grpc.CheckTransactionResult{Found: true, Status: "success", TransactionID: "RT-RACE-" + ref, Amount: "10000"}
+
+	if _, err := coin.VerifyPurchase(ctx, user, stale.ID); err != nil { // "job" thắng
+		t.Fatal(err)
+	}
+	out, err := coin.verifyPendingPurchase(ctx, &stale) // request cầm bản PENDING cũ tới sau
+	if err != nil || out.Status != string(model.CoinPurchaseCompleted) {
+		t.Fatalf("out=%+v err=%v, muốn COMPLETED không lỗi", out, err)
+	}
+	if n := len(pusher.to(user, stale.ID)); n != 1 {
+		t.Fatalf("báo %d lần, muốn đúng 1 (bên thua không báo lại)", n)
+	}
+}
+
+// Job: lượt mới nhất trước; lượt chuyển sai số tiền chỉ bị hỏi lại sau thời gian để yên; tra theo ngày giờ VN.
+func caseTestCoinSweep_NewestFirstAndRejectedPaused(t *testing.T, f *orderFixture) {
+	ctx := context.Background()
+	f.exec("UPDATE coin_purchases SET created_at = now() - interval '10 days' WHERE status = 'PENDING'")
+	bank := &l9CodeBank{results: map[string]*grpc.CheckTransactionResult{}}
+	coin, pkg, _ := f.newCoinFixture(t, bank)
+	_, older := f.coinPurchase(t, coin, pkg)
+	_, newer := f.coinPurchase(t, coin, pkg)
+	f.exec("UPDATE coin_purchases SET created_at = now() - interval '2 hours' WHERE id = ?", older.ID)
+	bank.results[*older.PaymentReference] = &grpc.CheckTransactionResult{Found: true, Status: "success", TransactionID: "RT-WRONG-" + *older.PaymentReference, Amount: "999"}
+
+	res := coin.ReconcilePendingPurchases(ctx, time.Now())
+	asked := bank.takeAsked()
+	if len(asked) != 2 || asked[0] != *newer.PaymentReference || asked[1] != *older.PaymentReference {
+		t.Fatalf("thứ tự hỏi %v, muốn lượt mới (%s) trước lượt cũ (%s)", asked, *newer.PaymentReference, *older.PaymentReference)
+	}
+	if res.Errors != 1 {
+		t.Fatalf("res=%+v, muốn 1 lỗi (sai số tiền)", res)
+	}
+	res = coin.ReconcilePendingPurchases(ctx, time.Now())
+	if asked = bank.takeAsked(); len(asked) != 1 || asked[0] != *newer.PaymentReference || res.Paused != 1 {
+		t.Fatalf("lượt 2 hỏi %v res=%+v, muốn chỉ hỏi lượt mới, lượt sai số tiền để yên", asked, res)
+	}
+	res = coin.ReconcilePendingPurchases(ctx, time.Now().Add(coinSweepRejectedPause+time.Minute))
+	if asked = bank.takeAsked(); len(asked) != 2 {
+		t.Fatalf("hết thời gian để yên mà chỉ hỏi %v", asked)
+	}
+
+	window := &fakeBankLookup{result: bankNotFound}
+	coinWindow, pkg2, _ := f.newCoinFixture(t, window)
+	user, p := f.coinPurchase(t, coinWindow, pkg2)
+	if _, err := coinWindow.VerifyPurchase(ctx, user, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	window.mu.Lock()
+	from, to := window.lastFrom, window.lastTo
+	window.mu.Unlock()
+	if !from.Equal(startOfBankDay(p.CreatedAt.Add(-time.Minute))) || !to.Equal(endOfBankDay(time.Now())) {
+		t.Fatalf("cửa sổ tra xu %s..%s, muốn theo ngày giờ VN", from, to)
+	}
+}
+
 func TestPaymentCompletionNotify(t *testing.T) {
 	root := newOrderFixture(t)
 	cases := []struct {
@@ -282,6 +371,8 @@ func TestPaymentCompletionNotify(t *testing.T) {
 		{"UnpaidOrderStaysSilent", caseTestPaymentNotify_UnpaidOrderStaysSilent},
 		{"ReconcileSweep_TransferReportedOrdersFirst", caseTestReconcileSweep_TransferReportedOrdersFirst},
 		{"CoinPurchaseVerifyAndSweep", caseTestPaymentNotify_CoinPurchaseVerifyAndSweep},
+		{"CoinVerify_LosingTheRaceReturnsCompleted", caseTestCoinVerify_LosingTheRaceReturnsCompleted},
+		{"CoinSweep_NewestFirstAndRejectedPaused", caseTestCoinSweep_NewestFirstAndRejectedPaused},
 	}
 	for _, c := range cases {
 		c := c

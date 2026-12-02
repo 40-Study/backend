@@ -189,3 +189,32 @@ def test_cached_statement_serves_every_check_with_one_login(pb):
     finally:
         server.stop(0)
     assert calls == {"logins": 1, "fetches": 1}
+
+
+def test_busy_bank_session_answers_error_quickly_and_health_still_works(pb):
+    """Một lời gọi MB treo giữ phiên: RPC khác nhận status=error sau lock_timeout (Go coi là ngân hàng chưa trả lời),
+    không treo; Health vẫn trả lời."""
+    pb2, pb2_grpc = pb
+    import grpc_server
+    import statement_cache
+
+    session = statement_cache.MBSession(lambda: None, lambda: "0123", lock_timeout=0.1)
+    cache = statement_cache.StatementCache(session)  # chưa kéo lần nào: mọi lần hỏi đi thẳng phiên
+    port = _free_port()
+    server = grpc_server.serve(port=port, token=TOKEN, statements=cache)
+    session._lock.acquire()  # như một request MB đang treo
+    try:
+        with grpc.insecure_channel(f"127.0.0.1:{port}") as ch:
+            stub = pb2_grpc.TransactionServiceStub(ch)
+            md = (("x-transaction-token", TOKEN),)
+            started = time.monotonic()
+            resp = stub.CheckTransaction(
+                pb2.CheckTransactionRequest(payment_code=CODE, from_timestamp=1, to_timestamp=2_000_000_000),
+                metadata=md, timeout=5,
+            )
+            assert time.monotonic() - started < 2
+            assert not resp.found and resp.status == "error" and "busy" in resp.error_message
+            assert stub.Health(pb2.HealthRequest(), metadata=md, timeout=5).healthy
+    finally:
+        session._lock.release()
+        server.stop(0)

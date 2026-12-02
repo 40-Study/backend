@@ -3,7 +3,6 @@ import grpc
 import hmac
 import time
 from concurrent import futures
-import datetime
 import logging
 import os
 import mbbank
@@ -51,8 +50,8 @@ class TokenAuthInterceptor(grpc.ServerInterceptor):
 
 
 def parse_timestamp(ts):
-    """Convert unix timestamp to datetime"""
-    return datetime.datetime.fromtimestamp(ts)
+    """Unix timestamp -> datetime theo giờ VN (MB lọc sao kê theo ngày VN), không theo múi giờ của container."""
+    return statement_cache.vn_datetime(ts)
 
 
 def get_mbbank_client():
@@ -259,6 +258,8 @@ if __name__ == '__main__':
     PASSWORD = os.getenv("MB_PASSWORD", "")
     ACCOUNT_NO = os.getenv("MB_ACCOUNT_NO", "")
 
+    statement_cache.apply_request_timeout(statement_cache.int_env(
+        os.environ, "MB_REQUEST_TIMEOUT_SECONDS", statement_cache.DEFAULT_REQUEST_TIMEOUT_SECONDS, 1))
     statements = statement_cache.StatementCache(
         new_mb_session(),
         refresh_seconds=statement_cache.int_env(

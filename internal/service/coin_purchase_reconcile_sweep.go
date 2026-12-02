@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,7 +20,41 @@ const (
 	coinSweepMaxLookups = 50
 	// coinSweepMaxConsecutiveBankErrors — ngân hàng lỗi liên tiếp chừng này lần thì dừng lượt (chu kỳ sau thử lại).
 	coinSweepMaxConsecutiveBankErrors = 3
+	// coinSweepRejectedPause — lượt mua bị từ chối vì lý do không tự hết (chuyển sai số tiền, giao dịch không hợp lệ)
+	// được để yên chừng này trước khi job thử lại, thay vì thử và ghi log mỗi phút suốt 72 giờ. Người dùng bấm kiểm
+	// tra vẫn được đối chiếu ngay.
+	coinSweepRejectedPause = 30 * time.Minute
 )
+
+// coinSweepRejections — lượt mua job nền đã gặp lỗi không do ngân hàng, và lúc được thử lại.
+type coinSweepRejections struct {
+	mu    sync.Mutex
+	until map[uuid.UUID]time.Time
+}
+
+// paused: đang trong thời gian để yên. Dọn mục đã hết hạn.
+func (r *coinSweepRejections) paused(id uuid.UUID, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	until, ok := r.until[id]
+	if ok && now.After(until) {
+		delete(r.until, id)
+		return false
+	}
+	return ok
+}
+
+// reject ghi nhận lỗi; trả true nếu đây là lần đầu (để chỉ log một lần mỗi đợt).
+func (r *coinSweepRejections) reject(id uuid.UUID, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.until == nil {
+		r.until = make(map[uuid.UUID]time.Time)
+	}
+	_, seen := r.until[id]
+	r.until[id] = now.Add(coinSweepRejectedPause)
+	return !seen
+}
 
 // CoinSweepResult — số liệu một lượt đối chiếu mua xu (để log và test).
 type CoinSweepResult struct {
@@ -28,6 +63,8 @@ type CoinSweepResult struct {
 	Errors     int
 	BankErrors int
 	BankDown   bool
+	// Paused — lượt bị bỏ qua vì vừa bị từ chối (coinSweepRejectedPause).
+	Paused int
 }
 
 // ReconcilePendingPurchases đối chiếu các lượt mua xu đang chờ với ngân hàng, đúng luồng người dùng bấm kiểm tra, để
@@ -50,6 +87,10 @@ func (s *CoinService) ReconcilePendingPurchases(ctx context.Context, now time.Ti
 			return res
 		}
 		p := &pending[i]
+		if s.sweepRejections.paused(p.ID, now) {
+			res.Paused++
+			continue
+		}
 		out, err := s.verifyPendingPurchase(ctx, p)
 		res.Checked++
 		switch {
@@ -64,7 +105,9 @@ func (s *CoinService) ReconcilePendingPurchases(ctx context.Context, now time.Ti
 			continue
 		case err != nil:
 			res.Errors++
-			log.Printf("[COIN-SWEEP] purchase=%s đối chiếu lỗi: %v", p.ID, err)
+			if s.sweepRejections.reject(p.ID, now) {
+				log.Printf("[COIN-SWEEP] purchase=%s đối chiếu lỗi (để yên %s rồi thử lại): %v", p.ID, coinSweepRejectedPause, err)
+			}
 		case out != nil && out.Status == string(model.CoinPurchaseCompleted):
 			res.Completed++
 		}

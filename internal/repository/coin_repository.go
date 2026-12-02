@@ -275,12 +275,13 @@ func (r *CoinPurchaseRepository) CreateOrResume(ctx context.Context, purchase *m
 	})
 }
 
-// ListPendingSince — lượt mua xu còn chờ chuyển khoản, tạo sau `since`, cũ nhất trước: job đối chiếu nền dùng để hoàn tất
-// cả lượt người dùng đã đóng hộp thoại QR.
+// ListPendingSince — lượt mua xu còn chờ chuyển khoản, tạo sau `since`, MỚI nhất trước: job đối chiếu nền dùng để hoàn tất
+// cả lượt người dùng đã đóng hộp thoại QR. Mới nhất trước để lượt vừa chuyển khoản không bị các lượt bỏ dở (mã nạp xu
+// không hết hạn) chiếm hết trần mỗi chu kỳ.
 func (r *CoinPurchaseRepository) ListPendingSince(ctx context.Context, since time.Time, limit int) ([]model.CoinPurchase, error) {
 	var purchases []model.CoinPurchase
 	err := r.db.WithContext(ctx).
 		Where("status = ? AND payment_reference IS NOT NULL AND payment_reference <> '' AND created_at > ?", model.CoinPurchasePending, since).
-		Order("created_at ASC").Limit(limit).Find(&purchases).Error
+		Order("created_at DESC").Limit(limit).Find(&purchases).Error
 	return purchases, err
 }

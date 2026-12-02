@@ -21,6 +21,9 @@ import (
 // ErrCoinBankUnavailable (QA4-S7): dịch vụ tra cứu ngân hàng không trả lời (hoặc chưa cấu hình) nên chưa
 // xác minh được giao dịch nạp xu. Handler trả 503 ERR_PAYMENT_PROVIDER_UNAVAILABLE (cùng mã đơn hàng dùng);
 // lỗi gốc chỉ ghi log, không bao giờ trả về người dùng.
+// errCoinPurchaseAlreadyProcessed — lượt mua đã rời PENDING (request/job khác vừa xử lý) khi tới bước ghi.
+var errCoinPurchaseAlreadyProcessed = errors.New("purchase already processed")
+
 var ErrCoinBankUnavailable = errors.New("Hệ thống đối chiếu ngân hàng đang tạm gián đoạn nên chưa xác minh được giao dịch nạp xu. Vui lòng thử lại sau ít phút.")
 
 type CoinServiceInterface interface {
@@ -60,6 +63,8 @@ type CoinService struct {
 	transactionService TransactionServiceInterface
 	// completionNotifier: socket payment_status + thông báo in-app khi lượt mua xu hoàn tất. nil = tắt.
 	completionNotifier *PaymentCompletionNotifier
+	// sweepRejections: lượt mua job nền tạm để yên sau lỗi không do ngân hàng (coin_purchase_reconcile_sweep.go).
+	sweepRejections coinSweepRejections
 }
 
 // SetCompletionNotifier nối kênh báo thanh toán hoàn tất (gọi 1 lần lúc khởi tạo, app/services.go).
@@ -244,8 +249,9 @@ func (s *CoinService) verifyPendingPurchase(ctx context.Context, purchase *model
 		return nil, errors.New("purchase has no payment code")
 	}
 
-	toTime := time.Now()
-	fromTime := purchase.CreatedAt.Add(-time.Minute)
+	// Theo NGÀY giờ VN như cửa sổ của đơn hàng (bankLookupWindow): MB lọc sao kê theo ngày VN.
+	toTime := endOfBankDay(time.Now())
+	fromTime := startOfBankDay(purchase.CreatedAt.Add(-time.Minute))
 	// Có hạn như đơn hàng (bankLookupTimeout): gRPC treo thì trả 503, không treo request.
 	lookupCtx, cancel := context.WithTimeout(ctx, bankLookupTimeout)
 	result, err := s.transactionService.CheckTransaction(lookupCtx, *purchase.PaymentReference, fromTime, toTime)
@@ -306,7 +312,7 @@ func (s *CoinService) verifyPendingPurchase(ctx context.Context, purchase *model
 			return guard.Error
 		}
 		if guard.RowsAffected == 0 {
-			return errors.New("purchase already processed")
+			return errCoinPurchaseAlreadyProcessed
 		}
 
 		// M-06 (audit 260909 vòng 2): chống replay giao dịch ngân hàng — CHUNG 1 bảng với
@@ -367,6 +373,14 @@ func (s *CoinService) verifyPendingPurchase(ctx context.Context, purchase *model
 
 		return nil
 	})
+	if errors.Is(err, errCoinPurchaseAlreadyProcessed) {
+		// Thua cuộc đua với request/job khác vừa hoàn tất đúng lượt này: trả kết quả đã hoàn tất (không báo lại),
+		// không báo lỗi cho người dùng đúng lúc tiền đã vào ví.
+		fresh, rerr := s.purchaseRepo.GetByID(ctx, purchaseID)
+		if rerr == nil && fresh != nil && fresh.Status == model.CoinPurchaseCompleted {
+			return toCoinPurchaseResponse(fresh), nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

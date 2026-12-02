@@ -10,10 +10,11 @@ import types
 import pytest
 
 import statement_cache
-from statement_cache import MBSession, StatementCache, int_env, redact
+from statement_cache import BankCoolingDown, BankSessionBusy, MBSession, StatementCache, int_env, redact, vn_datetime
 
-# 02/12/2026 10:00:00 giờ máy chạy test.
-NOW = datetime.datetime(2026, 12, 2, 10, 0, 0).timestamp()
+UTC = datetime.timezone.utc
+# 02/12/2026 10:00:00 giờ VN (03:00 UTC), không phụ thuộc múi giờ máy chạy test.
+NOW = datetime.datetime(2026, 12, 2, 3, 0, 0, tzinfo=UTC).timestamp()
 
 
 def _row(ref, date="02/12/2026 09:00:00"):
@@ -55,8 +56,9 @@ class FakeBank:
                 self.in_use -= 1
 
 
-def _session(bank, account="0123"):
-    return MBSession(bank.factory, lambda: account)
+def _session(bank, account="0123", **kw):
+    kw.setdefault("retry_base", 0)  # mặc định không chờ lùi; test lùi truyền retry_base riêng
+    return MBSession(bank.factory, lambda: account, **kw)
 
 
 class Clock:
@@ -119,7 +121,7 @@ def test_refresh_pulls_lookback_window_once():
     assert cache.refresh() == 1
     _, from_date, to_date = bank.fetches[0]
     assert from_date == datetime.datetime(2026, 11, 29, 0, 0, 0)
-    assert to_date == datetime.datetime.fromtimestamp(NOW)
+    assert to_date == datetime.datetime(2026, 12, 2, 10, 0, 0)
 
 
 def test_cached_lookups_do_not_call_the_bank():
@@ -222,7 +224,7 @@ def test_readers_always_see_a_whole_snapshot_while_refreshing():
 
 def test_background_thread_refreshes_and_survives_errors():
     bank = FakeBank([_row("A")], fail_times=1)
-    cache = StatementCache(_session(bank), refresh_seconds=0.02)
+    cache = StatementCache(_session(bank, retry_base=0.01), refresh_seconds=0.02)
     cache.start()
     try:
         deadline = time.monotonic() + 3
@@ -260,3 +262,103 @@ def test_redact_hides_every_secret_and_ignores_empty_ones():
 @pytest.mark.parametrize("raw,expected", [("", 20), ("25", 25), ("abc", 20), ("2", 20), ("5", 5)])
 def test_int_env(raw, expected):
     assert int_env({"X": raw}, "X", 20, 5) == expected
+
+
+# ---------- giờ VN (container chạy UTC) ----------
+
+@pytest.fixture()
+def utc_process(monkeypatch):
+    """Tiến trình chạy UTC như container: datetime không chỉ rõ múi giờ sẽ ra giờ UTC."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset không có trên nền tảng này")
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_vn_datetime_is_vietnam_time_whatever_the_process_zone(utc_process):
+    at = datetime.datetime(2026, 12, 2, 18, 0, 0, tzinfo=UTC).timestamp()  # 01:00 ngày 03/12 giờ VN
+    assert vn_datetime(at) == datetime.datetime(2026, 12, 3, 1, 0, 0)
+
+
+def test_night_payments_are_in_cache_when_container_runs_utc(utc_process):
+    """00:00-07:00 giờ VN: cache phải hỏi MB tới ngày VN hôm nay, không phải ngày UTC hôm qua."""
+    clock = Clock(datetime.datetime(2026, 12, 2, 18, 0, 0, tzinfo=UTC).timestamp())
+    bank = FakeBank([_row("NIGHT", "03/12/2026 00:45:00")])
+    cache = StatementCache(_session(bank), clock=clock)
+    cache.refresh()
+    _, from_date, to_date = bank.fetches[0]
+    assert to_date.date() == datetime.date(2026, 12, 3)
+    assert from_date == datetime.datetime(2026, 11, 30)
+    got = cache.rows_for(datetime.datetime(2026, 12, 3, 0, 0), datetime.datetime(2026, 12, 3, 23, 59, 59))
+    assert [r.refNo for r in got] == ["NIGHT"]
+
+
+# ---------- khoá có hạn, lùi sau lỗi ----------
+
+def test_busy_session_fails_fast_instead_of_hanging():
+    """Một lời gọi ngân hàng treo không được giữ các lời gọi khác: chúng nhận BankSessionBusy sau lock_timeout."""
+    bank = FakeBank([_row("A")], delay=0.5)
+    session = _session(bank, lock_timeout=0.05)
+    slow = threading.Thread(target=session.fetch, args=(_dt(1), _dt(2)))
+    slow.start()
+    time.sleep(0.05)
+    started = time.monotonic()
+    with pytest.raises(BankSessionBusy):
+        session.fetch(_dt(1), _dt(2))
+    assert time.monotonic() - started < 0.3
+    slow.join()
+    assert [r.refNo for r in session.fetch(_dt(1), _dt(2))] == ["A"]  # hết bận thì dùng lại bình thường
+
+
+def test_errors_back_off_exponentially_up_to_the_cap():
+    clock = Clock(1000.0)
+    bank = FakeBank([_row("A")], fail_times=10)
+    session = _session(bank, retry_base=20, retry_max=100, clock=clock)
+    delays = []
+    for _ in range(4):
+        with pytest.raises(RuntimeError):
+            session.fetch(_dt(1), _dt(2))
+        delays.append(session.retry_delay())
+        logins = bank.logins
+        with pytest.raises(BankCoolingDown):  # trong lúc chờ lùi: không đăng nhập lại
+            session.fetch(_dt(1), _dt(2))
+        assert bank.logins == logins
+        clock.now += session.retry_delay()
+    assert delays == [20, 40, 80, 100]
+
+
+def test_success_resets_the_backoff():
+    clock = Clock(1000.0)
+    bank = FakeBank([_row("A")], fail_times=2)
+    session = _session(bank, retry_base=20, clock=clock)
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            session.fetch(_dt(1), _dt(2))
+        clock.now += session.retry_delay()
+    assert session.fetch(_dt(1), _dt(2))[0].refNo == "A"
+    assert session.retry_delay() == 0
+    assert session.clients_created == 3
+
+
+def test_background_refresh_does_not_hammer_logins_while_failing():
+    """Mật khẩu sai: luồng nền kéo mỗi 0,01 giây nhưng chỉ đăng nhập lại khi hết thời gian lùi."""
+    bank = FakeBank([], fail_times=10_000)
+    cache = StatementCache(_session(bank, retry_base=0.2), refresh_seconds=0.01)
+    cache.start()
+    time.sleep(0.5)
+    cache.stop()
+    assert 1 <= bank.logins <= 3  # 0 giây, ~0,2 giây, ~0,6 giây (lùi gấp đôi)
+
+
+def test_apply_request_timeout_sets_socket_default():
+    import socket
+
+    before = socket.getdefaulttimeout()
+    try:
+        statement_cache.apply_request_timeout(30)
+        assert socket.getdefaulttimeout() == 30
+    finally:
+        socket.setdefaulttimeout(before)

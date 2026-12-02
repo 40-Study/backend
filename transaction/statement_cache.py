@@ -7,13 +7,21 @@ nên mỗi lần kiểm tra chậm vài giây và dễ bị ngân hàng giới h
     từ cache thay vì gọi ngân hàng. Cache cũ quá hạn (luồng nền đang lỗi) hoặc cửa sổ hỏi cũ hơn phạm vi cache thì
     trả None để caller gọi thẳng ngân hàng qua đúng phiên dùng chung, không bao giờ trả "không thấy" từ dữ liệu cũ.
 
-Cả hai an toàn khi nhiều luồng gRPC gọi cùng lúc: MBSession khoá quanh client (client mbbank không thread-safe),
-StatementCache thay cả danh sách dưới khoá nên người đọc luôn thấy một bản sao kê trọn vẹn.
+Mọi mốc ngày tính theo giờ Việt Nam (UTC+7, VN_TZ), không theo múi giờ của máy: MB lọc sao kê theo NGÀY giờ VN, và
+container chạy UTC từng làm cache bỏ sót mọi giao dịch từ 00:00 đến 07:00 giờ VN.
+
+An toàn khi nhiều luồng gRPC gọi cùng lúc:
+  - MBSession khoá quanh client (client mbbank không thread-safe). Chờ khoá có hạn (lock_timeout): một lời gọi ngân
+    hàng treo không giữ được các RPC khác, chúng nhận lỗi (Go coi là ngân hàng chưa trả lời) thay vì treo theo.
+  - Sau mỗi lần lỗi, MBSession không đăng nhập lại ngay mà chờ lùi dần (20 giây, gấp đôi mỗi lần, tối đa 15 phút) để
+    mật khẩu sai hay ngân hàng lỗi không biến thành hàng nghìn lần đăng nhập mỗi ngày (MB khoá tài khoản).
+  - StatementCache thay cả danh sách dưới khoá nên người đọc luôn thấy một bản sao kê trọn vẹn.
 
 Không bao giờ ghi tên đăng nhập/mật khẩu ra log: mọi chuỗi lỗi đi qua redact() trước khi log hoặc trả về Go.
 """
 import datetime
 import logging
+import socket
 import threading
 import time
 
@@ -24,8 +32,37 @@ MIN_REFRESH_SECONDS = 5
 DEFAULT_LOOKBACK_DAYS = 3
 # Cache coi là còn dùng được khi lần kéo thành công gần nhất cách hiện tại không quá chừng này lần chu kỳ.
 STALE_AFTER_REFRESHES = 3
+# Chờ khoá phiên tối đa chừng này giây; phải dưới timeout tra cứu 10 giây của Go (bankLookupTimeout).
+DEFAULT_LOCK_TIMEOUT_SECONDS = 8
+# Timeout mỗi request HTTP tới MB (mbbank gọi requests không có timeout).
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 30
+# Lùi sau lỗi: lần lỗi thứ n chờ min(BASE * 2^(n-1), MAX) giây trước khi đăng nhập lại.
+RETRY_BASE_SECONDS = 20
+RETRY_MAX_SECONDS = 15 * 60
+
+# Giờ Việt Nam, cố định +07 (VN không có giờ mùa hè), không phụ thuộc tzdata của image.
+VN_TZ = datetime.timezone(datetime.timedelta(hours=7), "ICT")
 
 _MB_DATE_FORMATS = ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y")
+
+
+class BankSessionBusy(Exception):
+    """Phiên MB đang bận (lời gọi khác chưa xong) quá lock_timeout."""
+
+
+class BankCoolingDown(Exception):
+    """Lần gọi trước lỗi: chưa tới lúc được đăng nhập lại."""
+
+
+def vn_datetime(timestamp):
+    """Unix timestamp -> datetime (naive) theo giờ VN, đúng ngày MB dùng để lọc sao kê."""
+    return datetime.datetime.fromtimestamp(timestamp, VN_TZ).replace(tzinfo=None)
+
+
+def apply_request_timeout(seconds):
+    """Đặt timeout mặc định cho mọi socket Python của tiến trình (requests/urllib3 của mbbank dùng nó khi không
+    truyền timeout), để một request MB treo không giữ khoá phiên mãi."""
+    socket.setdefaulttimeout(seconds)
 
 
 def redact(text, secrets):
@@ -67,34 +104,60 @@ def _row_date(row):
 class MBSession:
     """Một client MB Bank đã đăng nhập, dùng chung cho mọi luồng.
 
-    factory tạo client mới (đăng nhập); account_no là hàm trả số tài khoản lúc gọi. Lần gọi lỗi thì bỏ client để lần
-    sau đăng nhập lại, còn lại giữ nguyên phiên.
+    factory tạo client mới (mbbank đăng nhập ở request đầu của client đó); account_no là hàm trả số tài khoản lúc gọi.
+    Lần gọi lỗi thì bỏ client và chờ lùi (BankCoolingDown) trước khi tạo client mới, còn lại giữ nguyên phiên.
+    clients_created đếm số client đã tạo, tức số lần phiên được dựng lại từ đầu; mbbank còn tự đăng nhập lại bên trong
+    một client khi phiên hết hạn, phần đó không đếm được từ ngoài.
     """
 
-    def __init__(self, factory, account_no):
+    def __init__(self, factory, account_no, lock_timeout=DEFAULT_LOCK_TIMEOUT_SECONDS,
+                 retry_base=RETRY_BASE_SECONDS, retry_max=RETRY_MAX_SECONDS, clock=time.monotonic):
         self._factory = factory
         self._account_no = account_no
+        self._lock_timeout = lock_timeout
+        self._retry_base = retry_base
+        self._retry_max = retry_max
+        self._clock = clock
         self._client = None
         self._lock = threading.Lock()
-        self.logins = 0
+        self._failures = 0
+        self._retry_at = 0.0
+        self.clients_created = 0
+
+    def retry_delay(self):
+        """Thời gian chờ sau chuỗi lỗi hiện tại (0 khi chưa lỗi)."""
+        if self._failures == 0:
+            return 0
+        return min(self._retry_base * (2 ** (self._failures - 1)), self._retry_max)
 
     def fetch(self, from_dt, to_dt):
-        with self._lock:
+        if not self._lock.acquire(timeout=self._lock_timeout):
+            raise BankSessionBusy("bank session busy, try again later")
+        try:
             if self._client is None:
+                wait = self._retry_at - self._clock()
+                if wait > 0:
+                    raise BankCoolingDown(f"bank login paused for {int(wait) + 1}s after errors")
                 self._client = self._factory()
-                self.logins += 1
+                self.clients_created += 1
             try:
                 result = self._client.getTransactionAccountHistory(
                     accountNo=self._account_no(), from_date=from_dt, to_date=to_dt,
                 )
             except Exception:
                 self._client = None
+                self._failures += 1
+                self._retry_at = self._clock() + self.retry_delay()
                 raise
+            self._failures = 0
+            self._retry_at = 0.0
+        finally:
+            self._lock.release()
         return list(getattr(result, "transactionHistoryList", None) or [])
 
 
 class StatementCache:
-    """Sao kê `lookback_days` ngày gần nhất, kéo lại mỗi `refresh_seconds` giây bằng MBSession."""
+    """Sao kê `lookback_days` ngày gần nhất (ngày VN), kéo lại mỗi `refresh_seconds` giây bằng MBSession."""
 
     def __init__(self, session, refresh_seconds=DEFAULT_REFRESH_SECONDS, lookback_days=DEFAULT_LOOKBACK_DAYS,
                  clock=time.time, secrets=()):
@@ -106,7 +169,7 @@ class StatementCache:
         self._secrets = tuple(secrets)
         self._lock = threading.Lock()
         self._rows = []
-        self._covers_from = None  # ngày đầu tiên cache có sao kê
+        self._covers_from = None  # ngày (VN) đầu tiên cache có sao kê
         self._refreshed_at = None  # epoch giây của lần kéo thành công gần nhất
         self._stop = threading.Event()
         self._thread = None
@@ -114,7 +177,7 @@ class StatementCache:
     def refresh(self):
         """Kéo sao kê một lần. Lỗi được ném ra cho caller (luồng nền chỉ log rồi thử lại)."""
         now = self._clock()
-        to_dt = datetime.datetime.fromtimestamp(now)
+        to_dt = vn_datetime(now)
         from_dt = (to_dt - datetime.timedelta(days=self.lookback_days)).replace(hour=0, minute=0, second=0, microsecond=0)
         rows = self.session.fetch(from_dt, to_dt)
         with self._lock:
@@ -124,7 +187,7 @@ class StatementCache:
         return len(rows)
 
     def rows_for(self, from_dt, to_dt):
-        """Các dòng sao kê có ngày giao dịch trong [from_dt, to_dt] (theo ngày, giống bộ lọc của MB).
+        """Các dòng sao kê có ngày giao dịch trong [from_dt, to_dt] (theo ngày VN, giống bộ lọc của MB).
 
         Trả None khi cache không trả lời được: chưa kéo lần nào, quá cũ, hoặc from_dt cũ hơn phạm vi cache.
         Dòng không đọc được ngày được GIỮ lại (Go tự đối chiếu ngày), không giấu một khoản có thể là tiền thật.
@@ -155,8 +218,11 @@ class StatementCache:
             try:
                 count = self.refresh()
                 logger.debug("statement cache refreshed: %d rows", count)
-            except Exception as e:  # luồng nền không được chết; lần sau thử lại (đăng nhập lại nếu cần)
-                logger.warning("statement cache refresh failed: %s: %s", type(e).__name__, redact(e, self._secrets))
+            except (BankCoolingDown, BankSessionBusy):
+                pass  # đang chờ lùi sau lỗi đã log, hoặc RPC khác đang dùng phiên: lượt sau thử lại
+            except Exception as e:  # luồng nền không được chết; lần sau thử lại (đăng nhập lại khi hết thời gian lùi)
+                logger.warning("statement cache refresh failed (retry in %ss): %s: %s",
+                               self.session.retry_delay(), type(e).__name__, redact(e, self._secrets))
             self._stop.wait(self.refresh_seconds)
 
     def start(self):
