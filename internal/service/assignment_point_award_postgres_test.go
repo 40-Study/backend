@@ -147,7 +147,7 @@ func TestAssignmentPoints_ChamSongSongChiCongMotLan_Postgres(t *testing.T) {
 	}
 }
 
-func TestAssignmentPoints_TuLuanVaNguoiQuanLyKhongDuocDiem_Postgres(t *testing.T) {
+func TestAssignmentPoints_TuLuanChuaChamVaNguoiQuanLyKhongDuocDiem_Postgres(t *testing.T) {
 	e := newAssignmentPointsEnv(t)
 
 	// Tự luận được ghi accepted ngay khi nộp, không ai chấm: không phải "đạt".
@@ -167,6 +167,15 @@ func TestAssignmentPoints_TuLuanVaNguoiQuanLyKhongDuocDiem_Postgres(t *testing.T
 	e.grade(t, course.InstructorID, "python", "print(input())")
 	if got := e.total(course.InstructorID); got != 0 {
 		t.Fatalf("người quản lý bài tập không được điểm khi nộp thử, có %d", got)
+	}
+
+	// Bài chưa chấm được (không có test nào) nằm lại pending chờ chấm tay: không có bước "đạt" nào để cộng điểm.
+	e.f.db.Where("assignment_id = ?", e.assignment.ID).Delete(&model.TestCase{})
+	pendingID := e.grade(t, e.student.ID, "python", "print(input())")
+	var pending model.Submission
+	e.f.db.First(&pending, "id = ?", pendingID)
+	if pending.Verdict != model.VerdictPending || e.total(e.student.ID) != 0 {
+		t.Fatalf("bài chưa chấm được phải còn pending và không có điểm: verdict=%s điểm=%d", pending.Verdict, e.total(e.student.ID))
 	}
 }
 
