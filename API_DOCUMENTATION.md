@@ -802,6 +802,12 @@ phiên và cũng không phải GV của lớp/instructor của khoá chứa lớ
 - `GET /api/livestream?status=&page=&page_size=` phân trang sẵn: `{ data, total, page, page_size }`, `page_size` 1-100
   (ngoài khoảng về 20), xếp `created_at` giảm dần với `id` phá hoà nên các trang không lặp/sót khi nhiều buổi tạo cùng lúc.
   Web cần lấy hết buổi đã kết thúc thì đọc `total` và gọi các trang tiếp theo (`page=2, 3, ...`).
+- `class_id=<uuid>` (tuỳ chọn) chỉ lấy buổi của một lớp, cùng phân trang/`total` (trang lớp dùng tham số này thay vì
+  tải 100 buổi rồi lọc ở web). Chỉ thu hẹp trong phạm vi quyền ở trên: lớp người gọi không dạy/học trả danh sách rỗng.
+  Sai dạng UUID: `400 { "error": "invalid class_id" }`. Kết hợp được với `status`, `host_id`, `lesson_content_id`.
+- `POST /api/livestream/:id/join` kiểm thành viên TRƯỚC trạng thái phiên: người không thuộc phiên (vd phụ huynh) luôn
+  nhận `403 NOT_SESSION_MEMBER`, kể cả khi phiên đã kết thúc/huỷ/chưa tới giờ. Thành viên vẫn nhận lỗi trạng thái như cũ
+  (`409 SESSION_ENDED`, ...), rồi `KICKED`, rồi phòng đầy.
 - **Mã lỗi 403 cố định** (field `message` trong envelope JSON, web nên ghim vào field này thay
   vì so chuỗi): `NOT_SESSION_MEMBER` (không phải thành viên phiên/lớp), `NOT_SESSION_HOST`
   (thiếu quyền quản trị), `CANNOT_KICK_HOST`, `WHITEBOARD_LOCKED`, `KICKED` (đã bị kick khỏi

@@ -211,7 +211,7 @@ func TestSessionListPagesAreStableWhenCreatedAtTies(t *testing.T) {
 	}
 	seen := map[uuid.UUID]bool{}
 	for page := 1; page <= 5; page++ {
-		out, err := w.svc.GetAll(w.ctx, w.student, false, page, 1, "ended", nil, nil)
+		out, err := w.svc.GetAll(w.ctx, w.student, false, page, 1, "ended", nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

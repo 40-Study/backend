@@ -81,7 +81,7 @@ func TestGetAll_LocHocSinhTheoStatusActive(t *testing.T) {
 
 	userID := uuid.New()
 	var total int64
-	tx := buildGetAllQuery(repo.db, userID, false, "", nil, nil).Count(&total)
+	tx := buildGetAllQuery(repo.db, userID, false, "", nil, nil, nil).Count(&total)
 
 	sql := tx.Statement.SQL.String()
 	if !strings.Contains(sql, "student_classes") {
