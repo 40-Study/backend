@@ -132,6 +132,10 @@ func (s *AIAssistantService) CodeHint(ctx context.Context, userID uuid.UUID, isA
 	}
 	category := ErrorCategoryFromVerdict(problem.LastVerdict)
 	unavailable := &AIHintUnavailableError{ErrorCategory: category, HintLevel: req.HintLevel}
+	// AI harness (TutorAgent + Socratic gate) khi cờ "code-hint" bật; assignment được chấm điểm = exam_mode.
+	if hint, ok := harnessCodeHint(ctx, userID, isAdmin, problem, req, target.assignmentID != nil); ok {
+		return &dto.AICodeHintResponse{Hint: hint, ErrorCategory: category, HintLevel: req.HintLevel}, nil
+	}
 	if s.backend == nil {
 		return nil, unavailable
 	}

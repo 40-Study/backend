@@ -20,12 +20,30 @@ type AIChatResponse struct {
 	TokensUsed int    `json:"tokens_used"`
 }
 
+// AIChatThinkingEvent: một bước trong tiến trình suy nghĩ của AI harness (giống ThinkingProcess của AIZ),
+// stream realtime qua SSE trước khi câu trả lời cuối xuất hiện.
+type AIChatThinkingEvent struct {
+	ID        string                   `json:"id"`
+	Kind      string                   `json:"kind"` // thinking | tool | todo | ask_user | done | error
+	Phase     string                   `json:"phase,omitempty"`
+	Status    string                   `json:"status"` // running | completed | failed | waiting
+	Title     string                   `json:"title"`
+	Detail    string                   `json:"detail,omitempty"`
+	Tool      string                   `json:"tool,omitempty"`
+	Agent     string                   `json:"agent,omitempty"`
+	CallID    string                   `json:"call_id,omitempty"`
+	LatencyMs int64                    `json:"latency_ms,omitempty"`
+	Todos     []map[string]interface{} `json:"todos,omitempty"`
+}
+
 // AIChatStreamEvent: một event SSE `data: {...}`. Error chỉ có khi luồng hỏng giữa chừng ("ai_unavailable").
 // SessionID chỉ có ở event cuối (is_final=true): id phiên gốc để client gửi lại ở lượt sau.
+// Thinking chỉ có khi AI harness phát sự kiện tiến trình suy nghĩ / gọi công cụ / kế hoạch.
 type AIChatStreamEvent struct {
-	Chunk     string `json:"chunk"`
-	IsFinal   bool   `json:"is_final"`
-	SessionID string `json:"session_id,omitempty"`
+	Chunk     string               `json:"chunk"`
+	IsFinal   bool                 `json:"is_final"`
+	SessionID string               `json:"session_id,omitempty"`
+	Thinking  *AIChatThinkingEvent `json:"thinking,omitempty"`
 }
 
 // AICodeHintRequest: assignment_id (bài tập lớp/phiên) HOẶC lesson_content_id (bài tập trong bài học).
