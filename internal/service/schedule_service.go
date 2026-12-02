@@ -1151,7 +1151,8 @@ func (s *ScheduleService) GetClassTimetable(ctx context.Context, classID, actorI
 		}
 		entries = append(entries, entry)
 	}
-	if err := annotateTimetableClassInfo(ctx, s.repo, entries); err != nil {
+	entries, err = annotateTimetableClassInfo(ctx, s.repo, entries)
+	if err != nil {
 		return nil, err
 	}
 
@@ -1165,7 +1166,7 @@ func (s *ScheduleService) GetMyTimetable(ctx context.Context, userID uuid.UUID, 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.finishTimetableEntries(ctx, userID, role == "TEACHER", result.Entries); err != nil {
+	if result.Entries, err = s.finishTimetableEntries(ctx, userID, role == "TEACHER", result.Entries); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -1292,7 +1293,7 @@ func (s *ScheduleService) GetMyTimetableWithSessions(ctx context.Context, userID
 		}
 	}
 	if len(sessions) == 0 && len(classIDs) == 0 {
-		if err := s.finishTimetableEntries(ctx, userID, isTeacher, base.Entries); err != nil {
+		if base.Entries, err = s.finishTimetableEntries(ctx, userID, isTeacher, base.Entries); err != nil {
 			return nil, err
 		}
 		return base, nil
@@ -1327,7 +1328,7 @@ func (s *ScheduleService) GetMyTimetableWithSessions(ctx context.Context, userID
 			occurrences = append(occurrences, dto.TimetableOccurrenceDTO{ScheduleID: *sess.ScheduleID, Date: sess.Date.Format("2006-01-02")})
 		}
 	}
-	if err := s.finishTimetableEntries(ctx, userID, isTeacher, entries); err != nil {
+	if entries, err = s.finishTimetableEntries(ctx, userID, isTeacher, entries); err != nil {
 		return nil, err
 	}
 	return &dto.TimetableResponseDTO{Entries: entries, Week: base.Week, CancelledOccurrences: occurrences}, nil
