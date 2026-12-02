@@ -140,7 +140,6 @@ func (s *ScheduleService) cancelWithLessonShift(ctx context.Context, sessionID, 
 	s.invalidateScheduleCache(ctx, classID)
 	s.invalidateSessionCache(ctx, classID)
 	if makeup != nil {
-		s.scheduleSessionReminder(ctx, makeup, classID)
 		out, err := s.sessionResponse(ctx, makeup)
 		if err != nil {
 			return nil, nil, err
@@ -148,6 +147,13 @@ func (s *ScheduleService) cancelWithLessonShift(ctx context.Context, sessionID, 
 		result.MakeupSession = out
 		end := classEnd.Format(dateLayout)
 		result.ClassEndDate = &end
+	}
+	// Phòng live theo buổi: đóng phòng của buổi huỷ, cập nhật các buổi nhận bài mới và buổi bù (SyncSession đọc lại hàng theo id).
+	for _, id := range touched {
+		s.syncLiveRoom(ctx, &model.ClassSession{BaseModel: model.BaseModel{ID: id}})
+	}
+	if makeup != nil {
+		s.syncLiveRoom(ctx, makeup)
 	}
 	s.notifySessionCancelled(ctx, fresh, makeup, actorID, touched)
 	return result, fresh, nil

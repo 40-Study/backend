@@ -294,9 +294,20 @@ func TestCancelSession_ShiftsLessonsAppendsMakeupAndNotifies(t *testing.T) {
 	mustCreate(t, e.f.db, &model.TeacherClass{TeacherID: e.coTeacher.ID, ClassID: other.ID, Role: "primary"})
 	mustCreate(t, e.f.db, &model.ClassSession{ClassID: other.ID, SessionNumber: 1, Date: mon.AddDate(0, 0, 14), StartTime: "08:30", EndTime: "09:00", Status: model.SessionScheduled})
 
+	synced := map[uuid.UUID]int{}
+	e.svc.SetLiveRoomSync(func(_ context.Context, cs *model.ClassSession, _ time.Time, reactivated bool) error {
+		if !reactivated {
+			synced[cs.ID]++
+		}
+		return nil
+	})
 	out, err := e.svc.CancelSessionWithResult(ctx, res.Sessions[1].ID, e.owner.ID, false, "Giảng viên ốm")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Phòng live: buổi huỷ, hai buổi nhận bài mới và buổi bù, mỗi buổi đúng một lần.
+	if len(synced) != 4 || synced[res.Sessions[1].ID] != 1 || synced[res.Sessions[2].ID] != 1 || synced[res.Sessions[3].ID] != 1 || out.MakeupSession == nil || synced[out.MakeupSession.ID] != 1 {
+		t.Errorf("đồng bộ phòng live = %v", synced)
 	}
 	makeupDate := mon.AddDate(0, 0, 17)
 	if out.ShiftedSessions != 2 || out.MakeupSession == nil || out.MakeupSession.Date != ymd(makeupDate) || out.MakeupSession.StartTime != "18:00" ||

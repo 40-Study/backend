@@ -249,6 +249,10 @@ type TimetableEntryDTO struct {
 	// không vẽ lịch đã hết hạn mãi mãi. Chỉ có ở mục lịch lặp (schedule_id), không có ở buổi cụ thể.
 	EffectiveFrom  *string `json:"effective_from,omitempty"`
 	EffectiveUntil *string `json:"effective_until,omitempty"`
+	// LivestreamSessionID/LivestreamStatus: phòng live gắn với buổi cụ thể (tự tạo lúc T-15, hoặc gắn tay) và trạng thái
+	// hiệu lực của phòng (scheduled | live | ended | cancelled). Chỉ có ở buổi cụ thể đã có phòng; web mở /rooms/:id.
+	LivestreamSessionID *uuid.UUID `json:"livestream_session_id,omitempty"`
+	LivestreamStatus    *string    `json:"livestream_status,omitempty"`
 }
 
 // TimetableOccurrenceDTO: một ngày của lịch lặp tuần không còn buổi học vì buổi sinh ra đã bị huỷ.

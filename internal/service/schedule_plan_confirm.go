@@ -209,9 +209,6 @@ func (s *ScheduleService) ConfirmSchedulePlan(ctx context.Context, classID, acto
 		return nil, err
 	}
 
-	for i := range sessions {
-		s.scheduleSessionReminder(ctx, &sessions[i], classID)
-	}
 	s.invalidateScheduleCache(ctx, classID)
 	s.invalidateSessionCache(ctx, classID)
 

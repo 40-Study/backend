@@ -31,7 +31,7 @@ type ScheduleRepositoryInterface interface {
 	GetSessionByID(ctx context.Context, id uuid.UUID) (*model.ClassSession, error)
 	GetSessionsByClassID(ctx context.Context, classID uuid.UUID, page, pageSize int, opts SessionListOptions) ([]model.ClassSession, int64, int, error)
 	GetSessionsByDateRange(ctx context.Context, classID uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
-	UpdateSession(ctx context.Context, session *model.ClassSession) error
+	UpdateSession(ctx context.Context, session *model.ClassSession, columns ...string) error
 	DeleteSession(ctx context.Context, id uuid.UUID) error
 	GetUpcomingSessions(ctx context.Context, classID uuid.UUID, limit int) ([]model.ClassSession, error)
 	GetSessionsByClassIDsAndDateRange(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
@@ -239,7 +239,7 @@ func (r *ScheduleRepository) GetSessionsByDateRange(ctx context.Context, classID
 func (r *ScheduleRepository) GetSessionsByClassIDsAndDateRange(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error) {
 	var sessions []model.ClassSession
 	err := r.db.WithContext(ctx).
-		Preload("Class").
+		Preload("Class").Preload("LivestreamSession").
 		Where("class_id IN ? AND date >= ? AND date <= ? AND status <> ?", classIDs, startDate, endDate, model.SessionCancelled).
 		Order("date ASC, start_time ASC").
 		Find(&sessions).Error
@@ -258,8 +258,15 @@ func (r *ScheduleRepository) GetCancelledScheduledSessions(ctx context.Context, 
 	return sessions, err
 }
 
-func (r *ScheduleRepository) UpdateSession(ctx context.Context, session *model.ClassSession) error {
-	return r.db.WithContext(ctx).Save(session).Error
+// UpdateSession ghi ĐÚNG các cột người gọi đã sửa (tên cột DB), không Save cả hàng: struct đọc trước đó có thể đã cũ
+// (job phòng live vừa gắn livestream_session_id, hoặc vừa chốt completed), Save cả hàng sẽ xoá/hoàn tác các ghi đó.
+// Không truyền cột nào là lỗi lập trình (gọi kiểu Save cũ), trả lỗi thay vì lặng lẽ không ghi.
+func (r *ScheduleRepository) UpdateSession(ctx context.Context, session *model.ClassSession, columns ...string) error {
+	if len(columns) == 0 {
+		return errors.New("UpdateSession: no columns to update")
+	}
+	session.UpdatedAt = time.Now()
+	return r.db.WithContext(ctx).Model(session).Select(append(columns, "updated_at")).Updates(session).Error
 }
 
 func (r *ScheduleRepository) DeleteSession(ctx context.Context, id uuid.UUID) error {

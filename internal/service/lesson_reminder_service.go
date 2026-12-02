@@ -35,6 +35,8 @@ type reminderOccurrence struct {
 	Status        string
 }
 
+// Phiên live gắn với một buổi học (tự tạo lúc T-15) được nhắc qua chính buổi đó (reference class_session), không
+// nhắc lần hai qua phiên: id nhắc tất định theo buổi nên tạo phiên giữa chừng không sinh nhắc trùng.
 func (s *LessonReminderService) Sweep(ctx context.Context, now time.Time) error {
 	// Look forward 15 minutes and recover a short worker outage. All wall-clock schedules are VN time.
 	var occurrences []reminderOccurrence
@@ -44,12 +46,13 @@ func (s *LessonReminderService) Sweep(ctx context.Context, now time.Time) error 
   FROM livestream_sessions l JOIN classes c ON c.id = l.class_id
   WHERE l.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
    AND l.status IN ('scheduled','live') AND l.scheduled_at BETWEEN ? AND ?
+   AND NOT EXISTS (SELECT 1 FROM class_sessions lcs WHERE lcs.livestream_session_id = l.id AND lcs.deleted_at IS NULL)
   UNION ALL
-  SELECT cs.id, cs.class_id, NULL::uuid, coalesce(cs.topic, c.name),
+  SELECT cs.id, cs.class_id, cs.substitute_teacher_id, coalesce(cs.topic, c.name),
    (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'class_session', cs.status
   FROM class_sessions cs JOIN classes c ON c.id = cs.class_id
   WHERE cs.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
-   AND cs.status IN ('scheduled','in_progress') AND cs.livestream_session_id IS NULL
+   AND cs.status IN ('scheduled','in_progress')
    AND (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh' BETWEEN ? AND ?
   UNION ALL
   SELECT sc.id, sc.class_id, NULL::uuid, c.name,
@@ -125,11 +128,28 @@ func (s *LessonReminderService) deliver(ctx context.Context, occurrence reminder
 		if len(children) > 0 {
 			continue
 		}
+		// Người đã THẬT SỰ nhận "Phòng học đã mở" của buổi (ClassSessionLiveRoomService) không nhận thêm nhắc "bắt đầu
+		// sau 15 phút"; phòng chưa mở được (LiveKit lỗi, lớp không có giảng viên...) thì vẫn nhắc như cũ. Phụ huynh (nhánh
+		// trên) không nhận thông báo phòng nên luôn được nhắc.
+		if mins > 0 && occurrence.ReferenceType == "class_session" {
+			var opened int64
+			if err := s.db.WithContext(ctx).Raw(`SELECT count(*) FROM live_room_opened_receipts r
+  JOIN class_sessions cs ON cs.livestream_session_id = r.livestream_session_id
+  WHERE cs.id = ? AND r.user_id = ?`, occurrence.ID, userID).Scan(&opened).Error; err != nil {
+				return err
+			}
+			if opened > 0 {
+				continue
+			}
+		}
 		referenceType := occurrence.ReferenceType
 		recipientContent := content
 		var isTeacher int64
 		if err := s.db.WithContext(ctx).Model(&model.TeacherClass{}).Where("class_id = ? AND teacher_id = ?", occurrence.ClassID, userID).Count(&isTeacher).Error; err != nil {
 			return err
+		}
+		if occurrence.HostID != nil && *occurrence.HostID == userID {
+			isTeacher = 1 // người dạy thay của buổi nhận nhắc như giảng viên
 		}
 		if isTeacher > 0 {
 			// QA5 Q5-T07: giảng viên nhận câu theo giọng người dạy, không phải "vào lớp đúng giờ" của học viên.
