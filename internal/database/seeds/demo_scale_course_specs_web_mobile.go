@@ -23,7 +23,7 @@ var scaleCourseSpecsWebMobile = []scaleCourseSpec{
 	{"typescript-tu-co-ban-den-thuc-chien", "TypeScript từ cơ bản đến thực chiến", "lap-trinh-web", "intermediate", 599000, 449000, false,
 		"Viết code JavaScript an toàn hơn với hệ thống kiểu của TypeScript.",
 		"Học TypeScript qua các tình huống thực tế: định nghĩa kiểu cho API, generic, utility type và cấu hình dự án. Phù hợp cho người đã biết JavaScript.",
-		"TypeScript,JavaScript", "Kiểu nguyên thủy và suy luận kiểu|Interface và type alias|Union, intersection và narrowing|Generic|Utility types|Cấu hình tsconfig|Kiểu hoá dữ liệu từ API", "Thư viện kiểu dùng chung cho dự án"},
+		"TypeScript,JavaScript", "Kiểu nguyên thuỷ và suy luận kiểu|Interface và type alias|Union, intersection và narrowing|Generic|Utility types|Cấu hình tsconfig|Kiểu hoá dữ liệu từ API", "Thư viện kiểu dùng chung cho dự án"},
 	{"nodejs-express-xay-dung-rest-api", "Node.js & Express: xây dựng REST API", "lap-trinh-web", "intermediate", 899000, 0, true,
 		"Thiết kế và triển khai REST API hoàn chỉnh với Node.js, Express và PostgreSQL.",
 		"Từ routing, middleware, xác thực JWT đến phân quyền, validate dữ liệu và triển khai. Khoá học theo lớp, có giảng viên chữa bài hằng tuần.",
