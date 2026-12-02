@@ -179,6 +179,8 @@ type SubmissionService struct {
 	redis         *redis.Client
 	cfg           *config.Config
 	orgAccess     assignmentOrgAccess
+	// points: điểm thưởng lần đầu đạt một bài tập, nối bằng SetPointAwards. nil = không cộng.
+	points *PointAwardService
 }
 
 func NewSubmissionService(
@@ -354,7 +356,7 @@ func (s *SubmissionService) Submit(ctx context.Context, isAdmin bool, req dto.Cr
 	// M-05 (audit 260909): bọc bằng SafeGo — panic khi chấm bài (vd lỗi parse JSON, Judge0
 	// timeout) không được recover trước đây có thể làm sập cả server.
 	utils.SafeGo(func() {
-		_ = s.ProcessSubmission(context.Background(), submission.ID)
+		s.gradeAndAward(context.Background(), submission, isAdmin)
 	})
 
 	return submission, nil

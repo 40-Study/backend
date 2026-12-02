@@ -264,6 +264,12 @@ func RunPostMigrations(db *gorm.DB) error {
 			sql:  buildCheckConstraintSQL("courses", "chk_courses_delivery_mode", "delivery_mode", model.CourseDeliveryModes),
 		},
 		{
+			// Điểm thưởng nộp bài tập (2026-12-02): thêm 'assignment_pass' vào CHECK loại giao dịch điểm. DB cũ đã có constraint
+			// (AutoMigrate chỉ tạo khi thiếu theo TÊN) nên đồng bộ theo model.PointTransactionTypes.
+			name: "chk_point_transactions_type to model.PointTransactionTypes (assignment_pass)",
+			sql:  buildCheckConstraintSQL("point_transactions", "chk_point_transactions_type", "type", model.PointTransactionTypes),
+		},
+		{
 			// Phase 3: FK cho courses.reviewed_by (cột do AutoMigrate thêm, không kèm FK).
 			name: "fk courses.reviewed_by -> users (phase-3 approval)",
 			sql:  buildForeignKeySQL("courses", "fk_courses_reviewed_by", "reviewed_by"),

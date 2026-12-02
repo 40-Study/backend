@@ -13,6 +13,7 @@ import (
 const (
 	PointTypeLessonComplete = "lesson_complete"
 	PointTypeQuizPass       = "quiz_pass"
+	PointTypeAssignmentPass = "assignment_pass"
 	PointTypeCourseComplete = "course_complete"
 )
 
@@ -23,6 +24,7 @@ var pointAwardRules = map[string]struct {
 }{
 	PointTypeLessonComplete: {10, "Hoàn thành bài học"},
 	PointTypeQuizPass:       {20, "Đạt bài kiểm tra lần đầu"},
+	PointTypeAssignmentPass: {30, "Đạt bài tập lần đầu"},
 	PointTypeCourseComplete: {100, "Hoàn thành khoá học"},
 }
 
@@ -50,6 +52,11 @@ func (s *PointAwardService) LessonCompleted(ctx context.Context, userID, lessonI
 // QuizPassed: lần làm CHÍNH THỨC đạt đầu tiên của một quiz (luyện tập, cuộc thi không tính).
 func (s *PointAwardService) QuizPassed(ctx context.Context, userID, quizID uuid.UUID) {
 	s.award(ctx, userID, PointTypeQuizPass, quizID, 0, 1)
+}
+
+// AssignmentPassed: lần nộp đầu tiên của một bài tập mà máy chấm/đáp án công nhận đạt (mọi test hoặc mọi câu đúng).
+func (s *PointAwardService) AssignmentPassed(ctx context.Context, userID, assignmentID uuid.UUID) {
+	s.award(ctx, userID, PointTypeAssignmentPass, assignmentID, 0, 0)
 }
 
 // CourseCompleted: tiến độ khoá chạm 100% (một lần cho mỗi khoá, kể cả mua lại sau hoàn tiền).

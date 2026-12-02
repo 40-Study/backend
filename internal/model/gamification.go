@@ -31,13 +31,20 @@ func (UserPoint) TableName() string {
 	return "user_points"
 }
 
+// PointTransactionTypes: giá trị hợp lệ của point_transactions.type, nguồn duy nhất để RunPostMigrations sinh CHECK
+// constraint (tag `check:` của PointTransaction.Type là literal tĩnh nên gamification_point_types_test.go đối chiếu hai chiều).
+var PointTransactionTypes = []string{
+	"lesson_complete", "quiz_pass", "assignment_pass", "course_complete", "daily_checkin", "streak_bonus",
+	"first_login", "review_write", "referral", "redemption", "admin_adjust",
+}
+
 // PointTransaction ghi lại lịch sử cộng/trừ điểm
 type PointTransaction struct {
 	ID          uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	CreatedAt   time.Time  `json:"created_at"`
 	UserID      uuid.UUID  `gorm:"type:uuid;not null;index" json:"user_id"`
 	Points      int        `gorm:"not null" json:"points"` // Dương = cộng, Âm = trừ
-	Type        string     `gorm:"type:varchar(30);not null;check:type IN ('lesson_complete', 'quiz_pass', 'course_complete', 'daily_checkin', 'streak_bonus', 'first_login', 'review_write', 'referral', 'redemption', 'admin_adjust')" json:"type"`
+	Type        string     `gorm:"type:varchar(30);not null;check:type IN ('lesson_complete', 'quiz_pass', 'assignment_pass', 'course_complete', 'daily_checkin', 'streak_bonus', 'first_login', 'review_write', 'referral', 'redemption', 'admin_adjust')" json:"type"`
 	Description string     `gorm:"type:varchar(255)" json:"description"`
 	ReferenceID *uuid.UUID `gorm:"type:uuid" json:"reference_id,omitempty"` // ID của lesson/quiz/course liên quan
 	Balance     int        `gorm:"not null" json:"balance"`                 // Số dư sau giao dịch

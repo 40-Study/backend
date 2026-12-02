@@ -1129,11 +1129,18 @@ thêm):
 |---------|------|---------------------------|
 | Bài học chuyển hoàn thành lần đầu (xem video đủ ngưỡng, hoặc đạt quiz của bài) | 10 | `lesson_complete` |
 | Lần làm **chính thức** đạt đầu tiên của một quiz thuộc khoá đang ghi danh (luyện tập, cuộc thi, quiz tự soạn, quiz ngoài khoá không tính) | 20 | `quiz_pass` |
+| Lần đầu một bài tập (lớp/buổi học) được chấm **đạt toàn bộ** (mọi test của máy chấm, hoặc mọi câu trắc nghiệm đúng); một lần cho mỗi bài tập (2026-12-02) | 30 | `assignment_pass` |
 | Tiến độ khoá chạm 100% (một lần cho mỗi khoá) | 100 | `course_complete` |
 
 Mỗi lần cộng: `total_points`, `current_points`, `lifetime_points` tăng; dòng `point_transactions` ghi `balance` sau
 giao dịch; `leaderboard_entries` tuần và tháng hiện tại tăng `points` (+ `lessons_completed`/`quizzes_completed`), nên
-`GET /api/leaderboard` cả ba kỳ phản ánh ngay. API không đổi shape. Số điểm nằm một chỗ:
+`GET /api/leaderboard` cả ba kỳ phản ánh ngay. API không đổi shape.
+
+Bài tập (`assignment_pass`): cộng ở nền ngay sau khi bài nộp được chấm xong, nên `verdict` của bài nộp vẫn trả như cũ.
+Nộp lại, chấm lại hay chấm song song không cộng thêm. Không được điểm: bài chưa đạt hết test/câu, bài tự luận (ghi
+`accepted` ngay khi nộp, không ai chấm) hoặc bài chưa chấm được (`pending`), và người quản lý bài tập nộp thử (giảng
+viên, chủ khoá, admin, quản trị tổ chức). Điểm đã cộng không bị thu hồi khi sau đó có bài nộp trượt. Web/mobile: chỉ cần
+hiển thị được loại giao dịch mới `assignment_pass` nếu có màn lịch sử điểm. Số điểm nằm một chỗ:
 `internal/service/point_award_service.go` (`pointAwardRules`).
 
 ### 20f. Sửa nhỏ: đánh giá, lưu đáp án quiz, vào lại phòng livestream (2026-12-01)
