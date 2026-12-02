@@ -2,7 +2,7 @@ package service
 
 // Danh sách của học viên (GET /me/assignments, GET /livestream) mang tên lớp và tên khoá của từng mục để web hiện mục
 // thuộc lớp nào: khoá riêng của buổi live được ưu tiên hơn khoá của lớp, lớp không gắn khoá và khoá đã xoá mềm thì
-// course_name vắng, lớp đã xoá mềm thì class_name vắng (Postgres thật).
+// course_name vắng; phiên của lớp đã xoá mềm không còn trong danh sách của học viên (Postgres thật).
 
 import (
 	"context"
@@ -73,9 +73,11 @@ func TestStudentListsCarryClassAndCourseNames_Postgres(t *testing.T) {
 		liveOwn.ID:        {withCourse.Name, liveCourse.Title},
 		liveNoCourse.ID:   {noCourse.Name, ""},
 		liveCourseGone.ID: {courseGone.Name, ""},
-		liveClassGone.ID:  {"", ""},
 	}
 	for _, it := range list.Data {
+		if it.ID == liveClassGone.ID {
+			t.Fatalf("phiên của lớp đã xoá không được hiện với học viên: %+v", it)
+		}
 		exp, ok := wantLive[it.ID]
 		if !ok {
 			continue

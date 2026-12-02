@@ -799,6 +799,8 @@ phiên và cũng không phải GV của lớp/instructor của khoá chứa lớ
   là **thành viên phiên** (host/GV lớp/instructor khoá/học sinh đã enroll) mới xem được chi
   tiết/roster (**403** nếu không); `GET /api/livestream` chỉ liệt kê các phiên người gọi có
   quan hệ, trừ khi người gọi có quyền `SYSTEM_SETTINGS_MANAGE` (thấy toàn bộ).
+  Phiên của lớp đã xoá mềm không còn hiện với học viên (cùng luật với timetable), cũng như ở
+  `GET /api/parent/children/:childId/live-sessions` của phụ huynh; chủ buổi, giảng viên của lớp và instructor của khoá vẫn thấy.
 - `GET /api/livestream?status=&page=&page_size=` phân trang sẵn: `{ data, total, page, page_size }`, `page_size` 1-100
   (ngoài khoảng về 20), xếp `created_at` giảm dần với `id` phá hoà nên các trang không lặp/sót khi nhiều buổi tạo cùng lúc.
   Web cần lấy hết buổi đã kết thúc thì đọc `total` và gọi các trang tiếp theo (`page=2, 3, ...`).
