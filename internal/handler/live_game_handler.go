@@ -66,11 +66,13 @@ func (h *LiveGameHandler) ListRecordings(c *fiber.Ctx) error {
 	if !ok {
 		return nil
 	}
-	items, err := h.recordings.List(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID)
+	isAdmin := isAdminActor(c, h.permChecker, userID)
+	items, err := h.recordings.List(c.Context(), userID, isAdmin, sessionID)
 	if err != nil {
 		return respondLiveGameError(c, err)
 	}
-	return liveGameOK(c, items)
+	// can_manage cạnh data (không đổi kiểu của data): người gọi thêm / lưu / xoá bản ghi của phiên này được không.
+	return c.JSON(fiber.Map{"message": "success", "data": items, "can_manage": h.recordings.CanManage(c.Context(), userID, isAdmin, sessionID)})
 }
 
 // AddExternalRecording handles POST /api/livestream/:id/recordings/external

@@ -91,8 +91,13 @@ func TestLiveGame_ExternalRecordingRoutes(t *testing.T) {
 	auth := func(c *fiber.Ctx) error { c.Locals("user_id", uid); return c.Next() }
 	app.Post("/livestream/:id/recordings/external", auth, h.AddExternalRecording)
 	app.Post("/livestream/:id/recordings/:recId/import", auth, h.ImportRecording)
+	app.Delete("/livestream/:id/recordings/:recId", auth, h.DeleteExternalRecording)
 	call := func(path, body string) (int, map[string]interface{}) {
-		req := httptest.NewRequest(fiber.MethodPost, path, strings.NewReader(body))
+		method := fiber.MethodPost
+		if strings.HasPrefix(path, "DELETE ") {
+			method, path = fiber.MethodDelete, strings.TrimPrefix(path, "DELETE ")
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := app.Test(req)
 		if err != nil {
@@ -114,4 +119,38 @@ func TestLiveGame_ExternalRecordingRoutes(t *testing.T) {
 	if status, body := call("/livestream/"+sid+"/recordings/abc/import", ""); status != 404 {
 		t.Fatalf("recId sai dạng: %d %v", status, body)
 	}
+	if status, body := call("DELETE /livestream/"+sid+"/recordings/abc", ""); status != 404 {
+		t.Fatalf("DELETE recId sai dạng: %d %v", status, body)
+	}
+	if status, body := call("DELETE /livestream/"+sid+"/recordings/"+uuid.NewString(), ""); status != 503 || body["code"] != "RECORDING_UNAVAILABLE" {
+		t.Fatalf("DELETE khi chưa bật: %d %v", status, body)
+	}
+}
+
+func TestLiveGame_ListRecordingsHasCanManage(t *testing.T) {
+	recs := service.NewLivestreamRecordingService(stubRecAccess{&model.LivestreamSession{Status: model.LivestreamStatusEnded}}, newEmptyRecStore(), nil, nil, "videos")
+	h := NewLiveGameHandler(recs, nil, nil, nil)
+	status, body := liveGameCall(t, h.ListRecordings, fiber.MethodGet)
+	if status != 200 || body["can_manage"] != true {
+		t.Fatalf("GET recordings phải có can_manage cạnh data: %d %v", status, body)
+	}
+	if _, isList := body["data"].([]interface{}); !isList {
+		t.Fatalf("data vẫn là mảng: %v", body["data"])
+	}
+}
+
+// emptyRecStore: kho bản ghi rỗng cho test handler (không cần DB).
+type emptyRecStore struct{}
+
+func newEmptyRecStore() emptyRecStore { return emptyRecStore{} }
+
+func (emptyRecStore) Create(context.Context, *model.LivestreamRecording) error { return nil }
+func (emptyRecStore) FindOpen(context.Context, uuid.UUID) (*model.LivestreamRecording, error) {
+	return nil, nil
+}
+func (emptyRecStore) ListBySession(context.Context, uuid.UUID) ([]model.LivestreamRecording, error) {
+	return nil, nil
+}
+func (emptyRecStore) UpdateIfOpen(context.Context, uuid.UUID, map[string]interface{}) error {
+	return nil
 }

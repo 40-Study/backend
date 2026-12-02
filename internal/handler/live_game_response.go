@@ -33,7 +33,8 @@ func respondLiveGameError(c *fiber.Ctx, err error) error {
 	case errors.Is(err, service.ErrSessionNotFound), errors.Is(err, service.ErrClassNotFound):
 		return liveGameFail(c, fiber.StatusNotFound, apperr.NotFoundCode, "Không tìm thấy buổi học.")
 	case errors.Is(err, service.ErrClassArchived):
-		return liveGameFail(c, fiber.StatusConflict, "CLASS_ARCHIVED", err.Error())
+		// Trên các route này ErrClassArchived chỉ đến từ thêm / lưu / xoá bản ghi.
+		return liveGameFail(c, fiber.StatusConflict, "CLASS_ARCHIVED", "Lớp đã lưu trữ, không thể thay đổi bản ghi.")
 	case errors.Is(err, service.ErrLivestreamStateConflict):
 		return liveGameFail(c, fiber.StatusConflict, "LIVESTREAM_STATE_CONFLICT", err.Error())
 	}

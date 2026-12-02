@@ -133,7 +133,8 @@ func (s *LivestreamRecordingService) AddExternal(ctx context.Context, userID uui
 		return nil, ErrRecordingUnavailable // chưa bật, hoặc máy chủ đang dừng
 	}
 	if session.EffectiveStatus(s.now()) != model.LivestreamStatusEnded {
-		return nil, fmt.Errorf("%w: chỉ thêm bản ghi cho buổi học đã kết thúc", ErrLivestreamStateConflict)
+		return nil, &apperr.KnownError{Status: 409, Code: "RECORDING_SESSION_NOT_ENDED",
+			Message: "Buổi học chưa kết thúc nên chưa thêm được bản ghi."}
 	}
 	u, err := s.external.guard.check(req.URL, recordingURLMaxLen)
 	if err != nil {
@@ -146,11 +147,9 @@ func (s *LivestreamRecordingService) AddExternal(ctx context.Context, userID uui
 		return nil, badRecordingRequest(fmt.Sprintf("part phải từ 1 đến %d.", recordingMaxPart))
 	}
 
-	startedAt := s.now().UTC()
-	if session.StartedAt != nil {
-		startedAt = session.StartedAt.UTC()
-	} else if session.ScheduledAt != nil {
-		startedAt = session.ScheduledAt.UTC()
+	startedAt, err := s.externalStartedAt(ctx, session, req.Part)
+	if err != nil {
+		return nil, err
 	}
 	link := u.String()
 	rec := &model.LivestreamRecording{
@@ -228,7 +227,7 @@ func (s *LivestreamRecordingService) StartImport(ctx context.Context, userID uui
 		// Request song song vừa nhận trước: lần chạy đó đang pending.
 		return &dto.RecordingImportResponse{RecordingID: rec.ID, ImportStatus: string(model.RecordingImportPending)}, nil
 	}
-	src, key := *rec.SourceURL, fmt.Sprintf("recordings/%s/%s.mp4", sessionID, rec.ID)
+	src, key := *rec.SourceURL, importObjectKey(sessionID, rec.ID)
 	s.external.running.Add(1)
 	spawned = true
 	s.external.spawn(func() {
@@ -270,8 +269,65 @@ func (s *LivestreamRecordingService) DeleteExternal(ctx context.Context, userID 
 		return &apperr.KnownError{Status: 409, Code: "RECORDING_IMPORT_PENDING",
 			Message: "Bản ghi đang được lưu về hệ thống. Vui lòng chờ xong rồi xoá."}
 	}
-	if rec.FileKey != "" && s.external.uploader != nil {
+	s.cleanupDeletedRecording(rec, sessionID)
+	return nil
+}
+
+// cleanupDeletedRecording dọn file của bản ghi vừa xoá: LUÔN dọn khoá cố định recordings/<phiên>/<bản ghi>.mp4 (object
+// và multipart dở), không chỉ file_key đọc lúc tra cứu. Bao cả hai ca mà file_key cũ không thấy: một lần lưu nhanh xong
+// giữa lúc tra cứu và lúc xoá, và lần lưu chết giữa chừng để lại phần dở. Xoá khoá không tồn tại là no-op ở MinIO.
+func (s *LivestreamRecordingService) cleanupDeletedRecording(rec *model.LivestreamRecording, sessionID uuid.UUID) {
+	key := importObjectKey(sessionID, rec.ID)
+	if s.external.uploader == nil {
+		if rec.FileKey != "" || rec.ImportStatus != model.RecordingImportNone {
+			log.Printf("[RECORDING] MinIO tắt: bỏ qua dọn file %s của bản ghi đã xoá %s", key, rec.ID)
+		}
+		return
+	}
+	s.cleanupImport(key)
+	if rec.FileKey != "" && rec.FileKey != key {
 		s.cleanupImport(rec.FileKey)
 	}
-	return nil
+}
+
+// importObjectKey: khoá cố định của file lưu về hệ thống cho một bản ghi.
+func importObjectKey(sessionID, recID uuid.UUID) string {
+	return fmt.Sprintf("recordings/%s/%s.mp4", sessionID, recID)
+}
+
+// externalStartedAt: giờ bắt đầu (ước lượng) của một bản ghi ngoài. Gốc = giờ bắt đầu buổi (không có thì giờ hẹn, rồi
+// bây giờ). Có part: cộng thời lượng các phần nhỏ hơn đã thêm (duration_seconds; phần không rõ thời lượng tính 1 phút)
+// để các phần không hiện cùng một giờ. Phần nhỏ hơn thêm SAU không dời giờ các phần đã có.
+func (s *LivestreamRecordingService) externalStartedAt(ctx context.Context, session *model.LivestreamSession, part *int) (time.Time, error) {
+	base := s.now().UTC()
+	if session.StartedAt != nil {
+		base = session.StartedAt.UTC()
+	} else if session.ScheduledAt != nil {
+		base = session.ScheduledAt.UTC()
+	}
+	if part == nil {
+		return base, nil
+	}
+	recs, err := s.store.ListBySession(ctx, session.ID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, r := range recs {
+		if r.SourceURL == nil || r.Part == nil || *r.Part >= *part {
+			continue
+		}
+		if r.DurationSeconds != nil {
+			base = base.Add(time.Duration(*r.DurationSeconds) * time.Second)
+		} else {
+			base = base.Add(time.Minute)
+		}
+	}
+	return base, nil
+}
+
+// CanManage: người gọi được thêm / lưu về hệ thống / xoá bản ghi của phiên (cùng luật manageableWritableSession: quyền
+// quản trị phiên và lớp chưa lưu trữ). Trả ở GET recordings để web bật công cụ theo từng phiên.
+func (s *LivestreamRecordingService) CanManage(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID uuid.UUID) bool {
+	_, err := s.manageableWritableSession(ctx, userID, isAdmin, sessionID)
+	return err == nil
 }

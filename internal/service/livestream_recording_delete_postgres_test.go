@@ -43,8 +43,9 @@ func TestDeleteExternalRecording(t *testing.T) {
 	if err := w.del(w.teacher, plain); err != nil || !w.gone(plain) {
 		t.Fatalf("GV xoá bản ghi ngoài: %v, gone=%v", err, w.gone(plain))
 	}
-	if len(w.uploader.cleanups) != 0 {
-		t.Fatal("chưa lưu về hệ thống thì không có file để xoá")
+	// Luôn dọn khoá cố định (bao ca lần lưu chạy xong giữa lúc tra cứu và lúc xoá, hoặc phần dở của lần lưu chết).
+	if want := importObjectKey(w.ended.ID, plain); len(w.uploader.cleanups) != 1 || w.uploader.cleanups[0] != want {
+		t.Fatalf("phải dọn khoá cố định %s, nhận %v", want, w.uploader.cleanups)
 	}
 	if err := w.del(w.teacher, plain); err == nil {
 		t.Fatal("xoá lần hai phải 404")
@@ -56,8 +57,8 @@ func TestDeleteExternalRecording(t *testing.T) {
 	if err := w.del(w.host, imported); err != nil || !w.gone(imported) {
 		t.Fatalf("host xoá bản ghi đã lưu: %v", err)
 	}
-	if len(w.uploader.cleanups) != 1 || w.uploader.cleanups[0] != key {
-		t.Fatalf("phải xoá file đã lưu %s, nhận %v", key, w.uploader.cleanups)
+	if len(w.uploader.cleanups) != 2 || w.uploader.cleanups[1] != key {
+		t.Fatalf("phải xoá file đã lưu %s (một lần, khoá cố định trùng file_key), nhận %v", key, w.uploader.cleanups)
 	}
 
 	// Đang lưu: 409; lần lưu dở quá hạn thì xoá được.
@@ -158,5 +159,36 @@ func TestImportPanicsDoNotLeakSlotsOrCrash(t *testing.T) {
 	}
 	if rec := w.row(id); rec.ImportStatus != model.RecordingImportPending {
 		t.Fatalf("kết quả chưa ghi được thì để pending (sẽ được quét khi quá hạn): %s", rec.ImportStatus)
+	}
+}
+
+func TestDeleteExternalRecordingActorsAndArchivedClass(t *testing.T) {
+	w := newExternalRecWorld(t, "playback.eeo.cn")
+	a, _ := w.add(w.teacher, "https://playback.eeo.cn/v/a.mp4", nil)
+	b, _ := w.add(w.teacher, "https://playback.eeo.cn/v/b.mp4", nil)
+	c, _ := w.add(w.teacher, "https://playback.eeo.cn/v/c.mp4", nil)
+	if err := w.recs.DeleteExternal(w.ctx, w.instructor, false, w.ended.ID, a.ID); err != nil || !w.gone(a.ID) {
+		t.Fatalf("instructor khoá xoá được: %v", err)
+	}
+	if err := w.recs.DeleteExternal(w.ctx, w.other, true, w.ended.ID, b.ID); err != nil || !w.gone(b.ID) {
+		t.Fatalf("admin xoá được: %v", err)
+	}
+	if err := w.db.Model(&model.Class{}).Where("id = ?", w.classID).Update("status", "archived").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := w.del(w.teacher, c.ID); !errors.Is(err, ErrClassArchived) || w.gone(c.ID) {
+		t.Fatalf("lớp lưu trữ: muốn 409 CLASS_ARCHIVED và giữ bản ghi, nhận %v", err)
+	}
+}
+
+func TestDeleteWithMinioDisabledStillDeletesRow(t *testing.T) {
+	w := newExternalRecWorld(t, "playback.eeo.cn")
+	item, err := w.add(w.teacher, "https://playback.eeo.cn/v/a.mp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.recs.external.uploader = nil
+	if err := w.del(w.teacher, item.ID); err != nil || !w.gone(item.ID) {
+		t.Fatalf("MinIO tắt vẫn xoá được dòng: %v", err)
 	}
 }
