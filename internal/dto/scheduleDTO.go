@@ -171,6 +171,8 @@ type SessionAttendanceResponseDTO struct {
 	// ClassName/SessionTitle (QA5 R2): lớp và buổi của dòng điểm danh, chỉ điền ở GET /me/attendances
 	// (nơi buổi học được preload); các endpoint điểm danh khác để vắng.
 	ClassName         string     `json:"class_name,omitempty"`
+	// ClassID: id lớp của dòng, chỉ điền ở GET /me/attendances; web lọc theo id vì tên lớp không duy nhất.
+	ClassID           *uuid.UUID `json:"class_id,omitempty"`
 	SessionTitle      string     `json:"session_title,omitempty"`
 	// SessionStartTime (QA7-S7-01, C15): giờ bắt đầu theo lịch của buổi (RFC3339, múi giờ Việt Nam), chỉ điền ở GET /me/attendances.
 	// Cột "Thời gian" của học viên là lúc BUỔI HỌC diễn ra, không phải lúc giáo viên ghi điểm danh (created_at).

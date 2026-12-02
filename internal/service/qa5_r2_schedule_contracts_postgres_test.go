@@ -44,6 +44,9 @@ func TestQA5R2_MyAttendances_CarryClassAndSessionTitle_Postgres(t *testing.T) {
 		if r.ClassName != e.class.Name {
 			t.Errorf("class_name muốn %q, có %q", e.class.Name, r.ClassName)
 		}
+		if r.ClassID == nil || *r.ClassID != e.class.ID {
+			t.Errorf("class_id muốn %s, có %v", e.class.ID, r.ClassID)
+		}
 		titles[r.SessionID] = r.SessionTitle
 	}
 	if titles[withTopic.ID] != topic {
