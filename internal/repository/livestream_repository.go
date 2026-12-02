@@ -125,12 +125,16 @@ func buildGetAllQuery(db *gorm.DB, userID uuid.UUID, isAdmin bool, status string
 	// là host, hoặc thuộc lớp mình dạy/học, hoặc thuộc khoá mình là instructor. Admin (isAdmin)
 	// giữ nguyên hành vi cũ (thấy tất cả).
 	if !isAdmin {
+		// Nhánh học viên bỏ phiên của lớp đã xoá mềm (cùng luật với thời khoá biểu); chủ buổi, giảng viên lớp và
+		// instructor của khoá vẫn thấy qua nhánh của họ. Phụ huynh xem qua /parent/children/:id/live-sessions, đã lọc
+		// lớp xoá mềm trong childClassSessionsWhere.
 		// D6/R2-7 (issue #58 review vòng 3): nhánh "học sinh lớp" phải lọc theo
 		// StudentClassActiveCondition (status active/rỗng/NULL) — trước đây liệt kê cả lớp học
 		// sinh đã nghỉ (dropped/completed), cùng lớp lỗi với D1 vừa đóng ở resolveJoinRole.
 		query = query.Where(
 			"host_id = ? OR class_id IN (SELECT class_id FROM teacher_classes WHERE teacher_id = ?) OR "+
-				"class_id IN (SELECT class_id FROM student_classes WHERE student_id = ? AND "+StudentClassActiveCondition+") OR "+
+				"(class_id IN (SELECT class_id FROM student_classes WHERE student_id = ? AND "+StudentClassActiveCondition+") AND "+
+				"class_id IN (SELECT id FROM classes WHERE deleted_at IS NULL)) OR "+
 				"class_id IN (SELECT id FROM classes WHERE course_id IN (SELECT id FROM courses WHERE instructor_id = ?))",
 			userID, userID, userID, userID,
 		)
