@@ -50,7 +50,8 @@ const searchCourseColumns = "courses.id AS course_id, courses.slug AS course_slu
 func (r *ContentSearchRepository) SearchLessons(ctx context.Context, keyword string, page, pageSize int) ([]LessonSearchRow, int64, error) {
 	q := r.db.WithContext(ctx).Table("lessons").
 		Joins("JOIN sections ON sections.id = lessons.section_id AND sections.deleted_at IS NULL").
-		Joins("JOIN courses ON courses.id = sections.course_id AND courses.deleted_at IS NULL AND courses.status = ?", model.CourseStatusPublished)
+		Joins("JOIN courses ON courses.id = sections.course_id AND courses.deleted_at IS NULL AND courses.status = ?", model.CourseStatusPublished).
+		Where("NOT " + CourseOfLockedPartnerSQL)
 	q = utils.ApplyAccentInsensitiveKeywordSearch(q, keyword, "lessons.title", "lessons.description")
 
 	var total int64
@@ -75,7 +76,8 @@ func (r *ContentSearchRepository) SearchQuizzes(ctx context.Context, keyword str
 		Joins("LEFT JOIN sections ON sections.id = lessons.section_id AND sections.deleted_at IS NULL").
 		Joins(`JOIN courses ON courses.id = CASE WHEN quizzes.lesson_id IS NOT NULL THEN sections.course_id ELSE quizzes.course_id END
 			AND courses.deleted_at IS NULL AND courses.status = ?`, model.CourseStatusPublished).
-		Where("quizzes.deleted_at IS NULL AND quizzes.session_id IS NULL")
+		Where("quizzes.deleted_at IS NULL AND quizzes.session_id IS NULL").
+		Where("NOT " + CourseOfLockedPartnerSQL)
 	q = utils.ApplyAccentInsensitiveKeywordSearch(q, keyword, "quizzes.title", "quizzes.description")
 
 	var total int64

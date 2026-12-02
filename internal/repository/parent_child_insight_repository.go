@@ -105,6 +105,7 @@ func (r *ParentChildReadRepository) ChildCourseCategoryIDs(ctx context.Context, 
 func (r *ParentChildReadRepository) ListRecommendableCourses(ctx context.Context, childID uuid.UUID, categoryIDs, excludeIDs []uuid.UUID, limit int) ([]model.Course, error) {
 	q := r.db.WithContext(ctx).Model(&model.Course{}).
 		Where("courses.status = ?", model.CourseStatusPublished).
+		Where("NOT " + CourseOfLockedPartnerSQL).
 		Where("courses.id NOT IN (SELECT e.course_id FROM enrollments e WHERE e.user_id = ? AND e.deleted_at IS NULL)", childID)
 	if len(categoryIDs) > 0 {
 		q = q.Where("courses.category_id IN ?", categoryIDs)

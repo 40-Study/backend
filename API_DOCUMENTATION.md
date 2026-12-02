@@ -1388,7 +1388,10 @@ kỳ chạy **song song** với % phí sàn trên mỗi đơn (`/admin/settings/
   Thêm vào giỏ, tạo đơn, ghi danh miễn phí khoá của giảng viên bị khoá cũng trả `PARTNER_FEE_EXPIRED`.
   Lớp thuộc tổ chức theo đăng ký của tổ chức; lớp cá nhân theo giảng viên chính (hoặc người tạo lớp); khoá học theo
   giảng viên chủ khoá.
-- Cửa hàng: `GET /courses` ẩn khoá của giảng viên hết hạn; `GET /courses/slug/:slug` và bài xem thử công khai trả 404
+- Mọi đường học dùng luật khoá bài (danh sách chương / bài của khoá, tiến độ bài, phiên học) cũng trả
+  `PARTNER_FEE_EXPIRED` cho học viên.
+- Cửa hàng: `GET /courses`, trang giảng viên công khai, tìm bài học / quiz và gợi ý khoá cho phụ huynh ẩn khoá của giảng
+  viên hết hạn; `GET /courses/slug/:slug` và bài xem thử công khai trả 404
   với người chưa ghi danh (học viên đã ghi danh vẫn thấy trang khoá, bài học trả `PARTNER_FEE_EXPIRED`).
 - Trả tiền xong mở khoá ngay.
 

@@ -496,3 +496,39 @@ func TestPlatformFee_JobStillServesExpiringWhenManyLocked(t *testing.T) {
 		t.Fatal("đăng ký sắp hết hạn phải được job xét")
 	}
 }
+
+func TestPlatformFee_LearningListingsAndPublicListsHideLockedTeacher(t *testing.T) {
+	f := newPFFixture(t)
+	ctx := context.Background()
+	teacher := f.user("pf-listing-teacher")
+	student := f.user("pf-listing-student")
+	course := f.course(teacher)
+	f.lessonOf(course)
+	if err := f.db.Create(&model.Enrollment{UserID: student.ID, CourseID: course.ID}).Error; err != nil {
+		t.Fatalf("ghi danh: %v", err)
+	}
+	tier := f.tier(model.PlatformFeeTargetTeacher)
+	sub := f.assign(model.PlatformFeeTargetTeacher, teacher.ID, tier.ID, nil)
+	SetCourseSalesPartnerGate(f.lock)
+	t.Cleanup(func() { SetCourseSalesPartnerGate(nil) })
+
+	sections := NewSectionService(repository.NewSectionRepository(f.db), repository.NewCourseRepository(f.db), repository.NewEnrollmentRepository(f.db))
+	profiles := repository.NewPublicTeacherProfileRepository(f.db)
+	if _, err := sections.GetAllSections(ctx, course.ID, student.ID, false); err != nil {
+		t.Fatalf("còn hạn: học viên xem chương được: %v", err)
+	}
+	if list, _ := profiles.ListPublishedCourses(ctx, teacher.ID); len(list) != 1 {
+		t.Fatalf("còn hạn: trang giảng viên có 1 khoá, có %d", len(list))
+	}
+
+	f.expire(sub.ID, time.Hour)
+	if _, err := sections.GetAllSections(ctx, course.ID, student.ID, false); !errors.Is(err, ErrPartnerLocked) {
+		t.Fatalf("hết hạn: danh sách chương của học viên phải bị chặn: err=%v", err)
+	}
+	if _, err := sections.GetAllSections(ctx, course.ID, teacher.ID, false); errors.Is(err, ErrPartnerLocked) {
+		t.Fatal("chủ khoá không bị chặn ở tầng service (bị chặn ở middleware)")
+	}
+	if list, _ := profiles.ListPublishedCourses(ctx, teacher.ID); len(list) != 0 {
+		t.Fatalf("hết hạn: trang giảng viên công khai phải ẩn khoá, còn %d", len(list))
+	}
+}

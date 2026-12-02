@@ -103,6 +103,8 @@ func (r *PublicTeacherProfileRepository) ListPublishedCourses(ctx context.Contex
 	var courses []model.Course
 	err := r.db.WithContext(ctx).
 		Where("instructor_id = ? AND status = ?", instructorID, model.CourseStatusPublished).
+		// Phí sàn: giảng viên hết hạn thì khoá ẩn khỏi trang công khai (như cửa hàng).
+		Where("NOT " + CourseOfLockedPartnerSQL).
 		Order("published_at DESC NULLS LAST, created_at DESC").
 		Limit(maxPublicTeacherCourses).
 		Find(&courses).Error

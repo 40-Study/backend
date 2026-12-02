@@ -164,8 +164,9 @@ func (l *PlatformFeeLock) AssignmentLocked(ctx context.Context, assignmentID uui
 	return l.ClassLocked(ctx, *classID)
 }
 
-// coursePartnerGate — cổng phí sàn cho các đường BÁN khoá (giỏ hàng, tạo đơn, ghi danh miễn phí). Biến gói, nối một lần
-// lúc khởi động (SetCourseSalesPartnerGate), để không phải đổi chữ ký các service bán hàng đang được nhiều lane sửa.
+// coursePartnerGate — cổng phí sàn theo khoá cho các đường BÁN khoá (giỏ hàng, tạo đơn, ghi danh miễn phí) và mọi đường
+// HỌC đi qua gatherLessonLockInput. Biến gói, nối một lần lúc khởi động (SetCourseSalesPartnerGate), để không phải đổi
+// chữ ký các service đang được nhiều lane sửa.
 var coursePartnerGate PartnerGate
 
 // SetCourseSalesPartnerGate nối kiểm tra khoá phí sàn cho đường bán khoá. nil = không chặn.

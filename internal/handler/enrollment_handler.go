@@ -230,6 +230,9 @@ func (h *EnrollmentHandler) UpdateLessonProgress(c *fiber.Ctx) error {
 	if err != nil {
 		// F3 (audit 260917-live): bai dang bi khoa boi luat hoc tuan tu -> 403, giong het cach
 		// LessonContentHandler.GetContent map ErrLessonLocked (xem lesson_content_handler.go).
+		if handled, resp := respondPartnerLocked(c, err); handled {
+			return resp
+		}
 		if err == service.ErrLessonLocked {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 				"message": "LESSON_LOCKED",
@@ -307,6 +310,9 @@ func (h *EnrollmentHandler) TrackProgressBeacon(c *fiber.Ctx) error {
 	if err != nil {
 		// F3 (audit 260917-live): beacon di qua CUNG mot service, phai map loi khoa giong het
 		// nhanh PUT /lessons/:lessonId/progress o tren.
+		if handled, resp := respondPartnerLocked(c, err); handled {
+			return resp
+		}
 		if err == service.ErrLessonLocked {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 				"message": "LESSON_LOCKED",
