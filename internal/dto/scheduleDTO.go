@@ -39,6 +39,8 @@ type ClassScheduleResponseDTO struct {
 	IsActive       bool       `json:"is_active"`
 	EffectiveFrom  time.Time  `json:"effective_from"`
 	EffectiveUntil *time.Time `json:"effective_until,omitempty"`
+	// Materialized: lịch tuần của "Xác nhận lịch"; các buổi đã có sẵn, ngày lặp không có buổi không phải buổi học.
+	Materialized bool `json:"materialized"`
 	CreatedAt      time.Time  `json:"created_at"`
 	// Warnings (QA5 Q5-T14, contract C5): chỉ có ý nghĩa ở phản hồi tạo/sửa lịch — lịch này trùng lịch tuần đang hoạt
 	// động của lớp khác mà giảng viên cũng dạy. Luôn là mảng (rỗng khi không trùng), không bao giờ chặn thao tác.
@@ -123,6 +125,12 @@ type ClassSessionResponseDTO struct {
 	AttendanceCount     int        `json:"attendance_count"`
 	AttendanceComplete  bool       `json:"attendance_complete"`
 	SubstituteTeacherID *uuid.UUID `json:"substitute_teacher_id,omitempty"`
+	// LessonID / LessonTitle / SectionID: bài của khoá buổi này dạy; không có khi buổi không gắn bài.
+	LessonID    *uuid.UUID `json:"lesson_id,omitempty"`
+	LessonTitle *string    `json:"lesson_title,omitempty"`
+	SectionID   *uuid.UUID `json:"section_id,omitempty"`
+	// MakeupForSessionID: buổi này là buổi bù cho buổi đã huỷ có id này.
+	MakeupForSessionID *uuid.UUID `json:"makeup_for_session_id,omitempty"`
 	// Viewer: quyền của người đang gọi trên buổi này; chỉ có ở chi tiết và danh sách buổi của lớp.
 	Viewer    *SessionViewerDTO `json:"viewer,omitempty"`
 	CreatedAt time.Time         `json:"created_at"`

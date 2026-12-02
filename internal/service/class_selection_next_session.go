@@ -30,7 +30,8 @@ func nextSessionFromSchedules(class *model.Class, schedules []model.ClassSchedul
 			break
 		}
 		for _, sc := range schedules {
-			if int(day.Weekday()) != sc.DayOfWeek || !sc.IsActive {
+			// Lịch của "Xác nhận lịch" (materialized): buổi thật đã có sẵn, hết buổi là hết lớp, không suy thêm buổi từ lịch lặp.
+			if int(day.Weekday()) != sc.DayOfWeek || !sc.IsActive || sc.Materialized {
 				continue
 			}
 			if date < sc.EffectiveFrom.Format(dateLayout) || (sc.EffectiveUntil != nil && date > sc.EffectiveUntil.Format(dateLayout)) {
