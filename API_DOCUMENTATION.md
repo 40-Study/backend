@@ -1691,7 +1691,9 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
     `source: "hosted"`. Lỗi (kể cả panic): `import_status: failed` + `import_error`, object/multipart dở được dọn bằng
     context mới; gọi lại để chạy lại.
   - Máy chủ dừng (SIGINT/SIGTERM): lần lưu đang chạy bị huỷ, ghi `failed` ("Quá thời gian lưu, hãy thử lại."), máy chủ
-    chờ tối đa 15 giây cho việc này rồi đóng HTTP. Lần lưu `pending` quá thời gian của job (2 giờ, cộng 10 phút; tiến
+    chờ tối đa 15 giây cho việc này rồi đóng HTTP (tối đa 15 giây nữa). Chạy API trong
+    container thì cho thời gian dừng 35 giây (`stop_grace_period: 35s` trong compose, hoặc `docker run --stop-timeout 35`),
+    vì mặc định 10 giây của Docker sẽ SIGKILL trước khi các lần lưu kịp ghi `failed`. Lần lưu `pending` quá thời gian của job (2 giờ, cộng 10 phút; tiến
     trình chết đột ngột) được chuyển sang `failed` với cùng lý do lúc khởi động, khi liệt kê bản ghi của buổi và khi gọi
     import, để web hiện lại nút "Thử lưu lại".
 - `DELETE /api/livestream/:id/recordings/:recId` -> `200 { data: { recording_id } }`: xoá (mềm) một bản ghi NGOÀI (có
