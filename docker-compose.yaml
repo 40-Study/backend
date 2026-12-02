@@ -335,6 +335,9 @@ services:
   #     context: .
   #     dockerfile: docker/Dockerfile.dev
   #   container_name: go_backend
+  #   # API dừng có trật tự khi nhận SIGTERM: chờ tối đa 15 s cho các lần lưu bản ghi rồi 15 s cho HTTP (app.Run),
+  #   # nên cần lâu hơn mặc định 10 s của Docker.
+  #   stop_grace_period: 35s
   #   working_dir: /app
   #   ports:
   #     - "5000:5000"

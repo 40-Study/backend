@@ -802,6 +802,12 @@ phiên và cũng không phải GV của lớp/instructor của khoá chứa lớ
 - `GET /api/livestream?status=&page=&page_size=` phân trang sẵn: `{ data, total, page, page_size }`, `page_size` 1-100
   (ngoài khoảng về 20), xếp `created_at` giảm dần với `id` phá hoà nên các trang không lặp/sót khi nhiều buổi tạo cùng lúc.
   Web cần lấy hết buổi đã kết thúc thì đọc `total` và gọi các trang tiếp theo (`page=2, 3, ...`).
+- `class_id=<uuid>` (tuỳ chọn) chỉ lấy buổi của một lớp, cùng phân trang/`total` (trang lớp dùng tham số này thay vì
+  tải 100 buổi rồi lọc ở web). Chỉ thu hẹp trong phạm vi quyền ở trên: lớp người gọi không dạy/học trả danh sách rỗng.
+  Sai dạng UUID: `400 { "error": "invalid class_id" }`. Kết hợp được với `status`, `host_id`, `lesson_content_id`.
+- `POST /api/livestream/:id/join` kiểm thành viên TRƯỚC trạng thái phiên: người không thuộc phiên (vd phụ huynh) luôn
+  nhận `403 NOT_SESSION_MEMBER`, kể cả khi phiên đã kết thúc/huỷ/chưa tới giờ. Thành viên vẫn nhận lỗi trạng thái như cũ
+  (`409 SESSION_ENDED`, ...), rồi `KICKED`, rồi phòng đầy.
 - **Mã lỗi 403 cố định** (field `message` trong envelope JSON, web nên ghim vào field này thay
   vì so chuỗi): `NOT_SESSION_MEMBER` (không phải thành viên phiên/lớp), `NOT_SESSION_HOST`
   (thiếu quyền quản trị), `CANNOT_KICK_HOST`, `WHITEBOARD_LOCKED`, `KICKED` (đã bị kick khỏi
@@ -1654,11 +1660,18 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
     lưu được về hệ thống.", "Quá thời gian lưu, hãy thử lại." (quá giờ, máy chủ dừng giữa chừng, hoặc lần lưu bị bỏ dở),
     "Lỗi không xác định khi lưu về hệ thống. Hãy thử lại.". Không chứa URL, host hay IP (chi tiết chỉ ở log).
   - Thứ tự: `part` tăng dần (`null` cuối), rồi `started_at` tăng dần.
+  - `started_at` của bản ghi ngoài là ước lượng: giờ bắt đầu buổi (không có thì giờ hẹn); có `part` thì cộng thời lượng
+    các phần nhỏ hơn đã thêm trước đó (`duration_seconds`, phần không rõ thời lượng tính 1 phút), để các phần không hiện
+    cùng giờ. Phần nhỏ hơn thêm sau không dời giờ các phần đã có.
+  - Cạnh `data` có `can_manage: bool` (envelope `{ message, data: [...], can_manage }`, `data` vẫn là mảng): người gọi
+    được quản lý bản ghi của phiên này (quản trị phiên, lớp chưa lưu trữ, và tính năng bản ghi ngoài đang bật; cùng luật
+    quyền với thêm / lưu về hệ thống / xoá). Riêng thêm bản ghi còn cần buổi đã kết thúc (khác: `409
+    RECORDING_SESSION_NOT_ENDED`). Web dùng nó để bật công cụ theo từng phiên.
 - `POST /api/livestream/:id/recordings/external` body `{ url, duration_seconds?, part? }` -> `201 { data: <phần tử như GET
   recordings> }` (`status: "completed"`, `source: "external"`, `import_status: "none"`). Quyền như `/recording/start`
   (host, GV lớp, instructor khoá, admin; người khác `403`, người không xem được lớp `404`); lớp đã lưu trữ: `409
-  CLASS_ARCHIVED` (như sửa/bắt đầu buổi). Buổi phải đã kết thúc (gồm buổi quá giờ chưa bắt đầu), khác: `409
-  LIVESTREAM_STATE_CONFLICT`. `url`: `https`, cổng mặc định (không ghi hoặc `:443`), không có `user:pass`, tối đa 1000 ký
+  CLASS_ARCHIVED` ("Lớp đã lưu trữ, không thể thay đổi bản ghi.", như sửa/bắt đầu buổi). Buổi phải đã kết thúc (gồm buổi quá giờ chưa bắt đầu), khác: `409
+  RECORDING_SESSION_NOT_ENDED` ("Buổi học chưa kết thúc nên chưa thêm được bản ghi."). `url`: `https`, cổng mặc định (không ghi hoặc `:443`), không có `user:pass`, tối đa 1000 ký
   tự, host khớp ĐÚNG một host trong `RECORDING_EXTERNAL_HOSTS` (mặc định `playback.eeo.cn`, cách dấu phẩy; không nhận host
   con), không phải IP nội bộ/đặc biệt (loopback, private, link-local, CGNAT, 0/8, 192.0.0/24, 198.18/15, 240/4, NAT64,
   6to4); sai: `400 RECORDING_URL_INVALID`. `duration_seconds` 0..86400, `part` 1..100, sai: `400 ERR_VALIDATION`. Mỗi buổi
@@ -1679,15 +1692,21 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
     `source: "hosted"`. Lỗi (kể cả panic): `import_status: failed` + `import_error`, object/multipart dở được dọn bằng
     context mới; gọi lại để chạy lại.
   - Máy chủ dừng (SIGINT/SIGTERM): lần lưu đang chạy bị huỷ, ghi `failed` ("Quá thời gian lưu, hãy thử lại."), máy chủ
-    chờ tối đa 15 giây cho việc này rồi đóng HTTP. Lần lưu `pending` quá thời gian của job (2 giờ, cộng 10 phút; tiến
+    chờ tối đa 15 giây cho việc này rồi đóng HTTP (tối đa 15 giây nữa). Chạy API trong
+    container thì cho thời gian dừng 35 giây (`stop_grace_period: 35s` trong compose, hoặc `docker run --stop-timeout 35`),
+    vì mặc định 10 giây của Docker sẽ SIGKILL trước khi các lần lưu kịp ghi `failed`. Lần lưu `pending` quá thời gian của job (2 giờ, cộng 10 phút; tiến
     trình chết đột ngột) được chuyển sang `failed` với cùng lý do lúc khởi động, khi liệt kê bản ghi của buổi và khi gọi
     import, để web hiện lại nút "Thử lưu lại".
 - `DELETE /api/livestream/:id/recordings/:recId` -> `200 { data: { recording_id } }`: xoá (mềm) một bản ghi NGOÀI (có
-  `source_url`, kể cả đã lưu về hệ thống; nếu có `file_key` thì xoá luôn file trên MinIO và multipart dở). Dùng khi GV
+  `source_url`, kể cả đã lưu về hệ thống). Sau khi xoá dòng, LUÔN dọn khoá cố định
+  `recordings/<session_id>/<recording_id>.mp4` (object và multipart dở) và `file_key` nếu khác, nên không sót file của
+  một lần lưu vừa xong song song hay phần dở của lần lưu đã chết; MinIO tắt thì chỉ ghi log. Dùng khi GV
   thêm nhầm link hoặc đã đủ `RECORDING_EXTERNAL_MAX_PER_SESSION` (xoá xong là thêm được). Quyền và lớp lưu trữ như
   `recordings/external`. Đang lưu (`pending` chưa quá hạn): `409 RECORDING_IMPORT_PENDING` (điều kiện nằm trong câu xoá
   nên một lần lưu vừa bắt đầu song song không bị mất dòng); bản ghi Egress (không có `source_url`): `409
-  RECORDING_NOT_EXTERNAL`; không thuộc phiên: `404`.
+  RECORDING_NOT_EXTERNAL`; không thuộc phiên: `404`. Lưu ý: một lần lưu kẹt ở `pending` vì tiến trình chết (hoặc panic
+  khi ghi kết quả) chặn xoá cho tới khi bị quét sang `failed` (quá 2 giờ 10 phút kể từ lúc bắt đầu; quét lúc khởi động,
+  khi liệt kê và khi gọi import/xoá).
 - Khi máy chủ đang dừng (sau SIGINT/SIGTERM), `recordings/external` và `recordings/:recId/import` trả `503
   RECORDING_UNAVAILABLE` (không nhận việc mới trong lúc chờ các lần lưu đang chạy kết thúc). Tín hiệu thứ hai dừng tiến
   trình ngay.

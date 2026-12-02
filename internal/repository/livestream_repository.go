@@ -18,7 +18,7 @@ type LivestreamRepositoryInterface interface {
 	// GetAll: lessonContentID (N10, review vòng 2 — "nếu rẻ") lọc phiên theo lesson_content_id,
 	// nil = không lọc. userID/isAdmin (F-1, issue #58 review vòng 2): non-admin chỉ thấy phiên
 	// mình là host/GV lớp/instructor khoá/học sinh lớp — không được liệt kê toàn hệ thống.
-	GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID) ([]model.LivestreamSession, int64, error)
+	GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID, classID *uuid.UUID) ([]model.LivestreamSession, int64, error)
 	Update(ctx context.Context, session *model.LivestreamSession) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	UpdateStatus(ctx context.Context, id uuid.UUID, status model.LivestreamSessionStatus) error
@@ -101,7 +101,7 @@ func livestreamStatusCondition(statuses []string, viewerID uuid.UUID) (string, [
 // phần đếm/phân trang, để test DryRun (livestream_repository_authz_test.go) gọi được ĐÚNG hàm
 // sản xuất thật thay vì hand-roll lại câu query — theo đúng pattern buildStudentClassExistsQuery
 // (class_repository.go)/buildRestoreAndReactivateQuery (enrollment_repository.go).
-func buildGetAllQuery(db *gorm.DB, userID uuid.UUID, isAdmin bool, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID) *gorm.DB {
+func buildGetAllQuery(db *gorm.DB, userID uuid.UUID, isAdmin bool, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID, classID *uuid.UUID) *gorm.DB {
 	query := db.Model(&model.LivestreamSession{})
 	if status != "" {
 		// Handle comma-separated status values (e.g., "live,scheduled")
@@ -114,6 +114,10 @@ func buildGetAllQuery(db *gorm.DB, userID uuid.UUID, isAdmin bool, status string
 	}
 	if lessonContentID != nil {
 		query = query.Where("lesson_content_id = ?", lessonContentID)
+	}
+	// classID chỉ THU HẸP: điều kiện quyền bên dưới vẫn áp, nên lọc lớp người gọi không thuộc ra danh sách rỗng.
+	if classID != nil {
+		query = query.Where("class_id = ?", classID)
 	}
 
 	// F-1 (issue #58 review vòng 2): trước đây GetAll không lọc theo người gọi — bất kỳ user
@@ -134,11 +138,11 @@ func buildGetAllQuery(db *gorm.DB, userID uuid.UUID, isAdmin bool, status string
 	return query
 }
 
-func (r *LivestreamRepository) GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID) ([]model.LivestreamSession, int64, error) {
+func (r *LivestreamRepository) GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID, classID *uuid.UUID) ([]model.LivestreamSession, int64, error) {
 	var sessions []model.LivestreamSession
 	var total int64
 
-	query := buildGetAllQuery(r.db.WithContext(ctx), userID, isAdmin, status, hostID, lessonContentID)
+	query := buildGetAllQuery(r.db.WithContext(ctx), userID, isAdmin, status, hostID, lessonContentID, classID)
 
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err

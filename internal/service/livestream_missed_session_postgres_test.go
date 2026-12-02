@@ -83,7 +83,7 @@ type missedView struct {
 // viewAs đọc danh sách với tư cách (userID, isAdmin) và trả cả status lẫn is_overdue theo key.
 func (m *missedSessionFixture) viewAs(userID uuid.UUID, isAdmin bool, filter string) missedView {
 	m.t.Helper()
-	out, err := m.svc.GetAll(context.Background(), userID, isAdmin, 1, 100, filter, nil, nil)
+	out, err := m.svc.GetAll(context.Background(), userID, isAdmin, 1, 100, filter, nil, nil, nil)
 	if err != nil {
 		m.t.Fatalf("GetAll(%q): %v", filter, err)
 	}

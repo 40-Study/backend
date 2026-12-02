@@ -28,7 +28,7 @@ type LivestreamServiceInterface interface {
 	// GetAll: lessonContentID (N10, review vòng 2) lọc phiên theo lesson_content_id, nil = không
 	// lọc. userID/isAdmin (F-1): non-admin chi thay phien minh la host/GV lop/instructor
 	// khoa/hoc sinh lop — khong duoc liet ke toan he thong.
-	GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID) (*dto.LivestreamListDTO, error)
+	GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID, classID *uuid.UUID) (*dto.LivestreamListDTO, error)
 	// Update/Delete/Start/End: userID la nguoi goi THAT SU (access token), kiem quyen quan tri phien
 	// truoc khi lam bat cu thu gi — xem canManageSession. isAdmin (D2, issue #58 review vong 2):
 	// admin he thong quan tri duoc phien du khong phai host/GV lop.
@@ -490,11 +490,11 @@ func (s *LivestreamService) GetByID(ctx context.Context, userID uuid.UUID, isAdm
 	return detail, nil
 }
 
-func (s *LivestreamService) GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID) (*dto.LivestreamListDTO, error) {
+func (s *LivestreamService) GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID, classID *uuid.UUID) (*dto.LivestreamListDTO, error) {
 	// F-1 (issue #58 review vong 2): truoc day khong loc theo nguoi goi — bat ky user dang nhap
 	// nao cung liet ke duoc TOAN BO phien cua he thong. Loc thuc su nam o tang repo (mot truy
 	// van, giu dung tinh chinh xac cua phan trang).
-	sessions, total, err := s.repo.GetAll(ctx, userID, isAdmin, page, pageSize, status, hostID, lessonContentID)
+	sessions, total, err := s.repo.GetAll(ctx, userID, isAdmin, page, pageSize, status, hostID, lessonContentID, classID)
 	if err != nil {
 		return nil, err
 	}
@@ -866,14 +866,29 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		return nil, ErrSessionNotFound
 	}
 
+	// V3-6 (issue #58): chi nguoi co quan he that voi phien moi vao duoc, va vai tro do SERVER
+	// suy ra tu quan he do (khong nhan tu body). Kiem TRUOC trang thai/suc chua: nguoi ngoai (vd phu
+	// huynh) luon nhan 403, khong duoc biet qua 409 SESSION_ENDED/phong day rang phien ton tai va dang
+	// o trang thai nao. Thu tu loi cua thanh vien hop le giu nguyen (trang thai -> kick -> suc chua).
+	role, err := s.resolveJoinRole(ctx, userID, session)
+	if err != nil {
+		if !isAdmin {
+			return nil, err
+		}
+		// D2/D3 (issue #58 review vong 2): admin he thong giam sat duoc phien du khong phai
+		// thanh vien lop — cap quyen tuong duong giao vien (chi de xem/quan tri, khong phai vi
+		// admin "hoc" lop nay).
+		role = model.ParticipantRoleTeacher
+		log.Printf("[ADMIN-ACTION] user=%s tham gia phien=%s voi tu cach giam sat (khong phai thanh vien lop)", userID, sessionID)
+	}
+
 	// Phiên đã kết thúc/huỷ không cấp token; chưa live chỉ vào sớm trong khung giờ (host 30 phút, người khác 10 phút).
 	if err := checkJoinable(session, userID == session.HostID, time.Now()); err != nil {
 		return nil, err
 	}
 
-	// F-5 (issue #58 review vong 2): nguoi da bi kick khoi PHIEN NAY khong duoc vao lai — kiem
-	// TRUOC resolveJoinRole vi day la ly do tu choi cu the hon "khong phai thanh vien" (ho VAN la
-	// hoc sinh cua lop, chi la da bi kick khoi buoi hoc nay).
+	// F-5 (issue #58 review vong 2): nguoi da bi kick khoi PHIEN NAY khong duoc vao lai (ho VAN la
+	// hoc sinh cua lop nen qua duoc buoc thanh vien o tren, chi la da bi kick khoi buoi hoc nay).
 	existing, err := s.participantRepo.GetBySessionAndUser(ctx, sessionID, userID)
 	if err != nil {
 		return nil, err
@@ -886,21 +901,6 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 	// đếm nên vào lại không làm phòng đông thêm; host luôn vào được phòng của mình.
 	if err := s.checkCapacity(ctx, session, userID, existing); err != nil {
 		return nil, err
-	}
-
-	// V3-6 (issue #58): chi nguoi co quan he that voi phien moi vao duoc, va vai tro do SERVER
-	// suy ra tu quan he do (khong nhan tu body). Dat sau cac buoc kiem trang thai/suc chua de giu
-	// nguyen thu tu thong bao loi cu cho nguoi dung hop le, va truoc moi thao tac ghi.
-	role, err := s.resolveJoinRole(ctx, userID, session)
-	if err != nil {
-		if !isAdmin {
-			return nil, err
-		}
-		// D2/D3 (issue #58 review vong 2): admin he thong giam sat duoc phien du khong phai
-		// thanh vien lop — cap quyen tuong duong giao vien (chi de xem/quan tri, khong phai vi
-		// admin "hoc" lop nay).
-		role = model.ParticipantRoleTeacher
-		log.Printf("[ADMIN-ACTION] user=%s tham gia phien=%s voi tu cach giam sat (khong phai thanh vien lop)", userID, sessionID)
 	}
 
 	roomAdmin := s.hasRoomAdminRights(ctx, session, userID, isAdmin, role)

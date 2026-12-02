@@ -58,7 +58,7 @@ func (s *stubLivestreamService) Create(ctx context.Context, hostID uuid.UUID, re
 func (s *stubLivestreamService) GetByID(ctx context.Context, userID uuid.UUID, isAdmin bool, id uuid.UUID) (*dto.LivestreamDetailDTO, error) {
 	return nil, errors.New("not used in these tests")
 }
-func (s *stubLivestreamService) GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID) (*dto.LivestreamListDTO, error) {
+func (s *stubLivestreamService) GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID, classID *uuid.UUID) (*dto.LivestreamListDTO, error) {
 	s.getAllCalled++
 	s.gotLessonContentIDFilter = lessonContentID
 	return &dto.LivestreamListDTO{Data: []dto.LivestreamResponseDTO{}, Total: 0, Page: page, PageSize: pageSize}, nil

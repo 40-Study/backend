@@ -66,11 +66,13 @@ func (h *LiveGameHandler) ListRecordings(c *fiber.Ctx) error {
 	if !ok {
 		return nil
 	}
-	items, err := h.recordings.List(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID)
+	isAdmin := isAdminActor(c, h.permChecker, userID)
+	items, err := h.recordings.List(c.Context(), userID, isAdmin, sessionID)
 	if err != nil {
 		return respondLiveGameError(c, err)
 	}
-	return liveGameOK(c, items)
+	// can_manage cạnh data (không đổi kiểu của data): người gọi thêm / lưu / xoá bản ghi của phiên này được không.
+	return c.JSON(fiber.Map{"message": "success", "data": items, "can_manage": h.recordings.CanManage(c.Context(), userID, isAdmin, sessionID)})
 }
 
 // AddExternalRecording handles POST /api/livestream/:id/recordings/external
@@ -89,7 +91,7 @@ func (h *LiveGameHandler) AddExternalRecording(c *fiber.Ctx) error {
 	}
 	item, err := h.recordings.AddExternal(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID, req)
 	if err != nil {
-		return respondLiveGameError(c, err)
+		return respondRecordingWriteError(c, err)
 	}
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"message": "success", "data": item})
 }
@@ -110,7 +112,7 @@ func (h *LiveGameHandler) ImportRecording(c *fiber.Ctx) error {
 	}
 	res, err := h.recordings.StartImport(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID, recID)
 	if err != nil {
-		return respondLiveGameError(c, err)
+		return respondRecordingWriteError(c, err)
 	}
 	status := fiber.StatusAccepted // đang sao ở nền
 	if res.ImportStatus == "done" {
@@ -134,7 +136,7 @@ func (h *LiveGameHandler) DeleteExternalRecording(c *fiber.Ctx) error {
 		return nil
 	}
 	if err := h.recordings.DeleteExternal(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID, recID); err != nil {
-		return respondLiveGameError(c, err)
+		return respondRecordingWriteError(c, err)
 	}
 	return liveGameOK(c, fiber.Map{"recording_id": recID})
 }

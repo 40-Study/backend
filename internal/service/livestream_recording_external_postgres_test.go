@@ -160,9 +160,7 @@ func TestExternalRecordingAddValidation(t *testing.T) {
 	}
 	live := w.session(model.LivestreamStatusLive, -10*time.Minute, 100, false)
 	_, err = w.recs.AddExternal(w.ctx, w.teacher, false, live.ID, dto.AddExternalRecordingRequest{URL: "https://playback.eeo.cn/v.mp4"})
-	if !errors.Is(err, ErrLivestreamStateConflict) {
-		t.Fatalf("buổi đang live: muốn 409, nhận %v", err)
-	}
+	wantRecordingCode(t, err, "RECORDING_SESSION_NOT_ENDED")
 }
 
 func TestExternalRecordingPerSessionCapAndArchivedClass(t *testing.T) {
@@ -278,5 +276,56 @@ func TestRecordingURLGuardRules(t *testing.T) {
 	}
 	if got := clipRunes(strings.Repeat("ệ", 300), 200); len([]rune(got)) != 200 || !strings.HasPrefix(got, "ệ") {
 		t.Errorf("cắt theo ký tự sai: %d ký tự", len([]rune(got)))
+	}
+}
+
+func TestExternalRecordingPartStartTimesFollowPartOrder(t *testing.T) {
+	w := newExternalRecWorld(t, "playback.eeo.cn")
+	var base time.Time
+	if err := w.db.Model(&model.LivestreamSession{}).Select("scheduled_at").Where("id = ?", w.ended.ID).Scan(&base).Error; err != nil {
+		t.Fatal(err)
+	}
+	add := func(part int, dur *int) time.Time {
+		t.Helper()
+		item, err := w.recs.AddExternal(w.ctx, w.teacher, false, w.ended.ID,
+			dto.AddExternalRecordingRequest{URL: "https://playback.eeo.cn/v.mp4", Part: intp(part), DurationSeconds: dur})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item.StartedAt
+	}
+	p1 := add(1, intp(300))
+	p2 := add(2, nil)
+	p3 := add(3, intp(60))
+	if !p1.Equal(base.UTC()) {
+		t.Fatalf("phần 1 bắt đầu ở giờ buổi học: %v, muốn %v", p1, base)
+	}
+	if want := base.Add(300 * time.Second); !p2.Equal(want.UTC()) {
+		t.Fatalf("phần 2 = giờ buổi + thời lượng phần 1: %v, muốn %v", p2, want)
+	}
+	if want := base.Add(300*time.Second + time.Minute); !p3.Equal(want.UTC()) {
+		t.Fatalf("phần 3 = + phần 1 (300 s) + phần 2 không rõ thời lượng (1 phút): %v, muốn %v", p3, want)
+	}
+}
+
+func TestCanManageRecordingsFollowsWriteRule(t *testing.T) {
+	w := newExternalRecWorld(t, "playback.eeo.cn")
+	for name, c := range map[string]struct {
+		user  uuid.UUID
+		admin bool
+		want  bool
+	}{
+		"giáo viên lớp": {w.teacher, false, true}, "host": {w.host, false, true}, "instructor khoá": {w.instructor, false, true},
+		"admin": {w.other, true, true}, "học viên": {w.student, false, false}, "phụ huynh liên kết": {w.linkedParent, false, false},
+	} {
+		if got := w.recs.CanManage(w.ctx, c.user, c.admin, w.ended.ID); got != c.want {
+			t.Errorf("%s: can_manage = %v, muốn %v", name, got, c.want)
+		}
+	}
+	if err := w.db.Model(&model.Class{}).Where("id = ?", w.classID).Update("status", "archived").Error; err != nil {
+		t.Fatal(err)
+	}
+	if w.recs.CanManage(w.ctx, w.teacher, false, w.ended.ID) {
+		t.Fatal("lớp lưu trữ: can_manage phải false (cùng luật thêm / lưu / xoá)")
 	}
 }

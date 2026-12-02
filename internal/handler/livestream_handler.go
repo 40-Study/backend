@@ -201,7 +201,18 @@ func (h *LivestreamHandler) GetAll(c *fiber.Ctx) error {
 		}
 	}
 
-	result, err := h.svc.GetAll(c.Context(), userID, isAdmin, page, pageSize, status, hostID, lessonContentID)
+	// class_id: lọc một lớp (trang lớp của GV/học viên) — phân trang ở server thay vì lấy 100 buổi rồi lọc ở web. Khác
+	// host_id, giá trị sai dạng trả 400: bỏ qua nó sẽ trả về buổi của MỌI lớp, dễ hiểu nhầm là buổi của lớp này.
+	var classID *uuid.UUID
+	if cid := c.Query("class_id"); cid != "" {
+		id, err := uuid.Parse(cid)
+		if err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid class_id"})
+		}
+		classID = &id
+	}
+
+	result, err := h.svc.GetAll(c.Context(), userID, isAdmin, page, pageSize, status, hostID, lessonContentID, classID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}

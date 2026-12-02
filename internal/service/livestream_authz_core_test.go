@@ -397,7 +397,9 @@ func TestJoin_NguoiDaBiKick_KhongDuocVaoLai(t *testing.T) {
 			IsKicked:  true,
 		},
 	}
-	svc := newLivestreamServiceForJoin(&fakeClassRepoJoin{}, &fakeCourseRepoJoin{}, repo, participantRepo, nil)
+	// Nguoi bi kick VAN la hoc sinh cua lop (qua duoc buoc thanh vien, nay kiem truoc trang thai), chi bi chan o kick.
+	classRepo := &fakeClassRepoJoin{class: &model.Class{BaseModel: model.BaseModel{ID: session.ClassID}}, isStudent: true}
+	svc := newLivestreamServiceForJoin(classRepo, &fakeCourseRepoJoin{}, repo, participantRepo, nil)
 
 	_, err := svc.Join(context.Background(), sessionID, kickedUserID, false, dto.JoinLivestreamDTO{Name: "Nguoi da bi kick"})
 	if err != ErrParticipantKicked {
