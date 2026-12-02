@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -29,7 +32,13 @@ type App struct {
 	Fiber     *fiber.App
 	// closeAI (lane BE-AI): đóng kết nối gRPC tới service AI khi server dừng; không bao giờ nil.
 	closeAI func()
+	// stopBackground huỷ context của việc nền khi nhận SIGINT/SIGTERM; waitBackground chờ chúng ghi kết quả.
+	stopBackground context.CancelFunc
+	waitBackground func(time.Duration)
 }
+
+// shutdownGrace: thời gian chờ việc nền và request đang chạy khi máy chủ dừng.
+const shutdownGrace = 15 * time.Second
 
 func New() (*App, error) {
 	resources, err := InitResources()
@@ -306,7 +315,9 @@ func New() (*App, error) {
 	// Lane BE-AI (contract C2): trợ lý AI qua gRPC ai.AIService - xem ai_routes.go.
 	closeAI := registerAIRoutes(fiberApp, resources, services, permChecker)
 	// Lane BE-LIVE-GAME (C3): ghi hình live, streak freeze, đổi xu lấy voucher - xem live_game_routes.go.
-	registerLiveGameRoutes(fiberApp, resources, services, permChecker)
+	// backgroundCtx huỷ khi máy chủ dừng (Run): việc nền như sao bản ghi về MinIO dừng lại và ghi kết quả.
+	backgroundCtx, stopBackground := context.WithCancel(context.Background())
+	waitBackground := registerLiveGameRoutes(fiberApp, resources, services, permChecker, backgroundCtx)
 	// Discord #8 học phí phụ huynh + #6 xin phép vắng - xem parent_tuition_absence_routes.go.
 	registerParentTuitionAbsenceRoutes(fiberApp, resources, repos, services, permChecker)
 	// Lane BE-TRACK (contract C1) phiên học, focus, báo cáo phụ huynh, heatmap - xem learning_session_routes.go.
@@ -327,6 +338,9 @@ func New() (*App, error) {
 		Handlers:  handlers,
 		Fiber:     fiberApp,
 		closeAI:   closeAI,
+
+		stopBackground: stopBackground,
+		waitBackground: waitBackground,
 	}, nil
 }
 
@@ -343,9 +357,27 @@ func (a *App) Run() error {
 	addr := fmt.Sprintf("%s:%s", a.Resources.Config.Host, a.Resources.Config.Port)
 	log.Printf("Server starting on %s", addr)
 
-	if err := a.Fiber.Listen(addr); err != nil {
-		return fmt.Errorf("server failed to start: %w", err)
-	}
+	// Dừng có trật tự khi nhận SIGINT/SIGTERM: huỷ việc nền (lần sao bản ghi đang chạy ghi failed để GV chạy lại thay
+	// vì treo "pending"), chờ chúng ghi kết quả, rồi đóng HTTP server.
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	listenErr := make(chan error, 1)
+	go func() { listenErr <- a.Fiber.Listen(addr) }()
 
-	return nil
+	select {
+	case err := <-listenErr:
+		a.stopBackground()
+		if err != nil {
+			return fmt.Errorf("server failed to start: %w", err)
+		}
+		return nil
+	case <-sigCtx.Done():
+		log.Printf("Server shutting down")
+		a.stopBackground()
+		a.waitBackground(shutdownGrace)
+		if err := a.Fiber.ShutdownWithTimeout(shutdownGrace); err != nil {
+			log.Printf("Error shutting down server: %v", err)
+		}
+		return nil
+	}
 }

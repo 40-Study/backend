@@ -32,6 +32,8 @@ func respondLiveGameError(c *fiber.Ctx, err error) error {
 		return liveGameFail(c, fiber.StatusForbidden, service.ForbiddenCode(err), "Bạn không có quyền thực hiện thao tác này với buổi học.")
 	case errors.Is(err, service.ErrSessionNotFound), errors.Is(err, service.ErrClassNotFound):
 		return liveGameFail(c, fiber.StatusNotFound, apperr.NotFoundCode, "Không tìm thấy buổi học.")
+	case errors.Is(err, service.ErrClassArchived):
+		return liveGameFail(c, fiber.StatusConflict, "CLASS_ARCHIVED", err.Error())
 	case errors.Is(err, service.ErrLivestreamStateConflict):
 		return liveGameFail(c, fiber.StatusConflict, "LIVESTREAM_STATE_CONFLICT", err.Error())
 	}

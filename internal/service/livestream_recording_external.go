@@ -2,68 +2,129 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/apperr"
+	"study.com/v1/internal/config"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 )
 
 const (
-	// recordingImportTimeout: một lần sao tối đa; recordingImportStaleAfter: "pending" lâu hơn thế là lần chạy đã chết.
-	recordingImportTimeout    = 2 * time.Hour
-	recordingImportStaleAfter = recordingImportTimeout + 30*time.Minute
-	recordingImportErrMaxLen  = 1000
-	recordingMaxPart          = 100
-	recordingMaxDuration      = 24 * 3600
+	recordingMaxPart     = 100
+	recordingMaxDuration = 24 * 3600
 )
-
-var errRecordingTooLarge = errors.New("file vượt giới hạn kích thước")
 
 // recordingExternalStore: phần repository cho bản ghi ngoài và việc sao về MinIO.
 type recordingExternalStore interface {
-	Create(ctx context.Context, rec *model.LivestreamRecording) error
+	CreateExternalCapped(ctx context.Context, rec *model.LivestreamRecording, maxPerSession int) (bool, error)
 	FindInSession(ctx context.Context, sessionID, id uuid.UUID) (*model.LivestreamRecording, error)
 	ClaimImport(ctx context.Context, id uuid.UUID, now, staleBefore time.Time) (bool, error)
 	FinishImport(ctx context.Context, id uuid.UUID, startedAt time.Time, updates map[string]interface{}) error
+	FailStaleImports(ctx context.Context, sessionID *uuid.UUID, staleBefore time.Time, reason string) (int64, error)
 }
 
-// recordingUploader: phần storage.MinioClient dùng để stream file về bucket.
+// recordingUploader: phần storage.MinioClient dùng để stream file về bucket và dọn khi thất bại.
 type recordingUploader interface {
 	PutStream(ctx context.Context, bucket, objectKey string, reader io.Reader, size int64, contentType string) error
+	CleanupObject(ctx context.Context, bucket, objectKey string) error
 }
 
-// recordingExternal: cấu hình bản ghi ngoài (EnableExternal). spawn chạy job sao file; test thay bằng chạy đồng bộ.
+// sessionClassWriter: luật "lớp đã lưu trữ chỉ đọc" (LivestreamService.EnsureSessionClassWritable), như sửa/bắt đầu
+// buổi. Kiểm qua type assertion để các stub quyền cũ trong test không phải thêm hàm.
+type sessionClassWriter interface {
+	EnsureSessionClassWritable(ctx context.Context, sessionID uuid.UUID) error
+}
+
+// RecordingExternalOptions: cấu hình bản ghi ngoài (RECORDING_* trong config).
+type RecordingExternalOptions struct {
+	Hosts         string // danh sách host cho phép, cách dấu phẩy
+	MaxBytes      int64  // giới hạn một file khi sao về MinIO; <= 0 -> mặc định
+	Concurrency   int    // số lần sao chạy cùng lúc; <= 0 -> mặc định
+	MaxPerSession int    // số bản ghi ngoài tối đa của một buổi; <= 0 -> mặc định
+}
+
+// recordingExternal: trạng thái bản ghi ngoài (EnableExternal). spawn chạy job sao file; test thay bằng chạy đồng bộ.
+// slots: semaphore toàn instance cho các lần sao; baseCtx huỷ khi máy chủ dừng; running để chờ job ghi kết quả.
 type recordingExternal struct {
-	store    recordingExternalStore
-	uploader recordingUploader // nil = không sao về MinIO được (503)
-	guard    *recordingURLGuard
-	client   *http.Client
-	maxBytes int64
-	spawn    func(func())
+	store         recordingExternalStore
+	uploader      recordingUploader // nil = không sao về MinIO được (503)
+	guard         *recordingURLGuard
+	client        *http.Client
+	maxBytes      int64
+	maxPerSession int
+	slots         chan struct{}
+	baseCtx       context.Context
+	running       sync.WaitGroup
+	spawn         func(func())
 }
 
-// EnableExternal bật bản ghi ngoài: hostsCSV là danh sách host được phép (RECORDING_EXTERNAL_HOSTS), maxBytes giới hạn
-// một file khi sao về MinIO (RECORDING_IMPORT_MAX_BYTES).
-func (s *LivestreamRecordingService) EnableExternal(store recordingExternalStore, uploader recordingUploader, hostsCSV string, maxBytes int64) {
-	guard := newRecordingURLGuard(hostsCSV)
+// EnableExternal bật bản ghi ngoài. baseCtx huỷ khi máy chủ dừng: các lần sao đang chạy dừng lại và ghi failed (xem
+// WaitImports). Quét luôn các lần sao 'pending' đã quá hạn từ lần chạy trước sang failed.
+func (s *LivestreamRecordingService) EnableExternal(baseCtx context.Context, store recordingExternalStore, uploader recordingUploader, opts RecordingExternalOptions) {
+	if opts.MaxBytes <= 0 {
+		opts.MaxBytes = config.DefaultRecordingImportMaxBytes
+	}
+	if opts.Concurrency <= 0 {
+		opts.Concurrency = config.DefaultRecordingImportConcurrency
+	}
+	if opts.MaxPerSession <= 0 {
+		opts.MaxPerSession = config.DefaultRecordingExternalMaxPerSession
+	}
+	guard := newRecordingURLGuard(opts.Hosts)
 	s.external = &recordingExternal{store: store, uploader: uploader, guard: guard, client: guard.httpClient(nil),
-		maxBytes: maxBytes, spawn: func(f func()) { go f() }}
+		maxBytes: opts.MaxBytes, maxPerSession: opts.MaxPerSession, slots: make(chan struct{}, opts.Concurrency),
+		baseCtx: baseCtx, spawn: func(f func()) { go f() }}
+	sweepCtx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
+	defer cancel()
+	if n, err := store.FailStaleImports(sweepCtx, nil, s.now().Add(-recordingImportStaleAfter), importReasonTimedOut); err != nil {
+		log.Printf("[RECORDING] quét lần sao bản ghi dở thất bại: %v", err)
+	} else if n > 0 {
+		log.Printf("[RECORDING] %d lần sao bản ghi dở từ lần chạy trước được chuyển sang failed", n)
+	}
+}
+
+// WaitImports chờ tối đa timeout cho các lần sao đang chạy ghi kết quả (gọi sau khi huỷ baseCtx lúc máy chủ dừng).
+func (s *LivestreamRecordingService) WaitImports(timeout time.Duration) {
+	if s.external == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() { s.external.running.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		log.Printf("[RECORDING] hết %s chờ các lần sao bản ghi dừng", timeout)
+	}
 }
 
 func badRecordingRequest(msg string) error {
 	return &apperr.KnownError{Status: 400, Code: "ERR_VALIDATION", Message: msg}
 }
 
-// AddExternal: GV lớp / host / admin thêm link bản ghi ở nền tảng khác vào một buổi ĐÃ KẾT THÚC.
-func (s *LivestreamRecordingService) AddExternal(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID uuid.UUID, req dto.AddExternalRecordingRequest) (*dto.RecordingItemResponse, error) {
+// manageableWritableSession: quyền quản trị phiên + lớp chưa lưu trữ (luật của mọi thao tác ghi lên phiên).
+func (s *LivestreamRecordingService) manageableWritableSession(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID uuid.UUID) (*model.LivestreamSession, error) {
 	session, err := s.access.ManageableSession(ctx, userID, isAdmin, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if w, ok := s.access.(sessionClassWriter); ok {
+		if err := w.EnsureSessionClassWritable(ctx, sessionID); err != nil {
+			return nil, err
+		}
+	}
+	return session, nil
+}
+
+// AddExternal: GV lớp / host / admin thêm link bản ghi ở nền tảng khác vào một buổi ĐÃ KẾT THÚC của lớp chưa lưu trữ.
+func (s *LivestreamRecordingService) AddExternal(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID uuid.UUID, req dto.AddExternalRecordingRequest) (*dto.RecordingItemResponse, error) {
+	session, err := s.manageableWritableSession(ctx, userID, isAdmin, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +134,7 @@ func (s *LivestreamRecordingService) AddExternal(ctx context.Context, userID uui
 	if session.EffectiveStatus(s.now()) != model.LivestreamStatusEnded {
 		return nil, fmt.Errorf("%w: chỉ thêm bản ghi cho buổi học đã kết thúc", ErrLivestreamStateConflict)
 	}
-	u, err := s.external.guard.check(req.URL)
+	u, err := s.external.guard.check(req.URL, recordingURLMaxLen)
 	if err != nil {
 		return nil, err
 	}
@@ -97,21 +158,31 @@ func (s *LivestreamRecordingService) AddExternal(ctx context.Context, userID uui
 		ImportStatus: model.RecordingImportNone,
 	}
 	rec.ID = uuid.New()
-	if err := s.external.store.Create(ctx, rec); err != nil {
+	created, err := s.external.store.CreateExternalCapped(ctx, rec, s.external.maxPerSession)
+	if err != nil {
 		return nil, err
+	}
+	if !created {
+		return nil, &apperr.KnownError{Status: 409, Code: "RECORDING_LIMIT_REACHED",
+			Message: fmt.Sprintf("Mỗi buổi học có tối đa %d bản ghi ngoài.", s.external.maxPerSession)}
 	}
 	item := s.toItem(ctx, rec)
 	return &item, nil
 }
 
 // StartImport: sao link ngoài của một bản ghi về MinIO ở nền. Idempotent: đã xong trả "done", đang chạy trả "pending"
-// mà không mở lần chạy thứ hai (ClaimImport là một câu UPDATE có điều kiện).
+// mà không mở lần chạy thứ hai (ClaimImport là một câu UPDATE có điều kiện). Hết chỗ chạy (semaphore toàn instance):
+// 429 RECORDING_IMPORT_BUSY, không xếp hàng, GV bấm lại sau.
 func (s *LivestreamRecordingService) StartImport(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID, recID uuid.UUID) (*dto.RecordingImportResponse, error) {
-	if _, err := s.access.ManageableSession(ctx, userID, isAdmin, sessionID); err != nil {
+	if _, err := s.manageableWritableSession(ctx, userID, isAdmin, sessionID); err != nil {
 		return nil, err
 	}
 	if s.external == nil || s.external.uploader == nil {
 		return nil, ErrRecordingUnavailable
+	}
+	// Lần lưu dở quá hạn của phiên hiện là failed trước khi xét (rồi được nhận lại như mọi lần failed).
+	if _, err := s.external.store.FailStaleImports(ctx, &sessionID, s.now().Add(-recordingImportStaleAfter), importReasonTimedOut); err != nil {
+		return nil, err
 	}
 	rec, err := s.external.store.FindInSession(ctx, sessionID, recID)
 	if err != nil {
@@ -124,90 +195,38 @@ func (s *LivestreamRecordingService) StartImport(ctx context.Context, userID uui
 		return &dto.RecordingImportResponse{RecordingID: rec.ID, ImportStatus: string(model.RecordingImportDone)}, nil
 	}
 	if rec.SourceURL == nil {
-		return nil, &apperr.KnownError{Status: 409, Code: "RECORDING_NO_SOURCE", Message: "Bản ghi này không có link ngoài để sao về."}
+		return nil, &apperr.KnownError{Status: 409, Code: "RECORDING_NO_SOURCE", Message: "Bản ghi này không có link ngoài để lưu về hệ thống."}
 	}
-	if _, err := s.external.guard.check(*rec.SourceURL); err != nil {
+	if _, err := s.external.guard.check(*rec.SourceURL, recordingURLMaxLen); err != nil {
 		return nil, err // danh sách host đã đổi từ lúc thêm link
+	}
+	if rec.ImportStatus == model.RecordingImportPending && rec.ImportStartedAt != nil &&
+		s.now().Sub(*rec.ImportStartedAt) < recordingImportStaleAfter {
+		return &dto.RecordingImportResponse{RecordingID: rec.ID, ImportStatus: string(model.RecordingImportPending)}, nil
+	}
+
+	select {
+	case s.external.slots <- struct{}{}:
+	default:
+		return nil, &apperr.KnownError{Status: 429, Code: "RECORDING_IMPORT_BUSY",
+			Message: "Hệ thống đang lưu các bản ghi khác. Vui lòng thử lại sau ít phút."}
 	}
 	now := s.now().UTC().Truncate(time.Microsecond) // khớp độ chính xác timestamptz để FinishImport so được
 	claimed, err := s.external.store.ClaimImport(ctx, rec.ID, now, now.Add(-recordingImportStaleAfter))
-	if err != nil {
-		return nil, err
+	if err != nil || !claimed {
+		<-s.external.slots
+		if err != nil {
+			return nil, err
+		}
+		// Request song song vừa nhận trước: lần chạy đó đang pending.
+		return &dto.RecordingImportResponse{RecordingID: rec.ID, ImportStatus: string(model.RecordingImportPending)}, nil
 	}
-	if claimed {
-		src, key := *rec.SourceURL, fmt.Sprintf("recordings/%s/%s.mp4", sessionID, rec.ID)
-		s.external.spawn(func() { s.runImport(rec.ID, src, key, now) })
-	}
+	src, key := *rec.SourceURL, fmt.Sprintf("recordings/%s/%s.mp4", sessionID, rec.ID)
+	s.external.running.Add(1)
+	s.external.spawn(func() {
+		defer s.external.running.Done()
+		defer func() { <-s.external.slots }()
+		s.runImport(rec.ID, src, key, now)
+	})
 	return &dto.RecordingImportResponse{RecordingID: rec.ID, ImportStatus: string(model.RecordingImportPending)}, nil
-}
-
-// runImport tải source_url và stream thẳng vào MinIO (không đệm cả file), dừng khi vượt maxBytes. Thành công: ghi
-// file_key, giữ source_url. Thất bại: import_status failed + import_error.
-func (s *LivestreamRecordingService) runImport(recID uuid.UUID, src, key string, claimedAt time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), recordingImportTimeout)
-	defer cancel()
-	updates := map[string]interface{}{"import_status": model.RecordingImportDone, "file_key": key, "import_error": nil}
-	if err := s.copyToStorage(ctx, src, key); err != nil {
-		log.Printf("[RECORDING] sao bản ghi %s về MinIO thất bại: %v", recID, err)
-		msg := err.Error()
-		if len(msg) > recordingImportErrMaxLen {
-			msg = msg[:recordingImportErrMaxLen]
-		}
-		updates = map[string]interface{}{"import_status": model.RecordingImportFailed, "import_error": msg}
-	}
-	if err := s.external.store.FinishImport(context.Background(), recID, claimedAt, updates); err != nil {
-		log.Printf("[RECORDING] lưu kết quả sao bản ghi %s thất bại: %v", recID, err)
-	}
-}
-
-func (s *LivestreamRecordingService) copyToStorage(ctx context.Context, src, key string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := s.external.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("tải link gốc: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("link gốc trả HTTP %d", resp.StatusCode)
-	}
-	if resp.ContentLength > s.external.maxBytes {
-		return fmt.Errorf("%w (%d > %d byte)", errRecordingTooLarge, resp.ContentLength, s.external.maxBytes)
-	}
-	body := &cappedReader{r: resp.Body, left: s.external.maxBytes}
-	if err := s.external.uploader.PutStream(ctx, s.bucket, key, body, resp.ContentLength, "video/mp4"); err != nil {
-		if body.exceeded {
-			return fmt.Errorf("%w (> %d byte)", errRecordingTooLarge, s.external.maxBytes)
-		}
-		return fmt.Errorf("ghi MinIO: %w", err)
-	}
-	return nil
-}
-
-// cappedReader trả lỗi ngay khi đọc quá left byte, để upload bị huỷ thay vì ghi một file vượt giới hạn.
-type cappedReader struct {
-	r        io.Reader
-	left     int64
-	exceeded bool
-}
-
-func (c *cappedReader) Read(p []byte) (int, error) {
-	if c.left <= 0 {
-		// Còn dữ liệu sau giới hạn là vượt; hết đúng ở giới hạn thì EOF bình thường.
-		var one [1]byte
-		n, err := c.r.Read(one[:])
-		if n > 0 {
-			c.exceeded = true
-			return 0, errRecordingTooLarge
-		}
-		return 0, err
-	}
-	if int64(len(p)) > c.left {
-		p = p[:c.left]
-	}
-	n, err := c.r.Read(p)
-	c.left -= int64(n)
-	return n, err
 }

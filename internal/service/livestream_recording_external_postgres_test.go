@@ -1,13 +1,12 @@
 package service
 
-// Test Postgres thật cho bản ghi ngoài: GV thêm link vào buổi đã kết thúc (kiểm link), ai xem được, thứ tự phần, và sao
-// link về MinIO ở nền qua một server HTTPS cục bộ (danh sách host được phép và cờ địa chỉ nội bộ đổi riêng cho test).
+// Test Postgres thật cho bản ghi ngoài: GV thêm link vào buổi đã kết thúc (kiểm link, giới hạn mỗi buổi, lớp lưu trữ),
+// ai xem được, thứ tự phần, import_error chỉ cho người quản trị. Phần sao về MinIO ở livestream_recording_import_postgres_test.go.
 // MinIO được thay bằng một uploader đọc hết stream (đếm byte), nên phần giới hạn kích thước chạy đúng như thật.
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,13 +24,18 @@ import (
 )
 
 type countingUploader struct {
-	mu    sync.Mutex
-	calls int
-	keys  []string
-	bytes int64
+	mu       sync.Mutex
+	calls    int
+	keys     []string
+	bytes    int64
+	cleanups []string
+	panicMsg string // != "" thì PutStream panic (kiểm recover)
 }
 
 func (u *countingUploader) PutStream(_ context.Context, _, key string, r io.Reader, _ int64, _ string) error {
+	if u.panicMsg != "" {
+		panic(u.panicMsg)
+	}
 	n, err := io.Copy(io.Discard, r)
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -41,6 +45,13 @@ func (u *countingUploader) PutStream(_ context.Context, _, key string, r io.Read
 		return err
 	}
 	u.keys = append(u.keys, key)
+	return nil
+}
+
+func (u *countingUploader) CleanupObject(_ context.Context, _, key string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.cleanups = append(u.cleanups, key)
 	return nil
 }
 
@@ -56,24 +67,28 @@ type externalRecWorld struct {
 	repo     *repository.LivestreamRecordingRepository
 	uploader *countingUploader
 	ended    model.LivestreamSession
+	baseCtx  context.Context
+	stop     context.CancelFunc
 }
 
 func newExternalRecWorld(t *testing.T, hosts string) *externalRecWorld {
 	t.Helper()
 	w := &externalRecWorld{recordingAccessWorld: newRecordingAccessWorld(t), uploader: &countingUploader{}}
+	w.baseCtx, w.stop = context.WithCancel(context.Background())
+	t.Cleanup(w.stop)
 	w.repo = repository.NewLivestreamRecordingRepository(w.db)
 	w.recs = NewLivestreamRecordingService(w.svc, w.repo, nil, stubPresigner{}, "videos")
-	w.recs.EnableExternal(w.repo, w.uploader, hosts, 1<<20)
+	w.recs.EnableExternal(w.baseCtx, w.repo, w.uploader, RecordingExternalOptions{Hosts: hosts, MaxBytes: 1 << 20, MaxPerSession: 5})
 	w.recs.external.spawn = func(f func()) { f() } // chạy đồng bộ để đọc kết quả ngay
 	w.ended = w.session(model.LivestreamStatusEnded, -3*time.Hour, 100, false)
 	return w
 }
 
-// useTestServer cho phép host của server HTTPS cục bộ và tin chứng chỉ của nó.
-func (w *externalRecWorld) useTestServer(srv *httptest.Server, extraHosts ...string) {
+// useTestServer cho phép host của server HTTPS cục bộ (cổng ngẫu nhiên, địa chỉ loopback) và tin chứng chỉ của nó.
+func (w *externalRecWorld) useTestServer(srv *httptest.Server) {
 	u, _ := url.Parse(srv.URL)
-	w.recs.external.guard = newRecordingURLGuard(strings.Join(append([]string{u.Hostname()}, extraHosts...), ","))
-	w.recs.external.guard.allowPrivate = true
+	w.recs.external.guard = newRecordingURLGuard(u.Hostname())
+	w.recs.external.guard.allowPrivate, w.recs.external.guard.allowAnyPort = true, true
 	w.recs.external.client = w.recs.external.guard.httpClient(srv.Client().Transport.(*http.Transport))
 }
 
@@ -99,7 +114,7 @@ func wantRecordingCode(t *testing.T, err error, code string) {
 }
 
 func TestExternalRecordingAddValidation(t *testing.T) {
-	w := newExternalRecWorld(t, "playback.eeo.cn,10.0.0.5,127.0.0.1")
+	w := newExternalRecWorld(t, "playback.eeo.cn,10.0.0.5,127.0.0.1,198.18.0.1")
 	item, err := w.add(w.teacher, "https://playback.eeo.cn/v/abc.mp4", intp(1))
 	if err != nil {
 		t.Fatal(err)
@@ -108,13 +123,18 @@ func TestExternalRecordingAddValidation(t *testing.T) {
 		item.ImportStatus != "none" || item.Status != "completed" || item.Part == nil || *item.Part != 1 {
 		t.Fatalf("bản ghi ngoài sai: %+v", item)
 	}
+	if _, err := w.add(w.teacher, "https://playback.eeo.cn:443/v/abc.mp4", nil); err != nil {
+		t.Fatalf("cổng 443 tường minh phải được nhận: %v", err)
+	}
 
 	for name, link := range map[string]string{
 		"http":               "http://playback.eeo.cn/v/abc.mp4",
 		"host lạ":            "https://evil.example.com/v.mp4",
 		"host con":           "https://x.playback.eeo.cn/v.mp4",
+		"cổng khác 443":      "https://playback.eeo.cn:22/v.mp4",
 		"IP private":         "https://10.0.0.5/v.mp4",
 		"loopback":           "https://127.0.0.1/v.mp4",
+		"dải benchmark":      "https://198.18.0.1/v.mp4",
 		"có user:pass":       "https://u:p@playback.eeo.cn/v.mp4",
 		"rỗng":               "",
 		"dài quá 1000 ký tự": "https://playback.eeo.cn/" + strings.Repeat("a", 1000),
@@ -138,6 +158,37 @@ func TestExternalRecordingAddValidation(t *testing.T) {
 	_, err = w.recs.AddExternal(w.ctx, w.teacher, false, live.ID, dto.AddExternalRecordingRequest{URL: "https://playback.eeo.cn/v.mp4"})
 	if !errors.Is(err, ErrLivestreamStateConflict) {
 		t.Fatalf("buổi đang live: muốn 409, nhận %v", err)
+	}
+}
+
+func TestExternalRecordingPerSessionCapAndArchivedClass(t *testing.T) {
+	w := newExternalRecWorld(t, "playback.eeo.cn")
+	for i := 1; i <= 5; i++ {
+		if _, err := w.add(w.teacher, "https://playback.eeo.cn/v/x.mp4", intp(i)); err != nil {
+			t.Fatalf("bản ghi %d: %v", i, err)
+		}
+	}
+	_, err := w.add(w.teacher, "https://playback.eeo.cn/v/6.mp4", nil)
+	wantRecordingCode(t, err, "RECORDING_LIMIT_REACHED")
+
+	// Lớp đã lưu trữ chỉ đọc: không thêm, không sao (cùng luật với sửa/bắt đầu buổi).
+	var rec model.LivestreamRecording
+	if err := w.db.Where("livestream_session_id = ?", w.ended.ID).First(&rec).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := w.db.Model(&model.Class{}).Where("id = ?", w.classID).Update("status", "archived").Error; err != nil {
+		t.Fatal(err)
+	}
+	other := w.session(model.LivestreamStatusEnded, -5*time.Hour, 100, false)
+	if _, err := w.recs.AddExternal(w.ctx, w.teacher, false, other.ID, dto.AddExternalRecordingRequest{URL: "https://playback.eeo.cn/v.mp4"}); !errors.Is(err, ErrClassArchived) {
+		t.Fatalf("lớp lưu trữ: muốn ErrClassArchived, nhận %v", err)
+	}
+	if _, err := w.recs.StartImport(w.ctx, w.teacher, false, w.ended.ID, rec.ID); !errors.Is(err, ErrClassArchived) {
+		t.Fatalf("lớp lưu trữ không được sao: %v", err)
+	}
+	// Vẫn xem được bản ghi của lớp lưu trữ.
+	if items, err := w.recs.List(w.ctx, w.student, false, w.ended.ID); err != nil || len(items) != 5 {
+		t.Fatalf("lớp lưu trữ vẫn xem được: %d, %v", len(items), err)
 	}
 }
 
@@ -171,176 +222,57 @@ func TestExternalRecordingAccessMatrixAndPartOrder(t *testing.T) {
 	}
 }
 
-// mp4Server: /file trả size byte (chunked=true thì không có Content-Length); /start chuyển hướng tới /file;
-// /away chuyển hướng tới host không được phép; /missing trả 404.
-func mp4Server(t *testing.T, size int, chunked bool) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/start":
-			http.Redirect(rw, r, "/file", http.StatusFound)
-		case "/away":
-			http.Redirect(rw, r, "https://evil.example.com/file", http.StatusFound)
-		case "/file":
-			rw.Header().Set("Content-Type", "video/mp4")
-			if !chunked {
-				rw.Header().Set("Content-Length", fmt.Sprint(size))
-			}
-			chunk := make([]byte, 32<<10)
-			for left := size; left > 0; left -= len(chunk) {
-				if left < len(chunk) {
-					chunk = chunk[:left]
-				}
-				if _, err := rw.Write(chunk); err != nil {
-					return
-				}
-				if f, ok := rw.(http.Flusher); ok && chunked {
-					f.Flush()
-				}
-			}
-		default:
-			http.NotFound(rw, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func (w *externalRecWorld) addFrom(srv *httptest.Server, path string) uuid.UUID {
-	w.t.Helper()
-	item, err := w.add(w.teacher, srv.URL+path, nil)
+func TestImportErrorVisibleOnlyToSessionManagers(t *testing.T) {
+	w := newExternalRecWorld(t, "playback.eeo.cn")
+	item, err := w.add(w.teacher, "https://playback.eeo.cn/v/1.mp4", nil)
 	if err != nil {
-		w.t.Fatal(err)
-	}
-	return item.ID
-}
-
-func TestExternalRecordingImportSuccessIsIdempotent(t *testing.T) {
-	w := newExternalRecWorld(t, "playback.eeo.cn")
-	srv := mp4Server(t, 300<<10, false)
-	w.useTestServer(srv)
-	id := w.addFrom(srv, "/start") // chuyển hướng trong cùng host được phép
-
-	if _, err := w.recs.StartImport(w.ctx, w.student, false, w.ended.ID, id); !IsForbiddenErr(err) {
-		t.Fatalf("học viên không được sao bản ghi: %v", err)
-	}
-	res, err := w.recs.StartImport(w.ctx, w.teacher, false, w.ended.ID, id)
-	if err != nil || res.ImportStatus != "pending" {
-		t.Fatalf("muốn pending, nhận %+v, %v", res, err)
-	}
-	rec := w.row(id)
-	wantKey := fmt.Sprintf("recordings/%s/%s.mp4", w.ended.ID, id)
-	if rec.ImportStatus != model.RecordingImportDone || rec.FileKey != wantKey || rec.SourceURL == nil || rec.ImportError != nil {
-		t.Fatalf("sao xong phải có file_key, giữ source_url: %+v", rec)
-	}
-	if w.uploader.bytes != 300<<10 {
-		t.Fatalf("uploader nhận %d byte, muốn %d", w.uploader.bytes, 300<<10)
-	}
-	items, err := w.recs.List(w.ctx, w.linkedParent, false, w.ended.ID)
-	if err != nil || len(items) != 1 || items[0].Source != "hosted" || items[0].ImportStatus != "done" ||
-		items[0].PlaybackURL == nil || !strings.Contains(*items[0].PlaybackURL, "minio.test") {
-		t.Fatalf("sau khi sao phải phát từ MinIO: %+v, %v", items, err)
-	}
-	again, err := w.recs.StartImport(w.ctx, w.teacher, false, w.ended.ID, id)
-	if err != nil || again.ImportStatus != "done" || w.uploader.calls != 1 {
-		t.Fatalf("gọi lại khi đã xong không được sao lần nữa: %+v, %v, calls=%d", again, err, w.uploader.calls)
-	}
-}
-
-func TestExternalRecordingImportRunsOnceWhilePending(t *testing.T) {
-	w := newExternalRecWorld(t, "playback.eeo.cn")
-	srv := mp4Server(t, 1024, false)
-	w.useTestServer(srv)
-	id := w.addFrom(srv, "/file")
-	var queued []func()
-	w.recs.external.spawn = func(f func()) { queued = append(queued, f) } // job chưa chạy: bản ghi còn pending
-	for i := 0; i < 3; i++ {
-		res, err := w.recs.StartImport(w.ctx, w.teacher, false, w.ended.ID, id)
-		if err != nil || res.ImportStatus != "pending" {
-			t.Fatalf("lần %d: %+v, %v", i, res, err)
-		}
-	}
-	if len(queued) != 1 {
-		t.Fatalf("đang pending chỉ được mở một job, có %d", len(queued))
-	}
-	queued[0]()
-	if rec := w.row(id); rec.ImportStatus != model.RecordingImportDone {
-		t.Fatalf("job chạy xong phải done: %+v", rec)
-	}
-}
-
-func TestExternalRecordingImportSizeCap(t *testing.T) {
-	for name, chunked := range map[string]bool{"có Content-Length": false, "chunked": true} {
-		t.Run(name, func(t *testing.T) {
-			w := newExternalRecWorld(t, "playback.eeo.cn")
-			srv := mp4Server(t, 3<<20, chunked) // 3 MiB > giới hạn 1 MiB
-			w.useTestServer(srv)
-			id := w.addFrom(srv, "/file")
-			if _, err := w.recs.StartImport(w.ctx, w.teacher, false, w.ended.ID, id); err != nil {
-				t.Fatal(err)
-			}
-			rec := w.row(id)
-			if rec.ImportStatus != model.RecordingImportFailed || rec.FileKey != "" || rec.ImportError == nil ||
-				!strings.Contains(*rec.ImportError, "vượt giới hạn") {
-				t.Fatalf("vượt giới hạn phải failed, không có file_key: %+v", rec)
-			}
-			if w.uploader.bytes > 1<<20 {
-				t.Fatalf("uploader đọc %d byte, vượt giới hạn", w.uploader.bytes)
-			}
-		})
-	}
-}
-
-func TestExternalRecordingImportFailuresAndRetry(t *testing.T) {
-	w := newExternalRecWorld(t, "playback.eeo.cn")
-	srv := mp4Server(t, 2048, false)
-	w.useTestServer(srv)
-
-	for path, want := range map[string]string{"/missing": "HTTP 404"} {
-		id := w.addFrom(srv, path)
-		if _, err := w.recs.StartImport(w.ctx, w.teacher, false, w.ended.ID, id); err != nil {
-			t.Fatal(err)
-		}
-		rec := w.row(id)
-		if rec.ImportStatus != model.RecordingImportFailed || rec.ImportError == nil || !strings.Contains(*rec.ImportError, want) {
-			t.Fatalf("%s: muốn failed chứa %q, nhận %+v", path, want, rec)
-		}
-		// Chạy lại được sau failed: đổi link gốc sang file có thật rồi sao lại.
-		if err := w.db.Model(&model.LivestreamRecording{}).Where("id = ?", id).Update("source_url", srv.URL+"/file").Error; err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.recs.StartImport(w.ctx, w.teacher, false, w.ended.ID, id); err != nil {
-			t.Fatal(err)
-		}
-		if rec := w.row(id); rec.ImportStatus != model.RecordingImportDone || rec.ImportError != nil {
-			t.Fatalf("chạy lại sau failed phải done: %+v", rec)
-		}
-	}
-
-	// Chuyển hướng ra host KHÔNG được phép: dừng, failed.
-	id := w.addFrom(srv, "/away")
-	if _, err := w.recs.StartImport(w.ctx, w.teacher, false, w.ended.ID, id); err != nil {
 		t.Fatal(err)
 	}
-	if rec := w.row(id); rec.ImportStatus != model.RecordingImportFailed || !strings.Contains(*rec.ImportError, "chuyển hướng") {
-		t.Fatalf("chuyển hướng ra host lạ phải failed: %+v", rec)
+	reason := importReasonTooLarge
+	if err := w.db.Model(&model.LivestreamRecording{}).Where("id = ?", item.ID).
+		Updates(map[string]interface{}{"import_status": "failed", "import_error": reason}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		user uuid.UUID
+		see  bool
+	}{"giáo viên lớp": {w.teacher, true}, "host": {w.host, true}, "học viên": {w.student, false}, "phụ huynh liên kết": {w.linkedParent, false}} {
+		items, err := w.recs.List(w.ctx, c.user, false, w.ended.ID)
+		if err != nil || len(items) != 1 || items[0].ImportStatus != "failed" {
+			t.Fatalf("%s: %+v, %v", name, items, err)
+		}
+		got := items[0].ImportError != nil && *items[0].ImportError == reason
+		if got != c.see || (!c.see && items[0].ImportError != nil) {
+			t.Errorf("%s: thấy import_error = %v, muốn %v", name, items[0].ImportError, c.see)
+		}
+	}
+	// Admin (không thuộc lớp) cũng thấy.
+	if items, err := w.recs.List(w.ctx, w.other, true, w.ended.ID); err != nil || items[0].ImportError == nil {
+		t.Fatalf("admin phải thấy import_error: %+v, %v", items, err)
 	}
 }
 
-func TestExternalRecordingImportBlocksPrivateAddressAfterDNS(t *testing.T) {
-	// "localhost" là tên host (qua được kiểm link) nhưng phân giải về 127.0.0.1: dialer phải chặn.
-	w := newExternalRecWorld(t, "localhost")
-	srv := mp4Server(t, 1024, false)
-	u, _ := url.Parse(srv.URL)
-	w.recs.external.client = w.recs.external.guard.httpClient(srv.Client().Transport.(*http.Transport))
-	id := w.addFrom(&httptest.Server{URL: "https://localhost:" + u.Port()}, "/file")
-	if _, err := w.recs.StartImport(w.ctx, w.teacher, false, w.ended.ID, id); err != nil {
-		t.Fatal(err)
+func TestRecordingURLGuardRules(t *testing.T) {
+	for _, ip := range []string{"0.1.2.3", "100.64.0.1", "192.0.0.8", "198.19.255.1", "240.0.0.1", "64:ff9b::a00:1",
+		"2002:a00:1::1", "::ffff:127.0.0.1", "169.254.169.254", "fd00:ec2::254", "::1"} {
+		if !blockedRecordingIP(netIP(t, ip)) {
+			t.Errorf("%s phải bị chặn", ip)
+		}
 	}
-	if rec := w.row(id); rec.ImportStatus != model.RecordingImportFailed || !strings.Contains(*rec.ImportError, "nội bộ") {
-		t.Fatalf("địa chỉ nội bộ phải bị chặn khi kết nối: %+v", rec)
+	for _, ip := range []string{"8.8.8.8", "2606:4700::1111", "47.246.1.1"} {
+		if blockedRecordingIP(netIP(t, ip)) {
+			t.Errorf("%s là địa chỉ công khai, không được chặn", ip)
+		}
 	}
-	if w.uploader.calls != 0 {
-		t.Fatal("không được ghi gì vào MinIO")
+	g := newRecordingURLGuard("cdn.example.com")
+	long := "https://cdn.example.com/v.mp4?sig=" + strings.Repeat("a", 3000)
+	if _, err := g.check(long, recordingURLMaxLen); err == nil {
+		t.Error("link GV nhập dài quá 1000 ký tự phải bị từ chối")
+	}
+	if _, err := g.check(long, recordingRedirectMaxLen); err != nil {
+		t.Errorf("đích chuyển hướng ký sẵn dài phải được nhận: %v", err)
+	}
+	if got := clipRunes(strings.Repeat("ệ", 300), 200); len([]rune(got)) != 200 || !strings.HasPrefix(got, "ệ") {
+		t.Errorf("cắt theo ký tự sai: %d ký tự", len([]rune(got)))
 	}
 }

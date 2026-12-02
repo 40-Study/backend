@@ -41,3 +41,38 @@ func (r *LivestreamRecordingRepository) FinishImport(ctx context.Context, id uui
 		Where("id = ? AND import_status = 'pending' AND import_started_at = ?", id, startedAt).
 		Updates(updates).Error
 }
+
+// CreateExternalCapped chèn một bản ghi ngoài CHỈ khi phiên còn dưới maxPerSession bản ghi có source_url. Khoá
+// advisory theo phiên trong transaction để hai request thêm song song không cùng vượt giới hạn. false = đã đủ.
+func (r *LivestreamRecordingRepository) CreateExternalCapped(ctx context.Context, rec *model.LivestreamRecording, maxPerSession int) (bool, error) {
+	created := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "live_rec_external:"+rec.LivestreamSessionID.String()).Error; err != nil {
+			return err
+		}
+		var n int64
+		if err := tx.Model(&model.LivestreamRecording{}).
+			Where("livestream_session_id = ? AND source_url IS NOT NULL", rec.LivestreamSessionID).Count(&n).Error; err != nil {
+			return err
+		}
+		if n >= int64(maxPerSession) {
+			return nil
+		}
+		created = true
+		return tx.Create(rec).Error
+	})
+	return created && err == nil, err
+}
+
+// FailStaleImports chuyển các lần sao 'pending' bắt đầu trước staleBefore (tiến trình đã chết, vd máy chủ khởi động
+// lại) sang 'failed' kèm reason, để GV thấy và bấm chạy lại. sessionID nil = mọi phiên (quét lúc khởi động). Chỉ đụng
+// dòng đã quá hạn nên chạy được song song trên nhiều instance.
+func (r *LivestreamRecordingRepository) FailStaleImports(ctx context.Context, sessionID *uuid.UUID, staleBefore time.Time, reason string) (int64, error) {
+	q := r.db.WithContext(ctx).Model(&model.LivestreamRecording{}).
+		Where("import_status = 'pending' AND (import_started_at IS NULL OR import_started_at < ?)", staleBefore)
+	if sessionID != nil {
+		q = q.Where("livestream_session_id = ?", *sessionID)
+	}
+	res := q.Updates(map[string]interface{}{"import_status": model.RecordingImportFailed, "import_error": reason})
+	return res.RowsAffected, res.Error
+}

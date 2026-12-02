@@ -99,6 +99,10 @@ type Config struct {
 	// MinIO; RecordingImportMaxBytes: giới hạn kích thước một file khi sao về MinIO.
 	RecordingExternalHosts  string `mapstructure:"RECORDING_EXTERNAL_HOSTS"`
 	RecordingImportMaxBytes int64  `mapstructure:"RECORDING_IMPORT_MAX_BYTES"`
+	// RecordingImportConcurrency: số lần sao chạy cùng lúc trên một instance (mỗi lần giữ một bộ đệm 16 MiB);
+	// RecordingExternalMaxPerSession: số bản ghi ngoài tối đa của một buổi.
+	RecordingImportConcurrency     int `mapstructure:"RECORDING_IMPORT_CONCURRENCY"`
+	RecordingExternalMaxPerSession int `mapstructure:"RECORDING_EXTERNAL_MAX_PER_SESSION"`
 	// StreakFreezePriceCoins: giá một lượt đóng băng chuỗi học (xu).
 	StreakFreezePriceCoins int64 `mapstructure:"STREAK_FREEZE_PRICE_COINS"`
 	// LearningEventRetentionDays (lane BE-TRACK): số ngày giữ sự kiện thô learning_session_events; phiên đã tổng hợp
@@ -272,6 +276,8 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("LIVEKIT_EGRESS_S3_ENDPOINT", "")
 	viper.SetDefault("RECORDING_EXTERNAL_HOSTS", DefaultRecordingExternalHosts)
 	viper.SetDefault("RECORDING_IMPORT_MAX_BYTES", DefaultRecordingImportMaxBytes)
+	viper.SetDefault("RECORDING_IMPORT_CONCURRENCY", DefaultRecordingImportConcurrency)
+	viper.SetDefault("RECORDING_EXTERNAL_MAX_PER_SESSION", DefaultRecordingExternalMaxPerSession)
 	// 50 xu ~ một bài học hoàn thành vài lần: đủ "đắt" để freeze là lựa chọn có cân nhắc, không rẻ tới mức mua tích trữ.
 	viper.SetDefault("STREAK_FREEZE_PRICE_COINS", DefaultStreakFreezePriceCoins)
 	viper.SetDefault("LEARNING_EVENT_RETENTION_DAYS", DefaultLearningEventRetentionDays)
@@ -482,8 +488,10 @@ func (c *Config) ResolvedAllowedOrigins() string {
 
 // Mặc định bản ghi ngoài: link phát của ClassIn; mỗi file sao về MinIO tối đa 2 GiB.
 const (
-	DefaultRecordingExternalHosts        = "playback.eeo.cn"
-	DefaultRecordingImportMaxBytes int64 = 2 << 30
+	DefaultRecordingExternalHosts               = "playback.eeo.cn"
+	DefaultRecordingImportMaxBytes        int64 = 2 << 30
+	DefaultRecordingImportConcurrency           = 2
+	DefaultRecordingExternalMaxPerSession       = 20
 )
 
 // DefaultTrustedProxies (review PR #69 BLOCKER, QA 260927): mac dinh khi TRUSTED_PROXIES rong —

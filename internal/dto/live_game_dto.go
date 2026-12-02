@@ -27,6 +27,8 @@ type RecordingItemResponse struct {
 	Source       string `json:"source"`
 	ImportStatus string `json:"import_status"`
 	Part         *int   `json:"part"`
+	// ImportError: lý do ngắn của lần sao thất bại; CHỈ có với người quản trị phiên, người khác không có trường này.
+	ImportError *string `json:"import_error,omitempty"`
 }
 
 // AddExternalRecordingRequest: POST /api/livestream/:id/recordings/external.
