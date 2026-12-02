@@ -65,7 +65,7 @@ func (f *fakeRecStore) ListBySession(_ context.Context, sessionID uuid.UUID) ([]
 			out = append(out, *r)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
+	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Before(out[j].StartedAt) })
 	return out, nil
 }
 func (f *fakeRecStore) UpdateIfOpen(_ context.Context, id uuid.UUID, u map[string]interface{}) error {

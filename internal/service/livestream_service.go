@@ -676,7 +676,8 @@ func (s *LivestreamService) resolveJoinRole(ctx context.Context, userID uuid.UUI
 		return "", fmt.Errorf("failed to load class: %w", err)
 	}
 	if class == nil {
-		return "", errors.New("class not found")
+		// Lớp đã xoá mềm: lỗi chuẩn (404 ở handler), không phải một errors.New trùng chữ mà handler không nhận ra (500).
+		return "", ErrClassNotFound
 	}
 
 	isTeacher, err := s.isClassTeacherOrInstructor(ctx, userID, class)

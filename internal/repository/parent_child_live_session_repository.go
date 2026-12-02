@@ -11,12 +11,18 @@ import (
 // childClassSessionsWhere: MỘT định nghĩa "buổi live của lớp con đang học", dùng chung cho danh sách của phụ huynh
 // (ListChildLiveSessions) và cổng quyền xem bản ghi (ParentCanViewSessionRecordings) để hai nơi không lệch nhau: phiên
 // thuộc một lớp chưa xoá mềm mà học viên childExpr đang là thành viên active (StudentClassActiveCondition, cùng định
-// nghĩa thành viên với lối vào phòng của học viên). Cột trần là của livestream_sessions (truy vấn trên Model phiên).
+// nghĩa thành viên với lối vào phòng của học viên), và học viên KHÔNG bị kick khỏi chính phiên đó (con bị kick thì
+// phụ huynh cũng không xem, như con). Cột trần là của livestream_sessions (truy vấn trên Model phiên). childExpr xuất
+// hiện childExprUses lần (truyền đủ số tham số khi childExpr là "?").
 func childClassSessionsWhere(childExpr string) string {
 	return `livestream_sessions.class_id IN (SELECT class_id FROM student_classes WHERE student_id = ` + childExpr + ` AND ` +
 		StudentClassActiveCondition + `)
-	AND livestream_sessions.class_id IN (SELECT id FROM classes WHERE deleted_at IS NULL)`
+	AND livestream_sessions.class_id IN (SELECT id FROM classes WHERE deleted_at IS NULL)
+	AND NOT EXISTS (SELECT 1 FROM participants kp WHERE kp.session_id = livestream_sessions.id AND kp.user_id = ` + childExpr + `
+		AND kp.is_kicked AND kp.deleted_at IS NULL)`
 }
+
+const childExprUses = 2
 
 // ChildLiveSessionExtras: tên lớp và cờ có bản ghi completed của một phiên.
 type ChildLiveSessionExtras struct {
@@ -29,7 +35,11 @@ type ChildLiveSessionExtras struct {
 // bắt đầu tính là ended), với viewerID = phụ huynh (không bao giờ là chủ buổi).
 func (r *ParentChildReadRepository) ListChildLiveSessions(ctx context.Context, parentID, childID uuid.UUID, statuses []string, page, pageSize int) ([]model.LivestreamSession, map[uuid.UUID]ChildLiveSessionExtras, int64, error) {
 	base := func() *gorm.DB {
-		q := r.db.WithContext(ctx).Model(&model.LivestreamSession{}).Where(childClassSessionsWhere("?"), childID)
+		childArgs := make([]interface{}, childExprUses)
+		for i := range childArgs {
+			childArgs[i] = childID
+		}
+		q := r.db.WithContext(ctx).Model(&model.LivestreamSession{}).Where(childClassSessionsWhere("?"), childArgs...)
 		if cond, args := livestreamStatusCondition(statuses, parentID); cond != "" {
 			q = q.Where(cond, args...)
 		}

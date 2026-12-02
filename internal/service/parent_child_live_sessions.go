@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/utils"
 )
 
 // ListChildLiveSessions: buổi live của các lớp con đang học, để phụ huynh mở bản ghi buổi đã kết thúc
@@ -15,9 +16,7 @@ func (s *ParentChildService) ListChildLiveSessions(ctx context.Context, parentID
 	if _, err := verifyParentChildRelation(ctx, s.parentStudentRepo, parentID, childID); err != nil {
 		return nil, err
 	}
-	if page < 1 {
-		page = 1
-	}
+	page = utils.ClampPage(page)
 	if pageSize < 1 || pageSize > 100 {
 		pageSize = 20
 	}

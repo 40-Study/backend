@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -54,7 +55,7 @@ func (w *recordingAccessWorld) recording(sessionID uuid.UUID, startedAt time.Tim
 func (w *recordingAccessWorld) canView(userID uuid.UUID, sessionID uuid.UUID) bool {
 	w.t.Helper()
 	_, err := w.svc.ViewableSession(w.ctx, userID, false, sessionID)
-	if err != nil && !errors.Is(err, ErrNotSessionMember) {
+	if err != nil && !errors.Is(err, ErrNotSessionMember) && !errors.Is(err, ErrClassNotFound) && !errors.Is(err, ErrParticipantKicked) {
 		w.t.Fatalf("lỗi không mong đợi: %v", err)
 	}
 	return err == nil
@@ -222,4 +223,88 @@ func TestSessionListPagesAreStableWhenCreatedAtTies(t *testing.T) {
 	if len(seen) != len(want) {
 		t.Fatalf("5 trang cỡ 1 phải ra đủ 5 buổi khác nhau, nhận %d", len(seen))
 	}
+}
+
+func TestParentRecordingAccessEdgeCases(t *testing.T) {
+	w := newRecordingAccessWorld(t)
+	svc := NewParentChildService(repository.NewParentStudentRepository(w.db), w.read, repository.NewSubmissionRepository(w.db))
+	listed := func(p uuid.UUID, id uuid.UUID) bool {
+		t.Helper()
+		out, err := svc.ListChildLiveSessions(w.ctx, p, w.student, []string{"ended"}, 1, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range out.Data {
+			if it.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	setMembership := func(status string) {
+		t.Helper()
+		if err := w.db.Model(&model.StudentClass{}).Where("student_id = ? AND class_id = ?", w.student, w.classID).
+			Update("status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ended := w.session(model.LivestreamStatusEnded, -2*time.Hour, 100, false)
+
+	t.Run("phụ huynh của một học viên khác không ở lớp", func(t *testing.T) {
+		otherChild := w.user("Con nhà khác")
+		p := w.parentOf(otherChild, model.ParentStudentStatusActive)
+		if w.canView(p, ended.ID) {
+			t.Fatal("liên kết active với con không học lớp này không cho xem bản ghi")
+		}
+	})
+
+	t.Run("buổi đã huỷ", func(t *testing.T) {
+		cancelled := w.session(model.LivestreamStatusCancelled, -5*time.Hour, 100, false)
+		if w.canView(w.linkedParent, cancelled.ID) || listed(w.linkedParent, cancelled.ID) {
+			t.Fatal("buổi đã huỷ không mở cho phụ huynh và không có trong danh sách ended")
+		}
+	})
+
+	for _, status := range []string{"completed", "dropped"} {
+		t.Run("con có trạng thái lớp "+status, func(t *testing.T) {
+			setMembership(status)
+			defer setMembership("active")
+			if w.canView(w.linkedParent, ended.ID) || listed(w.linkedParent, ended.ID) {
+				t.Fatalf("con %s lớp thì phụ huynh không xem được", status)
+			}
+		})
+	}
+
+	t.Run("con bị kick khỏi buổi", func(t *testing.T) {
+		kicked := w.session(model.LivestreamStatusEnded, -4*time.Hour, 100, false)
+		mustCreate(t, w.db, &model.Participant{SessionID: kicked.ID, UserID: w.student, IsKicked: true})
+		if _, err := w.svc.ViewableSession(w.ctx, w.student, false, kicked.ID); !errors.Is(err, ErrParticipantKicked) {
+			t.Fatalf("con bị kick: muốn ErrParticipantKicked, nhận %v", err)
+		}
+		if w.canView(w.linkedParent, kicked.ID) || listed(w.linkedParent, kicked.ID) {
+			t.Fatal("con bị kick thì phụ huynh cũng không xem, và buổi không có trong danh sách")
+		}
+		if !w.canView(w.linkedParent, ended.ID) || !listed(w.linkedParent, ended.ID) {
+			t.Fatal("buổi khác con không bị kick vẫn xem được")
+		}
+	})
+
+	t.Run("page khổng lồ không tràn offset", func(t *testing.T) {
+		out, err := svc.ListChildLiveSessions(w.ctx, w.linkedParent, w.student, nil, math.MaxInt, 100)
+		if err != nil || len(out.Data) != 0 || out.Page != 100000 {
+			t.Fatalf("muốn trang rỗng đã kẹp về 100000: %+v, %v", out, err)
+		}
+	})
+
+	t.Run("lớp đã xoá mềm", func(t *testing.T) {
+		if err := w.db.Delete(&model.Class{}, "id = ?", w.classID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if w.canView(w.linkedParent, ended.ID) || listed(w.linkedParent, ended.ID) {
+			t.Fatal("lớp đã xoá thì phụ huynh không xem được")
+		}
+		if _, err := w.svc.ViewableSession(w.ctx, w.student, false, ended.ID); !errors.Is(err, ErrClassNotFound) {
+			t.Fatalf("lớp đã xoá: muốn ErrClassNotFound (404), nhận %v", err)
+		}
+	})
 }
