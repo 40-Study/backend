@@ -1,0 +1,213 @@
+package handler
+
+import (
+	"context"
+	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
+	"io"
+	"study.com/v1/internal/apperr"
+	"study.com/v1/internal/middleware"
+	"study.com/v1/internal/service"
+	"time"
+)
+
+type StudyAccess func(context.Context, service.StudyScope, uuid.UUID, bool, bool) (bool, error)
+type StudyLessonResolver func(context.Context, service.StudyScope) string
+type StudyAssistHandler struct {
+	svc            *service.StudyAssistService
+	access         StudyAccess
+	permissions    *middleware.PermissionChecker
+	lessonResolver StudyLessonResolver
+	names          func(context.Context, []string) map[string]string
+}
+
+func (h *StudyAssistHandler) Document(c *fiber.Ctx) error {
+	scope := service.StudyScope{LessonID: c.FormValue("lesson_id"), SessionID: c.FormValue("session_id")}
+	if _, _, _, err := h.authorize(c, scope, false); err != nil {
+		return studyError(c, err)
+	}
+	file, err := c.FormFile("file")
+	if err != nil || file.Size > service.MaxTeachingFileBytes {
+		return aiBadBody(c)
+	}
+	stream, err := file.Open()
+	if err != nil {
+		return aiBadBody(c)
+	}
+	defer stream.Close()
+	raw, err := io.ReadAll(io.LimitReader(stream, service.MaxTeachingFileBytes+1))
+	if err != nil {
+		return aiBadBody(c)
+	}
+	doc, err := service.ExtractTeachingDocument(file.Filename, raw)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"message": service.ErrTeachingFile.Error()})
+	}
+	return c.JSON(fiber.Map{"data": doc})
+}
+
+func NewStudyAssistHandler(s *service.StudyAssistService, a StudyAccess, p *middleware.PermissionChecker) *StudyAssistHandler {
+	return &StudyAssistHandler{svc: s, access: a, permissions: p}
+}
+
+func (h *StudyAssistHandler) WithLessonResolver(resolver StudyLessonResolver) *StudyAssistHandler {
+	h.lessonResolver = resolver
+	return h
+}
+
+func (h *StudyAssistHandler) WithNames(resolver func(context.Context, []string) map[string]string) *StudyAssistHandler {
+	h.names = resolver
+	return h
+}
+func (h *StudyAssistHandler) authorize(c *fiber.Ctx, scope service.StudyScope, generate bool) (key, user string, teacher bool, err error) {
+	id, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok || id == uuid.Nil {
+		return "", "", false, &apperr.KnownError{Status: 401, Message: "Vui lòng đăng nhập.", Code: "ERR_UNAUTHORIZED"}
+	}
+	key, err = service.StudyScopeKey(scope, id)
+	if err != nil {
+		return
+	}
+	user = id.String()
+	teacher, err = h.access(c.Context(), scope, id, isAdminActor(c, h.permissions, id), generate)
+	return
+}
+func studyError(c *fiber.Ctx, e error) error { return respondAIError(c, e) }
+func (h *StudyAssistHandler) Generate(c *fiber.Ctx) error {
+	var in service.StudyGenerate
+	if c.BodyParser(&in) != nil {
+		return aiBadBody(c)
+	}
+	key, _, _, err := h.authorize(c, in.StudyScope, true)
+	if err != nil {
+		return studyError(c, err)
+	}
+	pool, err := h.svc.Generate(c.Context(), key, in)
+	if err != nil {
+		return studyError(c, err)
+	}
+	// Answers stay in Redis until submission. A teacher uses the same learner-safe response.
+	return c.JSON(fiber.Map{"data": fiber.Map{"summary": pool.Summary, "is_teachable": pool.Teachable, "count": len(pool.Questions), "created_at": pool.CreatedAt}})
+}
+
+func (h *StudyAssistHandler) Transcribe(c *fiber.Ctx) error {
+	scope := service.StudyScope{LessonID: c.FormValue("lesson_id"), SessionID: c.FormValue("session_id")}
+	_, _, teacher, err := h.authorize(c, scope, true)
+	if err != nil {
+		return studyError(c, err)
+	}
+	if !teacher {
+		return studyError(c, apperr.Forbidden("Chỉ giáo viên phụ trách được chép lời bài giảng."))
+	}
+	file, err := c.FormFile("audio")
+	if err != nil || file.Size <= 0 || file.Size > 3<<20 {
+		return aiBadBody(c)
+	}
+	opened, err := file.Open()
+	if err != nil {
+		return aiBadBody(c)
+	}
+	defer opened.Close()
+	segments, err := h.svc.Transcribe(c.Context(), opened)
+	if err != nil {
+		return studyError(c, err)
+	}
+	return c.JSON(fiber.Map{"data": fiber.Map{"segments": segments}})
+}
+func (h *StudyAssistHandler) Next(c *fiber.Ctx) error {
+	var in service.StudyScope
+	if c.BodyParser(&in) != nil {
+		return aiBadBody(c)
+	}
+	key, user, teacher, err := h.authorize(c, in, false)
+	if err != nil {
+		return studyError(c, err)
+	}
+	if teacher && in.SessionID != "" {
+		return c.JSON(fiber.Map{"data": nil})
+	}
+	ticket, err := h.svc.Next(c.Context(), key, user, in.SessionID != "")
+	if err != nil {
+		return studyError(c, err)
+	}
+	return c.JSON(fiber.Map{"data": ticket, "server_time": time.Now().UTC()})
+}
+func (h *StudyAssistHandler) Answer(c *fiber.Ctx) error {
+	var in struct {
+		service.StudyScope
+		TicketID string `json:"ticket_id"`
+		Choice   *int   `json:"choice"`
+	}
+	if c.BodyParser(&in) != nil {
+		return aiBadBody(c)
+	}
+	key, user, _, err := h.authorize(c, in.StudyScope, false)
+	if err != nil {
+		return studyError(c, err)
+	}
+	result, err := h.svc.Answer(c.Context(), key, user, in.TicketID, in.Choice)
+	if err != nil {
+		return studyError(c, err)
+	}
+	return c.JSON(fiber.Map{"data": result})
+}
+func (h *StudyAssistHandler) Report(c *fiber.Ctx) error {
+	var in service.StudyScope
+	if c.BodyParser(&in) != nil {
+		return aiBadBody(c)
+	}
+	key, user, teacher, err := h.authorize(c, in, false)
+	if err != nil {
+		return studyError(c, err)
+	}
+	report, err := h.svc.Report(c.Context(), key, user, teacher)
+	if err != nil {
+		return studyError(c, err)
+	}
+	if h.names != nil {
+		ids := make([]string, 0, len(report))
+		for _, row := range report {
+			ids = append(ids, row.UserID)
+		}
+		names := h.names(c.Context(), ids)
+		for i := range report {
+			report[i].UserName = names[report[i].UserID]
+		}
+	}
+	return c.JSON(fiber.Map{"data": report})
+}
+
+func (h *StudyAssistHandler) Observe(c *fiber.Ctx) error {
+	var in service.StudyObservation
+	if c.BodyParser(&in) != nil {
+		return aiBadBody(c)
+	}
+	key, user, _, err := h.authorize(c, in.StudyScope, false)
+	if err != nil {
+		return studyError(c, err)
+	}
+	if err = h.svc.Observe(c.Context(), key, user, in); err != nil {
+		return studyError(c, err)
+	}
+	return c.SendStatus(204)
+}
+
+func (h *StudyAssistHandler) Status(c *fiber.Ctx) error {
+	var in service.StudyScope
+	if c.BodyParser(&in) != nil {
+		return aiBadBody(c)
+	}
+	key, user, _, err := h.authorize(c, in, false)
+	if err != nil {
+		return studyError(c, err)
+	}
+	pool, ticket, err := h.svc.Status(c.Context(), key, user)
+	if err != nil {
+		return studyError(c, err)
+	}
+	lessonID := in.LessonID
+	if lessonID == "" && h.lessonResolver != nil {
+		lessonID = h.lessonResolver(c.Context(), in)
+	}
+	return c.JSON(fiber.Map{"data": fiber.Map{"pool": pool, "ticket": ticket, "server_time": time.Now().UTC(), "lesson_id": lessonID}})
+}

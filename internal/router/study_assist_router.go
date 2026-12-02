@@ -1,0 +1,22 @@
+package router
+
+import (
+	"github.com/gofiber/fiber/v2"
+	"github.com/redis/go-redis/v9"
+	"study.com/v1/internal/config"
+	"study.com/v1/internal/handler"
+	"study.com/v1/internal/middleware"
+)
+
+func SetupStudyAssistRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Client, h *handler.StudyAssistHandler) {
+	auth := middleware.AuthMiddleware(cfg, rdb)
+	origin := middleware.SameOriginRequired(cfg.ResolvedAllowedOrigins())
+	api.Post("/study-assist/generate", origin, middleware.MaxBodyBytes(160<<10), auth, aiUserRateLimit(rdb, "rl:study:generate", 3), h.Generate)
+	api.Post("/study-assist/transcribe", origin, middleware.MaxBodyBytes(4<<20), auth, aiUserRateLimit(rdb, "rl:study:transcribe", 60), h.Transcribe)
+	api.Post("/study-assist/next", origin, auth, aiUserRateLimit(rdb, "rl:study:next", 20), h.Next)
+	api.Post("/study-assist/answer", origin, auth, aiUserRateLimit(rdb, "rl:study:answer", 30), h.Answer)
+	api.Post("/study-assist/report", origin, auth, aiUserRateLimit(rdb, "rl:study:report", 10), h.Report)
+	api.Post("/study-assist/observe", origin, auth, aiUserRateLimit(rdb, "rl:study:observe", 10), h.Observe)
+	api.Post("/study-assist/status", origin, auth, aiUserRateLimit(rdb, "rl:study:status", 10), h.Status)
+	api.Post("/study-assist/document", origin, middleware.MaxBodyBytes(4<<20), auth, aiUserRateLimit(rdb, "rl:study:document", 30), h.Document)
+}
