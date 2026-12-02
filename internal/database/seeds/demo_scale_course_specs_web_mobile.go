@@ -1,0 +1,88 @@
+package seeds
+
+// demo_scale_course_specs_web_mobile.go — khoá học Web (12) và Mobile (6) của bộ seed quy mô lớn.
+// Topics: các chủ đề bài học, ngăn bằng "|"; Tags: tên tag có sẵn (demoTags), ngăn bằng ",".
+
+type scaleCourseSpec struct {
+	Slug, Title, Cat, Level string
+	Price, Discount         int64
+	Cohort                  bool
+	Short, Desc, Tags       string
+	Topics, Project         string
+}
+
+var scaleCourseSpecsWebMobile = []scaleCourseSpec{
+	{"html-css-co-ban-cho-nguoi-moi", "HTML & CSS cơ bản cho người mới bắt đầu", "lap-trinh-web", "beginner", 0, 0, false,
+		"Tự tay dựng trang web đầu tiên chỉ với HTML và CSS.",
+		"Khoá học miễn phí dẫn bạn đi từ thẻ HTML đầu tiên đến bố cục responsive với Flexbox và Grid. Mỗi bài đều có bài tập nhỏ để bạn thực hành ngay.",
+		"CSS", "Cấu trúc một trang HTML|Văn bản, liên kết và hình ảnh|Biểu mẫu và bảng|Selector và mô hình hộp CSS|Flexbox cho bố cục một chiều|CSS Grid cho bố cục hai chiều|Responsive với media query", "Trang giới thiệu bản thân"},
+	{"javascript-hien-dai-es6", "JavaScript hiện đại: từ ES6 đến bất đồng bộ", "lap-trinh-web", "beginner", 399000, 0, false,
+		"Nắm chắc JavaScript hiện đại: let/const, arrow function, module, Promise và async/await.",
+		"Khoá học tập trung vào những tính năng JavaScript bạn dùng hằng ngày khi đi làm: destructuring, spread, module, xử lý bất đồng bộ và thao tác DOM, kèm nhiều bài tập có lời giải.",
+		"JavaScript", "let, const và phạm vi biến|Arrow function và this|Destructuring, spread và rest|Mảng: map, filter, reduce|Module ES|Promise và async/await|Thao tác DOM và sự kiện|Gọi API với fetch", "Ứng dụng danh sách việc cần làm"},
+	{"typescript-tu-co-ban-den-thuc-chien", "TypeScript từ cơ bản đến thực chiến", "lap-trinh-web", "intermediate", 599000, 449000, false,
+		"Viết code JavaScript an toàn hơn với hệ thống kiểu của TypeScript.",
+		"Học TypeScript qua các tình huống thực tế: định nghĩa kiểu cho API, generic, utility type và cấu hình dự án. Phù hợp cho người đã biết JavaScript.",
+		"TypeScript,JavaScript", "Kiểu nguyên thủy và suy luận kiểu|Interface và type alias|Union, intersection và narrowing|Generic|Utility types|Cấu hình tsconfig|Kiểu hoá dữ liệu từ API", "Thư viện kiểu dùng chung cho dự án"},
+	{"nodejs-express-xay-dung-rest-api", "Node.js & Express: xây dựng REST API", "lap-trinh-web", "intermediate", 899000, 0, true,
+		"Thiết kế và triển khai REST API hoàn chỉnh với Node.js, Express và PostgreSQL.",
+		"Từ routing, middleware, xác thực JWT đến phân quyền, validate dữ liệu và triển khai. Khoá học theo lớp, có giảng viên chữa bài hằng tuần.",
+		"Node.js,JavaScript", "Giới thiệu Node.js và npm|Routing với Express|Middleware và xử lý lỗi|Kết nối PostgreSQL|Xác thực JWT|Phân quyền theo vai trò|Validate dữ liệu đầu vào|Viết test cho API|Triển khai lên VPS", "API quản lý thư viện sách"},
+	{"nextjs-fullstack-voi-prisma-va-postgresql", "Next.js fullstack với Prisma và PostgreSQL", "lap-trinh-web", "intermediate", 1490000, 990000, true,
+		"Xây dựng ứng dụng fullstack bằng Next.js App Router, Prisma và PostgreSQL.",
+		"Khoá học dẫn dắt bạn xây một sản phẩm thật: server components, server actions, xác thực, upload ảnh và triển khai lên Vercel.",
+		"Next.js,React,TypeScript", "Tổ chức dự án Next.js App Router|Server Components và Client Components|Prisma schema và migration|Truy vấn dữ liệu với Prisma|Server Actions và form|Đăng nhập với NextAuth|Upload và tối ưu hình ảnh|Caching và revalidate|Triển khai lên Vercel", "Web bán khoá học trực tuyến"},
+	{"tailwind-css-xay-dung-giao-dien-nhanh", "Tailwind CSS: dựng giao diện nhanh và nhất quán", "thiet-ke-ui-ux", "beginner", 299000, 0, false,
+		"Dựng giao diện đẹp, responsive nhanh gấp đôi với Tailwind CSS.",
+		"Làm quen utility-first, tuỳ biến theme, dark mode và xây bộ component dùng lại được cho dự án thực tế.",
+		"Tailwind,CSS", "Tư duy utility-first|Spacing, màu sắc và typography|Responsive và breakpoint|Dark mode|Tuỳ biến theme|Xây component nút và thẻ|Form và trạng thái|Tối ưu bản build", "Landing page cho sản phẩm SaaS"},
+	{"react-hooks-va-quan-ly-state-nang-cao", "React Hooks và quản lý state nâng cao", "lap-trinh-web", "intermediate", 699000, 0, true,
+		"Làm chủ hooks, context, reducer và các thư viện quản lý state phổ biến.",
+		"Sau khoá học bạn biết chọn đúng công cụ quản lý state cho từng bài toán, tránh render thừa và tổ chức code React dễ bảo trì.",
+		"React,JavaScript", "useState và useReducer|useEffect và các lỗi thường gặp|useMemo, useCallback|Context API|Custom hooks|Zustand cho state toàn cục|TanStack Query cho dữ liệu từ server|Tối ưu hiệu năng render", "Trang quản lý đơn hàng"},
+	{"fullstack-web-nodejs-react-mongodb", "Fullstack Web với Node.js, React và MongoDB", "lap-trinh-web", "intermediate", 1890000, 1390000, true,
+		"Khoá học fullstack theo lớp: tự tay làm một sản phẩm web hoàn chỉnh từ frontend đến backend.",
+		"Học theo lộ trình 12 tuần với dự án xuyên suốt, code review hằng tuần và buổi bảo vệ cuối khoá. Phù hợp để chuyển nghề sang lập trình web.",
+		"React,Node.js,JavaScript", "Thiết kế cơ sở dữ liệu với MongoDB|REST API với Express|Xác thực và phân quyền|React: component và routing|Kết nối frontend với API|Quản lý state|Upload tệp và thanh toán thử nghiệm|Kiểm thử và CI|Triển khai Docker", "Mạng xã hội học tập mini"},
+	{"clean-code-va-design-pattern-voi-typescript", "Clean code và Design Pattern với TypeScript", "lap-trinh-web", "advanced", 499000, 0, false,
+		"Viết code dễ đọc, dễ mở rộng với nguyên tắc SOLID và các mẫu thiết kế phổ biến.",
+		"Học cách nhận diện code smell, refactor an toàn và áp dụng mẫu Strategy, Factory, Observer, Decorator vào dự án thực tế.",
+		"TypeScript", "Đặt tên và hàm nhỏ|Nguyên tắc SOLID|Code smell và refactor|Factory và Builder|Strategy và State|Observer và Event emitter|Decorator và Adapter|Kiến trúc phân lớp", "Refactor một module thanh toán"},
+	{"testing-frontend-jest-va-testing-library", "Testing frontend với Jest và Testing Library", "lap-trinh-web", "intermediate", 349000, 0, false,
+		"Viết test tự động cho ứng dụng React để tự tin refactor và phát hành.",
+		"Từ unit test đến integration test, mock API, test form và truy cập, kèm quy trình chạy test trong CI.",
+		"React,JavaScript", "Vì sao cần kiểm thử|Jest cơ bản|Test component với Testing Library|Mô phỏng sự kiện người dùng|Mock API với MSW|Test form và validation|Snapshot và khi nào nên dùng|Chạy test trong CI", "Bộ test cho trang đăng ký"},
+	{"laravel-php-xay-dung-website-thuong-mai", "Laravel: xây dựng website thương mại điện tử", "lap-trinh-web", "intermediate", 1190000, 0, true,
+		"Xây website bán hàng hoàn chỉnh với Laravel, MySQL và thanh toán trực tuyến.",
+		"Khoá học theo lớp, đi từ MVC, Eloquent ORM, giỏ hàng đến tích hợp cổng thanh toán và trang quản trị.",
+		"", "Cài đặt Laravel và cấu trúc MVC|Routing và Blade|Eloquent ORM và quan hệ|Xác thực người dùng|Giỏ hàng và đặt hàng|Tích hợp cổng thanh toán|Trang quản trị|Triển khai lên hosting", "Website bán mỹ phẩm"},
+	{"web-performance-va-seo-ky-thuat", "Web performance và SEO kỹ thuật", "lap-trinh-web", "intermediate", 449000, 0, false,
+		"Làm website tải nhanh hơn và thân thiện hơn với công cụ tìm kiếm.",
+		"Đo lường bằng Lighthouse, tối ưu Core Web Vitals, hình ảnh, font, caching và cấu trúc dữ liệu để cải thiện thứ hạng tìm kiếm.",
+		"Next.js,JavaScript", "Core Web Vitals là gì|Đo bằng Lighthouse và WebPageTest|Tối ưu hình ảnh và font|Code splitting và lazy loading|HTTP caching và CDN|Thẻ meta và dữ liệu có cấu trúc|Sitemap và robots|Theo dõi hiệu năng liên tục", "Tối ưu một trang tin tức"},
+
+	{"react-native-lam-app-ban-hang", "React Native: làm ứng dụng bán hàng đa nền tảng", "lap-trinh-mobile", "intermediate", 999000, 0, true,
+		"Xây ứng dụng bán hàng chạy trên cả iOS và Android bằng React Native và Expo.",
+		"Khoá học theo lớp, làm một app bán hàng có điều hướng, giỏ hàng, thông báo đẩy và kết nối API thật.",
+		"React Native,JavaScript", "Expo và cấu trúc dự án|Component và style trong React Native|Điều hướng với React Navigation|Danh sách hiệu năng cao|Gọi API và lưu trữ cục bộ|Giỏ hàng và thanh toán|Thông báo đẩy|Build và đưa lên cửa hàng ứng dụng", "App bán hàng thời trang"},
+	{"flutter-nang-cao-bloc-va-clean-architecture", "Flutter nâng cao: BLoC và Clean Architecture", "lap-trinh-mobile", "advanced", 1290000, 890000, true,
+		"Tổ chức ứng dụng Flutter lớn bằng BLoC, Clean Architecture và kiểm thử.",
+		"Khoá học nâng cao cho người đã biết Flutter: tách tầng, quản lý state bằng BLoC, dependency injection và viết test cho từng tầng.",
+		"Flutter", "Tổng quan Clean Architecture|Tách tầng domain, data, presentation|BLoC và Cubit|Dependency injection với get_it|Repository và nguồn dữ liệu|Điều hướng với go_router|Kiểm thử BLoC|Kiểm thử widget|CI/CD cho Flutter", "App quản lý chi tiêu cá nhân"},
+	{"swift-ios-co-ban-voi-swiftui", "Lập trình iOS cơ bản với Swift và SwiftUI", "lap-trinh-mobile", "beginner", 899000, 0, false,
+		"Bước đầu làm ứng dụng iPhone bằng Swift và SwiftUI.",
+		"Học ngôn ngữ Swift và xây giao diện khai báo với SwiftUI, lưu dữ liệu với SwiftData và đưa ứng dụng lên TestFlight.",
+		"Swift", "Ngôn ngữ Swift căn bản|Optional và xử lý lỗi|View và modifier trong SwiftUI|Stack, List và điều hướng|State và Binding|Gọi API với async/await|Lưu dữ liệu với SwiftData|Đưa ứng dụng lên TestFlight", "App ghi chú"},
+	{"kotlin-android-jetpack-compose", "Kotlin Android với Jetpack Compose", "lap-trinh-mobile", "intermediate", 949000, 0, true,
+		"Làm ứng dụng Android hiện đại bằng Kotlin và Jetpack Compose.",
+		"Khoá học theo lớp về Kotlin, Compose, Room, Retrofit và kiến trúc MVVM, kết thúc bằng ứng dụng hoàn chỉnh phát hành thử.",
+		"Kotlin", "Kotlin căn bản|Composable và layout|State trong Compose|Điều hướng|ViewModel và MVVM|Room lưu trữ cục bộ|Retrofit gọi API|Coroutines và Flow|Phát hành lên Play Console", "App đọc tin tức"},
+	{"dart-lap-trinh-huong-doi-tuong-cho-flutter", "Dart và lập trình hướng đối tượng cho Flutter", "lap-trinh-mobile", "beginner", 199000, 0, false,
+		"Nắm vững Dart trước khi bước vào Flutter.",
+		"Khoá ngắn giúp bạn thành thạo cú pháp Dart, lập trình hướng đối tượng, null safety và bất đồng bộ với Future và Stream.",
+		"Flutter", "Biến, kiểu dữ liệu và hàm|Collection trong Dart|Lớp và đối tượng|Kế thừa, mixin và interface|Null safety|Future và async/await|Stream", "Chương trình quản lý danh bạ"},
+	{"firebase-cho-ung-dung-di-dong", "Firebase cho ứng dụng di động", "lap-trinh-mobile", "intermediate", 399000, 0, false,
+		"Dùng Firebase làm backend cho ứng dụng di động mà không cần tự dựng máy chủ.",
+		"Xác thực, Firestore, Storage, Cloud Functions và thông báo đẩy, kèm các quy tắc bảo mật thường bị bỏ sót.",
+		"Flutter,Kotlin", "Tạo dự án Firebase|Đăng nhập bằng email và Google|Cloud Firestore căn bản|Quy tắc bảo mật Firestore|Firebase Storage|Cloud Functions|Thông báo đẩy FCM|Analytics và Crashlytics", "App chat nhóm"},
+}
