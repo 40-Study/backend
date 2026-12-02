@@ -358,9 +358,11 @@ func (r *RabbitMQService) ConsumeMessages(
 
 				err := handler(ctx, d.Body)
 				if err != nil {
-					d.Nack(false, true) // retry
-				} else {
-					d.Ack(false)
+					if nackErr := d.Nack(false, true); nackErr != nil { // retry
+						log.Printf("[RabbitMQ] Nack queue=%s failed: %v", queue, nackErr)
+					}
+				} else if ackErr := d.Ack(false); ackErr != nil {
+					log.Printf("[RabbitMQ] Ack queue=%s failed: %v", queue, ackErr)
 				}
 			}
 		}

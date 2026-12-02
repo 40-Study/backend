@@ -17,6 +17,10 @@ const (
 	invitationMaxEmailAttempts = 6
 	invitationRetryBaseDelay   = time.Minute
 	invitationRetryMaxDelay    = 10 * time.Minute
+
+	// invitationEmailLease: thời gian một lần claim giữ lời mời (xem BeginEmailAttempt). Phải NHỎ HƠN
+	// invitationRetryBaseDelay, nếu không bản retry đầu tiên tới khi hợp đồng thuê còn hiệu lực và bị bỏ nhầm.
+	invitationEmailLease = 45 * time.Second
 )
 
 // invitationRetryDelay trả độ chờ trước lần thử kế tiếp, sau khi lần thử thứ `attempt` (>=1) thất bại.
@@ -58,13 +62,15 @@ func (s smtpInvitationSender) SendInvitation(to, studentName, relationship, toke
 
 // InvitationEmailStore lưu trạng thái gửi email của từng lời mời (ParentInvitationRepository thoả mãn).
 type InvitationEmailStore interface {
-	BeginEmailAttempt(ctx context.Context, id uuid.UUID) (attempts int, claimed bool, err error)
+	BeginEmailAttempt(ctx context.Context, id uuid.UUID, lease time.Duration) (attempts int, claimed bool, err error)
 	MarkEmailSent(ctx context.Context, id uuid.UUID) error
-	ScheduleEmailRetry(ctx context.Context, id uuid.UUID, reason string, nextAttemptAt time.Time) error
+	ScheduleEmailRetry(ctx context.Context, id uuid.UUID, reason string, delay time.Duration) error
+	ReleaseEmailLease(ctx context.Context, id uuid.UUID, reason string) error
 	MarkEmailFailed(ctx context.Context, id uuid.UUID, reason string) error
 }
 
-// invitationPublisher là phần của RabbitMQService mà worker dùng để đẩy message gửi lại.
+// invitationPublisher là phần của RabbitMQService mà worker dùng để đẩy message gửi lại. Phải là publish có xác nhận:
+// message gốc chỉ được Ack sau khi broker đã nhận và route được bản gửi lại.
 type invitationPublisher interface {
-	PublishMessage(ctx context.Context, exchange, routingKey string, message interface{}) error
+	PublishConfirmed(ctx context.Context, exchange, routingKey string, message interface{}) error
 }

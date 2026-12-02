@@ -49,6 +49,7 @@ func TestIsPermanentEmailError(t *testing.T) {
 		{"unknown recipient 550", &textproto.Error{Code: 550, Msg: "no such user"}, true},
 		{"invalid address 553", &textproto.Error{Code: 553}, true},
 		{"wrapped 5xx", fmt.Errorf("send: %w", &textproto.Error{Code: 551}), true},
+		{"gmail daily quota 550 5.4.5", &textproto.Error{Code: 550, Msg: "5.4.5 Daily user sending quota exceeded."}, false},
 		{"auth rejected 535", &textproto.Error{Code: 535}, false},
 		{"auth required 530", &textproto.Error{Code: 530}, false},
 		{"network error", errors.New("dial tcp: i/o timeout"), false},

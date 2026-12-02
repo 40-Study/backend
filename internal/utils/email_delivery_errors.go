@@ -39,8 +39,8 @@ func IsReservedEmailDomain(email string) bool {
 // IsPermanentEmailError: true khi gửi lại không thể thành công — người nhận không hợp lệ/bị từ chối vĩnh viễn
 // (SMTP 5xx) hoặc địa chỉ không bao giờ gửi tới (ErrReservedEmailDomain, ErrInvalidEmailAddress).
 // 4xx (tạm thời, vd 454 "Too many login attempts") và lỗi mạng là tạm thời -> được thử lại có backoff.
-// 530/534/535 là lỗi xác thực/cấu hình phía server của ta, không liên quan tới người nhận: coi là tạm thời
-// để lời mời không bị đánh dấu hỏng chỉ vì mật khẩu SMTP đang sai và còn sửa được.
+// Ba loại 5xx KHÔNG phải lỗi của người nhận nên cũng được thử lại có backoff (hết số lần thử thì vẫn bị đánh dấu hỏng):
+// 530/534/535 (xác thực/cấu hình SMTP phía ta) và mã nâng cao 5.4.5 (Gmail: hết hạn mức gửi trong ngày, trả 550).
 func IsPermanentEmailError(err error) bool {
 	if err == nil {
 		return false
@@ -52,6 +52,9 @@ func IsPermanentEmailError(err error) bool {
 	if errors.As(err, &tpErr) {
 		switch tpErr.Code {
 		case 530, 534, 535:
+			return false
+		}
+		if strings.Contains(tpErr.Msg, "5.4.5") {
 			return false
 		}
 		return tpErr.Code >= 500 && tpErr.Code < 600

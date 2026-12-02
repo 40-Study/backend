@@ -43,7 +43,7 @@ type fakeInvitationPublisher struct {
 	err       error
 }
 
-func (f *fakeInvitationPublisher) PublishMessage(_ context.Context, exchange, routingKey string, message interface{}) error {
+func (f *fakeInvitationPublisher) PublishConfirmed(_ context.Context, exchange, routingKey string, message interface{}) error {
 	if f.err != nil {
 		return f.err
 	}
@@ -95,6 +95,14 @@ func (h *retryHarness) deliver(t *testing.T, msg InvitationSendMessage) error {
 	t.Helper()
 	data, _ := json.Marshal(msg)
 	return h.w.handleSendInvitation(context.Background(), data)
+}
+
+// arrive mô phỏng bản retry tới sau khi delay queue giữ đủ lâu (hợp đồng thuê/lần thử kế tiếp đã qua).
+func (h *retryHarness) arrive(t *testing.T, id uuid.UUID) {
+	t.Helper()
+	if err := h.db.Model(&model.ParentInvitation{}).Where("id = ?", id).Update("email_next_attempt_at", time.Now().Add(-time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (h *retryHarness) state(t *testing.T, id uuid.UUID) model.ParentInvitation {
@@ -160,6 +168,9 @@ func TestInvitationWorker_BackoffGrowsThenGivesUpAfterMaxAttempts(t *testing.T) 
 		h.sender.errs = append(h.sender.errs, &textproto.Error{Code: 454, Msg: "Too many login attempts"})
 	}
 	for i := 0; i < invitationMaxEmailAttempts; i++ {
+		if i > 0 {
+			h.arrive(t, msg.InvitationID)
+		}
 		if err := h.deliver(t, msg); err != nil {
 			t.Fatalf("delivery %d: %v", i+1, err)
 		}
@@ -257,17 +268,57 @@ func TestInvitationWorker_SkipsRevokedInvitationAndMissingRow(t *testing.T) {
 	}
 }
 
-// Không đăng ký được retry (broker lỗi) thì đánh dấu hỏng và Ack, không Nack+requeue (vòng lặp SMTP).
-func TestInvitationWorker_RetryPublishFailureMarksFailedInsteadOfRequeue(t *testing.T) {
+// Publish retry lỗi (broker/channel) là lỗi tạm thời: KHÔNG đánh dấu hỏng. Trả lỗi để message được requeue, nhả hợp
+// đồng thuê để lần requeue claim lại được, và vòng này bị chặn bởi số lần thử.
+func TestInvitationWorker_RetryPublishFailureRequeuesAndIsBoundedByAttempts(t *testing.T) {
+	h := newRetryHarness(t)
+	msg := h.seed(t, "parent@gmail.com")
+	for i := 0; i < invitationMaxEmailAttempts; i++ {
+		h.sender.errs = append(h.sender.errs, &textproto.Error{Code: 454})
+	}
+	h.pub.err = errors.New("channel closed")
+
+	if err := h.deliver(t, msg); err == nil {
+		t.Fatal("publish lỗi phải trả lỗi để requeue")
+	}
+	inv := h.state(t, msg.InvitationID)
+	if inv.EmailStatus != model.InvitationEmailStatusPending || inv.EmailNextAttemptAt != nil || inv.EmailAttempts != 1 {
+		t.Fatalf("state = %s attempts %d next %v, want pending/1/nil (nhả hợp đồng thuê)", inv.EmailStatus, inv.EmailAttempts, inv.EmailNextAttemptAt)
+	}
+	// Requeue liên tục: claim lại được mỗi lần, nhưng tới lần thử cuối thì đánh dấu hỏng và dừng.
+	for i := 2; i <= invitationMaxEmailAttempts; i++ {
+		_ = h.deliver(t, msg)
+	}
+	if inv := h.state(t, msg.InvitationID); inv.EmailStatus != model.InvitationEmailStatusFailed || inv.EmailAttempts != invitationMaxEmailAttempts {
+		t.Errorf("state = %s attempts %d, want failed/%d", inv.EmailStatus, inv.EmailAttempts, invitationMaxEmailAttempts)
+	}
+	if len(h.sender.calls) != invitationMaxEmailAttempts {
+		t.Errorf("smtp calls = %d, want %d (bounded)", len(h.sender.calls), invitationMaxEmailAttempts)
+	}
+}
+
+// Hai bản của cùng lời mời tới liên tiếp (redeliver khi Ack hỏng / replica khác): chỉ một bản được gửi, bản kia bị
+// hợp đồng thuê chặn nên không tạo thêm chuỗi retry song song.
+func TestInvitationWorker_DuplicateCopyIsBlockedByLease(t *testing.T) {
 	h := newRetryHarness(t)
 	msg := h.seed(t, "parent@gmail.com")
 	h.sender.errs = []error{&textproto.Error{Code: 454}}
-	h.pub.err = errors.New("channel not ready")
-	if err := h.deliver(t, msg); err != nil {
-		t.Fatalf("err = %v, want nil (Ack)", err)
+	for i := 0; i < 2; i++ {
+		if err := h.deliver(t, msg); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if inv := h.state(t, msg.InvitationID); inv.EmailStatus != model.InvitationEmailStatusFailed {
-		t.Errorf("status = %s, want failed", inv.EmailStatus)
+	if len(h.sender.calls) != 1 || len(h.pub.published) != 1 {
+		t.Errorf("smtp calls %d, retries published %d; want 1 and 1", len(h.sender.calls), len(h.pub.published))
+	}
+	if inv := h.state(t, msg.InvitationID); inv.EmailAttempts != 1 {
+		t.Errorf("attempts = %d, want 1", inv.EmailAttempts)
+	}
+}
+
+func TestInvitationEmailLease_ShorterThanFirstRetryDelay(t *testing.T) {
+	if invitationEmailLease+10*time.Second >= invitationRetryDelay(1) {
+		t.Errorf("lease %v phải nhỏ hơn delay retry đầu %v (kể cả dung sai đồng hồ) để bản retry không bị chặn", invitationEmailLease, invitationRetryDelay(1))
 	}
 }
 
@@ -321,7 +372,7 @@ func TestRabbitMQService_DelayQueueDeadLettersBackToTarget(t *testing.T) {
 	}
 
 	sent := time.Now()
-	if err := svc.PublishMessage(ctx, exchange, delayKey, map[string]string{"k": "v"}); err != nil {
+	if err := svc.PublishConfirmed(ctx, exchange, delayKey, map[string]string{"k": "v"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -331,5 +382,46 @@ func TestRabbitMQService_DelayQueueDeadLettersBackToTarget(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("message không được dead-letter về hàng đích")
+	}
+}
+
+// PublishConfirmed phải báo lỗi khi message không route được vào queue nào (mandatory) — trước đây publish thường trả
+// nil và message biến mất, trong khi bản gốc đã bị Ack.
+func TestRabbitMQService_PublishConfirmedReportsUnroutable(t *testing.T) {
+	cfg := testRabbitConfig()
+	probe, err := amqp.Dial(buildAMQPURL(cfg))
+	if err != nil {
+		msg := fmt.Sprintf("không kết nối được RabbitMQ %s:%s (%v)", cfg.RabbitMQHost, cfg.RabbitMQPort, err)
+		if pgtest.MissingDBAction(os.Getenv("CI")) == "fail" {
+			t.Fatalf("CI=true nhưng %s", msg)
+		}
+		t.Skip(msg + ": bỏ qua test tích hợp")
+	}
+	cleanupCh, err := probe.Channel()
+	if err != nil {
+		probe.Close()
+		t.Fatal(err)
+	}
+	exchange := "test.confirm." + uuid.NewString()[:8]
+	queue := exchange + ".q"
+	t.Cleanup(func() {
+		_, _ = cleanupCh.QueueDelete(queue, false, false, false)
+		_ = cleanupCh.ExchangeDelete(exchange, false, false)
+		_ = probe.Close()
+	})
+	svc, err := NewRabbitMQService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	if err := svc.SetupQueue(exchange, queue, "routable"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := svc.PublishConfirmed(ctx, exchange, "routable", map[string]string{"k": "v"}); err != nil {
+		t.Fatalf("routable publish: %v", err)
+	}
+	if err := svc.PublishConfirmed(ctx, exchange, "no-such-key", map[string]string{"k": "v"}); err == nil || !strings.Contains(err.Error(), "unroutable") {
+		t.Fatalf("unroutable publish err = %v, want unroutable error", err)
 	}
 }

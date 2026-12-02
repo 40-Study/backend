@@ -133,6 +133,14 @@ func (w *InvitationWorker) Start(ctx context.Context) error {
 	return nil
 }
 
+// pause ngủ tối đa d nhưng dừng sớm khi ctx bị huỷ (tắt server không phải chờ).
+func pause(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
 // storeErrorPause: nghỉ trước khi trả lỗi DB lên consumer (Nack + requeue ngay) để DB sập không gây vòng lặp nóng.
 var storeErrorPause = 5 * time.Second
 
@@ -156,14 +164,14 @@ func (w *InvitationWorker) handleSendInvitation(ctx context.Context, data []byte
 		return w.failInvitation(ctx, msg.InvitationID, permanent)
 	}
 
-	attempts, claimed, err := w.store.BeginEmailAttempt(ctx, msg.InvitationID)
+	attempts, claimed, err := w.store.BeginEmailAttempt(ctx, msg.InvitationID, invitationEmailLease)
 	if err != nil {
 		log.Printf("[InvitationWorker] BeginEmailAttempt invitation=%s: %v", msg.InvitationID, err)
-		time.Sleep(storeErrorPause)
+		pause(ctx, storeErrorPause)
 		return err
 	}
 	if !claimed {
-		log.Printf("[InvitationWorker] Bỏ qua invitation=%s: đã gửi/đã hỏng/không còn hiệu lực", msg.InvitationID)
+		log.Printf("[InvitationWorker] Bỏ qua invitation=%s: đã gửi/đã hỏng/không còn hiệu lực/đang được xử lý bởi bản khác", msg.InvitationID)
 		return nil
 	}
 
@@ -216,25 +224,32 @@ func (w *InvitationWorker) permanentRecipientError(email string) error {
 func (w *InvitationWorker) failInvitation(ctx context.Context, id uuid.UUID, reason error) error {
 	if err := w.store.MarkEmailFailed(ctx, id, reason.Error()); err != nil {
 		log.Printf("[InvitationWorker] MarkEmailFailed invitation=%s: %v", id, err)
-		time.Sleep(storeErrorPause)
+		pause(ctx, storeErrorPause)
 		return err
 	}
 	log.Printf("[InvitationWorker] Email failed permanently: invitation=%s reason=%v", id, reason)
 	return nil
 }
 
-// scheduleRetry ghi lần thử kế tiếp vào DB rồi đẩy message vào delay queue tương ứng.
+// scheduleRetry đẩy bản gửi lại vào delay queue (có xác nhận của broker) rồi mới ghi lần thử kế tiếp vào DB; message gốc
+// chỉ được Ack (return nil) sau khi cả hai xong. Publish lỗi là lỗi tạm thời của broker: nhả hợp đồng thuê rồi trả lỗi để
+// message được requeue; số lần thử đã tăng ở BeginEmailAttempt nên vòng này bị chặn bởi invitationMaxEmailAttempts.
 func (w *InvitationWorker) scheduleRetry(ctx context.Context, msg InvitationSendMessage, attempts int, sendErr error) error {
-	delay := invitationRetryDelay(attempts)
-	if err := w.store.ScheduleEmailRetry(ctx, msg.InvitationID, sendErr.Error(), time.Now().Add(delay)); err != nil {
-		log.Printf("[InvitationWorker] ScheduleEmailRetry invitation=%s: %v", msg.InvitationID, err)
-	}
 	if w.publisher == nil {
 		return w.failInvitation(ctx, msg.InvitationID, fmt.Errorf("no queue to schedule retry: %w", sendErr))
 	}
-	if err := w.publisher.PublishMessage(ctx, InvitationExchange, invitationRetryKey(delay), msg); err != nil {
-		log.Printf("[InvitationWorker] publish retry invitation=%s: %v", msg.InvitationID, err)
-		return w.failInvitation(ctx, msg.InvitationID, fmt.Errorf("could not schedule retry (%v): %w", err, sendErr))
+	delay := invitationRetryDelay(attempts)
+	if err := w.publisher.PublishConfirmed(ctx, InvitationExchange, invitationRetryKey(delay), msg); err != nil {
+		log.Printf("[InvitationWorker] publish retry invitation=%s: %v (requeue)", msg.InvitationID, err)
+		if relErr := w.store.ReleaseEmailLease(ctx, msg.InvitationID, sendErr.Error()); relErr != nil {
+			log.Printf("[InvitationWorker] ReleaseEmailLease invitation=%s: %v", msg.InvitationID, relErr)
+		}
+		pause(ctx, storeErrorPause)
+		return err
+	}
+	if err := w.store.ScheduleEmailRetry(ctx, msg.InvitationID, sendErr.Error(), delay); err != nil {
+		// Bản retry đã vào queue; hợp đồng thuê (nhỏ hơn delay nhỏ nhất) hết hạn trước khi nó tới nên vẫn claim được.
+		log.Printf("[InvitationWorker] ScheduleEmailRetry invitation=%s: %v", msg.InvitationID, err)
 	}
 	log.Printf("[InvitationWorker] Retry scheduled: invitation=%s attempt=%d next in %v", msg.InvitationID, attempts+1, delay)
 	return nil

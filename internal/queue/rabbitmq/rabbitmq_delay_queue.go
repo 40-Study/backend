@@ -1,6 +1,8 @@
 package queue
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -25,4 +27,47 @@ func (r *RabbitMQService) SetupDelayQueue(exchange, queue, routingKey, deadLette
 		return err
 	}
 	return ch.QueueBind(queue, routingKey, exchange, false, nil)
+}
+
+// PublishConfirmed publish message persistent với publisher confirm + mandatory, trên channel riêng dùng một lần (confirm
+// mode theo channel, không đụng channel publish chung). Chỉ trả nil khi broker đã nhận VÀ route được vào ít nhất một
+// queue — dùng cho publish mà sau đó message gốc bị Ack nên mất bản này là mất lời mời.
+func (r *RabbitMQService) PublishConfirmed(ctx context.Context, exchange, routingKey string, message interface{}) error {
+	body, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	ch, err := r.openChannel()
+	if err != nil {
+		return fmt.Errorf("open publish channel: %w", err)
+	}
+	defer ch.Close()
+	if err := ch.Confirm(false); err != nil {
+		return fmt.Errorf("enable publisher confirms: %w", err)
+	}
+	returns := ch.NotifyReturn(make(chan amqp.Return, 1))
+
+	conf, err := ch.PublishWithDeferredConfirmWithContext(ctx, exchange, routingKey, true, false, amqp.Publishing{
+		ContentType:  "application/json",
+		Body:         body,
+		DeliveryMode: amqp.Persistent,
+		Timestamp:    time.Now(),
+	})
+	if err != nil {
+		return err
+	}
+	acked, err := conf.WaitContext(ctx)
+	if err != nil {
+		return fmt.Errorf("wait publish confirm: %w", err)
+	}
+	// basic.return được giao trước basic.ack của cùng message trên cùng channel.
+	select {
+	case ret := <-returns:
+		return fmt.Errorf("message unroutable (%s/%s): %d %s", exchange, routingKey, ret.ReplyCode, ret.ReplyText)
+	default:
+	}
+	if !acked {
+		return fmt.Errorf("broker nacked message (%s/%s)", exchange, routingKey)
+	}
+	return nil
 }
