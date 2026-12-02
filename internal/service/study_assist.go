@@ -104,6 +104,12 @@ func (s *StudyAssistService) Generate(ctx context.Context, key string, in StudyG
 			return nil, aiInvalid("Mốc bản chép lời không hợp lệ.")
 		}
 	}
+	// SaveContext chỉ lưu đoạn trong trần; kiểm ở đây để giáo viên nhận 400 rõ ràng, không bị bỏ im lặng.
+	for _, seg := range in.Segments {
+		if len([]rune(seg.Text)) > studyContextMaxSegmentRunes {
+			return nil, aiInvalid("Mỗi đoạn bản chép lời tối đa 2.000 ký tự.")
+		}
+	}
 	if total > 24000 {
 		return nil, aiInvalid("Tối đa 24.000 ký tự ngữ cảnh mỗi đợt.")
 	}
@@ -502,28 +508,63 @@ func studyReport(user string, l studyLearner) StudyReport {
 	return r
 }
 func (s *StudyAssistService) Report(ctx context.Context, key, user string, teacher bool) ([]StudyReport, error) {
+	rows, _, err := s.ReportWithTruncation(ctx, key, user, teacher)
+	return rows, err
+}
+
+// ReportWithTruncation như Report, và cho biết báo cáo giáo viên có bị cắt ở studyReportMaxLearners không.
+func (s *StudyAssistService) ReportWithTruncation(ctx context.Context, key, user string, teacher bool) ([]StudyReport, bool, error) {
 	if s.rdb == nil {
-		return nil, ErrAIUnavailable
+		return nil, false, ErrAIUnavailable
 	}
 	out := []StudyReport{}
 	if !teacher {
 		l, e := s.learner(ctx, key, user)
 		if e != nil {
-			return nil, e
+			return nil, false, e
 		}
-		return append(out, studyReport(user, l)), nil
+		return append(out, studyReport(user, l)), false, nil
 	}
-	rows, e := s.rdb.HGetAll(ctx, studyReportKey(key)).Result()
-	if e != nil {
-		return nil, ErrAIUnavailable
-	}
-	for id, raw := range rows {
-		var l studyLearner
-		if json.Unmarshal([]byte(raw), &l) == nil {
+	return s.teacherLearnerReports(ctx, key)
+}
+
+// studyReportMaxLearners giới hạn số học sinh đọc cho báo cáo giáo viên. Trước đây HGETALL tải mọi bản ghi học sinh
+// của bài/phòng vào RAM trong một lần. Khi vượt ngưỡng báo cáo chỉ gồm các học sinh đọc được trước và có ghi log.
+const studyReportMaxLearners = 1000
+
+// teacherLearnerReports đọc bản ghi học sinh theo trang HSCAN, dừng tại studyReportMaxLearners.
+func (s *StudyAssistService) teacherLearnerReports(ctx context.Context, key string) ([]StudyReport, bool, error) {
+	out := []StudyReport{}
+	seen := map[string]bool{}
+	var cursor uint64
+	for {
+		fields, next, err := s.rdb.HScan(ctx, studyReportKey(key), cursor, "", 100).Result()
+		if err != nil {
+			return nil, false, ErrAIUnavailable
+		}
+		// HSCAN trả xen kẽ [field, value]; có thể lặp field giữa các trang nên khử trùng theo id.
+		for i := 0; i+1 < len(fields); i += 2 {
+			id := fields[i]
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			var l studyLearner
+			if json.Unmarshal([]byte(fields[i+1]), &l) != nil {
+				continue // bản ghi hỏng không chiếm chỗ trong giới hạn
+			}
+			if len(out) >= studyReportMaxLearners {
+				// Chỉ báo cắt khi còn học sinh thứ N+1; đúng N học sinh thì báo cáo đầy đủ.
+				log.Printf("[StudyAssist] teacher report truncated at %d learners", studyReportMaxLearners)
+				return out, true, nil
+			}
 			out = append(out, studyReport(id, l))
 		}
+		cursor = next
+		if cursor == 0 {
+			return out, false, nil
+		}
 	}
-	return out, nil
 }
 
 func (s *StudyAssistService) Observe(ctx context.Context, key, user string, in StudyObservation) error {

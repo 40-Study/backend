@@ -27,6 +27,9 @@ const (
 	studyContextMaxSegments  = 1000
 	studyContextMaxRunes     = 60000
 	studyContextMaxMaterials = 12000
+	// studyContextMaxSegmentRunes chặn một đoạn đơn lẻ quá dài: selectGroundedSegments luôn giữ đoạn mới nhất,
+	// nên nếu không có trần này một đoạn ~85k ký tự có thể đưa nguyên vào prompt của mỗi câu hỏi.
+	studyContextMaxSegmentRunes = 2000
 	studyAskMaxQuestionRunes = 2000
 	studyAskContextBudget    = 10000
 	studyAskMaterialBudget   = 3500
@@ -97,6 +100,9 @@ func validateStudySegments(segments []StudySegment) ([]StudySegment, error) {
 		if math.IsNaN(seg.Start) || math.IsInf(seg.Start, 0) || math.IsNaN(seg.End) || math.IsInf(seg.End, 0) ||
 			seg.Start < 0 || seg.End <= seg.Start || seg.End > 86400 || seg.Text == "" {
 			return nil, aiInvalid("Mốc bản chép lời không hợp lệ.")
+		}
+		if utf8.RuneCountInString(seg.Text) > studyContextMaxSegmentRunes {
+			return nil, aiInvalid("Mỗi đoạn bản chép lời tối đa 2.000 ký tự.")
 		}
 		cleaned = append(cleaned, seg)
 	}
@@ -416,18 +422,40 @@ func (s *staticRichStream) Recv() (*ai.ChatStreamResponse, error) {
 	}
 }
 
+// liveAskStream phát các sự kiện "bước đọc ngữ cảnh" trước, rồi chuyển tiếp luồng của AI. Sự kiện đầu của AI được
+// đọc TRƯỚC khi trả preamble: handler chỉ mở SSE 200 sau khi AI đã phản hồi, nên AI sập/chậm không để lại một luồng
+// 200 chỉ toàn bước mở đầu rồi mới báo lỗi.
 type liveAskStream struct {
 	ctx      context.Context
 	preamble []*dto.AIChatStreamEvent
 	inner    AIChatRichStream
 	preIdx   int
+	primed   bool
+	pending  *dto.AIChatStreamEvent
+	ended    bool
 }
 
 func (s *liveAskStream) RecvEvent() (*dto.AIChatStreamEvent, error) {
+	if !s.primed {
+		s.primed = true
+		ev, err := s.inner.RecvEvent()
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		s.pending, s.ended = ev, err != nil
+	}
 	if s.preIdx < len(s.preamble) {
 		ev := s.preamble[s.preIdx]
 		s.preIdx++
 		return ev, nil
+	}
+	if s.pending != nil {
+		ev := s.pending
+		s.pending = nil
+		return ev, nil
+	}
+	if s.ended {
+		return nil, io.EOF
 	}
 	return s.inner.RecvEvent()
 }
@@ -636,12 +664,10 @@ func (s *StudyAssistService) OpenAskStream(
 		},
 	}
 
-	// Ưu tiên AI Harness (stream realtime thinking + subagent + completion gates).
-	harnessClient := aiharness.ForFlow(harnessFlowChat)
-	if harnessClient == nil {
-		harnessClient = aiharness.ForFlow(harnessFlowStudyPool)
-	}
-	if harnessClient != nil {
+	// Ưu tiên AI Harness (stream realtime thinking + subagent + completion gates). Live Q&A chạy agent root_edu,
+	// nên được bật bằng đúng cờ "chat" như mọi hội thoại khác. Không dùng cờ "study-pool" (sinh câu hỏi ôn tập):
+	// bật riêng flow đó không được âm thầm mở agent hội thoại cho học sinh.
+	if harnessClient := aiharness.ForFlow(harnessFlowChat); harnessClient != nil {
 		body := aiharness.RunBody{
 			Agent:          "root_edu",
 			ThreadID:       fmt.Sprintf("%s:liveqa:%s:%s", userID.String(), studyContextKey(key), chatSessionID),

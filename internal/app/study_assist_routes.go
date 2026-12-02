@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"study.com/v1/internal/apperr"
+	"study.com/v1/internal/dto"
 	"study.com/v1/internal/handler"
 	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/model"
@@ -12,6 +14,29 @@ import (
 	"study.com/v1/internal/router"
 	"study.com/v1/internal/service"
 )
+
+// studyRoomGetter là phần của LivestreamService mà phạm vi phòng live cần.
+type studyRoomGetter interface {
+	GetByID(ctx context.Context, userID uuid.UUID, isAdmin bool, id uuid.UUID) (*dto.LivestreamDetailDTO, error)
+}
+
+// studyLiveAccess trả về true khi người dùng là chủ phòng live. Phòng live chỉ mở cho chủ phòng (host): giáo viên dạy
+// thay được đặt làm host khi tạo phòng theo buổi học, nên họ đủ quyền. Admin hoặc giáo viên lớp không phải host bị từ
+// chối, khác với phạm vi bài học. Phòng không tồn tại trả 404 thay vì panic.
+func studyLiveAccess(ctx context.Context, rooms studyRoomGetter, user uuid.UUID, admin, generate bool, id uuid.UUID) (bool, error) {
+	room, err := rooms.GetByID(ctx, user, admin, id)
+	if errors.Is(err, service.ErrSessionNotFound) || errors.Is(err, service.ErrClassNotFound) || (err == nil && room == nil) {
+		return false, apperr.NotFound("Không tìm thấy phòng học.")
+	}
+	if err != nil {
+		return false, err
+	}
+	host := room.HostID == user
+	if generate && !host {
+		return false, apperr.ForbiddenCode("STUDY_HOST_ONLY", "Chỉ giáo viên chủ phòng được tạo câu hỏi live.")
+	}
+	return host, nil
+}
 
 func registerStudyAssistRoutes(app *fiber.App, res *Resources, repos *Repositories, services *Services, permissions *middleware.PermissionChecker) {
 	learning := service.NewLearningSessionService(repository.NewLearningSessionRepository(res.DB), repos.Lesson, repos.Enrollment, repos.Course, services.Enrollment, services.ParentChild)
@@ -21,15 +46,7 @@ func registerStudyAssistRoutes(app *fiber.App, res *Resources, repos *Repositori
 			return learning.AuthorizeStudyLesson(ctx, id, user, admin)
 		}
 		id, _ := uuid.Parse(scope.SessionID)
-		room, err := services.Livestream.GetByID(ctx, user, admin, id)
-		if err != nil {
-			return false, err
-		}
-		host := room.HostID == user
-		if generate && !host {
-			return false, apperr.ForbiddenCode("STUDY_HOST_ONLY", "Chỉ giáo viên chủ phòng được tạo câu hỏi live.")
-		}
-		return host, nil
+		return studyLiveAccess(ctx, services.Livestream, user, admin, generate, id)
 	}
 	resolveLessonID := func(ctx context.Context, scope service.StudyScope) string {
 		if scope.LessonID != "" {
