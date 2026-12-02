@@ -8,12 +8,33 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"study.com/v1/internal/service"
+	"study.com/v1/internal/socket"
 )
 
-type OpenDesignHandler struct{ service *service.OpenDesignService }
+// OpenDesignThinkingEvent: sự kiện WebSocket mang timeline "thinking" của AI Studio (tới mọi kết nối của giáo viên).
+const OpenDesignThinkingEvent = "ai_studio.thinking"
+
+type OpenDesignHandler struct {
+	service   *service.OpenDesignService
+	workspace *service.OpenDesignWorkspace
+	notifier  *socket.Notifier
+}
 
 func NewOpenDesignHandler(s *service.OpenDesignService) *OpenDesignHandler {
 	return &OpenDesignHandler{service: s}
+}
+
+// WithRealtime gắn bối cảnh khoá học (tool của agent + lưu vào bài giảng) và kênh socket phát timeline.
+func (h *OpenDesignHandler) WithRealtime(workspace *service.OpenDesignWorkspace, notifier *socket.Notifier) *OpenDesignHandler {
+	h.workspace, h.notifier = workspace, notifier
+	return h
+}
+
+func (h *OpenDesignHandler) agentWorkspace() service.DesignWorkspace {
+	if h.workspace == nil {
+		return nil
+	}
+	return h.workspace
 }
 
 func (h *OpenDesignHandler) Status(c *fiber.Ctx) error {
@@ -58,7 +79,11 @@ func (h *OpenDesignHandler) Generate(c *fiber.Ctx) error {
 	if _, err := uuid.Parse(input.RequestID); err != nil {
 		return c.Status(400).JSON(fiber.Map{"message": "request_id không hợp lệ."})
 	}
-	result, err := h.service.Generate(c.UserContext(), userID.String(), input)
+	var emit service.DesignEmitter
+	if h.notifier != nil {
+		emit = func(ev service.DesignEvent) { h.notifier.SendToUser(userID, OpenDesignThinkingEvent, ev) }
+	}
+	result, err := h.service.RunAgent(c.UserContext(), userID.String(), input, h.agentWorkspace(), emit)
 	if err != nil {
 		status := fiber.StatusBadGateway
 		switch {
@@ -98,4 +123,60 @@ func (h *OpenDesignHandler) Cancel(c *fiber.Ctx) error {
 		return c.SendStatus(400)
 	}
 	return c.JSON(fiber.Map{"data": fiber.Map{"cancelled": h.service.Cancel(userID.String(), input.RequestID)}})
+}
+
+// Context: cây khoá học › chương › bài giảng của giáo viên (chọn bối cảnh / nơi lưu).
+func (h *OpenDesignHandler) Context(c *fiber.Ctx) error {
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok {
+		return c.SendStatus(fiber.StatusUnauthorized)
+	}
+	if h.workspace == nil {
+		return c.JSON(fiber.Map{"data": []service.DesignCourseOutline{}})
+	}
+	outline, err := h.workspace.Outline(c.UserContext(), userID)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"message": "Không đọc được danh sách khoá học."})
+	}
+	c.Set("Cache-Control", "no-store")
+	return c.JSON(fiber.Map{"data": outline})
+}
+
+// Save: lưu bản nháp (giáo viên đã xác nhận) vào một bài giảng của khoá học do họ phụ trách.
+func (h *OpenDesignHandler) Save(c *fiber.Ctx) error {
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok {
+		return c.SendStatus(fiber.StatusUnauthorized)
+	}
+	if h.workspace == nil {
+		return c.Status(503).JSON(fiber.Map{"message": "Chưa bật lưu vào bài giảng."})
+	}
+	if len(c.Body()) > 400000 {
+		return c.Status(413).JSON(fiber.Map{"message": "Yêu cầu quá lớn."})
+	}
+	var input struct {
+		LessonID string                    `json:"lesson_id"`
+		Artifact *service.TeachingArtifact `json:"artifact"`
+	}
+	if c.BodyParser(&input) != nil || input.Artifact == nil {
+		return c.Status(400).JSON(fiber.Map{"message": "Yêu cầu không hợp lệ."})
+	}
+	lessonID, err := uuid.Parse(input.LessonID)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"message": "Hãy chọn bài giảng để lưu."})
+	}
+	if service.ValidateTeachingArtifact(input.Artifact) != nil {
+		return c.Status(400).JSON(fiber.Map{"message": "Bản nháp chưa hợp lệ. Hãy kiểm tra lại nội dung trước khi lưu."})
+	}
+	result, err := h.workspace.Save(c.UserContext(), userID, lessonID, input.Artifact)
+	if err != nil {
+		if errors.Is(err, service.ErrDesignLessonNotFound) {
+			return c.Status(404).JSON(fiber.Map{"message": err.Error()})
+		}
+		if handled, sendErr := respondIfKnownError(c, err); handled {
+			return sendErr
+		}
+		return c.Status(500).JSON(fiber.Map{"message": "Không lưu được vào bài giảng. Vui lòng thử lại."})
+	}
+	return c.JSON(fiber.Map{"data": result})
 }

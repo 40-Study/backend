@@ -275,6 +275,10 @@ func Migrate(db *gorm.DB) error {
 		// ===== 30. Learning sessions / tracking (lane BE-TRACK 261129, phụ thuộc User, Lesson) =====
 		&model.LearningSession{},
 		&model.LearningSessionEvent{},
+		&model.SessionEvaluation{},
+
+		// ===== 31. Student AI Portfolio / CV (phụ thuộc User) =====
+		&model.StudentPortfolio{},
 	); err != nil {
 		return err
 	}

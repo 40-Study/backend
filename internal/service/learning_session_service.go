@@ -44,6 +44,7 @@ type lessonDurationResolver interface {
 	resolveServerVideoDuration(ctx context.Context, lessonID uuid.UUID) (int, bool, error)
 }
 
+// Reuse the exact enrollment, visibility and sequential-lock checks of the lesson player.
 func (s *LearningSessionService) AuthorizeStudyLesson(ctx context.Context, lessonID, userID uuid.UUID, admin bool) (bool, error) {
 	course, err := s.lessonCourse(ctx, lessonID, userID, admin)
 	if err != nil {
@@ -59,7 +60,13 @@ type LearningSessionService struct {
 	courseRepo     repository.CourseRepositoryInterface
 	duration       lessonDurationResolver
 	parent         *ParentChildService // series focus + ai-report dùng chung kiểm liên kết PH–con và insight
+	onSessionEnded func(sessionID uuid.UUID)
 	now            func() time.Time
+}
+
+// SetOnSessionEnded đăng ký callback chạy một lần khi một phiên học video vừa chốt (UC-G8).
+func (s *LearningSessionService) SetOnSessionEnded(fn func(sessionID uuid.UUID)) {
+	s.onSessionEnded = fn
 }
 
 func NewLearningSessionService(repo *repository.LearningSessionRepository, lessonRepo repository.LessonRepositoryInterface,
@@ -246,7 +253,10 @@ func (s *LearningSessionService) finalize(ctx context.Context, sess *model.Learn
 	if alreadyEnded {
 		return s.repo.Refinalize(ctx, sess)
 	}
-	_, err = s.repo.Finalize(ctx, sess)
+	finalized, err := s.repo.Finalize(ctx, sess)
+	if err == nil && finalized && s.onSessionEnded != nil {
+		s.onSessionEnded(sess.ID)
+	}
 	return err
 }
 

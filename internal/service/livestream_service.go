@@ -84,6 +84,13 @@ type LivestreamService struct {
 	partnerGate PartnerGate
 	// stopRecording: xem SetRecordingStopper.
 	stopRecording func(ctx context.Context, sessionID uuid.UUID) error
+	// onSessionEnded (UC-G8): kích hoạt đánh giá hiệu suất AI cho toàn bộ học sinh sau khi kết thúc lớp trực tuyến.
+	onSessionEnded func(sessionID uuid.UUID)
+}
+
+// SetOnSessionEnded đăng ký callback sau khi phòng livestream kết thúc (UC-G8).
+func (s *LivestreamService) SetOnSessionEnded(fn func(sessionID uuid.UUID)) {
+	s.onSessionEnded = fn
 }
 
 func NewLivestreamService(
@@ -705,6 +712,10 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 	_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
 	// Cleanup Redis joined set
 	s.redis.Del(ctx, livestreamJoinedKey(id))
+
+	if s.onSessionEnded != nil {
+		s.onSessionEnded(id)
+	}
 
 	return s.repo.GetByID(ctx, id)
 }

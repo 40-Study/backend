@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"study.com/v1/internal/handler"
@@ -17,7 +18,8 @@ import (
 // thống kê theo câu hỏi, và nối thông báo phụ huynh child_absent/child_late/child_achievement vào điểm danh + huy hiệu.
 // Tự dựng repo/service/handler ở đây (cùng lý do registerLessonAttachmentRoutes) để không sửa Repositories/Services/Handlers.
 func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *Repositories, services *Services, permChecker *middleware.PermissionChecker) {
-	svc := service.NewLearningSessionService(repository.NewLearningSessionRepository(res.DB), repos.Lesson, repos.Enrollment,
+	learningRepo := repository.NewLearningSessionRepository(res.DB)
+	svc := service.NewLearningSessionService(learningRepo, repos.Lesson, repos.Enrollment,
 		repos.Course, services.Enrollment, services.ParentChild)
 	quizStats := service.NewQuizQuestionStatsService(services.Quiz, repository.NewQuizQuestionStatsRepository(res.DB))
 	router.SetupLearningSessionRoutes(fiberApp.Group("/api"), res.Config, handler.NewLearningSessionHandler(svc, permChecker),
@@ -28,6 +30,23 @@ func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *R
 	// Huỷ buổi / buổi bù: báo in-app cho giảng viên và học viên của lớp.
 	services.Schedule.WithSessionNotifier(services.Notification)
 	services.Achievement.WithParentNotifier(parentNotice)
+
+	// UC-G8: đánh giá hiệu suất buổi học bằng AI sau từng video hoặc buổi học trực tuyến + gửi thông báo phụ huynh.
+	evalSvc := service.NewSessionEvaluationService(res.DB, res.Config, res.Redis, learningRepo, svc, services.Livestream, services.ParentChild, parentNotice)
+	svc.SetOnSessionEnded(evalSvc.TriggerVideoSessionAsync)
+	if services.Livestream != nil {
+		services.Livestream.SetOnSessionEnded(evalSvc.TriggerLiveSessionAsync)
+	}
+	router.SetupSessionEvaluationRoutes(fiberApp.Group("/api"), res.Config, handler.NewSessionEvaluationHandler(evalSvc, permChecker), res.Redis)
+	if res.Queue != nil {
+		// Tạo bù phiếu cho phiên bị lỡ hook (backend khởi động lại giữa chừng) — xem SessionEvaluationService.SweepMissing.
+		if err := res.Queue.Schedule("session_evaluation_sweep", asynq_queue.EveryInterval(5*time.Minute), func(ctx context.Context, _ []byte) error {
+			_, _, err := evalSvc.SweepMissing(ctx)
+			return err
+		}, "low"); err != nil {
+			log.Printf("Warning: register session evaluation sweep job: %v", err)
+		}
+	}
 
 	// Dọn sự kiện thô cũ (fix/learning-sessions-hardening): 03:00 hằng ngày, queue "low" như job đối chiếu thanh toán —
 	// giờ ít người học nên không tranh khoá với lô sự kiện đang ghi. Lỗi đăng ký chỉ log: thiếu job thì bảng lớn dần,

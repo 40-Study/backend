@@ -3,6 +3,5 @@
 services:
   livekit:
     command: ["--node-ip", "127.0.0.1"]
-    ports:
-      - "127.0.0.1:7881:7881/tcp"
-      - "127.0.0.1:7882:7882/udp"
+    # RTC listeners and published ports come from the main compose file.
+    # They must match: ICE advertises the actual listener, not Docker's mapping.

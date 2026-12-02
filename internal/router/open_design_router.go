@@ -12,8 +12,11 @@ import (
 	"study.com/v1/internal/service"
 )
 
-func SetupOpenDesignRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Client) {
-	h := handler.NewOpenDesignHandler(service.NewOpenDesignService(cfg))
+// SetupOpenDesignRoutes: h nil = handler mặc định (không có bối cảnh khoá học/socket — dùng trong test).
+func SetupOpenDesignRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Client, h *handler.OpenDesignHandler) {
+	if h == nil {
+		h = handler.NewOpenDesignHandler(service.NewOpenDesignService(cfg))
+	}
 	group := api.Group("/open-design", middleware.AuthMiddleware(cfg, rdb), func(c *fiber.Ctx) error {
 		if c.Locals("active_role") != "TEACHER" {
 			return c.Status(403).JSON(fiber.Map{"message": "Công cụ này chỉ dành cho giáo viên."})
@@ -27,5 +30,7 @@ func SetupOpenDesignRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Clie
 		KeyGenerator: func(c *fiber.Ctx) string { return fmt.Sprint(c.Locals("user_id")) },
 		Message:      "Bạn đã gửi nhiều yêu cầu AI. Vui lòng chờ một phút.",
 	}), h.Generate)
+	group.Get("/context", h.Context)
+	group.Post("/save", middleware.SameOriginRequired(cfg.ResolvedAllowedOrigins()), h.Save)
 	group.Post("/cancel", middleware.SameOriginRequired(cfg.ResolvedAllowedOrigins()), h.Cancel)
 }

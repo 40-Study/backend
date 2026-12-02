@@ -133,7 +133,7 @@ func newSwitchRoleEnv(t *testing.T) *switchRoleEnv {
 	app := fiber.New()
 	api := app.Group("/api")
 	SetupAuthRoutes(api, cfg, handler.NewAuthHandler(svc), nil, rdb, nil)
-	SetupOpenDesignRoutes(api, cfg, rdb)
+	SetupOpenDesignRoutes(api, cfg, rdb, nil)
 	e.app = app
 	tok, _, err := utils.GenerateTokens(cfg, user.ID, uuid.New(), "STUDENT", nil, 1)
 	must(err)

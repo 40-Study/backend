@@ -55,3 +55,6 @@ docs/client_secret_*.json
 # ở thư mục gốc không được ignore, dễ bị "git add ." cuốn vào.
 *.log
 .gotmp/
+
+# local build output and DB dumps
+tmp/

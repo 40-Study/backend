@@ -64,11 +64,47 @@ func jsonReply(v interface{}) func(http.ResponseWriter) {
 func TestHarnessFlagsOffKeepLegacyPaths(t *testing.T) {
 	restore := aiharness.SetDefault(aiharness.Config{})
 	defer restore()
+	if _, ok := newSessionEvalLLM(nil).(*harnessSessionEvalLLM); ok {
+		t.Fatal("flag off must keep the Viettel evaluator")
+	}
 	if _, ok := harnessCodeHint(context.Background(), uuid.New(), false, &CodeHintProblem{}, dto.AICodeHintRequest{}, false); ok {
 		t.Fatal("flag off must not call harness")
 	}
 	if newHarnessChatStream(context.Background(), uuid.New(), "STUDENT", dto.AIChatRequest{}, "s", nil) != nil {
 		t.Fatal("flag off must not wrap stream")
+	}
+}
+
+type fakeEvalLLM struct{ called bool }
+
+func (f *fakeEvalLLM) Configured() bool  { return true }
+func (f *fakeEvalLLM) ModelName() string { return "viettel-x" }
+func (f *fakeEvalLLM) Evaluate(context.Context, sessionEvalPromptPayload) (*dto.SessionAIAnalysisDTO, error) {
+	f.called = true
+	return &dto.SessionAIAnalysisDTO{Headline: "legacy"}, nil
+}
+
+func TestHarnessSessionEvalUsesHarnessThenFallsBack(t *testing.T) {
+	analysis := `{"headline":"An tập trung tốt","summary":"Tóm tắt.","strengths":["a"],"parent_action_items":["b"]}`
+	startHarness(t, "session-evaluation", map[string]func(http.ResponseWriter){
+		"session-evaluation": jsonReply(map[string]string{"content": analysis, "model": "DeepSeek-V4-Flash"}),
+	})
+	legacy := &fakeEvalLLM{}
+	llm := &harnessSessionEvalLLM{flow: aiharness.ForFlow("session-evaluation").Flow, fallback: legacy}
+	out, err := llm.Evaluate(context.Background(), sessionEvalPromptPayload{SourceType: "video", SessionTitle: "T"})
+	if err != nil || out.Headline != "An tập trung tốt" || legacy.called {
+		t.Fatalf("harness path: %v %+v called=%v", err, out, legacy.called)
+	}
+	if llm.ModelName() != "ai_harness|viettel-x" {
+		t.Fatalf("model name %q", llm.ModelName())
+	}
+
+	broken := &harnessSessionEvalLLM{flow: func(context.Context, string, aiharness.RequestContext, interface{}, interface{}) error {
+		return aiharness.ErrFlowFailed
+	}, fallback: legacy}
+	out, err = broken.Evaluate(context.Background(), sessionEvalPromptPayload{})
+	if err != nil || out.Headline != "legacy" || !legacy.called {
+		t.Fatalf("fallback path: %v %+v", err, out)
 	}
 }
 
@@ -193,5 +229,31 @@ func TestHarnessStudyPoolValidatedByGoParser(t *testing.T) {
 	startHarness(t, "study-pool", map[string]func(http.ResponseWriter){"study-pool": jsonReply(map[string]string{"content": bad})})
 	if _, ok := harnessStudyPool(context.Background(), in); ok {
 		t.Fatal("out-of-range source must be rejected by Go validator")
+	}
+}
+
+func TestHarnessStudioStreamsEventsAndValidatesArtifact(t *testing.T) {
+	correct := 1
+	artifact := TeachingArtifact{Kind: "quiz", Title: "Vòng lặp", Questions: []TeachingQuestion{{Question: "Q?", Options: []string{"a", "b", "c", "d"}, CorrectAnswer: &correct, Explanation: "e"}}}
+	result, _ := json.Marshal(map[string]interface{}{"ok": true, "result": map[string]interface{}{"message": "Đã tạo.", "artifact": artifact}})
+	sse := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: ai.tool_start\ndata: {\"type\":\"ai.tool_start\",\"sequence\":1,\"data\":{\"tool\":\"generate_quiz_artifact\",\"call_id\":\"c1\"}}\n\n")
+		fmt.Fprint(w, "event: ai.tool_end\ndata: {\"type\":\"ai.tool_end\",\"sequence\":2,\"data\":{\"tool\":\"generate_quiz_artifact\",\"call_id\":\"c1\",\"status\":\"completed\",\"latency_ms\":12}}\n\n")
+		fmt.Fprintf(w, "event: ai.result\ndata: %s\n\n", result)
+	}
+	startHarness(t, "studio", map[string]func(http.ResponseWriter){"studio": sse})
+	var events []DesignEvent
+	s := &OpenDesignService{}
+	res, ok := s.runHarnessStudio(context.Background(), uuid.NewString(), DesignRequest{RequestID: "rq", Output: "quiz", Count: 1, Prompt: "1 câu"}, nil, newDesignTracker("rq", func(e DesignEvent) { events = append(events, e) }))
+	if !ok || res.Artifact.Title != "Vòng lặp" || res.Message != "Đã tạo." {
+		t.Fatalf("%+v %v", res, ok)
+	}
+	if len(res.Steps) < 2 || events[0].Tool != "generate_quiz_artifact" {
+		t.Fatalf("events %+v", events)
+	}
+	// Kind mismatch is rejected -> legacy loop runs.
+	if _, ok := s.runHarnessStudio(context.Background(), uuid.NewString(), DesignRequest{RequestID: "rq2", Output: "slides", Count: 1}, nil, newDesignTracker("rq2", nil)); ok {
+		t.Fatal("artifact of the wrong kind must not be accepted")
 	}
 }

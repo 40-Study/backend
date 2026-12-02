@@ -244,13 +244,14 @@ services:
 
   livekit:
     image: livekit/livekit-server:latest
+    command: ["--node-ip", "${LIVEKIT_NODE_IP:?LIVEKIT_NODE_IP must be set}"]
     environment:
       LIVEKIT_NODE_IP: ${LIVEKIT_NODE_IP:?LIVEKIT_NODE_IP must be set}
       LIVEKIT_CONFIG: |
         port: 7880
         rtc:
-          udp_port: 7882
-          tcp_port: 7881
+          udp_port: ${LIVEKIT_RTC_UDP_HOST_PORT:?set LIVEKIT_RTC_UDP_HOST_PORT in .env}
+          tcp_port: ${LIVEKIT_RTC_TCP_HOST_PORT:?set LIVEKIT_RTC_TCP_HOST_PORT in .env}
         redis:
           address: redis:6379
           password: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
@@ -260,8 +261,8 @@ services:
           level: info
     ports:
       - "${LIVEKIT_HTTP_HOST_PORT:?set LIVEKIT_HTTP_HOST_PORT in .env}:7880"
-      - "${LIVEKIT_RTC_TCP_HOST_PORT:?set LIVEKIT_RTC_TCP_HOST_PORT in .env}:7881"
-      - "${LIVEKIT_RTC_UDP_HOST_PORT:?set LIVEKIT_RTC_UDP_HOST_PORT in .env}:7882/udp"
+      - "${LIVEKIT_RTC_TCP_HOST_PORT:?set LIVEKIT_RTC_TCP_HOST_PORT in .env}:${LIVEKIT_RTC_TCP_HOST_PORT:?set LIVEKIT_RTC_TCP_HOST_PORT in .env}"
+      - "${LIVEKIT_RTC_UDP_HOST_PORT:?set LIVEKIT_RTC_UDP_HOST_PORT in .env}:${LIVEKIT_RTC_UDP_HOST_PORT:?set LIVEKIT_RTC_UDP_HOST_PORT in .env}/udp"
     depends_on:
       - redis
     restart: unless-stopped

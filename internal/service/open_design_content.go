@@ -13,12 +13,17 @@ type TeachingSlide struct {
 	Bullets  []string `json:"bullets"`
 	Notes    string   `json:"notes"`
 	Layout   string   `json:"layout"`
+	// Highlight: ý cốt lõi / công thức / ví dụ nổi bật của slide (tuỳ chọn), hiển thị thành khối nhấn.
+	Highlight string `json:"highlight,omitempty"`
 }
 type TeachingQuestion struct {
 	Question      string   `json:"question"`
 	Options       []string `json:"options"`
 	CorrectAnswer *int     `json:"correct_answer"`
 	Explanation   string   `json:"explanation"`
+	// Difficulty / Topic (tuỳ chọn): mức độ (easy|medium|hard) và chủ đề con, giúp giáo viên rà đề nhanh.
+	Difficulty string `json:"difficulty,omitempty"`
+	Topic      string `json:"topic,omitempty"`
 }
 type TeachingArtifact struct {
 	Kind      string             `json:"kind"`
@@ -53,6 +58,9 @@ func ValidateTeachingArtifact(a *TeachingArtifact) error {
 			if s.Layout != "cover" && s.Layout != "content" && s.Layout != "split" && s.Layout != "summary" {
 				return invalid
 			}
+			if !boundedText(s.Highlight, 0, 300) {
+				return invalid
+			}
 			for _, b := range s.Bullets {
 				if !boundedText(b, 1, 240) {
 					return invalid
@@ -65,6 +73,12 @@ func ValidateTeachingArtifact(a *TeachingArtifact) error {
 		}
 		for _, q := range a.Questions {
 			if !boundedText(q.Question, 1, 1000) || len(q.Options) != 4 || q.CorrectAnswer == nil || *q.CorrectAnswer < 0 || *q.CorrectAnswer > 3 || !boundedText(q.Explanation, 1, 1600) {
+				return invalid
+			}
+			if q.Difficulty != "" && q.Difficulty != "easy" && q.Difficulty != "medium" && q.Difficulty != "hard" {
+				return invalid
+			}
+			if !boundedText(q.Topic, 0, 80) {
 				return invalid
 			}
 			seen := map[string]bool{}

@@ -2,8 +2,9 @@ package service
 
 // Cầu nối tới Unified AI Agent Harness (repo AI/, ai_harness). Mỗi flow chỉ chạy khi cờ của nó bật
 // (AI_HARNESS_ENABLED + AI_HARNESS_FLOWS, xem internal/aiharness). Harness trả về ĐÚNG định dạng mà parser/validator
-// Go hiện có đang kiểm (parseStudyPool, code-hint, chat), nên contract API không đổi. Bất kỳ lỗi nào (tắt cờ,
-// harness sập, kết quả không qua validator) -> ok=false và service đi tiếp đường cũ. Chỉ log loại lỗi, không log nội dung.
+// Go hiện có đang kiểm (parseSessionAIAnalysis, parseStudyPool, parsePortfolioChatResponse, ValidateTeachingArtifact),
+// nên contract API không đổi. Bất kỳ lỗi nào (tắt cờ, harness sập, kết quả không qua validator) -> ok=false và
+// service đi tiếp đường cũ. Chỉ log loại lỗi, không log nội dung.
 
 import (
 	"context"
@@ -17,15 +18,19 @@ import (
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/aiharness"
+	"study.com/v1/internal/config"
 	"study.com/v1/internal/dto"
 	grpcclient "study.com/v1/internal/grpc"
 	"study.com/v1/internal/grpc/ai"
 )
 
 const (
-	harnessFlowCodeHint  = "code-hint"
-	harnessFlowStudyPool = "study-pool"
-	harnessFlowChat      = "chat"
+	harnessFlowSessionEval = "session-evaluation"
+	harnessFlowCodeHint    = "code-hint"
+	harnessFlowStudyPool   = "study-pool"
+	harnessFlowPortfolio   = "portfolio-chat"
+	harnessFlowStudio      = "studio"
+	harnessFlowChat        = "chat"
 )
 
 var systemContext = aiharness.RequestContext{UserID: "system", ActiveRole: "SYSTEM", ScopedPermissions: []string{}}
@@ -37,6 +42,51 @@ func logHarness(flow string, err error) {
 type harnessContent struct {
 	Content string `json:"content"`
 	Model   string `json:"model"`
+}
+
+// ---------------------------------------------------------------------------------------------
+// Session evaluation (AnalyticsCoachAgent)
+// ---------------------------------------------------------------------------------------------
+
+// newSessionEvalLLM: harness (cờ "session-evaluation") với fallback Viettel trực tiếp; cờ tắt = Viettel như cũ.
+func newSessionEvalLLM(cfg *config.Config) sessionEvalLLM {
+	legacy := newViettelSessionEvalLLM(cfg)
+	if client := aiharness.ForFlow(harnessFlowSessionEval); client != nil {
+		return &harnessSessionEvalLLM{flow: client.Flow, fallback: legacy}
+	}
+	return legacy
+}
+
+type harnessFlowFunc func(ctx context.Context, name string, rc aiharness.RequestContext, payload interface{}, out interface{}) error
+
+type harnessSessionEvalLLM struct {
+	flow     harnessFlowFunc
+	fallback sessionEvalLLM
+}
+
+func (h *harnessSessionEvalLLM) Configured() bool { return h != nil && h.flow != nil }
+
+func (h *harnessSessionEvalLLM) ModelName() string {
+	if h.fallback != nil && h.fallback.Configured() {
+		return "ai_harness|" + h.fallback.ModelName()
+	}
+	return "ai_harness"
+}
+
+func (h *harnessSessionEvalLLM) Evaluate(ctx context.Context, payload sessionEvalPromptPayload) (*dto.SessionAIAnalysisDTO, error) {
+	var out harnessContent
+	err := h.flow(ctx, harnessFlowSessionEval, systemContext, map[string]interface{}{"session": payload}, &out)
+	if err == nil {
+		var analysis *dto.SessionAIAnalysisDTO
+		if analysis, err = parseSessionAIAnalysis(out.Content); err == nil {
+			return analysis, nil
+		}
+	}
+	logHarness(harnessFlowSessionEval, err)
+	if h.fallback != nil && h.fallback.Configured() {
+		return h.fallback.Evaluate(ctx, payload)
+	}
+	return nil, err
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -287,11 +337,11 @@ type harnessChatStream struct {
 	run      func(onEvent func(aiharness.Event)) (*aiharness.RunOutcome, error)
 	fallback func() (grpcclient.AIChatStream, error)
 
-	started    bool
-	emittedAny bool
-	legacy     grpcclient.AIChatStream
-	items      chan harnessStreamItem
-	finished   bool
+	started     bool
+	emittedAny  bool
+	legacy      grpcclient.AIChatStream
+	items       chan harnessStreamItem
+	finished    bool
 }
 
 func (s *harnessChatStream) start() {
@@ -444,4 +494,129 @@ func (s *StudyAssistService) cacheStudyPool(ctx context.Context, key, cacheKey s
 		return nil, ErrAIUnavailable
 	}
 	return pool, nil
+}
+
+// ---------------------------------------------------------------------------------------------
+// Portfolio chat (PortfolioAgent)
+// ---------------------------------------------------------------------------------------------
+
+func harnessPortfolioChat(ctx context.Context, userID uuid.UUID, ev *PortfolioEvidence, req PortfolioChatRequest) (*PortfolioChatResponse, bool) {
+	client := aiharness.ForFlow(harnessFlowPortfolio)
+	if client == nil {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	payload := map[string]interface{}{"evidence": ev, "current": req.Current, "history": req.History, "message": req.Message, "force_generate": req.ForceGenerate}
+	var out harnessContent
+	if err := client.Flow(ctx, harnessFlowPortfolio, aiharness.RequestContext{UserID: userID.String(), ActiveRole: "STUDENT", ScopedPermissions: []string{}}, payload, &out); err != nil {
+		logHarness(harnessFlowPortfolio, err)
+		return nil, false
+	}
+	parsed, err := parsePortfolioChatResponse(out.Content, ev)
+	if err != nil {
+		logHarness(harnessFlowPortfolio, err)
+		return nil, false
+	}
+	return parsed, true
+}
+
+// ---------------------------------------------------------------------------------------------
+// AI Studio (StudioAgent) — sự kiện ai.* của harness được dịch sang DesignEvent của timeline hiện có.
+// ---------------------------------------------------------------------------------------------
+
+type harnessStudioResult struct {
+	Message    string                   `json:"message"`
+	Artifact   *TeachingArtifact        `json:"artifact"`
+	References []map[string]interface{} `json:"references"`
+}
+
+func studioWorkspacePayload(ctx context.Context, workspace DesignWorkspace, teacher uuid.UUID, lessonID string) map[string]interface{} {
+	if workspace == nil || teacher == uuid.Nil {
+		return nil
+	}
+	out := map[string]interface{}{}
+	if outline, err := workspace.Outline(ctx, teacher); err == nil {
+		out["outline"] = outline
+	}
+	if id, err := uuid.Parse(lessonID); err == nil {
+		if lesson, err := workspace.Lesson(ctx, teacher, id); err == nil && lesson != nil {
+			out["lessons"] = map[string]interface{}{lessonID: lesson}
+		}
+	}
+	return out
+}
+
+func harnessStudioEvent(requestID string, ev aiharness.Event) (DesignEvent, bool) {
+	str := func(k string) string { v, _ := ev.Data[k].(string); return v }
+	switch ev.Type {
+	case "ai.thinking":
+		phase := map[string]string{"context": "context", "planning": "planning", "validating": "validating", "compaction": "context", "forced_finish": "drafting"}[str("phase")]
+		if phase == "" {
+			phase = "planning"
+		}
+		return DesignEvent{EventID: fmt.Sprintf("%s:h:%d", requestID, ev.Sequence), Phase: phase, EventType: "status", Status: "completed", Title: str("title"), Detail: str("detail")}, true
+	case "ai.tool_start", "ai.tool_end":
+		status, title := "running", "Dùng công cụ "+str("tool")
+		if ev.Type == "ai.tool_end" {
+			status = str("status")
+		}
+		out := DesignEvent{EventID: requestID + ":tool:" + str("call_id"), Phase: "drafting", EventType: "tool", Status: status, Title: title, Tool: str("tool")}
+		if ms, ok := ev.Data["latency_ms"].(float64); ok {
+			out.LatencyMs = int64(ms)
+		}
+		return out, true
+	case "ai.todo":
+		return DesignEvent{EventID: requestID + ":todo", Phase: "planning", EventType: "status", Status: "running", Title: "Cập nhật kế hoạch", Data: ev.Data["todos"]}, true
+	}
+	return DesignEvent{}, false
+}
+
+// runHarnessStudio chạy StudioAgent; ok=false khi cờ tắt hoặc harness không ra được artifact hợp lệ.
+func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, input DesignRequest, workspace DesignWorkspace, tracker *designTracker) (*DesignAgentResult, bool) {
+	client := aiharness.ForFlow(harnessFlowStudio)
+	if client == nil {
+		return nil, false
+	}
+	started := time.Now()
+	teacher, _ := uuid.Parse(user)
+	payload := map[string]interface{}{
+		"request":          map[string]interface{}{"output": input.Output, "count": input.Count, "prompt": input.Prompt},
+		"documents":        input.Documents,
+		"history":          input.History,
+		"skills":           input.Skills,
+		"current_artifact": input.Current,
+	}
+	if ws := studioWorkspacePayload(ctx, workspace, teacher, input.LessonID); ws != nil {
+		payload["workspace"] = ws
+	}
+	var out harnessStudioResult
+	rc := aiharness.RequestContext{UserID: user, ActiveRole: "TEACHER", ScopedPermissions: []string{}}
+	err := client.FlowStream(ctx, harnessFlowStudio, "studio:"+user+":"+input.RequestID, input.RequestID, rc, payload, func(ev aiharness.Event) {
+		if de, ok := harnessStudioEvent(input.RequestID, ev); ok {
+			tracker.publish(de)
+		}
+	}, &out)
+	if err == nil && out.Artifact == nil {
+		err = errors.New("no artifact")
+	}
+	if err == nil && out.Artifact.Kind != input.Output {
+		err = errors.New("artifact kind mismatch")
+	}
+	if err == nil {
+		err = ValidateTeachingArtifact(out.Artifact)
+	}
+	if err != nil {
+		logHarness(harnessFlowStudio, err)
+		tracker.publish(DesignEvent{EventID: input.RequestID + ":harness-fallback", Phase: "drafting", EventType: "status", Status: "running", Title: "Chuyển sang chế độ soạn dự phòng"})
+		return nil, false
+	}
+	message := strings.TrimSpace(out.Message)
+	if message == "" {
+		message = "Đã tạo bản nháp. Hãy kiểm tra nội dung và đáp án trước khi sử dụng."
+	}
+	duration := time.Since(started).Milliseconds()
+	tracker.publish(DesignEvent{Phase: "completed", EventType: "done", Status: "completed", Title: "Hoàn tất", LatencyMs: duration, Data: map[string]interface{}{"title": out.Artifact.Title, "kind": out.Artifact.Kind}})
+	steps, thinking := tracker.snapshot()
+	return &DesignAgentResult{Message: message, Artifact: out.Artifact, Thinking: thinking, Steps: steps, DurationMs: duration}, true
 }

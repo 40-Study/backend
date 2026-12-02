@@ -34,7 +34,7 @@ func TestOpenDesignRoutesAuthAndConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := fiber.New()
-	SetupOpenDesignRoutes(app.Group("/api"), cfg, rdb)
+	SetupOpenDesignRoutes(app.Group("/api"), cfg, rdb, nil)
 	for _, tc := range []struct {
 		method, path, body, auth, origin string
 		status                           int

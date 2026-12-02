@@ -79,7 +79,7 @@ func SetupAllRoutes(
 	auditRec middleware.AuditRecorder,
 ) {
 	api := app.Group("/api")
-	SetupOpenDesignRoutes(api, cfg, redis)
+	// AI Studio (open-design) đăng ký ở app/open_design_routes.go (cần socket notifier + service quiz/bài giảng).
 
 	// Health check
 	api.Get("/health", func(c *fiber.Ctx) error {

@@ -494,6 +494,22 @@ func (s *VideoUploadService) CompleteVideoUpload(ctx context.Context, req *dto.C
 		// Don't return error, upload is successful
 	}
 
+	// Phụ đề WebVTT là file văn bản tĩnh — sẵn sàng dùng ngay, không đẩy qua worker FFmpeg HLS.
+	if upload.ResourceType == "lesson_subtitle" {
+		if err = s.uploadRepo.UpdateUploadStatus(ctx, req.UploadID, model.VideoUploadStatusReady, nil); err != nil {
+			log.Printf("Failed to update subtitle upload status to ready: %v", err)
+		}
+		if s.redisClient != nil {
+			s.redisClient.SRem(ctx, "active_uploads", req.UploadID.String())
+			s.redisClient.Del(ctx,
+				fmt.Sprintf("upload:%s:chunks", req.UploadID),
+				fmt.Sprintf("upload:%s:meta", req.UploadID),
+			)
+		}
+		return s.newCompleteResponse(upload, true, model.VideoUploadStatusReady,
+			"Subtitle upload completed."), nil
+	}
+
 	// Enqueue processing task
 	err = s.enqueueProcessingTask(ctx, upload, etag)
 	if err != nil {
@@ -738,6 +754,19 @@ func (s *VideoUploadService) CleanupIncompleteUploads(ctx context.Context, older
 func (s *VideoUploadService) validateInitRequest(req *dto.InitVideoUploadRequest) error {
 	if req.FileSize <= 0 {
 		return fmt.Errorf("invalid file size: %d", req.FileSize)
+	}
+
+	// Phụ đề WebVTT (.vtt) tối đa 5MB và chỉ gồm 1 chunk nhỏ.
+	if req.ResourceType == "lesson_subtitle" {
+		const maxSubtitleBytes = int64(5 * 1024 * 1024)
+		if req.FileSize > maxSubtitleBytes {
+			return fmt.Errorf("subtitle file too large: %d bytes (max: %d bytes)", req.FileSize, maxSubtitleBytes)
+		}
+		ct := strings.ToLower(strings.TrimSpace(req.ContentType))
+		if ct != "text/vtt" && ct != "text/plain" {
+			return fmt.Errorf("unsupported subtitle content type: %s", req.ContentType)
+		}
+		return nil
 	}
 
 	// Max file size check (e.g., 5GB)
