@@ -1374,20 +1374,32 @@ kỳ chạy **song song** với % phí sàn trên mỗi đơn (`/admin/settings/
 (`GET /platform-fee/me` trả `enforced: false`). Gán lần đầu mà không gửi `paid_until` thì hạn đầu = lúc gán + 30 ngày
 (đủ thời gian báo trước 30 ngày), không khoá ngay.
 
+**Ai sở hữu gì:** khoá học thuộc giảng viên chủ khoá (đăng ký `TEACHER` của `courses.instructor_id`). Trung tâm chỉ
+sở hữu **lớp** (`classes.organization_id`). Lớp cá nhân (không thuộc tổ chức) theo giảng viên chính, không có thì người
+tạo lớp. Trung tâm hết hạn thì lớp của trung tâm bị khoá, kể cả việc học nội dung khoá học **qua lớp đó**. Bản thân khoá
+học (cửa hàng, học viên tự học) vẫn theo đăng ký của giảng viên chủ khoá.
+
 **Khoá khi hết hạn** (`now >= paid_until`, tính trực tiếp, không chờ job; cache 30 giây, xoá ngay khi trả tiền / gán lại):
 
-- Giảng viên / nhân sự trung tâm: mọi API `/api/*` trả `403 { code: "PLATFORM_FEE_EXPIRED", message, owner_type,
-  paid_until }`, **trừ** `/api/platform-fee/*`, `/api/auth/*` (đăng nhập, hồ sơ, đổi vai/tổ chức), `/api/me/organizations`,
-  `/api/me/org-roles`, `/api/me/system-roles`, `/api/notifications/*`, `/api/ws`, `/api/health`. Ai bị chặn: giảng viên
-  có đăng ký hết hạn, với **mọi vai** đang chọn (đổi sang vai học viên không né được khoá), và mọi vai làm việc cho tổ
-  chức đang chọn (`active_org_id`, trừ `ORG_STUDENT`, `STUDENT`, `PARENT`, `SYSTEM_ADMIN`, `TEACHER_APPLICANT`) theo
-  đăng ký của tổ chức. So đường dẫn không phân biệt hoa thường.
+- Vai đối tác (middleware): mọi API `/api/*` trả `403 { code: "PLATFORM_FEE_EXPIRED", message, owner_type,
+  paid_until }`, **trừ** `/api/platform-fee/*`, `/api/admin/platform-fee/*`, `/api/auth/*` (đăng nhập, hồ sơ, đổi
+  vai/tổ chức), `/api/me/organizations`, `/api/me/org-roles`, `/api/me/system-roles`, `/api/notifications/*`, `/api/ws`,
+  `/api/health`. Ai bị chặn: vai `TEACHER` có đăng ký hết hạn, và mọi vai làm việc cho tổ chức đang chọn
+  (`active_org_id`, trừ `ORG_STUDENT`, `STUDENT`, `PARENT`, `SYSTEM_ADMIN`, `TEACHER_APPLICANT`) theo đăng ký của tổ
+  chức. Chỉ vai đối tác bị khoá: giảng viên hết hạn vẫn học ở vai học viên. So đường dẫn không phân biệt hoa thường.
+- Theo chính lớp / khoá (service, không phụ thuộc vai hay tổ chức trong token, nên đổi vai / rời tổ chức không né
+  được): mọi thao tác quản lý lớp của đối tác hết hạn (sửa lớp, ghi danh, buổi học, điểm danh, bài tập, chấm điểm, nội
+  dung lớp, điều hành phiên live, kể cả host) và mọi thao tác sửa / tạo khoá học của giảng viên hết hạn trả
+  `403 PLATFORM_FEE_EXPIRED`. Chủ trung tâm hết hạn mất quyền quản trị lớp của trung tâm. Admin hệ thống không bị chặn.
 - Học viên của đối tác bị khoá: xem bài học / nội dung bài / tài liệu đính kèm / `GET /courses/:id`, quiz (xem, bắt
   đầu, lưu đáp án, nộp), nộp và chạy bài tập lớp, lịch nội dung lớp, vào phòng live, xem phiên / bản ghi / chat / bảng
   trắng của phiên trả `403 { code: "PARTNER_FEE_EXPIRED", message }`. Job tự mở phòng live bỏ qua lớp của đối tác bị khoá.
   Thêm vào giỏ, tạo đơn, ghi danh miễn phí khoá của giảng viên bị khoá cũng trả `PARTNER_FEE_EXPIRED`.
-  Lớp thuộc tổ chức theo đăng ký của tổ chức; lớp cá nhân theo giảng viên chính (hoặc người tạo lớp); khoá học theo
-  giảng viên chủ khoá.
+  Lớp của trung tâm hết hạn: học viên không xem được lớp, buổi học, phiên live, bài tập (danh sách, chi tiết, "bài của
+  tôi" bỏ bài của lớp đó), không học nội dung khoá qua lớp đó (`PARTNER_FEE_EXPIRED`); lớp không hiện ở
+  `GET /courses/:id/open-classes`, chọn lớp khi thêm giỏ / tạo đơn / ghi danh trả `400 CLASS_NOT_OPEN`. Chat của lớp chỉ
+  có trong phiên live (đã chặn); kênh realtime không có kênh lớp / khoá nên không cần chặn thêm.
+- URL HLS đã ký trước lúc khoá còn dùng được tới hết TTL 2 giờ (`hlsauth.TTL`); URL mới không được cấp.
 - Mọi đường học dùng luật khoá bài (danh sách chương / bài của khoá, tiến độ bài, phiên học) cũng trả
   `PARTNER_FEE_EXPIRED` cho học viên.
 - Cửa hàng: `GET /courses`, trang giảng viên công khai, tìm bài học / quiz và gợi ý khoá cho phụ huynh ẩn khoá của giảng
@@ -1404,16 +1416,21 @@ Envelope `{ "data": ... }`.
 | GET | `/api/platform-fee/invoices?status=&page=&page_size=` | `{ items[], total, page, page_size }` (mới nhất trước) |
 | POST | `/api/platform-fee/invoices` `{ "period": "MONTHLY"\|"QUARTERLY"\|"YEARLY" }` | Tạo hoá đơn theo giá hiện tại của mức (đã có hoá đơn chờ cùng kỳ thì trả lại hoá đơn đó). `201`. Chưa gán mức: `404 PLATFORM_FEE_NOT_ENFORCED` |
 | GET | `/api/platform-fee/invoices/:id` | Hoá đơn (của chủ khác: 404) |
-| POST | `/api/platform-fee/invoices/:id/verify` | Đối chiếu ngân hàng. Chưa thấy tiền: hoá đơn vẫn `PENDING` (200). Khớp: `PAID` + `paid_until` mới. Có khoản nhắc mã nhưng sai số tiền: `409 PLATFORM_FEE_AMOUNT_MISMATCH`. Ngân hàng lỗi: `503 ERR_PAYMENT_PROVIDER_UNAVAILABLE` |
+| POST | `/api/platform-fee/invoices/:id/verify` | Đối chiếu ngân hàng. Chưa thấy tiền: hoá đơn vẫn `PENDING` (200). Khớp (tiền tới trước `expires_at`): `PAID` + `paid_until` mới. Sai số tiền: `409 PLATFORM_FEE_AMOUNT_MISMATCH` (khoản đó vào hàng đối soát). Tiền cho hoá đơn đã huỷ / hết hạn: 200, hoá đơn giữ nguyên, `review_pending: true`. Ngân hàng lỗi: `503 ERR_PAYMENT_PROVIDER_UNAVAILABLE` |
 
 Hoá đơn: `id, subscription_id, owner_type, owner_id, tier_id, tier_name, period, months, amount, currency, status
 (PENDING/PAID/CANCELLED), payment_code, bank_transfer_info { bank_name, account_number, account_name, content },
-created_at, paid_at, period_start, period_end, paid_until`. Chuyển khoản với nội dung `40STUDY <payment_code>` (cùng QR +
+created_at, expires_at, cancelled_at, cancel_reason (SUPERSEDED/TIER_CHANGED/UNASSIGNED/EXPIRED), paid_at,
+period_start, period_end, paid_until, review_pending`. Chuyển khoản với nội dung `40STUDY <payment_code>` (cùng QR +
 đối soát MB với đơn hàng và mua xu; `bank_transaction_usages.reference_type = "platform_fee_invoice"`, một giao dịch chỉ
 trả được một khoản). Gia hạn: còn hạn thì cộng từ `paid_until` cũ, đã hết hạn thì cộng từ lúc tiền vào (nếu ghi nhận muộn tới mức hạn
-mới đã qua thì cộng từ lúc ghi nhận); cộng theo tháng lịch (31/01 + 1 tháng = 28/02). Hoá đơn đã huỷ (đổi mức) vẫn đối
-chiếu được để không mất tiền đã chuyển; hoá đơn của đăng ký đã bị bỏ rồi gán lại thì cộng vào đăng ký hiện tại của cùng
-chủ (chủ không còn đăng ký: trả `404 PLATFORM_FEE_SUBSCRIPTION_NOT_FOUND`, giao dịch không bị tiêu thụ, admin đối soát).
+mới đã qua thì cộng từ lúc ghi nhận); cộng theo tháng lịch giữ ngày neo (31/01 + 1 tháng = 28/02, rồi 31/03, không trượt về 28).
+
+Vòng đời hoá đơn: hoá đơn chờ trả được trong 30 ngày (`expires_at`); quá hạn thì bị huỷ (`EXPIRED`), tạo lại cùng kỳ
+sinh hoá đơn mới theo giá hiện hành. Trả một hoá đơn thì các hoá đơn chờ khác của đăng ký bị huỷ (`SUPERSEDED`); đổi
+mức hoặc sửa giá mức huỷ hoá đơn chờ (`TIER_CHANGED`); bỏ áp phí huỷ hoá đơn chờ (`UNASSIGNED`). Hoá đơn đã huỷ không
+bao giờ tự cộng hạn: tiền tới theo mã của nó (hoặc sai số tiền, hoặc chủ không còn đăng ký) được ghi vào **hàng đối
+soát** và báo các `SYSTEM_ADMIN`; admin chọn cộng hạn hoặc đã hoàn tiền.
 
 **Admin** (quyền `SYSTEM_SETTINGS_MANAGE`):
 
@@ -1421,19 +1438,23 @@ chủ (chủ không còn đăng ký: trả `404 PLATFORM_FEE_SUBSCRIPTION_NOT_FO
 |---|---|---|
 | GET | `/api/admin/platform-fee/tiers?target=&active=true` | Danh sách mức + `subscription_count` |
 | POST | `/api/admin/platform-fee/tiers` | `{ target, name, scale, description?, monthly_price, quarterly_price, yearly_price, is_active? }`. Giá > 0, tối đa 2 số lẻ; quý < 3 tháng, năm < 4 quý (`400 PLATFORM_FEE_INVALID_PRICES`) |
-| PUT | `/api/admin/platform-fee/tiers/:id` | Sửa (không đổi `target` khi đang có người dùng). Đổi giá chỉ áp cho hoá đơn tạo sau |
+| PUT | `/api/admin/platform-fee/tiers/:id` | Sửa (không đổi `target` khi đang có người dùng). Đổi giá thì huỷ hoá đơn chờ của mức (đối tác tạo lại theo giá mới) |
 | DELETE | `/api/admin/platform-fee/tiers/:id` | Xoá mềm; đang được gán: `409 PLATFORM_FEE_TIER_IN_USE` |
 | GET | `/api/admin/platform-fee/owners?type=TEACHER\|ORG&q=` | Tìm giảng viên / tổ chức để gán (tối đa 20) `[{ id, name, email? }]` |
 | GET | `/api/admin/platform-fee/subscriptions?owner_type=&state=active\|expiring\|expired&within_days=30&page=&page_size=` | Danh sách đăng ký (`expiring` = còn hạn và hết trong `within_days` ngày) |
-| POST | `/api/admin/platform-fee/subscriptions` | `{ owner_type, owner_id, tier_id, period?, paid_until? }` gán / đổi mức. Đổi mức thì huỷ hoá đơn chờ. `paid_until` (tương lai) đặt hạn và mở khoá |
-| DELETE | `/api/admin/platform-fee/subscriptions/:id` | Bỏ áp phí (huỷ hoá đơn chờ, mở khoá) |
+| POST | `/api/admin/platform-fee/subscriptions` | `{ owner_type, owner_id, tier_id, period?, paid_until?, force_short_notice? }` gán / đổi mức. Đổi mức thì huỷ hoá đơn chờ. `paid_until` (tương lai) đặt hạn và mở khoá. Hạn gán lần đầu hoặc hạn bị rút ngắn phải cách hiện tại >= 30 ngày, nếu không `400 PLATFORM_FEE_SHORT_NOTICE`, trừ khi gửi `force_short_notice: true`. Ghi nhật ký quản trị `platform_fee.assign` kèm `force_short_notice`. Thông báo gán mức tính luôn là mốc nhắc của hạn đó (không nhắc trùng) |
+| DELETE | `/api/admin/platform-fee/subscriptions/:id` | Bỏ áp phí (huỷ hoá đơn chờ, mở khoá). Nhật ký `platform_fee.unassign` |
+| GET | `/api/admin/platform-fee/payment-reviews?status=OPEN\|RESOLVED&page=&page_size=` | Hàng đối soát: `{ items[] { id, invoice_id, payment_code, invoice_status, invoice_amount, owner_type, owner_id, owner_name, bank_transaction_id, amount, transaction_at, reason (INVOICE_CANCELLED/AMOUNT_MISMATCH/NO_SUBSCRIPTION), status, resolution, note, resolved_by, resolved_at, created_at }, total, page, page_size }` |
+| POST | `/api/admin/platform-fee/payment-reviews/:id/resolve` | `{ action: "EXTEND"\|"REFUND", note? }`. `EXTEND` ghi nhận hoá đơn (kể cả đã huỷ; đăng ký đã bỏ rồi gán lại thì cộng vào đăng ký hiện tại) và cộng hạn theo kỳ của hoá đơn. Hoá đơn đã trả bằng khoản khác: `409 PLATFORM_FEE_INVOICE_ALREADY_PAID`. `REFUND` chỉ đóng mục. Cả hai tiêu thụ giao dịch. Đã xử lý: `409 PLATFORM_FEE_REVIEW_RESOLVED`. Nhật ký `platform_fee.review_resolve` |
 | GET | `/api/admin/platform-fee/invoices?subscription_id=&status=&page=&page_size=` | Hoá đơn |
 | POST | `/api/admin/platform-fee/invoices/:id/verify` | Admin đối chiếu hộ |
 
-**Job `platform_fee_reconcile`** (mỗi 5 phút): đối chiếu ngân hàng các hoá đơn chờ / đã huỷ tạo trong 40 ngày (tối đa
-50 lượt tra mỗi lần), nên đối tác không bấm kiểm tra vẫn được ghi nhận và mở khoá.
+**Job `platform_fee_reconcile`** (mỗi 5 phút): huỷ hoá đơn chờ quá hạn trả hơn 1 ngày, rồi đối chiếu ngân hàng mọi hoá
+đơn chờ còn hạn và hoá đơn bị huỷ trong 7 ngày qua (tối đa 50 lượt tra mỗi lần, xoay vòng theo lần kiểm gần nhất nên
+không hoá đơn nào bị bỏ đói). Đối tác không bấm kiểm tra vẫn được ghi nhận và mở khoá; tiền cho hoá đơn đã huỷ vào hàng
+đối soát.
 
-**Job `platform_fee_period`** (mỗi giờ, chạy lặp an toàn): còn <= 30 ngày thì tạo sẵn hoá đơn cho kỳ của đăng ký; nhắc
+**Job `platform_fee_period`** (mỗi giờ, chạy lặp an toàn, duyệt hết theo trang): còn <= 30 ngày thì tạo sẵn hoá đơn cho kỳ của đăng ký; nhắc
 hạn ở mốc 30, 7, 1 ngày (mỗi mốc một lần cho mỗi hạn, thông báo `system`, `reference_type = platform_subscription`);
 hết hạn thì ghi `LOCKED` và báo khoá một lần. Thông báo tới giảng viên, hoặc tới các `ORG_OWNER` của tổ chức. Trả tiền
 thành công gửi thông báo `payment_success`.
