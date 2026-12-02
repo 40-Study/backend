@@ -1,10 +1,13 @@
 package config
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -336,7 +339,7 @@ func LoadConfig() (*Config, error) {
 
 	if err := viper.ReadInConfig(); err != nil {
 		// It's okay if config file doesn't exist, we might rely on env vars
-		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+		if !isMissingConfigFile(err) {
 			return nil, fmt.Errorf("error reading config file: %w", err)
 		}
 		fmt.Printf("No %s file found, relying on environment variables\n", configFile)
@@ -384,6 +387,13 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("JWT_ACCESS_EXPIRATION_MINUTES", 15)
 	viper.SetDefault("JWT_REFRESH_EXPIRATION_DAYS", 7)
 
+	// Không có file .env (chỉ biến môi trường): AutomaticEnv chỉ áp cho khoá viper đã biết, nên khoá nào chưa có trong
+	// file hay SetDefault sẽ bị Unmarshal bỏ qua. Gắn mọi khoá của Config với biến môi trường cùng tên.
+	for _, key := range configEnvKeys(reflect.TypeOf(Config{})) {
+		if err := viper.BindEnv(key); err != nil {
+			return nil, fmt.Errorf("bind env %s: %w", key, err)
+		}
+	}
 	if err := viper.Unmarshal(config); err != nil {
 		return nil, fmt.Errorf("unable to decode into struct: %w", err)
 	}
@@ -550,4 +560,28 @@ func (c *Config) ResolvedTrustedProxies() []string {
 		}
 	}
 	return out
+}
+
+// isMissingConfigFile: file .env / .env.prod không tồn tại — không phải lỗi, cấu hình lấy từ biến môi trường (container,
+// CI, binary chạy ở thư mục khác). viper.SetConfigFile trả *fs.PathError (không phải ConfigFileNotFoundError, kiểu
+// này chỉ có khi dò theo SetConfigName) nên phải nhận cả hai.
+func isMissingConfigFile(err error) bool {
+	var notFound viper.ConfigFileNotFoundError
+	return errors.As(err, &notFound) || errors.Is(err, fs.ErrNotExist)
+}
+
+// configEnvKeys: tên biến môi trường (thẻ mapstructure) của mọi trường trong t, kể cả struct lồng nhau.
+func configEnvKeys(t reflect.Type) []string {
+	var keys []string
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if tag := strings.Split(f.Tag.Get("mapstructure"), ",")[0]; tag != "" && tag != "-" {
+			keys = append(keys, tag)
+			continue
+		}
+		if f.Type.Kind() == reflect.Struct && f.Type.PkgPath() == t.PkgPath() {
+			keys = append(keys, configEnvKeys(f.Type)...)
+		}
+	}
+	return keys
 }
