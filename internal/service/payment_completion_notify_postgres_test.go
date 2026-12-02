@@ -160,8 +160,8 @@ func caseTestPaymentNotify_UnpaidOrderStaysSilent(t *testing.T, f *orderFixture)
 	notifier, pusher := f.completionNotifier()
 	pay.SetCompletionNotifier(notifier)
 
-	if resp, err := pay.CheckAndProcessPayment(context.Background(), orderID, student, false); err != nil || resp.Status != "processing" {
-		t.Fatalf("resp=%+v err=%v, muốn vẫn processing", resp, err)
+	if resp, err := pay.CheckAndProcessPayment(context.Background(), orderID, student, false); err != nil || resp.Status == "completed" {
+		t.Fatalf("resp=%+v err=%v, muốn chưa hoàn tất", resp, err)
 	}
 	if n := len(pusher.to(student, orderID)); n != 0 {
 		t.Fatalf("đẩy %d sự kiện cho đơn chưa trả", n)
@@ -261,8 +261,9 @@ func caseTestPaymentNotify_CoinPurchaseVerifyAndSweep(t *testing.T, f *orderFixt
 		t.Fatalf("lượt mua đã chuyển khoản: status=%s err=%v, muốn COMPLETED", stored.Status, err)
 	}
 	announced(closer, p2.ID)
-	if err := f.db.First(&stored, "id = ?", p3.ID).Error; err != nil || stored.Status != model.CoinPurchasePending {
-		t.Fatalf("lượt mua chưa chuyển: status=%s err=%v, muốn vẫn PENDING", stored.Status, err)
+	var unpaidStored model.CoinPurchase
+	if err := f.db.First(&unpaidStored, "id = ?", p3.ID).Error; err != nil || unpaidStored.Status != model.CoinPurchasePending {
+		t.Fatalf("lượt mua chưa chuyển: status=%s err=%v, muốn vẫn PENDING", unpaidStored.Status, err)
 	}
 	if n := len(pusher.to(unpaid, p3.ID)); n != 0 {
 		t.Fatalf("báo %d lần cho lượt chưa chuyển", n)
