@@ -513,17 +513,44 @@ func (s *StudyAssistService) Report(ctx context.Context, key, user string, teach
 		}
 		return append(out, studyReport(user, l)), nil
 	}
-	rows, e := s.rdb.HGetAll(ctx, studyReportKey(key)).Result()
-	if e != nil {
-		return nil, ErrAIUnavailable
-	}
-	for id, raw := range rows {
-		var l studyLearner
-		if json.Unmarshal([]byte(raw), &l) == nil {
-			out = append(out, studyReport(id, l))
+	return s.teacherLearnerReports(ctx, key)
+}
+
+// studyReportMaxLearners giới hạn số học sinh đọc cho báo cáo giáo viên. Trước đây HGETALL tải mọi bản ghi học sinh
+// của bài/phòng vào RAM trong một lần. Khi vượt ngưỡng báo cáo chỉ gồm các học sinh đọc được trước và có ghi log.
+const studyReportMaxLearners = 1000
+
+// teacherLearnerReports đọc bản ghi học sinh theo trang HSCAN, dừng tại studyReportMaxLearners.
+func (s *StudyAssistService) teacherLearnerReports(ctx context.Context, key string) ([]StudyReport, error) {
+	out := []StudyReport{}
+	seen := map[string]bool{}
+	var cursor uint64
+	for {
+		fields, next, err := s.rdb.HScan(ctx, studyReportKey(key), cursor, "", 100).Result()
+		if err != nil {
+			return nil, ErrAIUnavailable
+		}
+		// HSCAN trả xen kẽ [field, value]; có thể lặp field giữa các trang nên khử trùng theo id.
+		for i := 0; i+1 < len(fields); i += 2 {
+			id := fields[i]
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			var l studyLearner
+			if json.Unmarshal([]byte(fields[i+1]), &l) == nil {
+				out = append(out, studyReport(id, l))
+			}
+			if len(seen) >= studyReportMaxLearners {
+				log.Printf("[StudyAssist] teacher report truncated at %d learners", studyReportMaxLearners)
+				return out, nil
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			return out, nil
 		}
 	}
-	return out, nil
 }
 
 func (s *StudyAssistService) Observe(ctx context.Context, key, user string, in StudyObservation) error {
