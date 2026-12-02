@@ -94,6 +94,7 @@ func New() (*App, error) {
 	// Buổi học theo lịch: T-15 tự tạo + mở phòng live và báo "phòng đã mở", hết giờ +15 phút tự đóng phòng. Chạy được
 	// trên nhiều instance (khoá hàng của buổi + id thông báo tất định), xem ClassSessionLiveRoomService.
 	liveRooms := service.NewClassSessionLiveRoomService(resources.DB, services.Livestream, notifier)
+	services.Schedule.SetLiveRoomSync(liveRooms.SyncSession) // dời/huỷ buổi thì phòng đã gắn dời/huỷ theo
 	if err := resources.Queue.Schedule("class_session_live_room_sweep", asynq_queue.EveryInterval(30*time.Second), func(ctx context.Context, _ []byte) error {
 		return liveRooms.Sweep(ctx, time.Now())
 	}, "notifications"); err != nil {

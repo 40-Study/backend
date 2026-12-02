@@ -67,6 +67,8 @@ type ScheduleService struct {
 	authz      ClassAuthorizer
 	// parentNotice (lane BE-TRACK): báo phụ huynh khi con vắng/muộn — schedule_parent_notice.go.
 	parentNotice attendanceNoticeSender
+	// liveRoomSync: xem SetLiveRoomSync (schedule_live_room_hook.go).
+	liveRoomSync func(ctx context.Context, session *model.ClassSession, now time.Time) error
 }
 
 func NewScheduleService(
@@ -645,6 +647,7 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 	if err := s.repo.UpdateSession(ctx, session); err != nil {
 		return nil, err
 	}
+	s.syncLiveRoom(ctx, session)
 
 	s.invalidateSessionCache(ctx, session.ClassID)
 	return s.sessionResponse(ctx, session)
@@ -672,6 +675,7 @@ func (s *ScheduleService) CancelSession(ctx context.Context, id, actorID uuid.UU
 	if err := s.repo.UpdateSession(ctx, session); err != nil {
 		return err
 	}
+	s.syncLiveRoom(ctx, session)
 
 	s.invalidateSessionCache(ctx, session.ClassID)
 	return nil
