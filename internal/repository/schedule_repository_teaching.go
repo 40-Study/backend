@@ -48,7 +48,8 @@ func (r *ScheduleRepository) GetSubstituteSessionsByDateRange(ctx context.Contex
 	var sessions []model.ClassSession
 	err := r.db.WithContext(ctx).
 		Preload("Class").
-		Where("substitute_teacher_id = ? AND date >= ? AND date <= ? AND status <> ?", teacherID, startDate, endDate, model.SessionCancelled).
+		Where("substitute_teacher_id = ? AND date >= ? AND date <= ? AND status <> ? AND "+liveClassIDCondition,
+			teacherID, startDate, endDate, model.SessionCancelled).
 		Order("date ASC, start_time ASC").
 		Find(&sessions).Error
 	return sessions, err

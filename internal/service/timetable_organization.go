@@ -59,11 +59,42 @@ func annotateTimetableTeachers(ctx context.Context, repo repository.ScheduleRepo
 	return nil
 }
 
-// annotateTimetableClassInfo gắn mọi thông tin phụ của lớp (tổ chức, giảng viên chính) vào mục thời khoá biểu.
+// annotateTimetableClassInfo gắn mọi thông tin phụ của lớp (tổ chức, tên lớp/khoá, giảng viên chính) vào mục thời khoá biểu.
 // Mọi đường dựng thời khoá biểu gọi hàm này, không gọi từng annotate lẻ, để mục mới không thiếu trường.
 func annotateTimetableClassInfo(ctx context.Context, repo repository.ScheduleRepositoryInterface, entries []dto.TimetableEntryDTO) error {
 	if err := annotateTimetableOrganizations(ctx, repo, entries); err != nil {
 		return err
 	}
+	if err := annotateTimetableClassNames(ctx, repo, entries); err != nil {
+		return err
+	}
 	return annotateTimetableTeachers(ctx, repo, entries)
+}
+
+// annotateTimetableClassNames gắn tên lớp và tên khoá vào MỌI mục (lịch lặp, buổi cụ thể, buổi dạy thay), từ một
+// truy vấn theo danh sách lớp, thay vì dựa vào Preload("Class") của từng đường dựng (GetClassTimetable từng không
+// preload nên class_name rỗng). Chạy sau khi đọc cache nên mục cache cũ cũng có đủ tên.
+func annotateTimetableClassNames(ctx context.Context, repo repository.ScheduleRepositoryInterface, entries []dto.TimetableEntryDTO) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	seen := make(map[uuid.UUID]struct{}, len(entries))
+	classIDs := make([]uuid.UUID, 0, len(entries))
+	for _, e := range entries {
+		if _, ok := seen[e.ClassID]; !ok {
+			seen[e.ClassID] = struct{}{}
+			classIDs = append(classIDs, e.ClassID)
+		}
+	}
+	names, err := repo.GetClassNames(ctx, classIDs)
+	if err != nil {
+		return err
+	}
+	for i := range entries {
+		if n, ok := names[entries[i].ClassID]; ok {
+			entries[i].ClassName = n.ClassName
+			entries[i].CourseName = n.CourseName
+		}
+	}
+	return nil
 }

@@ -212,6 +212,8 @@ type TimetableEntryDTO struct {
 	ScheduleID  *uuid.UUID `json:"schedule_id,omitempty"`
 	ClassName   string     `json:"class_name"`
 	ClassID     uuid.UUID  `json:"class_id"`
+	// CourseName: tên khoá của lớp (lớp không gắn khoá, hoặc khoá đã xoá: vắng).
+	CourseName *string `json:"course_name,omitempty"`
 	// TeacherName (QA5 R3): giảng viên chính của lớp; không có giảng viên chính thì vắng.
 	TeacherName string `json:"teacher_name,omitempty"`
 	// OrganizationID/OrganizationName: tổ chức sở hữu lớp. Không có = lớp cá nhân của giảng viên (dạy tự do).
