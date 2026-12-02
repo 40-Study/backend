@@ -101,3 +101,69 @@ func (r *MessageUploadRepository) DeleteStaleUnattached(ctx context.Context, cut
 		RETURNING object_key`, cutoff, limit).Scan(&keys).Error
 	return keys, err
 }
+
+// ErrMessageUploadPendingLimit / ErrMessageUploadDailyQuota: người tải lên đã chạm hạn mức (CreateWithinQuota).
+var (
+	ErrMessageUploadPendingLimit = errors.New("message upload pending limit reached")
+	ErrMessageUploadDailyQuota   = errors.New("message upload daily byte quota reached")
+)
+
+// QuotaUsage: số tệp chờ gửi (chưa gắn tin) và tổng byte đã tải lên từ since của một người.
+func (r *MessageUploadRepository) QuotaUsage(ctx context.Context, uploaderID uuid.UUID, since time.Time) (pending int64, bytes int64, err error) {
+	return quotaUsage(r.db.WithContext(ctx), uploaderID, since)
+}
+
+func quotaUsage(db *gorm.DB, uploaderID uuid.UUID, since time.Time) (pending int64, bytes int64, err error) {
+	var row struct {
+		Pending int64
+		Bytes   int64
+	}
+	err = db.Raw(`SELECT
+			COUNT(*) FILTER (WHERE attached_at IS NULL) AS pending,
+			COALESCE(SUM(file_size) FILTER (WHERE created_at >= ?), 0) AS bytes
+		FROM message_uploads WHERE uploader_id = ?`, since, uploaderID).Scan(&row).Error
+	return row.Pending, row.Bytes, err
+}
+
+// CreateWithinQuota ghi dòng upload chỉ khi người tải lên còn hạn mức: dưới maxPending tệp chờ gửi và tổng byte từ
+// since cộng tệp này không quá maxBytes. Khoá advisory theo người tải lên trong transaction nên hai lần tải song song
+// không cùng lọt qua hạn mức cuối.
+func (r *MessageUploadRepository) CreateWithinQuota(ctx context.Context, u *model.MessageUpload, maxPending int, maxBytes int64, since time.Time) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`, "message_upload:"+u.UploaderID.String()).Error; err != nil {
+			return err
+		}
+		pending, bytes, err := quotaUsage(tx, u.UploaderID, since)
+		if err != nil {
+			return err
+		}
+		if pending >= int64(maxPending) {
+			return ErrMessageUploadPendingLimit
+		}
+		if bytes+u.FileSize > maxBytes {
+			return ErrMessageUploadDailyQuota
+		}
+		return tx.Create(u).Error
+	})
+}
+
+// DeleteUploadsOfRemovedMessages xoá tối đa limit dòng upload đã gắn vào tin không còn đọc được: tin đã xoá (mềm hoặc
+// mất hẳn) hoặc hội thoại đã xoá (vd xoá nhóm). Trả object key để người gọi xoá object. Rời hội thoại không tính: những
+// người còn lại vẫn đọc tin.
+func (r *MessageUploadRepository) DeleteUploadsOfRemovedMessages(ctx context.Context, limit int) ([]string, error) {
+	var keys []string
+	err := r.db.WithContext(ctx).Raw(`
+		DELETE FROM message_uploads
+		WHERE id IN (
+			SELECT mu.id FROM message_uploads mu
+			LEFT JOIN messages m ON m.id = mu.message_id
+			LEFT JOIN conversations c ON c.id = m.conversation_id
+			WHERE mu.attached_at IS NOT NULL AND mu.message_id IS NOT NULL
+			  AND (m.id IS NULL OR m.deleted_at IS NOT NULL OR c.id IS NULL OR c.deleted_at IS NOT NULL)
+			ORDER BY mu.created_at
+			LIMIT ?
+			FOR UPDATE OF mu SKIP LOCKED
+		)
+		RETURNING object_key`, limit).Scan(&keys).Error
+	return keys, err
+}

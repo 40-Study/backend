@@ -54,9 +54,11 @@ var (
 
 // messageUploadStore: phần repository.MessageUploadRepository mà service dùng (test dùng repo thật trên Postgres).
 type messageUploadStore interface {
-	Create(ctx context.Context, u *model.MessageUpload) error
+	QuotaUsage(ctx context.Context, uploaderID uuid.UUID, since time.Time) (pending int64, bytes int64, err error)
+	CreateWithinQuota(ctx context.Context, u *model.MessageUpload, maxPending int, maxBytes int64, since time.Time) error
 	CreateMessageWithUploads(ctx context.Context, msg *model.Message, uploaderID uuid.UUID, uploadIDs []uuid.UUID, prepare func([]model.MessageUpload)) error
 	DeleteStaleUnattached(ctx context.Context, cutoff time.Time, limit int) ([]string, error)
+	DeleteUploadsOfRemovedMessages(ctx context.Context, limit int) ([]string, error)
 }
 
 // MessageAttachmentService: tải tệp lên trước khi gửi tin, gắn vào tin, cấp presigned URL lúc đọc, dọn tệp mồ côi.
@@ -67,10 +69,11 @@ type MessageAttachmentService struct {
 	store  attachmentObjectStore
 	bucket string
 	now    func() time.Time
+	quota  messageUploadQuota
 }
 
 func NewMessageAttachmentService(repo messageUploadStore, store attachmentObjectStore, bucket string) *MessageAttachmentService {
-	return &MessageAttachmentService{repo: repo, store: store, bucket: bucket, now: time.Now}
+	return &MessageAttachmentService{repo: repo, store: store, bucket: bucket, now: time.Now, quota: defaultMessageUploadQuota()}
 }
 
 // Upload kiểm kích thước + loại (đuôi trong whitelist VÀ magic bytes khớp), đưa vào bucket private và ghi dòng chờ.
@@ -91,6 +94,11 @@ func (s *MessageAttachmentService) Upload(ctx context.Context, uploaderID uuid.U
 		return nil, ErrMessageAttachmentTypeNotAllowed
 	}
 
+	// Kiểm hạn mức trước khi đẩy lên MinIO để người đã hết hạn mức không tốn băng thông/lưu trữ; chốt lại lúc ghi dòng.
+	if err := s.checkQuota(ctx, uploaderID, file.Size); err != nil {
+		return nil, err
+	}
+
 	objectKey := fmt.Sprintf("message-attachments/%s/%s.%s", uploaderID, uuid.NewString(), ext)
 	src, err := file.Open()
 	if err != nil {
@@ -107,20 +115,34 @@ func (s *MessageAttachmentService) Upload(ctx context.Context, uploaderID uuid.U
 		MimeType:   t.mime,
 		FileSize:   file.Size,
 	}
-	if err := s.repo.Create(ctx, rec); err != nil {
+	if err := s.createWithinQuota(ctx, rec); err != nil {
 		s.removeObject(ctx, objectKey)
 		return nil, err
 	}
 	return &dto.MessageUploadResponse{UploadID: rec.ID, FileName: rec.FileName, MimeType: rec.MimeType, FileSize: rec.FileSize, CreatedAt: rec.CreatedAt}, nil
 }
 
-// CleanupStale xoá tệp chưa gắn quá MessageUploadStaleAfter, theo lô cho tới khi hết. Lỗi xoá object chỉ log (dòng đã
-// mất nên không còn đường cấp URL tới object, sót lại chỉ tốn chỗ).
+// CleanupStale (job nền mỗi giờ) dọn hai loại tệp, theo lô cho tới khi hết:
+//   - chưa gắn tin nào quá MessageUploadStaleAfter;
+//   - đã gắn vào tin không còn đọc được (tin đã xoá, hội thoại đã xoá).
+//
+// Xoá tin/nhóm không gọi MinIO (MinIO chậm không làm hỏng thao tác xoá); object đi theo lượt dọn kế tiếp. Lỗi xoá object
+// chỉ log (dòng đã mất nên không còn đường cấp URL tới object, sót lại chỉ tốn chỗ).
 func (s *MessageAttachmentService) CleanupStale(ctx context.Context) (int, error) {
 	cutoff := s.now().Add(-MessageUploadStaleAfter)
+	stale, err := s.drain(ctx, func(limit int) ([]string, error) { return s.repo.DeleteStaleUnattached(ctx, cutoff, limit) })
+	if err != nil {
+		return stale, err
+	}
+	removed, err := s.drain(ctx, func(limit int) ([]string, error) { return s.repo.DeleteUploadsOfRemovedMessages(ctx, limit) })
+	return stale + removed, err
+}
+
+// drain gọi next theo lô messageUploadCleanupBatch, xoá object của từng key, dừng khi một lô không đầy.
+func (s *MessageAttachmentService) drain(ctx context.Context, next func(limit int) ([]string, error)) (int, error) {
 	total := 0
 	for {
-		keys, err := s.repo.DeleteStaleUnattached(ctx, cutoff, messageUploadCleanupBatch)
+		keys, err := next(messageUploadCleanupBatch)
 		if err != nil {
 			return total, err
 		}
