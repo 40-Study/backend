@@ -385,7 +385,20 @@ func (s *PlatformFeeService) MyInvoices(ctx context.Context, owner PlatformFeeOw
 	if err != nil {
 		return nil, err
 	}
-	return platformFeeInvoiceList(invs, total, page, pageSize), nil
+	out := platformFeeInvoiceList(invs, total, page, pageSize)
+	// Tiền chuyển vào hoá đơn đã huỷ / sai số tiền chờ admin đối soát: đối tác phải thấy tiền đã tới, không chỉ "Đã huỷ".
+	ids := make([]uuid.UUID, len(invs))
+	for i := range invs {
+		ids[i] = invs[i].ID
+	}
+	open, err := s.repo.InvoicesWithOpenReview(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out.Items {
+		out.Items[i].ReviewPending = open[out.Items[i].ID]
+	}
+	return out, nil
 }
 
 // CreateInvoice tạo (hoặc trả lại) hoá đơn đang chờ cho kỳ chọn. Mỗi đăng ký chỉ có tối đa một hoá đơn chờ còn hạn trả

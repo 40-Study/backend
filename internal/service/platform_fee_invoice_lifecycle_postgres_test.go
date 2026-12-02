@@ -63,8 +63,15 @@ func TestPlatformFee_PayingOnePeriodCancelsOthersAndLateMoneyGoesToReview(t *tes
 	if s := f.sub(sub.ID); n != 1 || !s.PaidUntil.Equal(after) {
 		t.Fatalf("quét lại: %d mục, hạn %s", n, s.PaidUntil)
 	}
+	// Danh sách hoá đơn của đối tác cho thấy tiền đã tới và đang chờ đối soát (không chỉ "Đã huỷ").
+	if !myInvoiceReviewPending(t, f, owner, monthly.ID) || myInvoiceReviewPending(t, f, owner, yearly.ID) {
+		t.Fatal("review_pending trong danh sách: muốn true cho hoá đơn tháng (có khoản chờ), false cho hoá đơn năm")
+	}
 	if _, err := f.svc.ResolvePaymentReview(ctx, f.admin.ID, rv.ID, dto.PlatformFeeResolveReviewRequest{Action: model.PlatformPaymentReviewRefund}); err != nil {
 		t.Fatalf("admin hoàn tiền: %v", err)
+	}
+	if myInvoiceReviewPending(t, f, owner, monthly.ID) {
+		t.Fatal("đã xử lý đối soát: review_pending phải tắt")
 	}
 	if s := f.sub(sub.ID); !s.PaidUntil.Equal(after) {
 		t.Fatalf("hoàn tiền không cộng hạn: %s", s.PaidUntil)
@@ -303,4 +310,19 @@ func TestPlatformFee_DueSubscriptionsPageByKeyset(t *testing.T) {
 			t.Fatalf("duyệt trang bỏ sót đăng ký %s", id)
 		}
 	}
+}
+
+func myInvoiceReviewPending(t *testing.T, f *pfFixture, owner PlatformFeeOwner, invoiceID uuid.UUID) bool {
+	t.Helper()
+	list, err := f.svc.MyInvoices(context.Background(), owner, "", 1, 50)
+	if err != nil {
+		t.Fatalf("MyInvoices: %v", err)
+	}
+	for _, it := range list.Items {
+		if it.ID == invoiceID {
+			return it.ReviewPending
+		}
+	}
+	t.Fatalf("không thấy hoá đơn %s trong danh sách", invoiceID)
+	return false
 }

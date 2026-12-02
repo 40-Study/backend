@@ -133,3 +133,19 @@ func (r *PlatformFeeRepository) SystemAdminUserIDs(ctx context.Context) ([]uuid.
 	}
 	return ids, err
 }
+
+// InvoicesWithOpenReview: trong các hoá đơn cho trước, hoá đơn nào còn khoản chuyển chờ admin đối soát.
+func (r *PlatformFeeRepository) InvoicesWithOpenReview(ctx context.Context, invoiceIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	if len(invoiceIDs) == 0 {
+		return out, nil
+	}
+	var ids []uuid.UUID
+	err := r.db.WithContext(ctx).Model(&model.PlatformFeePaymentReview{}).
+		Where("invoice_id IN ? AND status = ?", invoiceIDs, model.PlatformPaymentReviewOpen).
+		Distinct().Pluck("invoice_id", &ids).Error
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, err
+}
