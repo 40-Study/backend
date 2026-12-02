@@ -114,6 +114,8 @@ func livestreamJoinedKey(sessionID uuid.UUID) string {
 	return fmt.Sprintf("livestream:%s:joined", sessionID.String())
 }
 
+// Các sentinel uỷ quyền bên dưới là *apperr.KnownError dùng chung toàn tiến trình. Đừng gọi WithFields hay sửa
+// trường của chúng: làm vậy sẽ đổi lỗi cho mọi request. Muốn thêm chi tiết, tạo một KnownError mới từ sentinel.
 // ErrNotSessionMember: nguoi goi khong co quan he that voi phien livestream — khong phai host,
 // khong phai GV lop/instructor khoa, cung khong phai hoc sinh da enroll lop/khoa cua phien. La
 // loi UY QUYEN (403), dung sentinel de tang handler phan loai bang errors.Is thay vi so chuoi.
