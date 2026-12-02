@@ -383,6 +383,7 @@ func (s *PaymentService) completePaidOrder(ctx context.Context, order *model.Ord
 	if s.classSelection != nil && len(fulfilledItems) > 0 {
 		s.classSelection.AssignOrderClasses(ctx, order.UserID, orderID, fulfilledItems)
 	}
+	s.notifyOrderCompleted(order, paidNow)
 	return &dto.PaymentStatusResponse{OrderID: orderID, Status: "completed", PaidAt: &paidNow, Amount: order.TotalAmount}, nil
 }
 
