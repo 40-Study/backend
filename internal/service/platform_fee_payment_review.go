@@ -161,7 +161,7 @@ func (s *PlatformFeeService) ResolvePaymentReview(ctx context.Context, actorID, 
 			// không được đóng mục là "đã hoàn tiền" cho khoản tiền thực ra đã được cộng hạn.
 			if err := tx.Create(&model.BankTransactionUsage{BankTransactionID: rv.BankTransactionID,
 				ReferenceType: model.BankTransactionReferencePlatformInvoice, ReferenceID: rv.InvoiceID}).Error; err != nil {
-				if errors.Is(err, gorm.ErrDuplicatedKey) {
+				if isUniqueViolation(err) {
 					return ErrPlatformFeeReviewTxnUsed
 				}
 				return err

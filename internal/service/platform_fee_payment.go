@@ -277,7 +277,7 @@ func (s *PlatformFeeService) payInvoiceTx(tx *gorm.DB, invoiceID uuid.UUID, bank
 	}
 	if err := tx.Create(&model.BankTransactionUsage{BankTransactionID: bankTxnID,
 		ReferenceType: model.BankTransactionReferencePlatformInvoice, ReferenceID: invoiceID}).Error; err != nil {
-		if errors.Is(err, gorm.ErrDuplicatedKey) {
+		if isUniqueViolation(err) {
 			return nil, time.Time{}, errPlatformFeeTxnUsed
 		}
 		return nil, time.Time{}, err
