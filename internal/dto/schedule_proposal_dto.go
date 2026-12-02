@@ -12,11 +12,12 @@ type WeeklySlotDTO struct {
 
 // ScheduleProposalRequestDTO: POST /api/schedule-proposals. Gửi class_id (lớp đã có) hoặc course_id (đang tạo lớp, chưa có lớp).
 type ScheduleProposalRequestDTO struct {
-	ClassID           *uuid.UUID      `json:"class_id,omitempty"`
-	CourseID          *uuid.UUID      `json:"course_id,omitempty"`
-	StartDate         string          `json:"start_date" validate:"required"`
-	Slots             []WeeklySlotDTO `json:"slots" validate:"required,min=1,max=14,dive"`
-	LessonsPerSession int             `json:"lessons_per_session,omitempty" validate:"omitempty,min=1,max=10"`
+	ClassID   *uuid.UUID      `json:"class_id,omitempty"`
+	CourseID  *uuid.UUID      `json:"course_id,omitempty"`
+	StartDate string          `json:"start_date" validate:"required"`
+	Slots     []WeeklySlotDTO `json:"slots" validate:"required,min=1,max=14,dive"`
+	// LessonsPerSession: hiện chỉ hỗ trợ 1 (mỗi buổi lưu một bài; dồn bài khi huỷ đi theo từng bài). Bỏ trống = 1.
+	LessonsPerSession int `json:"lessons_per_session,omitempty" validate:"omitempty,min=1,max=1"`
 }
 
 // ProposedLessonDTO: một bài của khoá.
@@ -28,7 +29,7 @@ type ProposedLessonDTO struct {
 }
 
 // ProposedSessionDTO: một buổi của bản đề xuất. lesson_id là bài đầu của buổi (bài được lưu vào buổi khi xác nhận); lessons là mọi bài
-// của buổi khi lessons_per_session > 1. Conflict = trùng giờ với buổi đã có của lớp hoặc của giảng viên lớp (chỉ khi gửi class_id).
+// của buổi (một bài). Conflict = trùng giờ với buổi đã có của lớp hoặc của giảng viên lớp (chỉ khi gửi class_id).
 type ProposedSessionDTO struct {
 	SessionNumber int                 `json:"session_number"`
 	Date          string              `json:"date"`

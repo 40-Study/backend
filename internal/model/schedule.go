@@ -22,6 +22,10 @@ type ClassSchedule struct {
 	IsActive       bool       `gorm:"default:true" json:"is_active"`
 	EffectiveFrom  time.Time  `gorm:"type:date;not null" json:"effective_from"`
 	EffectiveUntil *time.Time `gorm:"type:date" json:"effective_until,omitempty"`
+	// Materialized: lịch tuần sinh từ "Xác nhận lịch" (schedule-plan): mọi buổi của nó đã có sẵn trong class_sessions, nên ngày lặp
+	// không có buổi (buổi đã dời giờ/ngày, khung bị bỏ qua khi tìm buổi bù) KHÔNG phải buổi học. Thời khoá biểu báo các ngày đó như
+	// ngày đã bỏ để lịch không vẽ buổi "ma".
+	Materialized bool `gorm:"not null;default:false" json:"materialized"`
 
 	// Relationships
 	Class    Class          `gorm:"foreignKey:ClassID;constraint:OnDelete:CASCADE" json:"-"`
@@ -68,6 +72,8 @@ type ClassSession struct {
 	// không gắn bài (buổi tạo tay, buổi cũ). Huỷ buổi có bài thì bài dồn sang buổi sau và thêm buổi bù cuối lịch.
 	LessonID  *uuid.UUID `gorm:"type:uuid;index" json:"lesson_id,omitempty"`
 	SectionID *uuid.UUID `gorm:"type:uuid;index" json:"section_id,omitempty"`
+	// MakeupForSessionID: buổi bù được thêm khi huỷ buổi này (dồn bài). Buổi đã huỷ có buổi bù thì không mở lại được.
+	MakeupForSessionID *uuid.UUID `gorm:"type:uuid;index" json:"makeup_for_session_id,omitempty"`
 
 	// Relationships
 	Substitute        *User              `gorm:"foreignKey:SubstituteTeacherID;constraint:OnDelete:SET NULL" json:"-"`

@@ -31,6 +31,10 @@ var (
 	ErrClassWithoutCourse = &apperr.KnownError{Status: http.StatusUnprocessableEntity, Code: "CLASS_WITHOUT_COURSE",
 		Message: "Lớp chưa gắn khoá học nên không đề xuất được lịch theo bài."}
 	// ErrClassScheduleExists: lớp đã có lịch tuần đang hoạt động hoặc buổi sắp tới. 409.
+	ErrLessonsPerSessionUnsupported = apperr.BadRequestCode("LESSONS_PER_SESSION_UNSUPPORTED",
+		"Hiện mỗi buổi học chỉ gắn một bài (lessons_per_session = 1).")
+	ErrDuplicateSessionLesson = apperr.BadRequestCode("DUPLICATE_SESSION_LESSON",
+		"Một bài học chỉ được gắn cho một buổi trong lịch.")
 	ErrClassScheduleExists = apperr.ConflictCode("CLASS_SCHEDULE_EXISTS",
 		"Lớp đã có lịch tuần hoặc buổi học sắp tới. Hãy sửa ở tab Lịch thay vì xác nhận lịch mới.")
 	// ErrScheduleStartInPast: ngày bắt đầu (hoặc một buổi) trước hôm nay (giờ Việt Nam). 400.
@@ -170,10 +174,11 @@ func (s *ScheduleService) ProposeSchedule(ctx context.Context, actorID uuid.UUID
 	if len(lessons) == 0 {
 		return nil, ErrCourseHasNoLessons
 	}
-	per := req.LessonsPerSession
-	if per < 1 {
-		per = 1
+	// Mỗi buổi lưu đúng một bài (class_sessions.lesson_id) và huỷ buổi dồn từng bài: chưa hỗ trợ nhiều bài một buổi.
+	if req.LessonsPerSession > 1 {
+		return nil, ErrLessonsPerSessionUnsupported
 	}
+	per := 1
 	count := (len(lessons) + per - 1) / per
 	if count > maxProposalSessions {
 		return nil, ErrTooManyProposalSessions

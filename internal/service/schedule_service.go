@@ -316,7 +316,11 @@ func (s *ScheduleService) CreateSchedule(ctx context.Context, classID, actorID u
 		schedule.EffectiveUntil = &t
 	}
 
-	if err := s.repo.CreateSchedule(ctx, schedule); err != nil {
+	// Dưới khoá tạo buổi của lớp như "Xác nhận lịch": lịch tuần tạo tay và lịch của bản xác nhận không chen nhau (bản xác nhận kiểm
+	// lớp chưa có lịch trong cùng khoá).
+	if err := s.repo.RunInClassSessionLock(ctx, classID, func(txCtx context.Context) error {
+		return s.repo.CreateScheduleInTx(txCtx, schedule)
+	}); err != nil {
 		return nil, err
 	}
 
@@ -654,11 +658,41 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 	}
 
 	if cancelling {
-		// Huỷ qua PUT cũng dồn bài và thêm buổi bù như DELETE, trong cùng transaction với các thay đổi khác của request.
-		if _, err := s.cancelWithLessonShift(ctx, session, actorID); err != nil {
+		// Huỷ qua PUT cũng dồn bài và thêm buổi bù như DELETE; các sửa khác của request áp lên dòng đọc lại trong khoá, chỉ ghi cột đã đổi.
+		edit := func(fresh *model.ClassSession) []string {
+			var cols []string
+			if req.Date != nil {
+				fresh.Date, cols = session.Date, append(cols, "date")
+			}
+			if req.StartTime != nil {
+				fresh.StartTime, cols = session.StartTime, append(cols, "start_time")
+			}
+			if req.EndTime != nil {
+				fresh.EndTime, cols = session.EndTime, append(cols, "end_time")
+			}
+			if req.Topic != nil {
+				fresh.Topic, cols = req.Topic, append(cols, "topic")
+			}
+			if req.Notes != nil {
+				fresh.Notes, cols = req.Notes, append(cols, "notes")
+			}
+			return cols
+		}
+		_, fresh, err := s.cancelWithLessonShift(ctx, session.ID, session.ClassID, actorID, "", cancelNow, edit)
+		if err != nil {
 			return nil, err
 		}
-		return s.sessionResponse(ctx, session)
+		return s.sessionResponse(ctx, fresh)
+	}
+	if reactivated {
+		// Mở lại buổi đã huỷ mà bài đã dồn đi (có buổi bù): chặn, để không có hai buổi cùng dạy một bài.
+		shifted, err := s.repo.HasMakeupFor(ctx, session.ID)
+		if err != nil {
+			return nil, err
+		}
+		if shifted {
+			return nil, ErrReopenShiftedSession
+		}
 	}
 	if err := s.repo.UpdateSession(ctx, session); err != nil {
 		return nil, err
@@ -683,20 +717,16 @@ func (s *ScheduleService) CancelSessionWithResult(ctx context.Context, id, actor
 		return nil, err
 	}
 
+	// Huỷ lại buổi đã huỷ (kể cả buổi đã qua): không làm gì, không báo lỗi. Kiểm lại trong khoá (huỷ đồng thời / bấm hai lần).
+	if session.Status == model.SessionCancelled {
+		return &dto.SessionCancelResultDTO{CancelledSessionID: session.ID}, nil
+	}
 	now := time.Now()
 	if err := requireSessionNotStarted(session, now); err != nil {
 		return nil, err
 	}
-	if session.Status == model.SessionCancelled {
-		// Huỷ lại buổi đã huỷ: không dồn bài lần nữa.
-		return &dto.SessionCancelResultDTO{CancelledSessionID: session.ID}, nil
-	}
-	session.Status = model.SessionCancelled
-	session.CancelledAt = &now
-	if reason != "" {
-		session.CancelReason = &reason
-	}
-	return s.cancelWithLessonShift(ctx, session, actorID)
+	result, _, err := s.cancelWithLessonShift(ctx, session.ID, session.ClassID, actorID, reason, now, nil)
+	return result, err
 }
 
 func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID uuid.UUID, isAdmin bool, req dto.GenerateSessionsDTO) ([]dto.ClassSessionResponseDTO, []dto.SkippedSessionDTO, error) {
@@ -1348,6 +1378,11 @@ func (s *ScheduleService) GetMyTimetableWithSessions(ctx context.Context, userID
 		for _, sess := range cancelled {
 			occurrences = append(occurrences, dto.TimetableOccurrenceDTO{ScheduleID: *sess.ScheduleID, Date: sess.Date.Format("2006-01-02")})
 		}
+		ghosts, err := s.materializedGapOccurrences(ctx, classIDs, from, to)
+		if err != nil {
+			return nil, err
+		}
+		occurrences = append(occurrences, ghosts...)
 	}
 	if entries, err = s.finishTimetableEntries(ctx, userID, isTeacher, entries); err != nil {
 		return nil, err
@@ -1455,6 +1490,7 @@ func (s *ScheduleService) mapScheduleToDTO(sch *model.ClassSchedule) *dto.ClassS
 		EndTime:        sch.EndTime.String(),
 		Room:           sch.Room,
 		IsActive:       sch.IsActive,
+		Materialized:   sch.Materialized,
 		EffectiveFrom:  sch.EffectiveFrom,
 		EffectiveUntil: sch.EffectiveUntil,
 		CreatedAt:      sch.CreatedAt,
@@ -1476,6 +1512,7 @@ func (s *ScheduleService) mapSessionToDTO(sess *model.ClassSession) *dto.ClassSe
 		SubstituteTeacherID: sess.SubstituteTeacherID,
 		LessonID:            sess.LessonID,
 		SectionID:           sess.SectionID,
+		MakeupForSessionID:  sess.MakeupForSessionID,
 		Topic:               sess.Topic,
 		Notes:               sess.Notes,
 		LivestreamSessionID: sess.LivestreamSessionID,

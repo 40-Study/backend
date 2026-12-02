@@ -46,11 +46,17 @@ type ScheduleRepositoryInterface interface {
 	ClassHasSchedulePlan(ctx context.Context, classID uuid.UUID, from time.Time) (bool, error)
 	CreateScheduleInTx(ctx context.Context, schedule *model.ClassSchedule) error
 	CreateNumberedSessionInTx(ctx context.Context, session *model.ClassSession) error
-	SaveSessionInTx(ctx context.Context, session *model.ClassSession) error
+	LockSessionForUpdate(ctx context.Context, sessionID uuid.UUID) (*model.ClassSession, error)
+	UpdateSessionColumnsInTx(ctx context.Context, session *model.ClassSession, columns ...string) error
+	HasMakeupFor(ctx context.Context, sessionID uuid.UUID) (bool, error)
+	SessionSubstitutes(ctx context.Context, sessionIDs []uuid.UUID) ([]uuid.UUID, error)
+	ActiveParentsOf(ctx context.Context, studentIDs []uuid.UUID) ([]ParentChild, error)
+	MaterializedSchedules(ctx context.Context, classIDs []uuid.UUID) ([]model.ClassSchedule, error)
+	ActiveSessionDatesBySchedule(ctx context.Context, scheduleIDs []uuid.UUID, from, to string) (map[uuid.UUID]map[string]bool, error)
 	SetSessionLesson(ctx context.Context, sessionID uuid.UUID, lessonID, sectionID *uuid.UUID) error
 	LessonSessionsAfter(ctx context.Context, classID uuid.UUID, date time.Time, start model.TimeOfDay, excludeID uuid.UUID) ([]model.ClassSession, error)
 	LastActiveSession(ctx context.Context, classID uuid.UUID) (*model.ClassSession, error)
-	CancelledOccurrenceExists(ctx context.Context, scheduleID uuid.UUID, date time.Time) (bool, error)
+	CancelledSlotOnDate(ctx context.Context, classID, scheduleID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error)
 	ExtendClassPlanTo(ctx context.Context, classID uuid.UUID, date time.Time) error
 	SetClassDates(ctx context.Context, classID uuid.UUID, start, end time.Time) error
 	ClassAudience(ctx context.Context, classID uuid.UUID) (teachers, students []uuid.UUID, err error)

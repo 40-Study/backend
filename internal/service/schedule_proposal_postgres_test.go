@@ -110,13 +110,9 @@ func TestProposeSchedule_LessonOrderWeekdaysAndEndDate(t *testing.T) {
 			t.Errorf("buổi %d = %s %s bài %v, muốn %s %s bài %q", i+1, s.Date, s.StartTime, s.LessonTitle, want[i].date, want[i].start, e.lessons[i].Title)
 		}
 	}
-	// 2 bài mỗi buổi: 3 buổi, buổi 2 có bài 3 và 4 (bài đầu chương 2 sau bài cuối chương 1).
-	p2, err := e.svc.ProposeSchedule(ctx, e.owner.ID, false, dto.ScheduleProposalRequestDTO{CourseID: &e.course.ID, StartDate: ymd(tuesday), Slots: slots, LessonsPerSession: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p2.SessionCount != 3 || len(p2.Sessions[1].Lessons) != 2 || p2.Sessions[1].Lessons[1].ID != e.lessons[3].ID || p2.EndDate != want[2].date {
-		t.Fatalf("2 bài/buổi = %+v", p2)
+	// Nhiều bài một buổi chưa hỗ trợ (mỗi buổi lưu một bài): từ chối thay vì chỉ lưu bài đầu.
+	if _, err := e.svc.ProposeSchedule(ctx, e.owner.ID, false, dto.ScheduleProposalRequestDTO{CourseID: &e.course.ID, StartDate: ymd(tuesday), Slots: slots, LessonsPerSession: 2}); !errors.Is(err, ErrLessonsPerSessionUnsupported) {
+		t.Fatalf("2 bài/buổi: err=%v", err)
 	}
 	if e.count(t, "class_sessions") != 0 || e.count(t, "class_schedules") != 0 {
 		t.Fatal("đề xuất không được lưu gì")
@@ -308,14 +304,18 @@ func TestCancelSession_ShiftsLessonsAppendsMakeupAndNotifies(t *testing.T) {
 		t.Fatalf("kết quả huỷ = %+v (makeup %+v)", out, out.MakeupSession)
 	}
 	got := e.sessionsByNumber(t)
-	want := map[int]int{1: 0, 2: 1, 3: 1, 4: 2, 5: 3} // buổi -> chỉ số bài; buổi 2 huỷ giữ bài cũ
+	if got := e.sessionsByNumber(t)[2]; got.LessonID != nil || got.SectionID != nil {
+		t.Errorf("buổi huỷ vẫn giữ bài %v", got.LessonID)
+	}
+	want := map[int]int{1: 0, 3: 1, 4: 2, 5: 3} // buổi -> chỉ số bài; buổi 2 đã huỷ không còn bài
 	for n, li := range want {
 		s := got[n]
 		if s.LessonID == nil || *s.LessonID != e.lessons[li].ID {
 			t.Errorf("buổi %d: bài %v, muốn %q", n, s.LessonID, e.lessons[li].Title)
 		}
 	}
-	if got[2].Status != model.SessionCancelled || got[5].Status != model.SessionScheduled || got[5].ScheduleID == nil || got[5].Notes == nil {
+	if got[2].Status != model.SessionCancelled || got[5].Status != model.SessionScheduled || got[5].ScheduleID == nil || got[5].Notes == nil ||
+		got[5].MakeupForSessionID == nil || *got[5].MakeupForSessionID != got[2].ID {
 		t.Errorf("buổi 2 = %s, buổi bù = %+v", got[2].Status, got[5])
 	}
 	var class model.Class

@@ -84,13 +84,15 @@ func (r *ScheduleRepository) LessonCourseIDs(ctx context.Context, ids []uuid.UUI
 	return out, nil
 }
 
-// ClassHasSchedulePlan: lớp đã có lịch tuần đang hoạt động, hoặc có buổi chưa huỷ từ ngày from trở đi.
+// ClassHasSchedulePlan: lớp đã có lịch tuần đang hoạt động còn hiệu lực từ ngày from (lịch đã hết hạn không tính), hoặc có buổi chưa
+// huỷ từ ngày from trở đi.
 func (r *ScheduleRepository) ClassHasSchedulePlan(ctx context.Context, classID uuid.UUID, from time.Time) (bool, error) {
 	var n int64
 	err := r.conn(ctx).Raw(`SELECT
-		(SELECT COUNT(*) FROM class_schedules WHERE class_id = ? AND is_active AND deleted_at IS NULL) +
+		(SELECT COUNT(*) FROM class_schedules WHERE class_id = ? AND is_active AND deleted_at IS NULL
+			AND (effective_until IS NULL OR effective_until >= ?::date)) +
 		(SELECT COUNT(*) FROM class_sessions WHERE class_id = ? AND deleted_at IS NULL AND status <> ? AND date >= ?::date)`,
-		classID, classID, model.SessionCancelled, from.Format("2006-01-02")).Scan(&n).Error
+		classID, from.Format("2006-01-02"), classID, model.SessionCancelled, from.Format("2006-01-02")).Scan(&n).Error
 	return n > 0, err
 }
 
@@ -104,9 +106,32 @@ func (r *ScheduleRepository) CreateNumberedSessionInTx(ctx context.Context, sess
 	return createNumberedSession(r.conn(ctx), session)
 }
 
-// SaveSessionInTx lưu cả buổi trên kết nối của ctx.
-func (r *ScheduleRepository) SaveSessionInTx(ctx context.Context, session *model.ClassSession) error {
-	return r.conn(ctx).Omit(clause.Associations).Save(session).Error
+// LockSessionForUpdate đọc lại buổi và khoá dòng (SELECT ... FOR UPDATE) trong transaction của ctx. nil khi không có.
+func (r *ScheduleRepository) LockSessionForUpdate(ctx context.Context, sessionID uuid.UUID) (*model.ClassSession, error) {
+	var sessions []model.ClassSession
+	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", sessionID).Limit(1).Find(&sessions).Error; err != nil {
+		return nil, err
+	}
+	if len(sessions) == 0 {
+		return nil, nil
+	}
+	return &sessions[0], nil
+}
+
+// UpdateSessionColumnsInTx chỉ ghi các cột đã đổi của buổi (không ghi đè cả dòng từ struct cũ) trên kết nối của ctx.
+func (r *ScheduleRepository) UpdateSessionColumnsInTx(ctx context.Context, session *model.ClassSession, columns ...string) error {
+	if len(columns) == 0 {
+		return nil
+	}
+	cols := append(append([]string{}, columns...), "updated_at")
+	return r.conn(ctx).Model(session).Select(cols).Omit(clause.Associations).Updates(session).Error
+}
+
+// HasMakeupFor: buổi đã huỷ này đã sinh buổi bù (bài đã dồn).
+func (r *ScheduleRepository) HasMakeupFor(ctx context.Context, sessionID uuid.UUID) (bool, error) {
+	var n int64
+	err := r.conn(ctx).Model(&model.ClassSession{}).Where("makeup_for_session_id = ?", sessionID).Count(&n).Error
+	return n > 0, err
 }
 
 // SetSessionLesson đổi bài của một buổi.
@@ -139,11 +164,13 @@ func (r *ScheduleRepository) LastActiveSession(ctx context.Context, classID uuid
 	return &sessions[0], nil
 }
 
-// CancelledOccurrenceExists: ngày date của lịch scheduleID đã có buổi bị huỷ (nghỉ có chủ ý, không xếp buổi bù vào đó).
-func (r *ScheduleRepository) CancelledOccurrenceExists(ctx context.Context, scheduleID uuid.UUID, date time.Time) (bool, error) {
+// CancelledSlotOnDate: ngày date đã có buổi bị huỷ có chủ ý ở khung này: buổi huỷ của lịch scheduleID, hoặc bất kỳ buổi huỷ nào của
+// lớp giao giờ [start, end) (buổi đã sửa giờ hay buổi lẻ không mang schedule_id). Không xếp buổi bù vào đó.
+func (r *ScheduleRepository) CancelledSlotOnDate(ctx context.Context, classID, scheduleID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error) {
 	var n int64
 	err := r.conn(ctx).Model(&model.ClassSession{}).
-		Where("schedule_id = ? AND date = ?::date AND status = ?", scheduleID, date.Format("2006-01-02"), model.SessionCancelled).
+		Where("date = ?::date AND status = ?", date.Format("2006-01-02"), model.SessionCancelled).
+		Where("schedule_id = ? OR (class_id = ? AND start_time < ?::time AND end_time > ?::time)", scheduleID, classID, string(end), string(start)).
 		Count(&n).Error
 	return n > 0, err
 }
@@ -187,4 +214,66 @@ func (r *ScheduleRepository) TeacherHasOverlappingSession(ctx context.Context, t
 		Where("cs.class_id IN (SELECT tc.class_id FROM teacher_classes tc WHERE tc.teacher_id = ?)", teacherID).
 		Count(&count).Error
 	return count > 0, err
+}
+
+// SessionSubstitutes: giảng viên dạy thay của các buổi (bỏ trùng).
+func (r *ScheduleRepository) SessionSubstitutes(ctx context.Context, sessionIDs []uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	if len(sessionIDs) == 0 {
+		return ids, nil
+	}
+	err := r.conn(ctx).Raw(`SELECT DISTINCT substitute_teacher_id FROM class_sessions WHERE id IN ? AND substitute_teacher_id IS NOT NULL`,
+		sessionIDs).Scan(&ids).Error
+	return ids, err
+}
+
+// ParentChild: một liên kết phụ huynh - học viên đang hiệu lực.
+type ParentChild struct {
+	ParentID uuid.UUID
+	ChildID  uuid.UUID
+}
+
+// ActiveParentsOf: phụ huynh đã liên kết (status active) của các học viên.
+func (r *ScheduleRepository) ActiveParentsOf(ctx context.Context, studentIDs []uuid.UUID) ([]ParentChild, error) {
+	var rows []ParentChild
+	if len(studentIDs) == 0 {
+		return rows, nil
+	}
+	err := r.conn(ctx).Raw(`SELECT parent_user_id AS parent_id, student_user_id AS child_id FROM parent_student_relations
+		WHERE student_user_id IN ? AND status = 'active'`, studentIDs).Scan(&rows).Error
+	return rows, err
+}
+
+// MaterializedSchedules: lịch tuần sinh từ "Xác nhận lịch" (materialized) đang hoạt động của các lớp.
+func (r *ScheduleRepository) MaterializedSchedules(ctx context.Context, classIDs []uuid.UUID) ([]model.ClassSchedule, error) {
+	var out []model.ClassSchedule
+	if len(classIDs) == 0 {
+		return out, nil
+	}
+	err := r.conn(ctx).Where("class_id IN ? AND materialized AND is_active", classIDs).Find(&out).Error
+	return out, err
+}
+
+// ActiveSessionDatesBySchedule: các cặp (schedule_id, ngày) có buổi chưa huỷ trong [from, to], của các lịch đã cho.
+func (r *ScheduleRepository) ActiveSessionDatesBySchedule(ctx context.Context, scheduleIDs []uuid.UUID, from, to string) (map[uuid.UUID]map[string]bool, error) {
+	out := map[uuid.UUID]map[string]bool{}
+	if len(scheduleIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		ScheduleID uuid.UUID
+		Day        string
+	}
+	if err := r.conn(ctx).Raw(`SELECT schedule_id, to_char(date, 'YYYY-MM-DD') AS day FROM class_sessions
+		WHERE schedule_id IN ? AND deleted_at IS NULL AND status <> ? AND date BETWEEN ?::date AND ?::date`,
+		scheduleIDs, model.SessionCancelled, from, to).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if out[row.ScheduleID] == nil {
+			out[row.ScheduleID] = map[string]bool{}
+		}
+		out[row.ScheduleID][row.Day] = true
+	}
+	return out, nil
 }
