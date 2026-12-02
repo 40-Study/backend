@@ -40,7 +40,7 @@ func (r *MessageUploadRepository) CreateMessageWithUploads(ctx context.Context, 
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var uploads []model.MessageUpload
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id IN ? AND uploader_id = ?", uploadIDs, uploaderID).
+			Where("id IN ? AND uploader_id = ? AND object_deleted_at IS NULL", uploadIDs, uploaderID).
 			Find(&uploads).Error; err != nil {
 			return err
 		}
@@ -93,7 +93,7 @@ func (r *MessageUploadRepository) DeleteStaleUnattached(ctx context.Context, cut
 		DELETE FROM message_uploads
 		WHERE id IN (
 			SELECT id FROM message_uploads
-			WHERE attached_at IS NULL AND created_at < ?
+			WHERE attached_at IS NULL AND object_deleted_at IS NULL AND created_at < ?
 			ORDER BY created_at
 			LIMIT ?
 			FOR UPDATE SKIP LOCKED
@@ -119,7 +119,7 @@ func quotaUsage(db *gorm.DB, uploaderID uuid.UUID, since time.Time) (pending int
 		Bytes   int64
 	}
 	err = db.Raw(`SELECT
-			COUNT(*) FILTER (WHERE attached_at IS NULL) AS pending,
+			COUNT(*) FILTER (WHERE attached_at IS NULL AND object_deleted_at IS NULL) AS pending,
 			COALESCE(SUM(file_size) FILTER (WHERE created_at >= ?), 0) AS bytes
 		FROM message_uploads WHERE uploader_id = ?`, since, uploaderID).Scan(&row).Error
 	return row.Pending, row.Bytes, err
@@ -147,18 +147,19 @@ func (r *MessageUploadRepository) CreateWithinQuota(ctx context.Context, u *mode
 	})
 }
 
-// DeleteUploadsOfRemovedMessages xoá tối đa limit dòng upload đã gắn vào tin không còn đọc được: tin đã xoá (mềm hoặc
-// mất hẳn) hoặc hội thoại đã xoá (vd xoá nhóm). Trả object key để người gọi xoá object. Rời hội thoại không tính: những
-// người còn lại vẫn đọc tin.
-func (r *MessageUploadRepository) DeleteUploadsOfRemovedMessages(ctx context.Context, limit int) ([]string, error) {
+// PurgeUploadsOfRemovedMessages đánh dấu object_deleted_at cho tối đa limit dòng upload đã gắn vào tin không còn đọc
+// được: tin đã xoá (mềm hoặc mất hẳn) hoặc hội thoại đã xoá (vd xoá nhóm). Trả object key để người gọi xoá object. Dòng
+// được giữ lại (DeletePurgedBefore xoá sau 24 giờ) để hạn mức byte 24 giờ vẫn tính tệp đó. Rời hội thoại không tính:
+// những người còn lại vẫn đọc tin.
+func (r *MessageUploadRepository) PurgeUploadsOfRemovedMessages(ctx context.Context, limit int) ([]string, error) {
 	var keys []string
 	err := r.db.WithContext(ctx).Raw(`
-		DELETE FROM message_uploads
+		UPDATE message_uploads SET object_deleted_at = NOW()
 		WHERE id IN (
 			SELECT mu.id FROM message_uploads mu
 			LEFT JOIN messages m ON m.id = mu.message_id
 			LEFT JOIN conversations c ON c.id = m.conversation_id
-			WHERE mu.attached_at IS NOT NULL AND mu.message_id IS NOT NULL
+			WHERE mu.attached_at IS NOT NULL AND mu.message_id IS NOT NULL AND mu.object_deleted_at IS NULL
 			  AND (m.id IS NULL OR m.deleted_at IS NOT NULL OR c.id IS NULL OR c.deleted_at IS NOT NULL)
 			ORDER BY mu.created_at
 			LIMIT ?
@@ -166,4 +167,36 @@ func (r *MessageUploadRepository) DeleteUploadsOfRemovedMessages(ctx context.Con
 		)
 		RETURNING object_key`, limit).Scan(&keys).Error
 	return keys, err
+}
+
+// DeletePurgedBefore xoá tối đa limit dòng đã xoá object và tạo trước cutoff (đã ra khỏi cửa sổ hạn mức byte).
+func (r *MessageUploadRepository) DeletePurgedBefore(ctx context.Context, cutoff time.Time, limit int) (int, error) {
+	res := r.db.WithContext(ctx).Exec(`
+		DELETE FROM message_uploads
+		WHERE id IN (
+			SELECT id FROM message_uploads
+			WHERE object_deleted_at IS NOT NULL AND created_at < ?
+			ORDER BY created_at
+			LIMIT ?
+			FOR UPDATE SKIP LOCKED
+		)`, cutoff, limit)
+	return int(res.RowsAffected), res.Error
+}
+
+// MarkPendingDeleted: người tải lên gỡ một tệp CHƯA gửi. Đánh dấu object_deleted_at (dòng còn tính vào hạn mức byte
+// 24 giờ nhưng thôi tính là tệp chờ gửi) và trả object key để xoá object. Tệp của người khác, đã gửi, hoặc đã gỡ thì
+// ErrMessageUploadNotFound. Gửi tin cùng lúc: hai bên tranh khoá dòng; bên sau thấy điều kiện không còn đúng.
+func (r *MessageUploadRepository) MarkPendingDeleted(ctx context.Context, uploaderID, uploadID uuid.UUID) (string, error) {
+	var keys []string
+	err := r.db.WithContext(ctx).Raw(`
+		UPDATE message_uploads SET object_deleted_at = NOW()
+		WHERE id = ? AND uploader_id = ? AND attached_at IS NULL AND object_deleted_at IS NULL
+		RETURNING object_key`, uploadID, uploaderID).Scan(&keys).Error
+	if err != nil {
+		return "", err
+	}
+	if len(keys) == 0 {
+		return "", ErrMessageUploadNotFound
+	}
+	return keys[0], nil
 }

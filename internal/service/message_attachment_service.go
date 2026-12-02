@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"mime/multipart"
@@ -14,6 +15,7 @@ import (
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
 )
 
 // MessageAttachmentMaxBytes: cùng mốc với tài liệu bài học (LessonAttachmentMaxBytes) vì cùng bị BodyLimit 4 MiB của
@@ -58,7 +60,9 @@ type messageUploadStore interface {
 	CreateWithinQuota(ctx context.Context, u *model.MessageUpload, maxPending int, maxBytes int64, since time.Time) error
 	CreateMessageWithUploads(ctx context.Context, msg *model.Message, uploaderID uuid.UUID, uploadIDs []uuid.UUID, prepare func([]model.MessageUpload)) error
 	DeleteStaleUnattached(ctx context.Context, cutoff time.Time, limit int) ([]string, error)
-	DeleteUploadsOfRemovedMessages(ctx context.Context, limit int) ([]string, error)
+	PurgeUploadsOfRemovedMessages(ctx context.Context, limit int) ([]string, error)
+	DeletePurgedBefore(ctx context.Context, cutoff time.Time, limit int) (int, error)
+	MarkPendingDeleted(ctx context.Context, uploaderID, uploadID uuid.UUID) (string, error)
 }
 
 // MessageAttachmentService: tải tệp lên trước khi gửi tin, gắn vào tin, cấp presigned URL lúc đọc, dọn tệp mồ côi.
@@ -124,18 +128,46 @@ func (s *MessageAttachmentService) Upload(ctx context.Context, uploaderID uuid.U
 
 // CleanupStale (job nền mỗi giờ) dọn hai loại tệp, theo lô cho tới khi hết:
 //   - chưa gắn tin nào quá MessageUploadStaleAfter;
-//   - đã gắn vào tin không còn đọc được (tin đã xoá, hội thoại đã xoá).
+//   - đã gắn vào tin không còn đọc được (tin đã xoá, hội thoại đã xoá): xoá object, giữ dòng (đánh dấu object_deleted_at).
+//
+// Sau đó xoá hẳn các dòng đã xoá object mà đã ra khỏi cửa sổ hạn mức 24 giờ. Trả số object đã xoá.
 //
 // Xoá tin/nhóm không gọi MinIO (MinIO chậm không làm hỏng thao tác xoá); object đi theo lượt dọn kế tiếp. Lỗi xoá object
-// chỉ log (dòng đã mất nên không còn đường cấp URL tới object, sót lại chỉ tốn chỗ).
+// chỉ log (dòng đã mất hoặc đã đánh dấu nên không còn đường cấp URL tới object, sót lại chỉ tốn chỗ).
 func (s *MessageAttachmentService) CleanupStale(ctx context.Context) (int, error) {
-	cutoff := s.now().Add(-MessageUploadStaleAfter)
+	now := s.now()
+	cutoff := now.Add(-MessageUploadStaleAfter)
 	stale, err := s.drain(ctx, func(limit int) ([]string, error) { return s.repo.DeleteStaleUnattached(ctx, cutoff, limit) })
 	if err != nil {
 		return stale, err
 	}
-	removed, err := s.drain(ctx, func(limit int) ([]string, error) { return s.repo.DeleteUploadsOfRemovedMessages(ctx, limit) })
-	return stale + removed, err
+	removed, err := s.drain(ctx, func(limit int) ([]string, error) { return s.repo.PurgeUploadsOfRemovedMessages(ctx, limit) })
+	if err != nil {
+		return stale + removed, err
+	}
+	quotaCutoff := now.Add(-messageUploadQuotaWindow)
+	for {
+		n, err := s.repo.DeletePurgedBefore(ctx, quotaCutoff, messageUploadCleanupBatch)
+		if err != nil || n < messageUploadCleanupBatch {
+			return stale + removed, err
+		}
+	}
+}
+
+// DeletePending: người tải lên gỡ một tệp chưa gửi. Tệp thôi tính vào số tệp chờ gửi ngay (vẫn tính vào byte 24 giờ),
+// object bị xoá theo kiểu cố gắng (lỗi chỉ log, chờ tối đa 5 giây). Tệp của người khác/đã gửi/đã gỡ: 404.
+func (s *MessageAttachmentService) DeletePending(ctx context.Context, uploaderID, uploadID uuid.UUID) error {
+	key, err := s.repo.MarkPendingDeleted(ctx, uploaderID, uploadID)
+	if errors.Is(err, repository.ErrMessageUploadNotFound) {
+		return ErrMessageAttachmentNotFound
+	}
+	if err != nil {
+		return err
+	}
+	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	s.removeObject(rmCtx, key)
+	return nil
 }
 
 // drain gọi next theo lô messageUploadCleanupBatch, xoá object của từng key, dừng khi một lô không đầy.

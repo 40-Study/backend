@@ -76,4 +76,22 @@ func TestMessageAttachmentUpload_GioiHanTheoNguoiDung(t *testing.T) {
 	if status, _ := post(tok()); status != fiber.StatusBadRequest {
 		t.Fatalf("user khác không bị ảnh hưởng, nhận %d", status)
 	}
+
+	del := func(token, id string) int {
+		req := httptest.NewRequest("DELETE", "/api/attachments/"+id, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	if status := del("", uuid.NewString()); status != fiber.StatusUnauthorized {
+		t.Fatalf("gỡ tệp khi chưa đăng nhập phải 401, nhận %d", status)
+	}
+	if status := del(tok(), "khong-phai-uuid"); status != fiber.StatusNotFound {
+		t.Fatalf("id sai định dạng phải 404, nhận %d", status)
+	}
 }

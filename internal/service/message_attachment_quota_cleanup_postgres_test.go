@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -166,11 +167,87 @@ func TestMessageAttachments_DonTepCuaTinVaHoiThoaiDaXoa_Postgres(t *testing.T) {
 		t.Fatalf("object bị xoá sai: %v", store.deletes)
 	}
 	var left int64
-	db.Model(&model.MessageUpload{}).Where("message_id = ?", kept.ID).Count(&left)
+	db.Model(&model.MessageUpload{}).Where("message_id = ? AND object_deleted_at IS NULL", kept.ID).Count(&left)
 	if left != 1 {
 		t.Fatal("tệp của tin còn sống phải giữ nguyên")
 	}
 	if n, _ := att.CleanupStale(ctx); n != 0 {
 		t.Fatalf("lượt dọn sau không còn gì, dọn %d", n)
 	}
+
+	// Hạn mức byte 24 giờ không được trả lại khi xoá tin: dòng của tệp đã xoá object vẫn được tính.
+	_, bytes, err := repository.NewMessageUploadRepository(db).QuotaUsage(ctx, a, time.Now().Add(-messageUploadQuotaWindow))
+	if err != nil || bytes != int64(3*len(pdfBytes)) {
+		t.Fatalf("byte 24 giờ phải còn tính cả 3 tệp (kể cả tệp của tin đã xoá), nhận %d err=%v", bytes, err)
+	}
+	// Ra khỏi cửa sổ 24 giờ thì dòng đã xoá object mới bị xoá hẳn; tệp của tin còn sống vẫn giữ.
+	att.now = func() time.Time { return time.Now().Add(messageUploadQuotaWindow + time.Hour) }
+	if _, err := att.CleanupStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var rows int64
+	db.Model(&model.MessageUpload{}).Where("uploader_id = ?", a).Count(&rows)
+	if rows != 1 {
+		t.Fatalf("sau 24 giờ chỉ còn dòng của tin còn sống, còn %d", rows)
+	}
+}
+
+// Gỡ tệp chưa gửi: chỉ chủ tệp, chỉ tệp chưa gửi; trả lại chỗ trong hạn mức tệp chờ nhưng byte 24 giờ vẫn tính; tệp
+// đã gỡ không gửi được nữa.
+func TestMessageUploads_GoTepChuaGui_Postgres(t *testing.T) {
+	db := isolatedAPISchema(t)
+	ctx := context.Background()
+	conv := newConversationServiceWithFriends(db)
+	store := &fakeAttachStore{}
+	att := NewMessageAttachmentService(repository.NewMessageUploadRepository(db), store, "private-bucket")
+	att.SetQuota(1, 1<<20)
+	conv.SetMessageAttachments(att)
+	owner, other := guardUser(t, db, "rm-owner"), guardUser(t, db, "rm-other")
+	guardFriendship(t, db, owner, other, model.FriendshipStatusAccepted)
+	dm, err := conv.CreateDirectConversation(ctx, owner, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	up, err := att.Upload(ctx, owner, multipartFile(t, "a.pdf", pdfBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = att.Upload(ctx, owner, multipartFile(t, "b.pdf", pdfBytes))
+	wantQuotaReason(t, err, "pending")
+
+	notFound := func(err error, what string) {
+		t.Helper()
+		if !errors.Is(err, ErrMessageAttachmentNotFound) {
+			t.Fatalf("%s: muốn 404 ATTACHMENT_NOT_FOUND, nhận %v", what, err)
+		}
+	}
+	notFound(att.DeletePending(ctx, other, up.UploadID), "người khác gỡ")
+	notFound(att.DeletePending(ctx, owner, uuid.New()), "id không tồn tại")
+
+	if err := att.DeletePending(ctx, owner, up.UploadID); err != nil {
+		t.Fatalf("chủ tệp gỡ: %v", err)
+	}
+	if len(store.deletes) != 1 || !strings.HasSuffix(store.deletes[0], ".pdf") {
+		t.Fatalf("phải xoá object của tệp đã gỡ: %v", store.deletes)
+	}
+	notFound(att.DeletePending(ctx, owner, up.UploadID), "gỡ lần hai")
+	_, err = conv.SendMessage(ctx, owner, dm.ID, dto.SendMessageRequest{Attachments: []uuid.UUID{up.UploadID}})
+	notFound(err, "gửi tệp đã gỡ")
+
+	// Chỗ tệp chờ được trả lại; byte 24 giờ vẫn tính tệp đã gỡ.
+	second, err := att.Upload(ctx, owner, multipartFile(t, "c.pdf", pdfBytes))
+	if err != nil {
+		t.Fatalf("gỡ xong phải tải tiếp được: %v", err)
+	}
+	_, bytes, _ := repository.NewMessageUploadRepository(db).QuotaUsage(ctx, owner, time.Now().Add(-messageUploadQuotaWindow))
+	if bytes != int64(2*len(pdfBytes)) {
+		t.Fatalf("byte 24 giờ phải tính cả tệp đã gỡ, nhận %d", bytes)
+	}
+
+	// Tệp đã gửi không gỡ được qua đường này.
+	if _, err := conv.SendMessage(ctx, owner, dm.ID, dto.SendMessageRequest{Attachments: []uuid.UUID{second.UploadID}}); err != nil {
+		t.Fatal(err)
+	}
+	notFound(att.DeletePending(ctx, owner, second.UploadID), "gỡ tệp đã gửi")
 }

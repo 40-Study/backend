@@ -33,5 +33,8 @@ func SetupMessageAttachmentRoutes(api fiber.Router, cfg *config.Config, h *handl
 			})
 		},
 	})
-	api.Post("/attachments/upload", middleware.AuthMiddleware(cfg, redis), limit, h.Upload)
+	auth := middleware.AuthMiddleware(cfg, redis)
+	api.Post("/attachments/upload", auth, limit, h.Upload)
+	// Gỡ tệp chưa gửi: trả lại một chỗ trong hạn mức tệp chờ gửi (byte 24 giờ vẫn tính).
+	api.Delete("/attachments/:uploadId", auth, h.DeletePending)
 }
