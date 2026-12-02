@@ -244,6 +244,10 @@ func (h *OrderHandler) CancelOrder(c *fiber.Ctx) error {
 				"message": "Order not found",
 			})
 		}
+		// Đơn phụ huynh tạo cho con: 403 ERR_ORDER_CREATED_BY_PARENT (con không huỷ, phụ huynh huỷ ở route phụ huynh).
+		if errors.Is(err, service.ErrParentCreatedOrder) {
+			return RespondServiceError(c, err, internalErrorMessage)
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"code":    "ERR_CANCEL_ORDER",
 			"message": err.Error(),

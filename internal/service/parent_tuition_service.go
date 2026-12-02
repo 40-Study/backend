@@ -24,6 +24,8 @@ import (
 type ParentTuitionServiceInterface interface {
 	ListChildOrders(ctx context.Context, parentID, childID uuid.UUID, page, limit int, status string) (*dto.ParentChildOrderListDTO, error)
 	GetChildOrder(ctx context.Context, parentID, childID, orderID uuid.UUID) (*dto.ParentChildOrderDTO, error)
+	CreateChildOrder(ctx context.Context, parentID, childID uuid.UUID, idempotencyKey string, req dto.ParentChildOrderRequest) (*dto.ParentChildOrderDTO, error)
+	CancelChildOrder(ctx context.Context, parentID, childID, orderID uuid.UUID, reason string) error
 	CreatePaymentIntent(ctx context.Context, parentID, childID, orderID uuid.UUID, paymentMethod string) (*dto.PaymentIntentResponse, error)
 	GetPaymentStatus(ctx context.Context, parentID, childID, orderID uuid.UUID) (*dto.ParentPaymentStatusDTO, error)
 	ConfirmTransfer(ctx context.Context, parentID, childID, orderID uuid.UUID) (*dto.ParentPaymentStatusDTO, error)
@@ -46,6 +48,10 @@ type ParentTuitionService struct {
 	payments PaymentServiceInterface
 	history  repository.OrderStatusHistoryRepositoryInterface // người trả đơn cho biên lai (parent_tuition_payer.go)
 	now      func() time.Time
+	// Mua cho con (parent_child_purchase.go); nil = tính năng chưa bật, CreateChildOrder trả lỗi.
+	creator childOrderCreator
+	cohorts cohortChecker
+	clashes scheduleClashFinder
 }
 
 func NewParentTuitionService(links repository.ParentStudentRepositoryInterface, users repository.UserRepositoryInterface,
@@ -189,15 +195,7 @@ func (s *ParentTuitionService) Receipt(ctx context.Context, parentID, childID, o
 	if order.Buyer != nil {
 		data.StudentName, data.StudentEmail = order.Buyer.FullName, order.Buyer.Email
 	}
-	// Chỉ in "Người thanh toán" khi đã ghi nhận phụ huynh trả đơn (parent_tuition_payer.go); không thì chỉ in người tải
-	// biên lai, không gán nhầm người đang tải là người đã trả.
-	payerID, paidByParent, err := parentPayerOf(s.history, order.ID, nil)
-	if err != nil {
-		log.Printf("[ParentTuition] đọc người trả đơn %s cho biên lai: %v", order.ID, err)
-	}
-	if paidByParent {
-		data.PayerName = s.userName(ctx, payerID)
-	}
+	data.PayerName = s.receiptPayerName(ctx, order.ID)
 	data.DownloadedBy = s.userName(ctx, parentID)
 	for _, it := range order.Items {
 		data.Items = append(data.Items, receipt.Line{Title: it.CourseName, Amount: it.FinalPrice})
@@ -220,4 +218,19 @@ func (s *ParentTuitionService) userName(ctx context.Context, id uuid.UUID) strin
 		return ""
 	}
 	return absenceUserName(*u)
+}
+
+// receiptPayerName: "Người thanh toán" của biên lai = phụ huynh ĐÃ CẤP mã chuyển khoản (hoặc bấm check-payment) cho đơn,
+// ghi ở dấu parent_payer (parent_tuition_payer.go). Kể cả đơn phụ huynh mua cho con: người tạo đơn (buyer_id) chưa chắc
+// là người trả (con có thể tự cấp mã và trả, hoặc phụ huynh khác trả). Không có dấu thì trả "" (biên lai chỉ in người
+// tải), không gán nhầm.
+func (s *ParentTuitionService) receiptPayerName(ctx context.Context, orderID uuid.UUID) string {
+	payerID, paidByParent, err := parentPayerOf(s.history, orderID, nil)
+	if err != nil {
+		log.Printf("[ParentTuition] đọc người trả đơn %s cho biên lai: %v", orderID, err)
+	}
+	if !paidByParent {
+		return ""
+	}
+	return s.userName(ctx, payerID)
 }

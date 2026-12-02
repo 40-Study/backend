@@ -230,12 +230,12 @@ ON CONFLICT (user_id, course_id) DO NOTHING;
 --    "processing" mới sang được "completed"). Chèn mỗi hàng cuối sẽ tạo lịch sử
 --    khuyết đầu và không phản ánh luồng thật.
 -- ---------------------------------------------------------------------------
-INSERT INTO orders (id, created_at, updated_at, user_id, order_number, subtotal, discount_amount,
+INSERT INTO orders (id, created_at, updated_at, user_id, buyer_id, beneficiary_user_id, order_number, subtotal, discount_amount,
                     tax_amount, total_amount, currency, status, payment_method, payment_gateway,
                     payment_transaction_id, paid_at, notes)
 VALUES
   ('a3000000-0000-4000-8000-000000000001', now() - interval '8 days', now() - interval '8 days' + interval '11 minutes',
-   :'student2', 'ORD-260907-0001',
+   :'student2', :'student2', :'student2', 'ORD-260907-0001',
    799000.00, 0.00, 0.00, 799000.00, 'VND', 'completed',
    'bank_transfer', 'sepay', 'DEMO-TXN-260907-0001',
    now() - interval '8 days' + interval '11 minutes',
