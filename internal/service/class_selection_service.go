@@ -30,7 +30,7 @@ type ClassSelectionNotifier interface {
 	SendNotification(req dto.CreateNotificationDTO) error
 }
 
-// ClassPickResolver: kiểm tra một lựa chọn lớp cho một khoá; trả lớp khi hợp lệ.
+// ClassPickResolver: kiểm tra một lựa chọn lớp cho một khoá; trả lớp khi hợp lệ, nil khi khoá không có lớp (khoá tự học).
 type ClassPickResolver interface {
 	ResolveClassPick(ctx context.Context, courseID, classID uuid.UUID) (*model.Class, error)
 }
@@ -152,12 +152,17 @@ func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewe
 }
 
 // ResolveClassPick kiểm tra học viên chọn lớp classID cho khoá courseID: khoá phải đang xuất bản, lớp phải thuộc khoá,
-// status=active, chưa kết thúc (400 CLASS_NOT_OPEN) và còn chỗ (409 CLASS_FULL). Trả lớp để caller lấy tên. Lỗi mang
+// status=active, chưa kết thúc (400 CLASS_NOT_OPEN) và còn chỗ (409 CLASS_FULL). Trả lớp để caller lấy tên. Khoá tự học không có
+// lớp nên lựa chọn lớp bị BỎ QUA (trả nil, nil) thay vì lỗi: giỏ/lần mua lại cũ có thể còn class_id của một lớp đã lưu trữ mà
+// giao diện không còn hiện, không được chặn thanh toán vì nó; caller coi nil là "không chọn lớp". Lỗi mang
 // course_id/class_id/tên khoá để web chỉ đúng mục; khoá chưa xuất bản thì KHÔNG lộ tên khoá/lớp hay tình trạng chỗ.
 func (s *ClassSelectionService) ResolveClassPick(ctx context.Context, courseID, classID uuid.UUID) (*model.Class, error) {
 	course, err := s.repo.GetCourseBrief(ctx, courseID)
 	if err != nil {
 		return nil, err
+	}
+	if course != nil && course.Status == model.CourseStatusPublished && course.DeliveryMode != model.CourseDeliveryModeCohort {
+		return nil, nil
 	}
 	fields := map[string]any{"course_id": courseID, "class_id": classID}
 	notOpen := func(msg string) error {
@@ -190,6 +195,15 @@ func (s *ClassSelectionService) ResolveClassPick(ctx context.Context, courseID, 
 		}
 	}
 	return class, nil
+}
+
+// TakesClasses: khoá có lớp (khoá cohort) không. Khoá không tồn tại coi như không.
+func (s *ClassSelectionService) TakesClasses(ctx context.Context, courseID uuid.UUID) (bool, error) {
+	course, err := s.repo.GetCourseBrief(ctx, courseID)
+	if err != nil || course == nil {
+		return false, err
+	}
+	return course.DeliveryMode == model.CourseDeliveryModeCohort, nil
 }
 
 // EnsureCourseOpen: khoá có nhận đăng ký/chọn lớp không, theo đúng lỗi của EnrollmentService.Enroll (ErrCourseHidden = 404 khi
