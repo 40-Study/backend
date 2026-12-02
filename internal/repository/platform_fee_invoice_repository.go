@@ -29,13 +29,14 @@ func (r *PlatformFeeRepository) ExpireOverdueInvoices(ctx context.Context, now t
 }
 
 // ListSweepInvoices: hoá đơn cho một lượt đối chiếu ngân hàng — mọi hoá đơn chờ còn hạn trả, cộng hoá đơn bị huỷ từ
-// sau cancelledSince (tiền có thể vẫn tới theo mã cũ: phải được ghi vào hàng đối soát, không bỏ qua). Xoay vòng: hoá
+// sau reviewSince (tiền có thể vẫn tới theo mã cũ: phải được ghi vào hàng đối soát, không bỏ qua) và hoá đơn trả từ sau
+// reviewSince (khoản chuyển thêm theo cùng mã cũng vào đối soát). Xoay vòng: hoá
 // đơn chưa kiểm / kiểm lâu nhất trước, cùng mức thì mới nhất trước, nên không hoá đơn nào bị bỏ đói khi vượt limit.
-func (r *PlatformFeeRepository) ListSweepInvoices(ctx context.Context, now, cancelledSince time.Time, limit int) ([]model.PlatformFeeInvoice, error) {
+func (r *PlatformFeeRepository) ListSweepInvoices(ctx context.Context, now, reviewSince time.Time, limit int) ([]model.PlatformFeeInvoice, error) {
 	var out []model.PlatformFeeInvoice
 	err := r.db.WithContext(ctx).
-		Where("(status = ? AND "+platformInvoiceExpirySQL+" > ?) OR (status = ? AND cancelled_at > ?)",
-			model.PlatformInvoicePending, now, model.PlatformInvoiceCancelled, cancelledSince).
+		Where("(status = ? AND "+platformInvoiceExpirySQL+" > ?) OR (status = ? AND cancelled_at > ?) OR (status = ? AND paid_at > ?)",
+			model.PlatformInvoicePending, now, model.PlatformInvoiceCancelled, reviewSince, model.PlatformInvoicePaid, reviewSince).
 		Order("last_checked_at ASC NULLS FIRST").Order("created_at DESC").Limit(limit).Find(&out).Error
 	return out, err
 }

@@ -25,7 +25,9 @@ import (
 var (
 	ErrPlatformFeeReviewNotFound = apperr.NotFound("Không tìm thấy khoản chuyển cần đối soát.")
 	ErrPlatformFeeReviewResolved = apperr.ConflictCode("PLATFORM_FEE_REVIEW_RESOLVED", "Khoản chuyển này đã được xử lý.")
-	ErrPlatformFeeReviewPaid     = apperr.ConflictCode("PLATFORM_FEE_INVOICE_ALREADY_PAID",
+	ErrPlatformFeeReviewTxnUsed  = apperr.ConflictCode("PLATFORM_FEE_TXN_USED",
+		"Giao dịch này đã được ghi nhận cho một hoá đơn, không xử lý đối soát được nữa. Kiểm tra lại hoá đơn của đối tác.")
+	ErrPlatformFeeReviewPaid = apperr.ConflictCode("PLATFORM_FEE_INVOICE_ALREADY_PAID",
 		"Hoá đơn này đã được trả bằng khoản chuyển khác, không cộng hạn lần nữa. Hãy hoàn tiền khoản chuyển này.")
 )
 
@@ -92,6 +94,7 @@ func (s *PlatformFeeService) notifyAdminsReview(ctx context.Context, inv *model.
 		model.PlatformPaymentReviewInvoiceCancelled: "hoá đơn đã huỷ / hết hạn",
 		model.PlatformPaymentReviewAmountMismatch:   "số tiền không khớp hoá đơn",
 		model.PlatformPaymentReviewNoSubscription:   "đối tác không còn bị áp phí sàn",
+		model.PlatformPaymentReviewDuplicate:        "hoá đơn đã được trả bằng khoản chuyển khác",
 	}[reason]
 	refType, refID := "platform_fee_invoice", inv.ID
 	if err := s.notifications.SendNotification(dto.CreateNotificationDTO{
@@ -147,13 +150,20 @@ func (s *PlatformFeeService) ResolvePaymentReview(ctx context.Context, actorID, 
 			if errors.Is(err, errPlatformFeeInvoiceProcessed) {
 				return ErrPlatformFeeReviewPaid
 			}
+			if errors.Is(err, errPlatformFeeTxnUsed) {
+				return ErrPlatformFeeReviewTxnUsed
+			}
 			if err != nil {
 				return err
 			}
 		case model.PlatformPaymentReviewRefund:
+			// Giao dịch đã có dòng sử dụng nghĩa là nó đã được ghi nhận ở đâu đó (vd trả hoá đơn qua đường tranh chấp):
+			// không được đóng mục là "đã hoàn tiền" cho khoản tiền thực ra đã được cộng hạn.
 			if err := tx.Create(&model.BankTransactionUsage{BankTransactionID: rv.BankTransactionID,
-				ReferenceType: model.BankTransactionReferencePlatformInvoice, ReferenceID: rv.InvoiceID}).Error; err != nil &&
-				!errors.Is(err, gorm.ErrDuplicatedKey) {
+				ReferenceType: model.BankTransactionReferencePlatformInvoice, ReferenceID: rv.InvoiceID}).Error; err != nil {
+				if errors.Is(err, gorm.ErrDuplicatedKey) {
+					return ErrPlatformFeeReviewTxnUsed
+				}
 				return err
 			}
 		default:

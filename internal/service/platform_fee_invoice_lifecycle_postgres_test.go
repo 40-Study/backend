@@ -7,6 +7,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 	"study.com/v1/internal/repository"
 )
 
-// H3 + M2: trả kỳ năm thì hoá đơn tháng còn chờ bị huỷ; tiền tới sau đó cho hoá đơn tháng không cộng hạn mà vào hàng
+// trả kỳ năm thì hoá đơn tháng còn chờ bị huỷ; tiền tới sau đó cho hoá đơn tháng không cộng hạn mà vào hàng
 // đối soát. Admin hoàn tiền thì đóng mục mà không cộng hạn.
 func TestPlatformFee_PayingOnePeriodCancelsOthersAndLateMoneyGoesToReview(t *testing.T) {
 	f := newPFFixture(t)
@@ -83,7 +84,7 @@ func TestPlatformFee_PayingOnePeriodCancelsOthersAndLateMoneyGoesToReview(t *tes
 	}
 }
 
-// H3: hoá đơn chờ hết hạn sau 30 ngày — không dùng lại, tiền tới sau hạn không tự ghi nhận; job huỷ hoá đơn quá hạn;
+// hoá đơn chờ hết hạn sau 30 ngày — không dùng lại, tiền tới sau hạn không tự ghi nhận; job huỷ hoá đơn quá hạn;
 // sửa giá mức huỷ hoá đơn chờ (không trả được theo giá cũ).
 func TestPlatformFee_PendingInvoicesExpireAndRepriceCancels(t *testing.T) {
 	f := newPFFixture(t)
@@ -149,7 +150,7 @@ func TestPlatformFee_PendingInvoicesExpireAndRepriceCancels(t *testing.T) {
 	}
 }
 
-// M3: job đối chiếu xoay vòng — hoá đơn vừa kiểm xuống cuối hàng, nên quá trần mỗi lượt cũng không hoá đơn nào bị bỏ
+// job đối chiếu xoay vòng — hoá đơn vừa kiểm xuống cuối hàng, nên quá trần mỗi lượt cũng không hoá đơn nào bị bỏ
 // đói; mọi hoá đơn chờ còn hạn đều được xét (không giới hạn 40 ngày như trước).
 func TestPlatformFee_SweepRotatesAcrossAllPendingInvoices(t *testing.T) {
 	f := newPFFixture(t)
@@ -184,7 +185,7 @@ func TestPlatformFee_SweepRotatesAcrossAllPendingInvoices(t *testing.T) {
 	}
 }
 
-// M1: Unassign khoá đăng ký TRƯỚC hoá đơn (cùng thứ tự với ghi nhận thanh toán). Giao dịch đang giữ khoá đăng ký rồi
+// Unassign khoá đăng ký TRƯỚC hoá đơn (cùng thứ tự với ghi nhận thanh toán). Giao dịch đang giữ khoá đăng ký rồi
 // cập nhật hoá đơn (như payInvoiceTx) không bị Unassign chạy song song làm deadlock.
 func TestPlatformFee_UnassignLockOrderMatchesPayment(t *testing.T) {
 	f := newPFFixture(t)
@@ -229,7 +230,7 @@ func TestPlatformFee_UnassignLockOrderMatchesPayment(t *testing.T) {
 	}
 }
 
-// M4: hạn đóng phí dưới 30 ngày (gán lần đầu hoặc rút ngắn) bị từ chối trừ khi admin chọn force_short_notice; gia hạn
+// hạn đóng phí dưới 30 ngày (gán lần đầu hoặc rút ngắn) bị từ chối trừ khi admin chọn force_short_notice; gia hạn
 // thêm thì được. Gán mặc định chỉ gửi MỘT thông báo (không thêm mốc 30 ngày trùng ở lượt job kế tiếp).
 func TestPlatformFee_AssignEnforcesThirtyDayNotice(t *testing.T) {
 	f := newPFFixture(t)
@@ -325,4 +326,216 @@ func myInvoiceReviewPending(t *testing.T, f *pfFixture, owner PlatformFeeOwner, 
 	}
 	t.Fatalf("không thấy hoá đơn %s trong danh sách", invoiceID)
 	return false
+}
+
+// Đối tác chuyển hai lần cho cùng một hoá đơn: lần sau không cộng hạn nữa, được job quét (hoá đơn trả trong 7 ngày)
+// ghi vào hàng đối soát với lý do DUPLICATE, chỉ một lần; admin không gia hạn được bằng khoản đó, chỉ hoàn tiền.
+func TestPlatformFee_SecondTransferOnPaidInvoiceGoesToReview(t *testing.T) {
+	f := newPFFixture(t)
+	ctx := context.Background()
+	teacher := f.user("pf-dup-teacher")
+	owner := PlatformFeeOwner{Type: model.PlatformFeeTargetTeacher, ID: teacher.ID}
+	tier := f.tier(model.PlatformFeeTargetTeacher)
+	sub := f.assign(model.PlatformFeeTargetTeacher, teacher.ID, tier.ID, nil)
+	inv, err := f.svc.CreateInvoice(ctx, owner, teacher.ID, model.PlatformFeePeriodMonthly)
+	if err != nil {
+		t.Fatalf("hoá đơn: %v", err)
+	}
+	f.bank.pay(inv.PaymentCode, "PF-D1-"+uuid.NewString()[:8], "500000", f.now)
+	if got, err := f.svc.VerifyMyInvoice(ctx, owner, inv.ID); err != nil || got.Status != model.PlatformInvoicePaid {
+		t.Fatalf("lần trả đầu: %+v err=%v", got, err)
+	}
+	paidUntil := f.sub(sub.ID).PaidUntil
+
+	second := "PF-D2-" + uuid.NewString()[:8]
+	f.bank.pay(inv.PaymentCode, second, "500000", f.now)
+	f.svc.ReconcilePendingInvoices(ctx, f.now)
+	f.svc.ReconcilePendingInvoices(ctx, f.now)
+	rv := f.review(second)
+	if rv.Reason != model.PlatformPaymentReviewDuplicate || rv.Status != model.PlatformPaymentReviewOpen || rv.InvoiceID != inv.ID {
+		t.Fatalf("khoản chuyển thứ hai phải vào đối soát (DUPLICATE): %+v", rv)
+	}
+	var n int64
+	f.db.Model(&model.PlatformFeePaymentReview{}).Where("invoice_id = ?", inv.ID).Count(&n)
+	if n != 1 {
+		t.Fatalf("quét hai lần: %d mục đối soát, muốn 1 (khoản đã dùng để trả không vào đối soát)", n)
+	}
+	if s := f.sub(sub.ID); !s.PaidUntil.Equal(paidUntil) {
+		t.Fatalf("khoản chuyển thêm không được tự cộng hạn: %s muốn %s", s.PaidUntil, paidUntil)
+	}
+	if _, err := f.svc.ResolvePaymentReview(ctx, f.admin.ID, rv.ID, dto.PlatformFeeResolveReviewRequest{Action: model.PlatformPaymentReviewExtend}); !errors.Is(err, ErrPlatformFeeReviewPaid) {
+		t.Fatalf("gia hạn bằng khoản trùng của hoá đơn đã trả: err=%v, muốn ErrPlatformFeeReviewPaid", err)
+	}
+	if _, err := f.svc.ResolvePaymentReview(ctx, f.admin.ID, rv.ID, dto.PlatformFeeResolveReviewRequest{Action: model.PlatformPaymentReviewRefund}); err != nil {
+		t.Fatalf("hoàn tiền khoản trùng: %v", err)
+	}
+
+	// Hoá đơn trả quá 7 ngày không còn được quét.
+	late := "PF-D3-" + uuid.NewString()[:8]
+	f.bank.pay(inv.PaymentCode, late, "500000", f.now)
+	f.svc.ReconcilePendingInvoices(ctx, f.now.Add(8*24*time.Hour))
+	if f.db.Where("bank_transaction_id = ?", late).First(&model.PlatformFeePaymentReview{}).Error == nil {
+		t.Fatal("hoá đơn trả quá 7 ngày không được quét lại")
+	}
+}
+
+// Khoản đối soát mà giao dịch đã có dòng sử dụng (đã được ghi nhận ở đường khác): REFUND và EXTEND đều trả 409
+// PLATFORM_FEE_TXN_USED, mục vẫn mở, không đóng "đã hoàn tiền" cho tiền thực ra đã được cộng hạn.
+func TestPlatformFee_ResolveReviewWithUsedTransactionConflicts(t *testing.T) {
+	f := newPFFixture(t)
+	ctx := context.Background()
+	teacher := f.user("pf-used-teacher")
+	owner := PlatformFeeOwner{Type: model.PlatformFeeTargetTeacher, ID: teacher.ID}
+	tier := f.tier(model.PlatformFeeTargetTeacher)
+	f.assign(model.PlatformFeeTargetTeacher, teacher.ID, tier.ID, nil)
+	monthly, err := f.svc.CreateInvoice(ctx, owner, teacher.ID, model.PlatformFeePeriodMonthly)
+	if err != nil {
+		t.Fatalf("hoá đơn tháng: %v", err)
+	}
+	yearly, err := f.svc.CreateInvoice(ctx, owner, teacher.ID, model.PlatformFeePeriodYearly)
+	if err != nil {
+		t.Fatalf("hoá đơn năm: %v", err)
+	}
+	f.bank.pay(yearly.PaymentCode, "PF-UY-"+uuid.NewString()[:8], "4800000", f.now)
+	if _, err := f.svc.VerifyMyInvoice(ctx, owner, yearly.ID); err != nil {
+		t.Fatalf("trả kỳ năm: %v", err)
+	}
+	txn := "PF-UM-" + uuid.NewString()[:8]
+	f.bank.pay(monthly.PaymentCode, txn, "500000", f.now)
+	if _, err := f.svc.VerifyMyInvoice(ctx, owner, monthly.ID); err != nil {
+		t.Fatalf("tiền cho hoá đơn đã huỷ: %v", err)
+	}
+	rv := f.review(txn)
+	// Giao dịch bị ghi nhận ở đường khác trong lúc mục còn mở.
+	if err := f.db.Create(&model.BankTransactionUsage{BankTransactionID: txn, ReferenceType: model.BankTransactionReferencePlatformInvoice,
+		ReferenceID: uuid.New()}).Error; err != nil {
+		t.Fatalf("ghi dòng sử dụng: %v", err)
+	}
+	for _, action := range []string{model.PlatformPaymentReviewRefund, model.PlatformPaymentReviewExtend} {
+		if _, err := f.svc.ResolvePaymentReview(ctx, f.admin.ID, rv.ID, dto.PlatformFeeResolveReviewRequest{Action: action}); !errors.Is(err, ErrPlatformFeeReviewTxnUsed) {
+			t.Errorf("%s với giao dịch đã dùng: err=%v, muốn ErrPlatformFeeReviewTxnUsed (409)", action, err)
+		}
+	}
+	if got := f.review(txn); got.Status != model.PlatformPaymentReviewOpen {
+		t.Fatalf("mục phải vẫn mở: %+v", got)
+	}
+}
+
+// Đổi giá mức đang chạy song song với tạo hoá đơn: hoá đơn tạo trong lúc đó chờ việc đổi giá xong rồi lấy giá mới,
+// không có hoá đơn chờ nào giữ giá cũ.
+func TestPlatformFee_InvoiceCreatedDuringRepriceUsesNewPrice(t *testing.T) {
+	f := newPFFixture(t)
+	ctx := context.Background()
+	teacher := f.user("pf-reprice-teacher")
+	owner := PlatformFeeOwner{Type: model.PlatformFeeTargetTeacher, ID: teacher.ID}
+	tier := f.tier(model.PlatformFeeTargetTeacher)
+	f.assign(model.PlatformFeeTargetTeacher, teacher.ID, tier.ID, nil)
+
+	// Việc đổi giá đang giữ khoá dòng mức phí (chưa commit).
+	reprice := f.db.Begin()
+	if err := reprice.Model(&model.PlatformFeeTier{}).Where("id = ?", tier.ID).Update("monthly_price", pfDec("600000")).Error; err != nil {
+		t.Fatalf("đổi giá: %v", err)
+	}
+	type result struct {
+		inv *dto.PlatformFeeInvoiceResponse
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		inv, err := f.svc.CreateInvoice(ctx, owner, teacher.ID, model.PlatformFeePeriodMonthly)
+		done <- result{inv, err}
+	}()
+	select {
+	case r := <-done:
+		reprice.Rollback()
+		t.Fatalf("tạo hoá đơn không chờ việc đổi giá đang dở: %+v err=%v", r.inv, r.err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := reprice.Commit().Error; err != nil {
+		t.Fatalf("commit đổi giá: %v", err)
+	}
+	r := <-done
+	if r.err != nil || !r.inv.Amount.Equal(pfDec("600000")) {
+		t.Fatalf("hoá đơn tạo trong lúc đổi giá: %+v err=%v, muốn giá mới 600000", r.inv, r.err)
+	}
+}
+
+// Admin gia hạn từ hàng đối soát cùng lúc job quét và một lần bấm gia hạn nữa: chỉ cộng hạn đúng một kỳ, giao dịch
+// được dùng đúng một lần, lần bấm thua nhận "đã xử lý".
+func TestPlatformFee_ExtendReviewRacingSweepExtendsOnce(t *testing.T) {
+	f := newPFFixture(t)
+	ctx := context.Background()
+	teacher := f.user("pf-race-teacher")
+	owner := PlatformFeeOwner{Type: model.PlatformFeeTargetTeacher, ID: teacher.ID}
+	tier := f.tier(model.PlatformFeeTargetTeacher)
+	sub := f.assign(model.PlatformFeeTargetTeacher, teacher.ID, tier.ID, nil)
+	monthly, err := f.svc.CreateInvoice(ctx, owner, teacher.ID, model.PlatformFeePeriodMonthly)
+	if err != nil {
+		t.Fatalf("hoá đơn tháng: %v", err)
+	}
+	yearly, err := f.svc.CreateInvoice(ctx, owner, teacher.ID, model.PlatformFeePeriodYearly)
+	if err != nil {
+		t.Fatalf("hoá đơn năm: %v", err)
+	}
+	f.bank.pay(yearly.PaymentCode, "PF-RY-"+uuid.NewString()[:8], "4800000", f.now)
+	if _, err := f.svc.VerifyMyInvoice(ctx, owner, yearly.ID); err != nil {
+		t.Fatalf("trả kỳ năm: %v", err)
+	}
+	txn := "PF-RM-" + uuid.NewString()[:8]
+	f.bank.pay(monthly.PaymentCode, txn, "500000", f.now)
+	f.svc.ReconcilePendingInvoices(ctx, f.now)
+	rv := f.review(txn)
+	beforeSub := f.sub(sub.ID)
+	before := beforeSub.PaidUntil
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := f.svc.ResolvePaymentReview(ctx, f.admin.ID, rv.ID, dto.PlatformFeeResolveReviewRequest{Action: model.PlatformPaymentReviewExtend})
+			errs <- err
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			f.svc.ReconcilePendingInvoices(ctx, f.now)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	won, resolved := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			won++
+		case errors.Is(err, ErrPlatformFeeReviewResolved):
+			resolved++
+		default:
+			t.Fatalf("lỗi lạ khi gia hạn đồng thời: %v", err)
+		}
+	}
+	if won != 1 || resolved != 1 {
+		t.Fatalf("gia hạn đồng thời: %d thắng, %d nhận đã xử lý; muốn 1 và 1", won, resolved)
+	}
+	var used int64
+	f.db.Model(&model.BankTransactionUsage{}).Where("bank_transaction_id = ?", txn).Count(&used)
+	if used != 1 {
+		t.Fatalf("giao dịch dùng %d lần, muốn 1", used)
+	}
+	anchor := 0
+	if beforeSub.AnchorDay != nil {
+		anchor = *beforeSub.AnchorDay
+	}
+	_, want, _ := extendPaidUntil(before, f.now, f.now, 1, anchor)
+	if after := f.sub(sub.ID).PaidUntil; !after.Equal(want) {
+		t.Fatalf("hạn %s -> %s, muốn %s (cộng đúng một kỳ tháng)", before, after, want)
+	}
+	if inv := f.invoice(monthly.ID); inv.Status != model.PlatformInvoicePaid {
+		t.Fatalf("hoá đơn tháng sau khi gia hạn: %+v", inv)
+	}
 }

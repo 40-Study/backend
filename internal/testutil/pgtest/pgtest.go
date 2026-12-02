@@ -116,7 +116,8 @@ func dsn(extra string) string {
 func open(t tb, extra string) *gorm.DB {
 	t.Helper()
 	loadDotEnv()
-	db, err := gorm.Open(postgres.Open(dsn(extra)), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	// TranslateError như kết nối của app (internal/database): code kiểm gorm.ErrDuplicatedKey phải chạy y hệt trong test.
+	db, err := gorm.Open(postgres.Open(dsn(extra)), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent), TranslateError: true})
 	if err == nil {
 		err = db.Exec("SELECT 1").Error
 	}

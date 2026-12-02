@@ -145,13 +145,17 @@ func (s *PlatformFeeService) UpdateTier(ctx context.Context, id uuid.UUID, req d
 			return nil, ErrPlatformFeeTierTarget
 		}
 	}
-	repriced := !tier.MonthlyPrice.Equal(req.MonthlyPrice) || !tier.QuarterlyPrice.Equal(req.QuarterlyPrice) || !tier.YearlyPrice.Equal(req.YearlyPrice)
-	tier.Target, tier.Name, tier.Scale, tier.Description = req.Target, strings.TrimSpace(req.Name), strings.TrimSpace(req.Scale), req.Description
-	tier.MonthlyPrice, tier.QuarterlyPrice, tier.YearlyPrice = req.MonthlyPrice, req.QuarterlyPrice, req.YearlyPrice
-	if req.IsActive != nil {
-		tier.IsActive = *req.IsActive
-	}
 	err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Đọc lại dưới khoá dòng: so giá với bản đang lưu và chặn hoá đơn mới đọc giá cũ (createInvoice khoá FOR SHARE).
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(tier, "id = ?", id).Error; err != nil {
+			return err
+		}
+		repriced := !tier.MonthlyPrice.Equal(req.MonthlyPrice) || !tier.QuarterlyPrice.Equal(req.QuarterlyPrice) || !tier.YearlyPrice.Equal(req.YearlyPrice)
+		tier.Target, tier.Name, tier.Scale, tier.Description = req.Target, strings.TrimSpace(req.Name), strings.TrimSpace(req.Scale), req.Description
+		tier.MonthlyPrice, tier.QuarterlyPrice, tier.YearlyPrice = req.MonthlyPrice, req.QuarterlyPrice, req.YearlyPrice
+		if req.IsActive != nil {
+			tier.IsActive = *req.IsActive
+		}
 		if err := tx.Save(tier).Error; err != nil {
 			return err
 		}
@@ -445,8 +449,10 @@ func (s *PlatformFeeService) createInvoice(ctx context.Context, subID uuid.UUID,
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
+		// FOR SHARE: đổi giá mức (UpdateTier giữ FOR UPDATE) hoặc xong trước -> đọc giá mới, hoặc chờ hoá đơn này ghi
+		// xong rồi huỷ nó (TIER_CHANGED); không có hoá đơn chờ nào giữ giá cũ sau khi đổi giá.
 		var tier model.PlatformFeeTier
-		if err := tx.Unscoped().First(&tier, "id = ?", sub.TierID).Error; err != nil {
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "SHARE"}).First(&tier, "id = ?", sub.TierID).Error; err != nil {
 			return err
 		}
 		amount, err := platformFeePeriodPrice(&tier, period)

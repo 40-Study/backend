@@ -151,6 +151,7 @@ const (
 	PlatformPaymentReviewInvoiceCancelled = "INVOICE_CANCELLED" // tiền vào cho hoá đơn đã huỷ / hết hạn
 	PlatformPaymentReviewAmountMismatch   = "AMOUNT_MISMATCH"   // số tiền không khớp hoá đơn
 	PlatformPaymentReviewNoSubscription   = "NO_SUBSCRIPTION"   // chủ không còn bị áp phí
+	PlatformPaymentReviewDuplicate        = "DUPLICATE"         // khoản chuyển thêm cho hoá đơn đã trả
 
 	PlatformPaymentReviewExtend = "EXTEND" // admin ghi nhận: trả hoá đơn, cộng hạn
 	PlatformPaymentReviewRefund = "REFUND" // admin hoàn tiền ngoài hệ thống: chỉ đóng mục, không cộng hạn
