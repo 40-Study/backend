@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -75,9 +76,9 @@ func (w *scaleWorld) addScaleOrder(r *rand.Rand, o *scaleOrders, pu *scalePurcha
 	issued := pu.Created.Add(time.Duration(30+r.Intn(90)) * time.Second)
 	switch pu.Status {
 	case "completed", "refunded":
-		ord.PaymentMethod, ord.PaymentGateway, ord.PaidAt = ptr("bank_transfer"), ptr("sepay"), &pu.Paid
+		ord.PaymentMethod, ord.PaymentGateway, ord.PaidAt = ptr("bank_transfer"), ptr("mbbank"), &pu.Paid
 		ord.PaymentCode, ord.PaymentCodeExpiredAt = &code, &expires
-		ord.PaymentTransactionID = ptr(fmt.Sprintf("SEPAY%s", hex.EncodeToString(id[8:12])))
+		ord.PaymentTransactionID = ptr(fmt.Sprintf("FT%s", strings.ToUpper(hex.EncodeToString(id[8:14]))))
 		ord.PlatformFeePercent = money(scalePlatformFeePercent)
 		ord.PlatformFeeAmount = total.Mul(money(scalePlatformFeePercent)).Div(money(100)).Round(2)
 		ord.UpdatedAt = pu.Paid
