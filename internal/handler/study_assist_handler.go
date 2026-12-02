@@ -1,10 +1,13 @@
 package handler
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"io"
+	"log"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/service"
@@ -209,5 +212,67 @@ func (h *StudyAssistHandler) Status(c *fiber.Ctx) error {
 	if lessonID == "" && h.lessonResolver != nil {
 		lessonID = h.lessonResolver(c.Context(), in)
 	}
-	return c.JSON(fiber.Map{"data": fiber.Map{"pool": pool, "ticket": ticket, "server_time": time.Now().UTC(), "lesson_id": lessonID}})
+	ctxInfo := h.svc.ContextInfo(c.Context(), key)
+	return c.JSON(fiber.Map{"data": fiber.Map{
+		"pool":        pool,
+		"ticket":      ticket,
+		"server_time": time.Now().UTC(),
+		"lesson_id":   lessonID,
+		"context":     ctxInfo,
+	}})
+}
+
+// SaveContext handles POST /api/study-assist/context — giáo viên đồng bộ lời giảng live + học liệu cho AI hỏi đáp.
+func (h *StudyAssistHandler) SaveContext(c *fiber.Ctx) error {
+	var in service.StudyContextUpdate
+	if c.BodyParser(&in) != nil {
+		return aiBadBody(c)
+	}
+	key, _, teacher, err := h.authorize(c, in.StudyScope, true)
+	if err != nil {
+		return studyError(c, err)
+	}
+	// Ngữ cảnh bài giảng dùng chung cho cả lớp (bài video: study:vod:<lesson>:context) nên chỉ giáo viên phụ trách
+	// được ghi; học sinh đã ghi danh qua được authorize nhưng không được ghi đè lời giảng của cả lớp.
+	if !teacher {
+		return studyError(c, apperr.ForbiddenCode("STUDY_TEACHER_ONLY", "Chỉ giáo viên phụ trách được cập nhật nội dung bài giảng."))
+	}
+	info, err := h.svc.SaveContext(c.Context(), key, in)
+	if err != nil {
+		return studyError(c, err)
+	}
+	return c.JSON(fiber.Map{"data": info})
+}
+
+// AskStream handles POST /api/study-assist/ask/stream (SSE) — hỏi đáp AI bám sát nội dung giáo viên đang giảng.
+func (h *StudyAssistHandler) AskStream(c *fiber.Ctx) error {
+	var in service.StudyAskRequest
+	if c.BodyParser(&in) != nil {
+		return aiBadBody(c)
+	}
+	key, _, _, err := h.authorize(c, in.StudyScope, false)
+	if err != nil {
+		return studyError(c, err)
+	}
+	userID, _ := c.Locals("user_id").(uuid.UUID)
+	stream, sessionID, cancel, err := h.svc.OpenAskStream(key, userID, aiActiveRole(c), in)
+	if err != nil {
+		return studyError(c, err)
+	}
+	first, err := stream.RecvEvent()
+	if err != nil && !errors.Is(err, io.EOF) {
+		cancel()
+		log.Printf("[StudyAssist] live ask first event: %v", err)
+		return studyError(c, service.ErrAIUnavailable)
+	}
+	c.Set(fiber.HeaderContentType, "text/event-stream; charset=utf-8")
+	c.Set(fiber.HeaderCacheControl, "no-cache")
+	c.Set(fiber.HeaderConnection, "keep-alive")
+	c.Set("X-Accel-Buffering", "no")
+	c.Set("X-AI-Session-Id", sessionID)
+	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+		defer cancel()
+		pumpRichChatStream(w, stream, first, sessionID)
+	})
+	return nil
 }

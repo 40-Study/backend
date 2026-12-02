@@ -2,6 +2,7 @@
 //
 //	go run ./cmd/seed              # seed roles/permissions + dữ liệu demo
 //	go run ./cmd/seed -mode=base   # chỉ seed permissions + system roles
+//	go run ./cmd/seed -mode=scale  # như full, rồi nạp thêm bộ dữ liệu demo quy mô lớn (~300 học viên, ~1.500 đơn hàng...)
 package main
 
 import (
@@ -27,9 +28,9 @@ func demoTimestampRepairAllowed(environment string, allowProduction bool) bool {
 
 func validateSeedTarget(environment, mode string, allowProduction bool) error {
 	switch mode {
-	case "base", "full":
+	case "base", "full", "scale":
 	default:
-		return fmt.Errorf("unsupported seed mode %q (expected base or full)", mode)
+		return fmt.Errorf("unsupported seed mode %q (expected base, full or scale)", mode)
 	}
 
 	env := strings.ToLower(strings.TrimSpace(environment))
@@ -44,7 +45,7 @@ func main() {
 	decimal.MarshalJSONWithoutQuotes = true
 
 	// config.LoadConfig gọi flag.Parse nội bộ, nên khai báo cờ trước khi load.
-	mode := flag.String("mode", "full", "Chế độ seed: full (roles + demo data) hoặc base (chỉ roles/permissions)")
+	mode := flag.String("mode", "full", "Chế độ seed: full (roles + demo data), scale (full + dữ liệu demo quy mô lớn) hoặc base (chỉ roles/permissions)")
 	dataDir := flag.String("data", "./data", "Thư mục chứa roles.json và permissions/")
 	allowProduction := flag.Bool("allow-production", false, "Cho phép seed vào production (nguy hiểm)")
 
@@ -81,6 +82,12 @@ func main() {
 
 	if err := seeder.SeedDemoData(); err != nil {
 		log.Fatalf("Failed to seed demo data: %v", err)
+	}
+
+	if *mode == "scale" {
+		if err := seeder.SeedDemoScale(); err != nil {
+			log.Fatalf("Failed to seed scale demo data: %v", err)
+		}
 	}
 
 	log.Println(seedDoneMessage)
