@@ -40,6 +40,8 @@ type Config struct {
 	ViettelAIAPIKey  string `mapstructure:"VIETTEL_AI_API_KEY"`
 	ViettelAIBaseURL string `mapstructure:"VIETTEL_AI_BASE_URL"`
 	ViettelAIModel   string `mapstructure:"VIETTEL_AI_MODEL"`
+	StudySTTURL      string `mapstructure:"STUDY_STT_URL"`
+	StudySTTToken    string `mapstructure:"STUDY_STT_TOKEN"`
 	Environment      string `mapstructure:"ENVIRONMENT"`
 	Port             string `mapstructure:"PORT"`
 	Host             string `mapstructure:"HOST"`
@@ -274,6 +276,8 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("VIETTEL_AI_API_KEY", "")
 	viper.SetDefault("VIETTEL_AI_BASE_URL", "")
 	viper.SetDefault("VIETTEL_AI_MODEL", "")
+	viper.SetDefault("STUDY_STT_URL", "http://127.0.0.1:50053")
+	viper.SetDefault("STUDY_STT_TOKEN", "")
 	viper.SetDefault("REDIS_DB", 0)
 	viper.SetDefault("MINIO_USE_SSL", false)
 	viper.SetDefault("MINIO_BUCKET_IMAGES", "images")

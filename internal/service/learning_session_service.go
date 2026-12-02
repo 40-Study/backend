@@ -44,6 +44,14 @@ type lessonDurationResolver interface {
 	resolveServerVideoDuration(ctx context.Context, lessonID uuid.UUID) (int, bool, error)
 }
 
+func (s *LearningSessionService) AuthorizeStudyLesson(ctx context.Context, lessonID, userID uuid.UUID, admin bool) (bool, error) {
+	course, err := s.lessonCourse(ctx, lessonID, userID, admin)
+	if err != nil {
+		return false, err
+	}
+	return admin || course.InstructorID == userID, nil
+}
+
 type LearningSessionService struct {
 	repo           *repository.LearningSessionRepository
 	lessonRepo     repository.LessonRepositoryInterface
