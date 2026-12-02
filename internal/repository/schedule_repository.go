@@ -80,6 +80,7 @@ type ScheduleRepositoryInterface interface {
 	FilterClassIDsByOrganization(ctx context.Context, classIDs []uuid.UUID, filter dto.TimetableOrgFilter) ([]uuid.UUID, error)
 	GetClassOrganizations(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassOrganization, error)
 	GetClassMainTeacherNames(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]string, error)
+	GetClassNames(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassNames, error)
 	GetCalendarLivestreamsByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.LivestreamSession, error)
 }
 
@@ -470,7 +471,7 @@ func (r *ScheduleRepository) GetStudentClassIDs(ctx context.Context, studentID u
 	var ids []uuid.UUID
 	err := r.db.WithContext(ctx).
 		Table("student_classes").
-		Where("student_id = ? AND status = ?", studentID, "active").
+		Where("student_id = ? AND status = ? AND "+liveClassIDCondition, studentID, "active").
 		Pluck("class_id", &ids).Error
 	return ids, err
 }
@@ -479,9 +480,42 @@ func (r *ScheduleRepository) GetTeacherClassIDs(ctx context.Context, teacherID u
 	var ids []uuid.UUID
 	err := r.db.WithContext(ctx).
 		Table("teacher_classes").
-		Where("teacher_id = ?", teacherID).
+		Where("teacher_id = ? AND "+liveClassIDCondition, teacherID).
 		Pluck("class_id", &ids).Error
 	return ids, err
+}
+
+// liveClassIDCondition: chỉ lớp chưa xoá mềm. Lớp đã xoá vẫn còn dòng teacher_classes/student_classes; trước đây lịch và
+// buổi của nó lọt vào thời khoá biểu với class_name rỗng (Preload("Class") bỏ qua lớp đã xoá).
+const liveClassIDCondition = "class_id IN (SELECT id FROM classes WHERE deleted_at IS NULL)"
+
+// ClassNames: tên lớp và tên khoá (nếu lớp gắn khoá còn sống) để gắn vào thời khoá biểu.
+type ClassNames struct {
+	ClassName  string
+	CourseName *string
+}
+
+// GetClassNames: tên lớp + tên khoá của từng lớp chưa xoá trong classIDs, một truy vấn.
+func (r *ScheduleRepository) GetClassNames(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassNames, error) {
+	out := make(map[uuid.UUID]ClassNames, len(classIDs))
+	if len(classIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		ID         uuid.UUID
+		ClassName  string
+		CourseName *string
+	}
+	err := r.db.WithContext(ctx).Raw(`SELECT c.id, c.name AS class_name, co.title AS course_name
+		FROM classes c LEFT JOIN courses co ON co.id = c.course_id AND co.deleted_at IS NULL
+		WHERE c.id IN ? AND c.deleted_at IS NULL`, classIDs).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ID] = ClassNames{ClassName: row.ClassName, CourseName: row.CourseName}
+	}
+	return out, nil
 }
 
 // FilterClassIDsByOrganization: giữ lại các lớp trong classIDs khớp bộ lọc nguồn lớp, lọc bằng SQL trên

@@ -44,16 +44,18 @@ func (s *ScheduleService) withSubstituteSessions(ctx context.Context, userID uui
 
 // finishTimetableEntries: phần bổ sung chung cho mọi đường dựng thời khoá biểu — thông tin lớp, và với giảng viên thì vai
 // dạy + tiến độ điểm danh của từng buổi. Không đi qua cache vì vai và điểm danh đổi theo từng thao tác.
-func (s *ScheduleService) finishTimetableEntries(ctx context.Context, userID uuid.UUID, isTeacher bool, entries []dto.TimetableEntryDTO) error {
-	if err := annotateTimetableClassInfo(ctx, s.repo, entries); err != nil {
-		return err
+// Trả về danh sách mới (đã bỏ mục của lớp đã xoá); người gọi PHẢI dùng nó.
+func (s *ScheduleService) finishTimetableEntries(ctx context.Context, userID uuid.UUID, isTeacher bool, entries []dto.TimetableEntryDTO) ([]dto.TimetableEntryDTO, error) {
+	entries, err := annotateTimetableClassInfo(ctx, s.repo, entries)
+	if err != nil {
+		return nil, err
 	}
 	if !isTeacher {
-		return nil
+		return entries, nil
 	}
 	roles, err := s.repo.GetTeacherClassRoles(ctx, userID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var sessionIDs []uuid.UUID
 	for i := range entries {
@@ -69,7 +71,7 @@ func (s *ScheduleService) finishTimetableEntries(ctx context.Context, userID uui
 	}
 	progress, err := s.repo.GetSessionAttendanceProgress(ctx, sessionIDs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for i := range entries {
 		e := &entries[i]
@@ -80,5 +82,5 @@ func (s *ScheduleService) finishTimetableEntries(ctx context.Context, userID uui
 		count, total, complete := p.AttendanceCount, p.StudentCount, p.StudentCount > 0 && p.AttendanceCount >= p.StudentCount
 		e.AttendanceCount, e.StudentCount, e.AttendanceComplete = &count, &total, &complete
 	}
-	return nil
+	return entries, nil
 }
