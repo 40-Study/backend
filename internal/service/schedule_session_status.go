@@ -59,5 +59,8 @@ func (s *ScheduleService) sessionResponse(ctx context.Context, sess *model.Class
 	if err := s.attachAttendanceProgress(ctx, out); err != nil {
 		return nil, err
 	}
+	if err := s.attachSessionLessons(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }

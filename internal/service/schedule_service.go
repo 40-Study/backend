@@ -38,6 +38,9 @@ type ScheduleServiceInterface interface {
 	CreateSessionFromSchedule(ctx context.Context, classID, actorID uuid.UUID, isAdmin bool, req dto.CreateSessionFromScheduleDTO) (*dto.ClassSessionResponseDTO, bool, error)
 	// GenerateSessions trả thêm các ngày bị bỏ qua (QA4-T06) để giảng viên biết buổi nào không được sinh và vì sao.
 	GenerateSessions(ctx context.Context, classID, actorID uuid.UUID, isAdmin bool, req dto.GenerateSessionsDTO) ([]dto.ClassSessionResponseDTO, []dto.SkippedSessionDTO, error)
+	// ProposeSchedule / ConfirmSchedulePlan: lịch theo khung chương trình (schedule_proposal.go, schedule_plan_confirm.go).
+	ProposeSchedule(ctx context.Context, actorID uuid.UUID, isAdmin bool, req dto.ScheduleProposalRequestDTO) (*dto.ScheduleProposalDTO, error)
+	ConfirmSchedulePlan(ctx context.Context, classID, actorID uuid.UUID, isAdmin bool, req dto.ConfirmSchedulePlanDTO) (*dto.ConfirmSchedulePlanResultDTO, error)
 
 	// SessionAttendance
 	GetSessionAttendances(ctx context.Context, sessionID, requesterID uuid.UUID, isAdmin bool) ([]dto.SessionAttendanceResponseDTO, error)
@@ -67,6 +70,8 @@ type ScheduleService struct {
 	authz      ClassAuthorizer
 	// parentNotice (lane BE-TRACK): báo phụ huynh khi con vắng/muộn — schedule_parent_notice.go.
 	parentNotice attendanceNoticeSender
+	// sessionNotice: thông báo in-app khi huỷ buổi / thêm buổi bù (schedule_session_cancel_shift.go).
+	sessionNotice sessionChangeNotifier
 }
 
 func NewScheduleService(
@@ -536,6 +541,9 @@ func (s *ScheduleService) GetSessionsByClass(ctx context.Context, classID, actor
 	if err := s.attachAttendanceProgress(ctx, items...); err != nil {
 		return nil, err
 	}
+	if err := s.attachSessionLessons(ctx, items...); err != nil {
+		return nil, err
+	}
 	classAccess, err := s.classTeachingAccess(ctx, classID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
@@ -645,6 +653,13 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 		session.Notes = req.Notes
 	}
 
+	if cancelling {
+		// Huỷ qua PUT cũng dồn bài và thêm buổi bù như DELETE, trong cùng transaction với các thay đổi khác của request.
+		if _, err := s.cancelWithLessonShift(ctx, session, actorID); err != nil {
+			return nil, err
+		}
+		return s.sessionResponse(ctx, session)
+	}
 	if err := s.repo.UpdateSession(ctx, session); err != nil {
 		return nil, err
 	}
@@ -654,30 +669,34 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 }
 
 func (s *ScheduleService) CancelSession(ctx context.Context, id, actorID uuid.UUID, isAdmin bool, reason string) error {
+	_, err := s.CancelSessionWithResult(ctx, id, actorID, isAdmin, reason)
+	return err
+}
+
+// CancelSessionWithResult huỷ buổi như CancelSession và trả kết quả dồn bài / buổi bù (schedule_session_cancel_shift.go).
+func (s *ScheduleService) CancelSessionWithResult(ctx context.Context, id, actorID uuid.UUID, isAdmin bool, reason string) (*dto.SessionCancelResultDTO, error) {
 	session, err := s.sessionClass(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.requireClassWrite(ctx, actorID, isAdmin, session.ClassID); err != nil {
-		return err
+		return nil, err
 	}
 
 	now := time.Now()
 	if err := requireSessionNotStarted(session, now); err != nil {
-		return err
+		return nil, err
+	}
+	if session.Status == model.SessionCancelled {
+		// Huỷ lại buổi đã huỷ: không dồn bài lần nữa.
+		return &dto.SessionCancelResultDTO{CancelledSessionID: session.ID}, nil
 	}
 	session.Status = model.SessionCancelled
 	session.CancelledAt = &now
 	if reason != "" {
 		session.CancelReason = &reason
 	}
-
-	if err := s.repo.UpdateSession(ctx, session); err != nil {
-		return err
-	}
-
-	s.invalidateSessionCache(ctx, session.ClassID)
-	return nil
+	return s.cancelWithLessonShift(ctx, session, actorID)
 }
 
 func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID uuid.UUID, isAdmin bool, req dto.GenerateSessionsDTO) ([]dto.ClassSessionResponseDTO, []dto.SkippedSessionDTO, error) {
@@ -1455,6 +1474,8 @@ func (s *ScheduleService) mapSessionToDTO(sess *model.ClassSession) *dto.ClassSe
 		EndTime:             sess.EndTime.String(),
 		Status:              string(effectiveSessionStatus(sess, time.Now())),
 		SubstituteTeacherID: sess.SubstituteTeacherID,
+		LessonID:            sess.LessonID,
+		SectionID:           sess.SectionID,
 		Topic:               sess.Topic,
 		Notes:               sess.Notes,
 		LivestreamSessionID: sess.LivestreamSessionID,

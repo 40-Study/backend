@@ -25,6 +25,8 @@ func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *R
 
 	parentNotice := newParentActivityNotifier(res, services)
 	services.Schedule.WithParentNotifier(parentNotice)
+	// Huỷ buổi / buổi bù: báo in-app cho giảng viên và học viên của lớp.
+	services.Schedule.WithSessionNotifier(services.Notification)
 	services.Achievement.WithParentNotifier(parentNotice)
 
 	// Dọn sự kiện thô cũ (fix/learning-sessions-hardening): 03:00 hằng ngày, queue "low" như job đối chiếu thanh toán —

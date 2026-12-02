@@ -64,9 +64,15 @@ type ClassSession struct {
 	// SubstituteTeacherID: giảng viên dạy thay riêng buổi này (không thuộc teacher_classes của lớp). NULL = giảng viên
 	// của lớp tự dạy. Người dạy thay đọc/ghi điểm danh đúng buổi này, không có quyền gì khác trên lớp.
 	SubstituteTeacherID *uuid.UUID `gorm:"type:uuid;index" json:"substitute_teacher_id,omitempty"`
+	// LessonID / SectionID: bài của khoá mà buổi này dạy (buổi N học bài N theo DisplayOrder, xem schedule_proposal.go). NULL = buổi
+	// không gắn bài (buổi tạo tay, buổi cũ). Huỷ buổi có bài thì bài dồn sang buổi sau và thêm buổi bù cuối lịch.
+	LessonID  *uuid.UUID `gorm:"type:uuid;index" json:"lesson_id,omitempty"`
+	SectionID *uuid.UUID `gorm:"type:uuid;index" json:"section_id,omitempty"`
 
 	// Relationships
 	Substitute        *User              `gorm:"foreignKey:SubstituteTeacherID;constraint:OnDelete:SET NULL" json:"-"`
+	Lesson            *Lesson            `gorm:"foreignKey:LessonID;constraint:OnDelete:SET NULL" json:"-"`
+	Section           *Section           `gorm:"foreignKey:SectionID;constraint:OnDelete:SET NULL" json:"-"`
 	Class             Class              `gorm:"foreignKey:ClassID;constraint:OnDelete:CASCADE" json:"-"`
 	Schedule          *ClassSchedule     `gorm:"foreignKey:ScheduleID" json:"-"`
 	LivestreamSession *LivestreamSession `gorm:"foreignKey:LivestreamSessionID" json:"-"`

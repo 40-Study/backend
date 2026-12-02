@@ -38,6 +38,23 @@ type ScheduleRepositoryInterface interface {
 	GetCancelledScheduledSessions(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
 	HasOverlappingSession(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay, excludeID *uuid.UUID) (bool, error)
 
+	// Lịch theo khung chương trình (schedule_repository_plan.go).
+	RunInClassSessionLock(ctx context.Context, classID uuid.UUID, fn func(txCtx context.Context) error) error
+	CourseLessonsInOrder(ctx context.Context, courseID uuid.UUID) ([]CourseLessonRef, error)
+	LessonRefs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]CourseLessonRef, error)
+	LessonCourseIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error)
+	ClassHasSchedulePlan(ctx context.Context, classID uuid.UUID, from time.Time) (bool, error)
+	CreateScheduleInTx(ctx context.Context, schedule *model.ClassSchedule) error
+	CreateNumberedSessionInTx(ctx context.Context, session *model.ClassSession) error
+	SaveSessionInTx(ctx context.Context, session *model.ClassSession) error
+	SetSessionLesson(ctx context.Context, sessionID uuid.UUID, lessonID, sectionID *uuid.UUID) error
+	LessonSessionsAfter(ctx context.Context, classID uuid.UUID, date time.Time, start model.TimeOfDay, excludeID uuid.UUID) ([]model.ClassSession, error)
+	LastActiveSession(ctx context.Context, classID uuid.UUID) (*model.ClassSession, error)
+	CancelledOccurrenceExists(ctx context.Context, scheduleID uuid.UUID, date time.Time) (bool, error)
+	ExtendClassPlanTo(ctx context.Context, classID uuid.UUID, date time.Time) error
+	SetClassDates(ctx context.Context, classID uuid.UUID, start, end time.Time) error
+	ClassAudience(ctx context.Context, classID uuid.UUID) (teachers, students []uuid.UUID, err error)
+
 	// SessionAttendance
 	CreateAttendance(ctx context.Context, attendance *model.SessionAttendance) error
 	BulkCreateAttendance(ctx context.Context, attendances []model.SessionAttendance) error

@@ -472,6 +472,14 @@ func (h *ScheduleHandler) CancelSession(c *fiber.Ctx) error {
 		return scheduleUnauthorized(c)
 	}
 
+	// Service thật trả thêm kết quả dồn bài / buổi bù (data); service khác chỉ huỷ.
+	if withResult, ok := h.service.(sessionCancellerWithResult); ok {
+		result, err := withResult.CancelSessionWithResult(c.Context(), id, actor, isAdmin, body.CancelReason)
+		if err != nil {
+			return scheduleFail(c, err, "Failed to cancel session", fiber.StatusBadRequest)
+		}
+		return c.Status(fiber.StatusOK).JSON(fiber.Map{"message": "Session cancelled successfully", "data": result})
+	}
 	if err := h.service.CancelSession(c.Context(), id, actor, isAdmin, body.CancelReason); err != nil {
 		return scheduleFail(c, err, "Failed to cancel session", fiber.StatusBadRequest)
 	}

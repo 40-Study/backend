@@ -123,6 +123,10 @@ type ClassSessionResponseDTO struct {
 	AttendanceCount     int        `json:"attendance_count"`
 	AttendanceComplete  bool       `json:"attendance_complete"`
 	SubstituteTeacherID *uuid.UUID `json:"substitute_teacher_id,omitempty"`
+	// LessonID / LessonTitle / SectionID: bài của khoá buổi này dạy; không có khi buổi không gắn bài.
+	LessonID    *uuid.UUID `json:"lesson_id,omitempty"`
+	LessonTitle *string    `json:"lesson_title,omitempty"`
+	SectionID   *uuid.UUID `json:"section_id,omitempty"`
 	// Viewer: quyền của người đang gọi trên buổi này; chỉ có ở chi tiết và danh sách buổi của lớp.
 	Viewer    *SessionViewerDTO `json:"viewer,omitempty"`
 	CreatedAt time.Time         `json:"created_at"`
