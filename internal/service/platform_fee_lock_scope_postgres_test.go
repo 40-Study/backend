@@ -180,3 +180,22 @@ func TestPlatformFee_OrgLockBlocksLearningThroughItsClasses(t *testing.T) {
 		t.Fatal("hết hạn: không được chọn / mua lớp của trung tâm")
 	}
 }
+
+// Học viên của lớp trung tâm hết hạn vẫn thấy lớp trong "Lớp của tôi" kèm partner_locked để web báo lớp tạm khoá,
+// thay vì lớp biến mất hoặc trang lớp lỗi.
+func TestPlatformFee_MyClassReportsPartnerLock(t *testing.T) {
+	f := newPFFixture(t)
+	o := f.orgClass()
+	ctx := WithPartnerGate(context.Background(), f.lock)
+	sel := NewClassSelectionService(repository.NewClassSelectionRepository(f.db), repository.NewClassRepository(f.db))
+
+	got, err := sel.MyClassInCourse(ctx, o.student.ID, o.course.ID)
+	if err != nil || got == nil || got.ClassID != o.class.ID || got.PartnerLocked {
+		t.Fatalf("còn hạn: %+v, %v, muốn lớp của học viên, partner_locked=false", got, err)
+	}
+	f.expire(o.sub, time.Hour)
+	got, err = sel.MyClassInCourse(ctx, o.student.ID, o.course.ID)
+	if err != nil || got == nil || got.ClassID != o.class.ID || !got.PartnerLocked {
+		t.Fatalf("hết hạn: %+v, %v, muốn vẫn trả lớp với partner_locked=true", got, err)
+	}
+}

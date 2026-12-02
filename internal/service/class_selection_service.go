@@ -243,7 +243,8 @@ func (s *ClassSelectionService) MyClassInCourse(ctx context.Context, userID, cou
 		return nil, err
 	}
 	c := classes[0]
-	return &dto.MyClassDTO{ClassID: c.ID, ClassName: c.Name, Status: c.Status, IsEnded: isClassEnded(&c, s.now())}, nil
+	return &dto.MyClassDTO{ClassID: c.ID, ClassName: c.Name, Status: c.Status, IsEnded: isClassEnded(&c, s.now()),
+		PartnerLocked: c.OrganizationID != nil && classPartnerLocked(ctx, c.ID)}, nil
 }
 
 // ClassNameOf: tên lớp (nil khi class nil) dạng con trỏ cho DTO.

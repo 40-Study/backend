@@ -512,7 +512,8 @@ func (s *LivestreamService) GetAll(ctx context.Context, userID uuid.UUID, isAdmi
 		return nil, err
 	}
 
-	var data []dto.LivestreamResponseDTO
+	// Không có phiên vẫn trả [] (không phải null) để client lọc / map được.
+	data := make([]dto.LivestreamResponseDTO, 0, len(sessions))
 	for _, session := range sessions {
 		data = append(data, s.responseFor(session, userID))
 	}
