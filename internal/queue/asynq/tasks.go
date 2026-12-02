@@ -18,6 +18,8 @@ import (
 // ===================== Task Types =====================
 
 const (
+	// TaskLessonReminder: task cũ (đã bỏ, không còn ai enqueue). Giữ handler rỗng MỘT bản phát hành để các task đã xếp
+	// lịch trong Redis chạy hết thay vì lỗi "handler not found" + retry; bản sau xoá hẳn.
 	TaskLessonReminder           string = "lesson_reminder"
 	TaskScheduleLivestreamRemind string = "schedule_livestream_remind"
 	TaskAutoStartLivestream      string = "auto_start_livestream"
@@ -25,21 +27,10 @@ const (
 	TaskPaymentPending           string = "payment_pending"
 	TaskDailyCheckin             string = "daily_checkin"
 	TaskStreakWarning            string = "streak_warning"
-	TaskClassSessionReminder     string = "class_session_reminder"
 	TaskEventReminder            string = "task:event_reminder"
 )
 
 // ===================== Payloads =====================
-
-type ClassReminderPayload struct {
-	SessionID  uuid.UUID  `json:"session_id"`
-	ClassID    uuid.UUID  `json:"class_id"`
-	CourseID   *uuid.UUID `json:"course_id,omitempty"`
-	ClassName  string     `json:"class_name"`
-	Room       string     `json:"room,omitempty"`
-	StartTime  string     `json:"start_time"` // HH:MM
-	MinsBefore int        `json:"mins_before"`
-}
 
 type AssignmentDeadlinePayload struct {
 	AssignmentID uuid.UUID   `json:"assignment_id"`
@@ -73,6 +64,9 @@ type EventReminderPayload struct {
 	Title   string    `json:"title"`
 }
 
+// AutoOpenRoomBefore: phòng live tự mở trước giờ hẹn bao lâu (phiên tạo tay và buổi học theo lịch dùng chung).
+const AutoOpenRoomBefore = 15 * time.Minute
+
 type LivestreamStarter func(ctx context.Context, sessionID uuid.UUID) error
 
 // ===================== Register =====================
@@ -104,7 +98,7 @@ func RegisterTasks(q *Queue, notifier *socket.Notifier, classRepo repository.Cla
 		// This legacy task only schedules automatic room opening.
 
 		autoStartPayload := AutoStartLivestreamPayload{SessionID: p.SessionID}
-		autoStartAt := p.ScheduledAt.Add(-5 * time.Minute)
+		autoStartAt := p.ScheduledAt.Add(-AutoOpenRoomBefore)
 		if autoStartAt.Before(time.Now()) {
 			log.Printf("[task]   SKIP auto-start (at=%v) — already past", autoStartAt)
 		} else {
@@ -136,8 +130,7 @@ func RegisterTasks(q *Queue, notifier *socket.Notifier, classRepo repository.Cla
 	// ===================== Event Reminder =====================
 	q.Handle(TaskEventReminder, HandleEventReminder(eventReminders))
 
-	// Drain legacy delayed tasks without emitting a second, stale socket-only reminder.
-	// The persistent sweep covers livestreams, concrete class sessions and weekly timetables.
+	// Xả task lesson_reminder cũ còn trong hàng đợi (nhắc lịch thật do lesson_reminder_sweep làm).
 	q.Handle(TaskLessonReminder, func(ctx context.Context, payload []byte) error { return nil })
 
 }

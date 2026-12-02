@@ -67,6 +67,8 @@ type ScheduleService struct {
 	authz      ClassAuthorizer
 	// parentNotice (lane BE-TRACK): báo phụ huynh khi con vắng/muộn — schedule_parent_notice.go.
 	parentNotice attendanceNoticeSender
+	// liveRoomSync: xem SetLiveRoomSync (schedule_live_room_hook.go).
+	liveRoomSync func(ctx context.Context, session *model.ClassSession, now time.Time, reactivated bool) error
 }
 
 func NewScheduleService(
@@ -504,9 +506,6 @@ func (s *ScheduleService) CreateSession(ctx context.Context, classID, actorID uu
 		return nil, err
 	}
 
-	// Schedule reminder via Asynq
-	s.scheduleSessionReminder(ctx, session, classID)
-
 	s.invalidateSessionCache(ctx, classID)
 	return s.sessionResponse(ctx, session)
 }
@@ -605,7 +604,9 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 		}
 	}
 
+	var columns []string
 	if req.Date != nil {
+		columns = append(columns, "date")
 		date, err := time.Parse("2006-01-02", *req.Date)
 		if err != nil {
 			return nil, errors.New("invalid date format")
@@ -613,11 +614,13 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 		session.Date = date
 	}
 	if req.StartTime != nil {
+		columns = append(columns, "start_time")
 		if session.StartTime, err = parseClockField("start_time", *req.StartTime); err != nil {
 			return nil, err
 		}
 	}
 	if req.EndTime != nil {
+		columns = append(columns, "end_time")
 		if session.EndTime, err = parseClockField("end_time", *req.EndTime); err != nil {
 			return nil, err
 		}
@@ -625,9 +628,11 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 	wasCancelled := session.Status == model.SessionCancelled
 	if req.Status != nil {
 		session.Status = model.ClassSessionStatus(*req.Status)
+		columns = append(columns, "status")
 	}
 	if cancelling {
 		session.CancelledAt = &cancelNow
+		columns = append(columns, "cancelled_at")
 	}
 	// B-10: chỉ kiểm giờ khi sửa ngày/giờ của buổi còn hiệu lực — đổi ghi chú hay huỷ buổi không bị
 	// chặn vì một buổi cũ đã lỡ trùng giờ từ trước. Buổi huỷ không chiếm giờ, nên khi mở lại (huỷ -> còn hiệu
@@ -640,13 +645,21 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 	}
 	if req.Topic != nil {
 		session.Topic = req.Topic
+		columns = append(columns, "topic")
 	}
 	if req.Notes != nil {
 		session.Notes = req.Notes
+		columns = append(columns, "notes")
 	}
 
-	if err := s.repo.UpdateSession(ctx, session); err != nil {
-		return nil, err
+	if len(columns) > 0 {
+		if err := s.repo.UpdateSession(ctx, session, columns...); err != nil {
+			return nil, err
+		}
+	}
+	if req.Date != nil || req.StartTime != nil || req.EndTime != nil || req.Status != nil {
+		// Chỉ ngày/giờ/trạng thái ảnh hưởng phòng live; sửa ghi chú, chủ đề thì không.
+		s.syncLiveRoomChange(ctx, session, reactivated)
 	}
 
 	s.invalidateSessionCache(ctx, session.ClassID)
@@ -672,9 +685,10 @@ func (s *ScheduleService) CancelSession(ctx context.Context, id, actorID uuid.UU
 		session.CancelReason = &reason
 	}
 
-	if err := s.repo.UpdateSession(ctx, session); err != nil {
+	if err := s.repo.UpdateSession(ctx, session, "status", "cancelled_at", "cancel_reason"); err != nil {
 		return err
 	}
+	s.syncLiveRoom(ctx, session)
 
 	s.invalidateSessionCache(ctx, session.ClassID)
 	return nil
@@ -795,8 +809,6 @@ func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to create session on %s: %w", sess.Date.Format("2006-01-02"), err)
 		}
-		// Schedule Asynq reminders for each generated session
-		s.scheduleSessionReminder(ctx, &sessions[i], classID)
 		created = append(created, sessions[i])
 		ownSlots[sessionSlotKey(sessions[i])] = struct{}{}
 	}
@@ -1306,7 +1318,10 @@ func (s *ScheduleService) GetMyTimetableWithSessions(ctx context.Context, userID
 	for _, sess := range sessions {
 		id := sess.ID
 		date := sess.Date.Format("2006-01-02")
+		liveID, liveStatus := sessionLiveRoom(&sess, now)
 		entries = append(entries, dto.TimetableEntryDTO{
+			LivestreamSessionID: liveID,
+			LivestreamStatus:    liveStatus,
 			SessionID:           &id,
 			ScheduleID:          sess.ScheduleID,
 			ClassName:           sess.Class.Name,
@@ -1383,35 +1398,6 @@ func (s *ScheduleService) UpdateReminderSetting(ctx context.Context, userID uuid
 // ============================================================================
 // ASYNQ REMINDERS
 // ============================================================================
-
-func (s *ScheduleService) scheduleSessionReminder(ctx context.Context, session *model.ClassSession, classID uuid.UUID) {
-	if s.queue == nil {
-		return
-	}
-
-	// Parse session datetime
-	sessionDateTime, err := session.StartTime.On(session.Date, time.FixedZone("ICT", 7*3600))
-	if err != nil {
-		log.Printf("[schedule] Failed to parse session datetime: %v", err)
-		return
-	}
-
-	payload := asynq_queue.ClassReminderPayload{
-		SessionID:  session.ID,
-		ClassID:    classID,
-		StartTime:  session.StartTime.String(),
-		MinsBefore: 30,
-	}
-
-	// Schedule reminders at 30, 15, 5, 1 minutes before
-	for _, mins := range []int{30, 15, 5, 1} {
-		payload.MinsBefore = mins
-		reminderAt := sessionDateTime.Add(-time.Duration(mins) * time.Minute)
-		if reminderAt.After(time.Now()) {
-			s.queue.ScheduleAt(asynq_queue.TaskLessonReminder, payload, reminderAt, "notifications")
-		}
-	}
-}
 
 // parseClockField đọc giờ trong ngày từ request ("HH:MM" hoặc "HH:MM:SS"). Lỗi là lỗi đầu vào:
 // handler trả 400 qua scheduleFail.

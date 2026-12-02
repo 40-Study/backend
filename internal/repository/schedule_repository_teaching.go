@@ -47,7 +47,7 @@ func (r *ScheduleRepository) GetTeacherClassRole(ctx context.Context, classID, t
 func (r *ScheduleRepository) GetSubstituteSessionsByDateRange(ctx context.Context, teacherID uuid.UUID, startDate, endDate string) ([]model.ClassSession, error) {
 	var sessions []model.ClassSession
 	err := r.db.WithContext(ctx).
-		Preload("Class").
+		Preload("Class").Preload("LivestreamSession").
 		Where("substitute_teacher_id = ? AND date >= ? AND date <= ? AND status <> ? AND "+liveClassIDCondition,
 			teacherID, startDate, endDate, model.SessionCancelled).
 		Order("date ASC, start_time ASC").

@@ -182,6 +182,7 @@ func Migrate(db *gorm.DB) error {
 		// ===== 18. Notifications (phụ thuộc User) =====
 		&model.Notification{},
 		&model.NotificationSettings{},
+		&model.LiveRoomOpenedReceipt{},
 
 		// ===== 19. Reports (phụ thuộc User) =====
 		&model.Report{},
