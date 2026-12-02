@@ -50,7 +50,7 @@ func (f *csFixture) user(name string) model.User {
 	return u
 }
 
-// course tạo khoá đã xuất bản; price 0 = khoá miễn phí.
+// course tạo khoá đã xuất bản (mặc định tự học; class() đổi sang cohort khi gắn lớp); price 0 = khoá miễn phí.
 func (f *csFixture) course(instructor model.User, title string, price int64) model.Course {
 	f.t.Helper()
 	c := model.Course{InstructorID: instructor.ID, Title: title, Slug: "cs-" + uuid.NewString(), Price: decimal.NewFromInt(price), Status: model.CourseStatusPublished}
@@ -79,6 +79,10 @@ func (f *csFixture) class(course model.Course, name string, opts ...classOpt) mo
 		o(&c)
 	}
 	mustCreate(f.t, f.db, &c)
+	// Khoá có lớp là khoá theo lớp (khoá tự học không có lớp).
+	if err := f.db.Model(&model.Course{}).Where("id = ?", course.ID).Update("delivery_mode", model.CourseDeliveryModeCohort).Error; err != nil {
+		f.t.Fatalf("đặt khoá cohort: %v", err)
+	}
 	return c
 }
 

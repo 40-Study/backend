@@ -26,6 +26,8 @@ func TestParentChildTimetableCarriesClassAndCourseNames_Postgres(t *testing.T) {
 
 	course := model.Course{InstructorID: w.teacher.ID, Title: "QA-khoa-co-ten", Slug: "tt-" + uuid.NewString(), Price: decimal.NewFromInt(0), Status: model.CourseStatusPublished}
 	w.must(w.db.Create(&course).Error)
+	w.must(w.db.Model(&course).Update("delivery_mode", model.CourseDeliveryModeCohort).Error)
+	w.must(w.db.Create(&model.Enrollment{UserID: w.child.ID, CourseID: course.ID}).Error)
 	withCourse := w.class("QA-lop-co-khoa", "active", &course.ID)
 	noCourse := w.class("QA-lop-khong-khoa", "active", nil)
 	archived := w.class("QA-lop-luu-tru", "active", nil)

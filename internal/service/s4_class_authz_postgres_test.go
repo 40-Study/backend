@@ -38,8 +38,8 @@ func newS4ClassEnv(t *testing.T) *s4ClassEnv {
 	e := &s4ClassEnv{f: f}
 	e.owner, e.creator, e.coTeacher, e.stranger = f.user("owner"), f.user("creator"), f.user("co-teacher"), f.user("stranger")
 	e.student, e.newTeacher, e.admin = f.user("student"), f.user("new-teacher"), f.user("admin")
-	e.course = f.course(e.owner)
-	e.foreignCourse = f.course(e.stranger)
+	e.course = markCohort(t, f.db, f.course(e.owner))
+	e.foreignCourse = markCohort(t, f.db, f.course(e.stranger))
 	e.class = model.Class{Name: "QA-s4", CourseID: &e.course.ID, Status: "active", CreatedBy: &e.creator.ID}
 	if err := f.db.Create(&e.class).Error; err != nil {
 		t.Fatal(err)
@@ -197,7 +197,7 @@ func TestS4_Class_TaoLopDoiKhoaVaQuanLy(t *testing.T) {
 	t.Run("đổi khoá", func(t *testing.T) {
 		fid, cid := e.foreignCourse.ID, e.course.ID
 		// Khoá thứ hai của chính chủ khoá cũ (owner), để thử "đổi khoá trong phạm vi của mình".
-		ownCourse2 := e.f.course(e.owner)
+		ownCourse2 := markCohort(t, e.f.db, e.f.course(e.owner))
 		courseOf := func() uuid.UUID {
 			var row model.Class
 			if err := e.f.db.First(&row, "id = ?", e.class.ID).Error; err != nil || row.CourseID == nil {
@@ -206,7 +206,7 @@ func TestS4_Class_TaoLopDoiKhoaVaQuanLy(t *testing.T) {
 			return *row.CourseID
 		}
 		// giảng viên được gán vào lớp (không phải chủ) đẩy lớp sang khoá của CHÍNH MÌNH: bị chặn vì không phải chủ lớp
-		coTeacherCourse := e.f.course(e.coTeacher)
+		coTeacherCourse := markCohort(t, e.f.db, e.f.course(e.coTeacher))
 		if _, err := e.svc.UpdateClass(ctx, e.class.ID, e.coTeacher.ID, false, dto.UpdateClassDTO{CourseID: &coTeacherCourse.ID}); !errors.Is(err, ErrNotClassOwner) {
 			t.Errorf("giảng viên lớp kéo lớp sang khoá của mình: err=%v, muốn ErrNotClassOwner", err)
 		}

@@ -36,7 +36,8 @@ func TestClassSelection_HTTP_Postgres(t *testing.T) {
 		return u
 	}
 	teacher, student := mk("teacher"), mk("student")
-	course := model.Course{InstructorID: teacher.ID, Title: "Khoá HTTP", Slug: "cs-http-" + uuid.NewString(), Price: decimal.Zero, Status: model.CourseStatusPublished}
+	course := model.Course{InstructorID: teacher.ID, Title: "Khoá HTTP", Slug: "cs-http-" + uuid.NewString(), Price: decimal.Zero, Status: model.CourseStatusPublished,
+		DeliveryMode: model.CourseDeliveryModeCohort}
 	if err := db.Create(&course).Error; err != nil {
 		t.Fatal(err)
 	}

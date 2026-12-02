@@ -130,12 +130,12 @@ func TestDemoAchievementEarnedAt_OnlyWhenRequirementMet(t *testing.T) {
 func TestDemoStudent2_LessonsBackStreakAndFirstLessonBadge(t *testing.T) {
 	var spec *enrollmentSpec
 	for i := range demoEnrollments {
-		if demoEnrollments[i].StudentEmail == "student2@demo.com" {
+		if demoEnrollments[i].StudentEmail == "student2@demo.com" && demoEnrollments[i].CourseSlug == "python-cho-khoa-hoc-du-lieu" {
 			spec = &demoEnrollments[i]
 		}
 	}
 	if spec == nil {
-		t.Fatal("student2 không có ghi danh demo")
+		t.Fatal("student2 không có ghi danh demo khoá Python")
 	}
 	lessons := -1
 	for _, c := range demoCourses {

@@ -241,9 +241,12 @@ func TestFulfillment_NoPick_OnlyEndedClasses_NoInstructorNotice_Postgres(t *test
 	f := newCSFixture(t)
 	teacher, student := f.user("teacher"), f.user("student")
 	course := f.course(teacher, "Khoá hết lớp", 499000)
-	f.class(course, "Đã kết thúc", startsOn(-30), endsOn(-1))
+	ending := f.class(course, "Sắp kết thúc", startsOn(-30), endsOn(30)) // còn mở lúc đặt đơn (khoá theo lớp phải có lớp mở)
 	order, err := f.buyNowWith(student, course.ID)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Model(&model.Class{}).Where("id = ?", ending.ID).Update("end_date", dayVN(-1)).Error; err != nil {
 		t.Fatal(err)
 	}
 	f.pay(order.ID)
@@ -259,6 +262,7 @@ func TestCart_SoftDeletedClassTreatedAsNoPick_Postgres(t *testing.T) {
 	teacher, student := f.user("teacher"), f.user("student")
 	course := f.course(teacher, "Khoá lớp bị xoá", 499000)
 	class := f.class(course, "Sẽ bị xoá")
+	f.class(course, "Lớp còn mở") // khoá theo lớp phải còn lớp mở để mua không chọn lớp
 	if _, err := f.cart.AddToCart(ctx, student.ID, dto.AddToCartDTO{CourseID: course.ID, ClassID: &class.ID}); err != nil {
 		t.Fatal(err)
 	}

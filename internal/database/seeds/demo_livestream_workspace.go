@@ -48,12 +48,18 @@ func (s *Seeder) SeedLivestreamWorkspace() (*LivestreamDemo, error) {
 			return err
 		}
 		now := time.Now()
-		course := model.Course{InstructorID: teacher.ID, Title: "Lớp học lập trình trực tiếp · Demo", Slug: out.CourseSlug, Description: ptr("Không gian thử livestream, bài học và bài tập cho giáo viên/học sinh demo."), ShortDescription: ptr("Lớp demo để kiểm tra buổi học trực tiếp."), Level: "beginner", Language: "vi", Status: "published", PublishedAt: &now, IsFree: true, TotalLessons: 1, TotalStudents: 2}
+		course := model.Course{InstructorID: teacher.ID, Title: "Lớp học lập trình trực tiếp · Demo", Slug: out.CourseSlug, Description: ptr("Không gian thử livestream, bài học và bài tập cho giáo viên/học sinh demo."), ShortDescription: ptr("Lớp demo để kiểm tra buổi học trực tiếp."), Level: "beginner", Language: "vi", Status: "published", PublishedAt: &now, IsFree: true, TotalLessons: 1, TotalStudents: 2, DeliveryMode: model.CourseDeliveryModeCohort}
 		if err := tx.Where("slug = ?", course.Slug).Attrs(course).FirstOrCreate(&course).Error; err != nil {
 			return err
 		}
 		if course.InstructorID != teacher.ID {
 			return fmt.Errorf("demo course belongs to another teacher")
+		}
+		// Khoá có lớp là khoá theo lớp (khoá tự học không có lớp), kể cả khoá demo đã tạo trước luật này.
+		if course.DeliveryMode != model.CourseDeliveryModeCohort {
+			if err := tx.Model(&model.Course{}).Where("id = ?", course.ID).Update("delivery_mode", model.CourseDeliveryModeCohort).Error; err != nil {
+				return err
+			}
 		}
 		out.CourseID = course.ID
 		class := model.Class{Name: "DEMO-LIVE · Lớp lập trình trực tiếp", CourseID: &course.ID, CreatedBy: &teacher.ID, Status: "active"}

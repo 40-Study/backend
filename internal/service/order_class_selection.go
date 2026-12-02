@@ -42,7 +42,9 @@ func (s *OrderService) resolveClassPicks(ctx context.Context, courseIDs []uuid.U
 		if err != nil {
 			return nil, err
 		}
-		picks[courseID] = class
+		if class != nil { // nil = khoá tự học, bỏ qua lựa chọn lớp
+			picks[courseID] = class
+		}
 	}
 	return picks, nil
 }
@@ -89,7 +91,16 @@ func (s *OrderService) replayClassConflict(ctx context.Context, userID uuid.UUID
 		effective[sel.CourseID] = sel.ClassID
 	}
 	for _, it := range replayed.Items {
-		if want, ok := effective[it.CourseID]; ok && (it.ClassID == nil || *it.ClassID != want) {
+		want, ok := effective[it.CourseID]
+		if !ok || (it.ClassID != nil && *it.ClassID == want) {
+			continue
+		}
+		// Khoá tự học bỏ qua lựa chọn lớp (resolveClassPicks) nên đơn replay không có lớp là đúng, không phải lệch payload.
+		cohort, err := s.classSelection.TakesClasses(ctx, it.CourseID)
+		if err != nil {
+			return err
+		}
+		if cohort {
 			return ErrIdempotencyPayloadMismatch
 		}
 	}

@@ -51,11 +51,15 @@ func classErrorStatus(err error) int {
 		errors.Is(err, service.ErrClassDeleteAdminOnly):
 		return fiber.StatusForbidden
 	case errors.Is(err, service.ErrTeacherNotOrgMember), errors.Is(err, service.ErrStudentNotEnrolledInCourse):
-		// 400 (không 422): web (api-client) bỏ code/message của 422 và chỉ hiện "dữ liệu không hợp lệ" chung.
+		// 400 kèm mã ổn định (classErrorBody): lỗi dữ liệu đầu vào của người gọi, không phải vi phạm luật nghiệp vụ của lớp.
 		return fiber.StatusBadRequest
 	case errors.Is(err, service.ErrClassArchived):
 		// W3-BE: ghi vào lớp đã lưu trữ.
 		return fiber.StatusConflict
+	case errors.Is(err, service.ErrCourseNotCohort), errors.Is(err, service.ErrClassCapacityBelowEnrolled),
+		errors.Is(err, service.ErrClassInvalidDateRange):
+		// 422 kèm mã ổn định (classErrorBody): khoá tự học không có lớp, sĩ số thấp hơn số học viên, khoảng ngày ngược.
+		return fiber.StatusUnprocessableEntity
 	default:
 		return 0
 	}
@@ -96,6 +100,12 @@ func classErrorBody(err error) fiber.Map {
 		body["code"] = "CLASS_DELETE_ADMIN_ONLY"
 	case errors.Is(err, service.ErrClassArchived):
 		body["code"] = "CLASS_ARCHIVED"
+	case errors.Is(err, service.ErrCourseNotCohort):
+		body["code"] = service.CourseNotCohortCode
+	case errors.Is(err, service.ErrClassCapacityBelowEnrolled):
+		body["code"] = service.ClassCapacityBelowEnrolledCode
+	case errors.Is(err, service.ErrClassInvalidDateRange):
+		body["code"] = service.ClassInvalidDateRangeCode
 	}
 	return body
 }

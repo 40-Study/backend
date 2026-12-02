@@ -1100,6 +1100,10 @@ func (s *EnrollmentService) toEnrollmentResponseDTO(enrollment *model.Enrollment
 		CompletedLessons: enrollment.CompletedLessons,
 		TotalLessons:     enrollment.TotalLessons,
 	}
+	// Course chỉ có khi ghi danh được Preload("Course"); không thì để trống (omitempty) thay vì đoán.
+	if enrollment.Course.ID != uuid.Nil {
+		resp.CourseDeliveryMode = enrollment.Course.DeliveryMode
+	}
 	if enrollment.CompletedAt != nil {
 		formatted := enrollment.CompletedAt.UTC().Format(time.RFC3339)
 		resp.CompletedAt = &formatted

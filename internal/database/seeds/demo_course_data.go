@@ -1,5 +1,7 @@
 package seeds
 
+import "study.com/v1/internal/model"
+
 // lessonSpec mô tả một bài học và loại nội dung của nó.
 type lessonSpec struct {
 	Title       string
@@ -28,15 +30,18 @@ type courseSpec struct {
 	DiscountPrice    int64 // 0 = không giảm giá
 	IsFree           bool
 	IsFeatured       bool
-	Requirements     []string
-	Objectives       []string
-	TargetAudience   []string
-	Sections         []sectionSpec
+	// DeliveryMode rỗng = self_paced. Khoá có lớp demo (demo_class_data.go) phải là cohort: khoá tự học không có lớp.
+	DeliveryMode   string
+	Requirements   []string
+	Objectives     []string
+	TargetAudience []string
+	Sections       []sectionSpec
 }
 
 var demoCourses = []courseSpec{
 	{
 		Slug:             "react-nextjs-tu-co-ban-den-nang-cao",
+		DeliveryMode:     model.CourseDeliveryModeCohort,
 		Title:            "React + Next.js từ cơ bản đến nâng cao",
 		ShortDescription: "Xây dựng ứng dụng web hiện đại với React 19 và Next.js App Router.",
 		Description:      "Khoá học đưa bạn đi từ nền tảng React (component, props, state, hooks) đến kiến trúc Next.js App Router với Server Components, data fetching và tối ưu hiệu năng. Kết thúc khoá học bạn tự tin xây dựng và triển khai một sản phẩm web hoàn chỉnh.",
@@ -70,6 +75,7 @@ var demoCourses = []courseSpec{
 	},
 	{
 		Slug:             "python-cho-khoa-hoc-du-lieu",
+		DeliveryMode:     model.CourseDeliveryModeCohort,
 		Title:            "Python cho Khoa học Dữ liệu",
 		ShortDescription: "Phân tích và trực quan hoá dữ liệu với NumPy, Pandas, Matplotlib.",
 		Description:      "Bắt đầu từ Python cơ bản, khoá học dẫn bạn qua toàn bộ quy trình làm việc với dữ liệu: làm sạch, biến đổi, trực quan hoá và huấn luyện mô hình Machine Learning đầu tiên.",
@@ -98,6 +104,7 @@ var demoCourses = []courseSpec{
 	},
 	{
 		Slug:             "flutter-mobile-development",
+		DeliveryMode:     model.CourseDeliveryModeCohort,
 		Title:            "Flutter Mobile Development",
 		ShortDescription: "Một codebase, hai nền tảng iOS và Android.",
 		Description:      "Học Dart và Flutter để xây dựng ứng dụng di động đa nền tảng với giao diện mượt mà, quản lý state hiệu quả và tích hợp API thực tế.",

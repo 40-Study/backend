@@ -467,11 +467,23 @@ func (r *ScheduleRepository) UpsertReminderSetting(ctx context.Context, setting 
 // TIMETABLE HELPERS
 // ============================================================================
 
+// GetStudentClassIDs: lớp học viên đang học và được phép hiện trên lịch (thời khoá biểu, lịch của con phụ huynh). Lớp gắn khoá chỉ
+// hiện khi khoá là khoá theo lớp (cohort) VÀ học viên còn ghi danh khoá đó (chưa xoá, chưa hết hạn): khoá tự học không có lớp,
+// còn thành viên lớp không có ghi danh khoá thì không phải học viên của lớp đó. Lớp không gắn khoá (lớp cá nhân/tổ chức) không có
+// khoá để kiểm nên giữ nguyên.
 func (r *ScheduleRepository) GetStudentClassIDs(ctx context.Context, studentID uuid.UUID) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
 	err := r.db.WithContext(ctx).
 		Table("student_classes").
 		Where("student_id = ? AND status = ? AND "+liveClassIDCondition, studentID, "active").
+		Where(`class_id IN (
+			SELECT c.id FROM classes c
+			WHERE c.course_id IS NULL OR (
+				EXISTS (SELECT 1 FROM courses co WHERE co.id = c.course_id AND co.delivery_mode = 'cohort')
+				AND EXISTS (SELECT 1 FROM enrollments e
+					WHERE e.course_id = c.course_id AND e.user_id = student_classes.student_id AND e.deleted_at IS NULL
+					AND (e.expires_at IS NULL OR e.expires_at > NOW())))
+		)`).
 		Pluck("class_id", &ids).Error
 	return ids, err
 }

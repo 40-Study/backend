@@ -47,7 +47,8 @@ func TestInitServices_ClassSelectionIsWired(t *testing.T) {
 		return u
 	}
 	teacher, student := mk("teacher"), mk("student")
-	course := model.Course{InstructorID: teacher.ID, Title: "Khoá wire 2", Slug: "wire-cs2-" + uuid.NewString()[:8], Price: decimal.Zero, Status: model.CourseStatusPublished}
+	course := model.Course{InstructorID: teacher.ID, Title: "Khoá wire 2", Slug: "wire-cs2-" + uuid.NewString()[:8], Price: decimal.Zero, Status: model.CourseStatusPublished,
+		DeliveryMode: model.CourseDeliveryModeCohort}
 	if err := db.Create(&course).Error; err != nil {
 		t.Fatal(err)
 	}

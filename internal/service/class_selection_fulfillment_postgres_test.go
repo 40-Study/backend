@@ -107,7 +107,7 @@ func TestFulfillment_NoPick_NotifiesInstructorOnlyWhenCourseHasClasses_Postgres(
 	teacher, student := f.user("teacher"), f.user("student")
 	withClasses, without := f.course(teacher, "Khoá có lớp", 499000), f.course(teacher, "Khoá không lớp", 499000)
 	f.class(withClasses, "Lớp mở")
-	f.class(without, "Lớp nháp", withStatus("draft"))
+	// "without" là khoá tự học: không có lớp nào (khoá tự học không có lớp), nên người dạy không được báo xếp lớp.
 
 	for _, c := range []model.Course{withClasses, without} {
 		order, err := f.buyNowWith(student, c.ID)

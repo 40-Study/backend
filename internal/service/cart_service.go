@@ -160,8 +160,12 @@ func (s *CartService) SetCartClass(ctx context.Context, userID, courseID uuid.UU
 		return nil, apperr.NotFound("course not in cart")
 	}
 	if classID != nil {
-		if _, err := s.classPicks.ResolveClassPick(ctx, courseID, *classID); err != nil {
+		picked, err := s.classPicks.ResolveClassPick(ctx, courseID, *classID)
+		if err != nil {
 			return nil, err
+		}
+		if picked == nil { // khoá tự học không có lớp: bỏ chọn thay vì lưu class_id
+			classID = nil
 		}
 	}
 	if _, err := s.classSelRepo.SetCartItemClass(ctx, userID, courseID, classID); err != nil {
@@ -209,7 +213,8 @@ func (s *CartService) toCartItemResponseDTO(item *model.CartItem, course *model.
 		CreatedAt: utils.FormatTimestamp(item.CreatedAt),
 	}
 	// Lớp đã xoá mềm: Preload("Class") không tải được (item.Class nil) nên coi như chưa chọn, không trả class_id mồ côi.
-	if item.Class != nil {
+	// Khoá tự học không có lớp: class_id cũ còn trong giỏ không được hiện.
+	if item.Class != nil && course != nil && course.DeliveryMode == model.CourseDeliveryModeCohort {
 		resp.ClassID, resp.ClassName = &item.Class.ID, ClassNameOf(item.Class)
 	}
 
