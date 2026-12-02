@@ -15,10 +15,12 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/socket"
 )
 
 type parentBuyFx struct {
 	*csFixture
+	pusher   *fakePaymentPusher
 	vouchers *VoucherService
 	tuition  *ParentTuitionService
 	parent   model.User
@@ -38,7 +40,12 @@ func newParentBuyFx(t *testing.T) *parentBuyFx {
 	tuition := NewParentTuitionService(repository.NewParentStudentRepository(db), repository.NewUserRepository(db),
 		orders, cs.payments, repository.NewOrderStatusHistoryRepository(db))
 	tuition.SetPurchase(orders, cs.sel, repository.NewStudentScheduleClashRepository(db))
-	f := &parentBuyFx{csFixture: cs, vouchers: vs, tuition: tuition,
+	// Cùng kênh báo hoàn tất như app (payment_completion_wiring.go): socket giả + thông báo in-app thật.
+	pusher := &fakePaymentPusher{}
+	notifier := NewPaymentCompletionNotifier(pusher, NewNotificationService(repository.NewNotificationRepository(db), socket.NewNotifier(socket.NewHub())))
+	cs.payments.SetCompletionNotifier(notifier)
+	orders.SetCompletionNotifier(notifier)
+	f := &parentBuyFx{csFixture: cs, pusher: pusher, vouchers: vs, tuition: tuition,
 		parent: cs.user("parent"), child: cs.user("child"), teacher: cs.user("teacher")}
 	f.link(f.parent, f.child, model.ParentStudentStatusActive, true)
 	return f

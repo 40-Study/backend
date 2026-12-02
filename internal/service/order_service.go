@@ -112,10 +112,15 @@ type OrderService struct {
 	paymentReconciler PaymentReconciler
 	// classSelection: chọn lớp khi mua (class_selection_service.go). nil = tính năng tắt: class_id/class_selections bị bỏ qua.
 	classSelection *ClassSelectionService
+	// completionNotifier: báo đơn 0đ phụ huynh mua cho con (con + phụ huynh) sau commit, cùng kênh với đơn trả tiền.
+	completionNotifier *PaymentCompletionNotifier
 }
 
 // SetClassSelection nối luồng chọn lớp (gọi 1 lần lúc khởi tạo, app/services.go).
 func (s *OrderService) SetClassSelection(cs *ClassSelectionService) { s.classSelection = cs }
+
+// SetCompletionNotifier nối kênh báo đơn hoàn tất (app/payment_completion_wiring.go).
+func (s *OrderService) SetCompletionNotifier(n *PaymentCompletionNotifier) { s.completionNotifier = n }
 
 // PaymentReconciler — phần của PaymentService mà OrderService cần khi huỷ đơn.
 type PaymentReconciler interface {
@@ -661,6 +666,13 @@ func (s *OrderService) createOrder(ctx context.Context, userID uuid.UUID, req dt
 	// replay đơn đã có chứ không xếp lớp lại, nên học viên đã ghi danh mà không có lớp, không ai được báo.
 	if isFreeOrder && s.classSelection != nil {
 		s.classSelection.AssignOrderClasses(ctx, userID, order.ID, items)
+	}
+	// Đơn 0đ phụ huynh mua cho con hoàn tất ngay trong transaction (không qua đối soát): báo con và phụ huynh ở đây.
+	// Đơn 0đ con tự đăng ký không có thông báo thanh toán (như trước).
+	if isFreeOrder && order.BoughtForSomeoneElse() && s.completionNotifier != nil {
+		for _, ev := range orderCompletionEvents(s.orderRepo.TxDB(), order, uuid.Nil, time.Now()) {
+			s.completionNotifier.Notify(ev)
+		}
 	}
 
 	// item 26 (review web vòng 1): chỉ xóa khỏi giỏ hàng đúng các course ĐÃ CHỌN — trước đây

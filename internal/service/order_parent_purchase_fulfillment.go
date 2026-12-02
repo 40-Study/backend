@@ -8,19 +8,17 @@ package service
 // KHÔNG từ chối ghi danh: người học vẫn là con, và đơn completed không ghi danh sẽ thành tiền treo không ai thấy. Thay
 // vào đó ghi dòng lịch sử buyer_link_inactive để admin thấy đơn được trả khi liên kết đã gỡ.
 //
-// Thông báo (con: "phụ huynh đã mua khoá X cho bạn", phụ huynh: "thanh toán thành công") ghi trong SAVEPOINT: lỗi
-// thông báo không được làm hỏng transaction ghi danh.
+// Thông báo cho con và phụ huynh KHÔNG gửi ở đây: gửi sau commit qua PaymentCompletionNotifier (order_completion_events.go)
+// để được đẩy realtime và mỗi người chỉ nhận một thông báo.
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"study.com/v1/internal/model"
 )
@@ -28,7 +26,7 @@ import (
 // buyerLinkInactiveStatus: marker trong order_status_histories (như parent_payer, không phải trạng thái đơn).
 const buyerLinkInactiveStatus = "buyer_link_inactive"
 
-func parentPurchaseFulfilled(ctx context.Context, tx *gorm.DB, order *model.Order, items []model.OrderItem) {
+func parentPurchaseFulfilled(ctx context.Context, tx *gorm.DB, order *model.Order) {
 	if tx == nil || !order.BoughtForSomeoneElse() {
 		return
 	}
@@ -52,48 +50,6 @@ func parentPurchaseFulfilled(ctx context.Context, tx *gorm.DB, order *model.Orde
 			Reason: "Parent-child link was no longer active when the paid order was fulfilled", Actor: &actor,
 		}).Error
 	})
-
-	withSavepoint(db, "parent_purchase_notify", func(sp *gorm.DB) error {
-		return createParentPurchaseNotifications(sp, order, items)
-	})
-}
-
-func createParentPurchaseNotifications(db *gorm.DB, order *model.Order, items []model.OrderItem) error {
-	courseIDs := make([]uuid.UUID, 0, len(items))
-	for _, it := range items {
-		courseIDs = append(courseIDs, it.CourseID)
-	}
-	var titles []string
-	if err := db.Model(&model.Course{}).Unscoped().Where("id IN ?", courseIDs).Order("title").Pluck("title", &titles).Error; err != nil {
-		return fmt.Errorf("course titles: %w", err)
-	}
-	courses := strings.Join(titles, ", ")
-	parentName, err := displayNameOf(db, order.BuyerID)
-	if err != nil {
-		return err
-	}
-	childName, err := displayNameOf(db, order.UserID)
-	if err != nil {
-		return err
-	}
-
-	refType := "order"
-	data, _ := json.Marshal(map[string]any{"order_id": order.ID, "child_id": order.UserID, "parent_id": order.BuyerID})
-	rows := []model.Notification{
-		{
-			ID: uuid.New(), CreatedAt: time.Now(), UserID: order.UserID, NotificationType: "payment_success",
-			Title:         "Phụ huynh đã mua khoá học cho bạn",
-			Content:       fmt.Sprintf("%s đã mua khoá học %s cho bạn. Bạn đã được ghi danh vào khoá học.", parentName, courses),
-			ReferenceType: &refType, ReferenceID: &order.ID, Data: datatypes.JSON(data),
-		},
-		{
-			ID: uuid.New(), CreatedAt: time.Now(), UserID: order.BuyerID, NotificationType: "payment_success",
-			Title:         "Thanh toán thành công",
-			Content:       fmt.Sprintf("Đơn %s đã thanh toán xong. %s đã được ghi danh vào khoá học %s.", order.OrderNumber, childName, courses),
-			ReferenceType: &refType, ReferenceID: &order.ID, Data: datatypes.JSON(data),
-		},
-	}
-	return db.Create(&rows).Error
 }
 
 // displayNameOf: full_name, không có thì user_name. Tài khoản đã xoá mềm vẫn đọc được.

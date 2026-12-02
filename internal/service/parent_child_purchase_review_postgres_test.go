@@ -37,6 +37,35 @@ func TestParentBuy_ReceiptPayerIsWhoIssuedThePaymentCode_Postgres(t *testing.T) 
 	}
 }
 
+func TestParentBuy_EachPersonGetsOnePaymentNotice_Postgres(t *testing.T) {
+	f := newParentBuyFx(t)
+	ctx := context.Background()
+	order := f.mustBuy(f.course(f.teacher, "Khoá một thông báo", 300000).ID)
+
+	// Phụ huynh B (người khác phụ huynh đặt đơn) cấp mã và trả: A, B và con mỗi người đúng một thông báo + một sự kiện socket.
+	other := f.user("parent-b")
+	f.link(other, f.child, model.ParentStudentStatusActive, true)
+	if _, err := f.tuition.CreatePaymentIntent(ctx, other.ID, f.child.ID, order.ID, "qr_transfer"); err != nil {
+		t.Fatal(err)
+	}
+	f.pay(order.ID)
+
+	for who, u := range map[string]model.User{"con": f.child, "phụ huynh đặt đơn": f.parent, "phụ huynh trả": other} {
+		if n := len(f.paymentNotices(u.ID)); n != 1 {
+			t.Errorf("%s nhận %d thông báo payment_success, muốn 1", who, n)
+		}
+		if n := len(f.pusher.to(u.ID, order.ID)); n != 1 {
+			t.Errorf("%s nhận %d sự kiện payment_status, muốn 1", who, n)
+		}
+	}
+	if got := f.paymentNotices(f.child.ID); len(got) == 1 && got[0].Title != "Phụ huynh đã mua khoá học cho bạn" {
+		t.Errorf("thông báo của con = %q", got[0].Title)
+	}
+	if got := f.paymentNotices(other.ID); len(got) == 1 {
+		wantContent(t, got[0], f.child.UserName, "Khoá một thông báo")
+	}
+}
+
 func TestParentBuy_ScheduleClashAcrossPicksAndOpenOrders_Postgres(t *testing.T) {
 	f := newParentBuyFx(t)
 	ctx := context.Background()
