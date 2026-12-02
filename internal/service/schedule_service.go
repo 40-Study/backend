@@ -604,7 +604,9 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 		}
 	}
 
+	var columns []string
 	if req.Date != nil {
+		columns = append(columns, "date")
 		date, err := time.Parse("2006-01-02", *req.Date)
 		if err != nil {
 			return nil, errors.New("invalid date format")
@@ -612,11 +614,13 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 		session.Date = date
 	}
 	if req.StartTime != nil {
+		columns = append(columns, "start_time")
 		if session.StartTime, err = parseClockField("start_time", *req.StartTime); err != nil {
 			return nil, err
 		}
 	}
 	if req.EndTime != nil {
+		columns = append(columns, "end_time")
 		if session.EndTime, err = parseClockField("end_time", *req.EndTime); err != nil {
 			return nil, err
 		}
@@ -624,9 +628,11 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 	wasCancelled := session.Status == model.SessionCancelled
 	if req.Status != nil {
 		session.Status = model.ClassSessionStatus(*req.Status)
+		columns = append(columns, "status")
 	}
 	if cancelling {
 		session.CancelledAt = &cancelNow
+		columns = append(columns, "cancelled_at")
 	}
 	// B-10: chỉ kiểm giờ khi sửa ngày/giờ của buổi còn hiệu lực — đổi ghi chú hay huỷ buổi không bị
 	// chặn vì một buổi cũ đã lỡ trùng giờ từ trước. Buổi huỷ không chiếm giờ, nên khi mở lại (huỷ -> còn hiệu
@@ -639,15 +645,19 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 	}
 	if req.Topic != nil {
 		session.Topic = req.Topic
+		columns = append(columns, "topic")
 	}
 	if req.Notes != nil {
 		session.Notes = req.Notes
+		columns = append(columns, "notes")
 	}
 
-	if err := s.repo.UpdateSession(ctx, session); err != nil {
+	if err := s.repo.UpdateSession(ctx, session, columns...); err != nil {
 		return nil, err
 	}
-	s.syncLiveRoom(ctx, session)
+	if req.Date != nil || req.StartTime != nil || req.EndTime != nil || req.Status != nil {
+		s.syncLiveRoom(ctx, session) // chỉ ngày/giờ/trạng thái ảnh hưởng phòng live; sửa ghi chú, chủ đề thì không
+	}
 
 	s.invalidateSessionCache(ctx, session.ClassID)
 	return s.sessionResponse(ctx, session)
@@ -672,7 +682,7 @@ func (s *ScheduleService) CancelSession(ctx context.Context, id, actorID uuid.UU
 		session.CancelReason = &reason
 	}
 
-	if err := s.repo.UpdateSession(ctx, session); err != nil {
+	if err := s.repo.UpdateSession(ctx, session, "status", "cancelled_at", "cancel_reason"); err != nil {
 		return err
 	}
 	s.syncLiveRoom(ctx, session)

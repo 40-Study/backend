@@ -701,11 +701,6 @@ func (s *LivestreamService) SetRecordingStopper(stop func(ctx context.Context, s
 // không gọi từ handler. Phiên còn scheduled (phòng chưa từng mở được, vd LiveKit lỗi suốt buổi) hoặc live đều chốt
 // ended; phiên đã kết thúc/huỷ thì không làm gì (chạy lại an toàn). Dừng ghi hình, xoá phòng LiveKit, dọn Redis.
 func (s *LivestreamService) EndAsSystem(ctx context.Context, id uuid.UUID) error {
-	return s.closeAsSystem(ctx, id, model.LivestreamStatusEnded)
-}
-
-// closeAsSystem: thân của EndAsSystem, chốt trạng thái cuối là ended (hết giờ) hoặc cancelled (buổi học bị huỷ/dời).
-func (s *LivestreamService) closeAsSystem(ctx context.Context, id uuid.UUID, final model.LivestreamSessionStatus) error {
 	session, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return err
@@ -718,12 +713,7 @@ func (s *LivestreamService) closeAsSystem(ctx context.Context, id uuid.UUID, fin
 			log.Printf("[LIVE] dừng ghi hình phiên %s khi đóng phòng thất bại: %v", id, err)
 		}
 	}
-	if final == model.LivestreamStatusEnded {
-		err = s.repo.EndSession(ctx, id)
-	} else {
-		err = s.repo.UpdateStatus(ctx, id, final)
-	}
-	if err != nil {
+	if err := s.repo.EndSession(ctx, id); err != nil {
 		return err
 	}
 	if session.Status == model.LivestreamStatusLive {

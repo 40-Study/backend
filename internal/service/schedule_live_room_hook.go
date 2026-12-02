@@ -17,7 +17,7 @@ func (s *ScheduleService) SetLiveRoomSync(sync func(ctx context.Context, session
 // syncLiveRoom: gọi sau khi đã lưu buổi. Lỗi chỉ ghi log: thao tác của giảng viên đã thành công, phòng lệch giờ là
 // phụ và lượt quét sau vẫn đóng phòng theo giờ cũ.
 func (s *ScheduleService) syncLiveRoom(ctx context.Context, session *model.ClassSession) {
-	if s.liveRoomSync == nil || session.LivestreamSessionID == nil {
+	if s.liveRoomSync == nil {
 		return
 	}
 	if err := s.liveRoomSync(ctx, session, time.Now()); err != nil {

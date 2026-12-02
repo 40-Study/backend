@@ -14,11 +14,9 @@ import (
 	"study.com/v1/internal/socket"
 )
 
-// classSessionRoomCloseAfter: phòng của buổi học theo lịch tự đóng sau giờ kết thúc bao lâu.
-const classSessionRoomCloseAfter = 15 * time.Minute
-
-// roomOpenedNoticeWindow: khoảng sau lúc phòng mở mà lượt quét còn (thử) gửi thông báo "phòng đã mở".
-const roomOpenedNoticeWindow = 2 * time.Minute
+// liveRoomCallTimeout: trần thời gian cho việc mở/đóng phòng của MỘT buổi (gồm gọi LiveKit), để LiveKit treo không
+// kéo dài cả lượt quét.
+const liveRoomCallTimeout = 10 * time.Second
 
 // ClassSessionLiveRoomService: job nền (quét mỗi 30 giây, chạy được trên nhiều instance) mở và đóng phòng live của
 // buổi học theo lịch (class_sessions). T-15: tạo phiên live cho buổi (host = người dạy thay nếu có, không thì giảng
@@ -61,7 +59,10 @@ func (s *ClassSessionLiveRoomService) openDue(ctx context.Context, now time.Time
 		return fmt.Errorf("read class sessions to open: %w", err)
 	}
 	for _, id := range ids {
-		if err := s.openRoom(ctx, id, now); err != nil {
+		callCtx, cancel := context.WithTimeout(ctx, liveRoomCallTimeout)
+		err := s.openRoom(callCtx, id, now)
+		cancel()
+		if err != nil {
 			log.Printf("[LIVE-ROOM] mở phòng cho buổi %s thất bại, thử lại lượt sau: %v", id, err)
 		}
 	}
@@ -84,9 +85,7 @@ func (s *ClassSessionLiveRoomService) openRoom(ctx context.Context, classSession
 			return err
 		}
 	}
-	// Báo trong vài lượt quét đầu sau khi phòng thật sự mở (đủ để thử lại nếu worker chết giữa chừng), không ghi lại
-	// suốt buổi; đo theo đồng hồ thật vì started_at do DB ghi.
-	if session.Status != model.LivestreamStatusLive || (session.StartedAt != nil && time.Since(*session.StartedAt) > roomOpenedNoticeWindow) {
+	if session.Status != model.LivestreamStatusLive {
 		return nil
 	}
 	return s.notifyOpened(ctx, session, now)
@@ -94,7 +93,8 @@ func (s *ClassSessionLiveRoomService) openRoom(ctx context.Context, classSession
 
 // attachLivestream tạo phiên live cho buổi dưới khoá hàng của buổi (SELECT ... FOR UPDATE): worker khác cùng lúc chờ
 // khoá rồi thấy buổi đã có phiên, nên mỗi buổi tối đa một phiên dù retry hay nhiều instance. Buổi đã có phiên (tự tạo
-// hoặc gắn tay) giữ nguyên. Trả nil khi buổi không còn mở được hoặc lớp không có giảng viên nào để làm host.
+// hoặc gắn tay) giữ nguyên; lớp có phiên tạo tay trùng giờ buổi thì gắn phiên đó. Trả nil khi buổi không còn mở được
+// hoặc lớp không có giảng viên nào để làm host.
 func (s *ClassSessionLiveRoomService) attachLivestream(ctx context.Context, classSessionID uuid.UUID) (*uuid.UUID, error) {
 	var liveID *uuid.UUID
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -111,19 +111,32 @@ func (s *ClassSessionLiveRoomService) attachLivestream(ctx context.Context, clas
 			liveID = cs.LivestreamSessionID
 			return nil
 		}
-		host, err := classSessionHost(tx, &cs)
-		if err != nil || host == nil {
-			if host == nil && err == nil {
-				log.Printf("[LIVE-ROOM] buổi %s: lớp không có giảng viên để làm host, bỏ qua", cs.ID)
-			}
-			return err
-		}
 		start, err := cs.StartTime.On(cs.Date, sessionDayZone)
 		if err != nil {
 			return err
 		}
 		end, err := cs.EndTime.On(cs.Date, sessionDayZone)
 		if err != nil {
+			return err
+		}
+		// Lớp đã có phiên live tạo tay trùng giờ buổi (chưa gắn buổi nào): gắn phiên đó, không mở phòng thứ hai.
+		var manual []uuid.UUID
+		if err := tx.Raw(`SELECT l.id FROM livestream_sessions l
+  WHERE l.class_id = ? AND l.deleted_at IS NULL AND l.status IN ('scheduled','live') AND l.scheduled_at IS NOT NULL
+   AND l.scheduled_at < ? AND COALESCE(l.scheduled_end_at, l.scheduled_at + interval '1 hour') > ?
+   AND NOT EXISTS (SELECT 1 FROM class_sessions o WHERE o.livestream_session_id = l.id AND o.deleted_at IS NULL)
+  ORDER BY abs(extract(epoch FROM l.scheduled_at - ?::timestamptz)), l.id LIMIT 1`, cs.ClassID, end, start, start).Scan(&manual).Error; err != nil {
+			return err
+		}
+		if len(manual) == 1 {
+			liveID = &manual[0]
+			return tx.Model(&model.ClassSession{}).Where("id = ?", cs.ID).Update("livestream_session_id", manual[0]).Error
+		}
+		host, err := classSessionHost(tx, &cs)
+		if err != nil || host == nil {
+			if host == nil && err == nil {
+				log.Printf("[LIVE-ROOM] buổi %s: lớp không có giảng viên để làm host, bỏ qua", cs.ID)
+			}
 			return err
 		}
 		id := uuid.New()

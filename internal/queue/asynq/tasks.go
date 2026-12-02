@@ -18,6 +18,9 @@ import (
 // ===================== Task Types =====================
 
 const (
+	// TaskLessonReminder: task cũ (đã bỏ, không còn ai enqueue). Giữ handler rỗng MỘT bản phát hành để các task đã xếp
+	// lịch trong Redis chạy hết thay vì lỗi "handler not found" + retry; bản sau xoá hẳn.
+	TaskLessonReminder           string = "lesson_reminder"
 	TaskScheduleLivestreamRemind string = "schedule_livestream_remind"
 	TaskAutoStartLivestream      string = "auto_start_livestream"
 	TaskAssignmentDeadline       string = "assignment_deadline"
@@ -126,6 +129,9 @@ func RegisterTasks(q *Queue, notifier *socket.Notifier, classRepo repository.Cla
 
 	// ===================== Event Reminder =====================
 	q.Handle(TaskEventReminder, HandleEventReminder(eventReminders))
+
+	// Xả task lesson_reminder cũ còn trong hàng đợi (nhắc lịch thật do lesson_reminder_sweep làm).
+	q.Handle(TaskLessonReminder, func(ctx context.Context, payload []byte) error { return nil })
 
 }
 

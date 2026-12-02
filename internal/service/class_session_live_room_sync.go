@@ -10,27 +10,34 @@ import (
 	asynq_queue "study.com/v1/internal/queue/asynq"
 )
 
-// SyncSession giữ phòng live đã gắn khớp với buổi sau khi buổi bị sửa hoặc huỷ (không gửi thông báo nào):
-//   - buổi huỷ: phòng chuyển cancelled (đang mở thì xoá phòng LiveKit, dừng ghi hình), vẫn gắn với buổi;
-//   - buổi dời giờ mà giờ mới vẫn trong khung mở [bắt đầu - 15 phút, kết thúc): phòng dời theo giờ mới;
-//   - dời ra ngoài khung (xa hơn T-15, hoặc đã qua giờ kết thúc): huỷ phòng cũ và bỏ gắn, lượt quét tạo phòng mới lúc
+// SyncSession giữ phòng live đã gắn khớp với buổi sau khi ngày/giờ/trạng thái của buổi đổi (không gửi thông báo nào):
+//   - buổi huỷ: đóng phòng (EndAsSystem: dừng ghi hình, xoá phòng LiveKit, dọn Redis), phòng vẫn gắn với buổi;
+//   - buổi dời mà giờ mới vẫn trong khung mở [bắt đầu - 15 phút, kết thúc): phòng dời theo giờ mới;
+//   - dời ra ngoài khung (xa hơn T-15, hoặc đã qua giờ kết thúc): đóng phòng cũ và bỏ gắn, lượt quét tạo phòng mới lúc
 //     T-15 của giờ mới;
-//   - buổi mở lại sau khi huỷ mà phòng đã cancelled: bỏ gắn để lượt quét tạo phòng mới.
+//   - phòng đã đóng (kết thúc/huỷ) mà buổi còn hiệu lực và chưa hết giờ (mở lại sau huỷ, dời sau khi đã đóng): bỏ gắn để
+//     lượt quét tạo phòng mới.
 //
-// Phòng đã kết thúc giữ nguyên. Bỏ gắn có điều kiện (đúng phòng cũ) nên không đè phòng mà lượt quét vừa gắn.
-func (s *ClassSessionLiveRoomService) SyncSession(ctx context.Context, cs *model.ClassSession, now time.Time) error {
+// Bỏ gắn có điều kiện (đúng phòng cũ) nên không đè phòng mà lượt quét vừa gắn.
+func (s *ClassSessionLiveRoomService) SyncSession(ctx context.Context, saved *model.ClassSession, now time.Time) error {
+	// Đọc lại hàng: struct của người gọi có thể đọc trước khi lượt quét gắn phòng.
+	var cs model.ClassSession
+	if err := s.db.WithContext(ctx).Take(&cs, "id = ?", saved.ID).Error; err != nil {
+		return err
+	}
 	if cs.LivestreamSessionID == nil {
 		return nil
 	}
 	live, err := s.live.repo.GetByID(ctx, *cs.LivestreamSessionID)
-	if err != nil || live == nil || live.Status == model.LivestreamStatusEnded {
+	if err != nil || live == nil {
 		return err
 	}
+	closed := live.Status == model.LivestreamStatusEnded || live.Status == model.LivestreamStatusCancelled
 	if cs.Status == model.SessionCancelled {
-		return s.live.closeAsSystem(ctx, live.ID, model.LivestreamStatusCancelled)
-	}
-	if live.Status == model.LivestreamStatusCancelled {
-		return s.detach(ctx, cs, live.ID)
+		if closed {
+			return nil
+		}
+		return s.live.EndAsSystem(ctx, live.ID)
 	}
 	start, err := cs.StartTime.On(cs.Date, sessionDayZone)
 	if err != nil {
@@ -40,14 +47,20 @@ func (s *ClassSessionLiveRoomService) SyncSession(ctx context.Context, cs *model
 	if err != nil {
 		return err
 	}
+	if closed {
+		if now.Before(end) {
+			return s.detach(ctx, &cs, live.ID)
+		}
+		return nil
+	}
 	if live.ScheduledAt != nil && live.ScheduledAt.Equal(start) && live.ScheduledEndAt != nil && live.ScheduledEndAt.Equal(end) {
 		return nil
 	}
 	if now.Before(start.Add(-asynq_queue.AutoOpenRoomBefore)) || !now.Before(end) {
-		if err := s.live.closeAsSystem(ctx, live.ID, model.LivestreamStatusCancelled); err != nil {
+		if err := s.live.EndAsSystem(ctx, live.ID); err != nil {
 			return err
 		}
-		return s.detach(ctx, cs, live.ID)
+		return s.detach(ctx, &cs, live.ID)
 	}
 	live.ScheduledAt, live.ScheduledEndAt = &start, &end
 	return s.live.repo.Update(ctx, live)

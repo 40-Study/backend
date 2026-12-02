@@ -24,6 +24,7 @@ import (
 type roomLivekit struct {
 	LivekitServiceInterface
 	createRoomErr error
+	participants  []*livekit.ParticipantInfo // người đang trong phòng (ListParticipants)
 
 	mu     sync.Mutex
 	tokens []dto.JoinTokenDTO
@@ -40,7 +41,9 @@ func (l *roomLivekit) CreateRoom(context.Context, dto.CreateRoomDTO) (*livekit.R
 }
 func (l *roomLivekit) DeleteRoom(context.Context, string) error { return nil }
 func (l *roomLivekit) ListParticipants(context.Context, string) ([]*livekit.ParticipantInfo, error) {
-	return nil, nil
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.participants, nil
 }
 func (l *roomLivekit) CreateJoinToken(_ context.Context, _ string, req dto.JoinTokenDTO) (string, error) {
 	l.mu.Lock()

@@ -177,10 +177,12 @@ func (r *LivestreamRepository) UpdateStatus(ctx context.Context, id uuid.UUID, s
 		Update("status", status).Error
 }
 
+// StartSession chuyển phiên scheduled sang live. Có điều kiện status = scheduled: worker khác đã mở trước thì không ghi gì
+// (0 hàng, không lỗi), nên không có nhánh lỗi nào xoá phòng mà worker kia vừa mở.
 func (r *LivestreamRepository) StartSession(ctx context.Context, id uuid.UUID) error {
 	return r.db.WithContext(ctx).
 		Model(&model.LivestreamSession{}).
-		Where("id = ?", id).
+		Where("id = ? AND status = ?", id, model.LivestreamStatusScheduled).
 		Updates(map[string]interface{}{
 			"status":     model.LivestreamStatusLive,
 			"started_at": gorm.Expr("CURRENT_TIMESTAMP"),

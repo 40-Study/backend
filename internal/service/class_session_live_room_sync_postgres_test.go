@@ -1,8 +1,8 @@
 package service
 
 // Phòng live đã gắn đi theo buổi khi buổi bị dời hoặc huỷ (Postgres thật): dời trong khung mở thì phòng dời giờ, dời
-// ra ngoài khung thì phòng cũ bị huỷ + bỏ gắn và lượt quét tạo phòng mới đúng T-15 của giờ mới; huỷ buổi thì phòng
-// cancelled, không ai nhận thêm thông báo; mở lại buổi thì phòng mới được tạo lại.
+// ra ngoài khung thì phòng cũ bị đóng + bỏ gắn và lượt quét tạo phòng mới đúng T-15 của giờ mới; huỷ buổi thì phòng
+// đóng (ended), không ai nhận thêm thông báo; mở lại buổi thì phòng mới được tạo lại.
 
 import (
 	"context"
@@ -63,8 +63,8 @@ func TestClassSessionLiveRoomFollowsReschedule_Postgres(t *testing.T) {
 	if got := reloadClassSession(t, f, cs.ID); got.LivestreamSessionID != nil {
 		t.Fatalf("dời ra ngoài khung phải bỏ gắn phòng cũ: %v", got.LivestreamSessionID)
 	}
-	if l := liveStatus(t, f, first); l.Status != model.LivestreamStatusCancelled {
-		t.Fatalf("phòng cũ phải bị huỷ, có %s", l.Status)
+	if l := liveStatus(t, f, first); l.Status != model.LivestreamStatusEnded {
+		t.Fatalf("phòng cũ phải bị đóng, có %s", l.Status)
 	}
 	if err := rooms.Sweep(ctx, liveRoomNow.Add(2*time.Hour+30*time.Minute)); err != nil { // 12:30: chưa tới T-15
 		t.Fatal(err)
@@ -97,8 +97,8 @@ func TestClassSessionLiveRoomCancelledWithSession_Postgres(t *testing.T) {
 	if err := sched.CancelSession(ctx, cs.ID, f.teacher, false, "Giảng viên ốm"); err != nil {
 		t.Fatal(err)
 	}
-	if l := liveStatus(t, f, liveID); l.Status != model.LivestreamStatusCancelled {
-		t.Fatalf("huỷ buổi phải huỷ phòng, có %s", l.Status)
+	if l := liveStatus(t, f, liveID); l.Status != model.LivestreamStatusEnded {
+		t.Fatalf("huỷ buổi phải đóng phòng, có %s", l.Status)
 	}
 	var after int64
 	f.db.Model(&model.Notification{}).Count(&after)
@@ -110,7 +110,7 @@ func TestClassSessionLiveRoomCancelledWithSession_Postgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := reloadClassSession(t, f, cs.ID); got.LivestreamSessionID == nil || *got.LivestreamSessionID != liveID ||
-		liveStatus(t, f, liveID).Status != model.LivestreamStatusCancelled {
+		liveStatus(t, f, liveID).Status != model.LivestreamStatusEnded {
 		t.Fatalf("buổi huỷ giữ phòng đã huỷ, không mở lại: %+v", got.LivestreamSessionID)
 	}
 
@@ -120,7 +120,7 @@ func TestClassSessionLiveRoomCancelledWithSession_Postgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := reloadClassSession(t, f, cs.ID); got.LivestreamSessionID != nil {
-		t.Fatalf("mở lại buổi phải bỏ gắn phòng đã huỷ: %v", got.LivestreamSessionID)
+		t.Fatalf("mở lại buổi phải bỏ gắn phòng đã đóng: %v", got.LivestreamSessionID)
 	}
 	if err := rooms.Sweep(ctx, liveRoomNow.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestClassSessionLiveRoomRescheduleThroughUpdateSession_Postgres(t *testing.
 	if got := reloadClassSession(t, f, cs.ID); got.LivestreamSessionID != nil {
 		t.Fatalf("dời buổi qua PUT phải bỏ gắn phòng cũ: %v", got.LivestreamSessionID)
 	}
-	if l := liveStatus(t, f, liveID); l.Status != model.LivestreamStatusCancelled {
-		t.Fatalf("phòng cũ phải bị huỷ, có %s", l.Status)
+	if l := liveStatus(t, f, liveID); l.Status != model.LivestreamStatusEnded {
+		t.Fatalf("phòng cũ phải bị đóng, có %s", l.Status)
 	}
 }

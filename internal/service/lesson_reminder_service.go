@@ -48,7 +48,7 @@ func (s *LessonReminderService) Sweep(ctx context.Context, now time.Time) error 
    AND l.status IN ('scheduled','live') AND l.scheduled_at BETWEEN ? AND ?
    AND NOT EXISTS (SELECT 1 FROM class_sessions lcs WHERE lcs.livestream_session_id = l.id AND lcs.deleted_at IS NULL)
   UNION ALL
-  SELECT cs.id, cs.class_id, NULL::uuid, coalesce(cs.topic, c.name),
+  SELECT cs.id, cs.class_id, cs.substitute_teacher_id, coalesce(cs.topic, c.name),
    (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'class_session', cs.status
   FROM class_sessions cs JOIN classes c ON c.id = cs.class_id
   WHERE cs.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
@@ -128,11 +128,19 @@ func (s *LessonReminderService) deliver(ctx context.Context, occurrence reminder
 		if len(children) > 0 {
 			continue
 		}
+		// Buổi học cụ thể được tự mở phòng đúng T-15 kèm "Phòng học đã mở" cho giảng viên/học viên
+		// (ClassSessionLiveRoomService): thông báo đó thay nhắc "bắt đầu sau 15 phút". Phụ huynh (nhánh trên) vẫn nhận.
+		if mins > 0 && occurrence.ReferenceType == "class_session" {
+			continue
+		}
 		referenceType := occurrence.ReferenceType
 		recipientContent := content
 		var isTeacher int64
 		if err := s.db.WithContext(ctx).Model(&model.TeacherClass{}).Where("class_id = ? AND teacher_id = ?", occurrence.ClassID, userID).Count(&isTeacher).Error; err != nil {
 			return err
+		}
+		if occurrence.HostID != nil && *occurrence.HostID == userID {
+			isTeacher = 1 // người dạy thay của buổi nhận nhắc như giảng viên
 		}
 		if isTeacher > 0 {
 			// QA5 Q5-T07: giảng viên nhận câu theo giọng người dạy, không phải "vào lớp đúng giờ" của học viên.

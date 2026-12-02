@@ -227,7 +227,7 @@ func TestClassSessionLiveRoomClosesAfterEndPlus15_Postgres(t *testing.T) {
 		csWant   model.ClassSessionStatus
 	}{
 		{ended, endedLive, model.LivestreamStatusEnded, model.SessionCompleted},
-		{neverOpened, neverOpenedLive, model.LivestreamStatusEnded, model.SessionCompleted},
+		{neverOpened, neverOpenedLive, model.LivestreamStatusEnded, model.SessionScheduled}, // phòng chưa từng mở: không chốt buổi
 		{recent, recentLive, model.LivestreamStatusLive, model.SessionScheduled},
 	} {
 		got := reloadClassSession(t, f, c.cs.ID)
