@@ -25,6 +25,12 @@ type ParentInvitationRepositoryInterface interface {
 	UpdateStatus(ctx context.Context, id uuid.UUID, status string, respondedAt *time.Time) error                          // cập nhật trạng thái lời mời
 	UpdateInviteeUserID(ctx context.Context, id uuid.UUID, userID uuid.UUID) error                                        // cập nhật ID người được mời
 	ExpireOldInvitations(ctx context.Context) (int64, error)
+
+	// Theo dõi gửi email lời mời (worker RabbitMQ).
+	BeginEmailAttempt(ctx context.Context, id uuid.UUID) (attempts int, claimed bool, err error) // +1 lần thử nếu lời mời còn cần gửi
+	MarkEmailSent(ctx context.Context, id uuid.UUID) error
+	ScheduleEmailRetry(ctx context.Context, id uuid.UUID, reason string, nextAttemptAt time.Time) error
+	MarkEmailFailed(ctx context.Context, id uuid.UUID, reason string) error
 }
 
 func NewParentInvitationRepository(db *gorm.DB) ParentInvitationRepositoryInterface {
@@ -111,4 +117,42 @@ func (r *ParentInvitationRepository) ExpireOldInvitations(ctx context.Context) (
 		"status": model.ParentInvitationStatusExpired,
 	})
 	return result.RowsAffected, result.Error
+}
+
+// BeginEmailAttempt tăng số lần thử và trả về số lần mới, chỉ khi email chưa gửi/chưa bị đánh dấu hỏng và lời mời
+// còn hiệu lực (không bị huỷ/hết hạn/đã phản hồi). claimed=false -> bỏ qua message.
+func (r *ParentInvitationRepository) BeginEmailAttempt(ctx context.Context, id uuid.UUID) (int, bool, error) {
+	var attempts []int
+	err := r.db.WithContext(ctx).Raw(
+		`UPDATE parent_invitations SET email_attempts = email_attempts + 1, updated_at = now()
+		 WHERE id = ? AND email_status = ? AND status IN ? RETURNING email_attempts`,
+		id, model.InvitationEmailStatusPending, []string{model.ParentInvitationStatusInvited, model.ParentInvitationStatusPending},
+	).Scan(&attempts).Error
+	if err != nil || len(attempts) == 0 {
+		return 0, false, err
+	}
+	return attempts[0], true, nil
+}
+
+func (r *ParentInvitationRepository) MarkEmailSent(ctx context.Context, id uuid.UUID) error {
+	return r.db.WithContext(ctx).Model(&model.ParentInvitation{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"email_status":          model.InvitationEmailStatusSent,
+		"email_next_attempt_at": nil,
+		"email_last_error":      nil,
+	}).Error
+}
+
+func (r *ParentInvitationRepository) ScheduleEmailRetry(ctx context.Context, id uuid.UUID, reason string, nextAttemptAt time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.ParentInvitation{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"email_next_attempt_at": nextAttemptAt,
+		"email_last_error":      reason,
+	}).Error
+}
+
+func (r *ParentInvitationRepository) MarkEmailFailed(ctx context.Context, id uuid.UUID, reason string) error {
+	return r.db.WithContext(ctx).Model(&model.ParentInvitation{}).Where("id = ? AND email_status = ?", id, model.InvitationEmailStatusPending).Updates(map[string]interface{}{
+		"email_status":          model.InvitationEmailStatusFailed,
+		"email_next_attempt_at": nil,
+		"email_last_error":      reason,
+	}).Error
 }

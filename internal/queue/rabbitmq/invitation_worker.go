@@ -63,6 +63,13 @@ func SetupInvitationQueues(svc *RabbitMQService) error {
 		return fmt.Errorf("setup invitation event queue: %w", err)
 	}
 
+	for _, delay := range invitationRetryDelays() {
+		key := invitationRetryKey(delay)
+		if err := svc.SetupDelayQueue(InvitationExchange, key, key, InvitationSendKey, delay); err != nil {
+			return fmt.Errorf("setup invitation retry queue %s: %w", key, err)
+		}
+	}
+
 	log.Println("[RabbitMQ] Invitation queues setup successfully")
 	return nil
 }
@@ -78,9 +85,12 @@ type InvitationNotifier interface {
 
 // InvitationWorker consume messages từ RabbitMQ và xử lý: gửi email, bắn noti
 type InvitationWorker struct {
-	rabbitMQ *RabbitMQService
-	cfg      *config.Config
-	notifier InvitationNotifier
+	rabbitMQ  *RabbitMQService
+	cfg       *config.Config
+	notifier  InvitationNotifier
+	sender    InvitationEmailSender
+	store     InvitationEmailStore
+	publisher invitationPublisher
 }
 
 func NewInvitationWorker(
@@ -88,11 +98,22 @@ func NewInvitationWorker(
 	cfg *config.Config,
 	notifier InvitationNotifier,
 ) *InvitationWorker {
-	return &InvitationWorker{
+	w := &InvitationWorker{
 		rabbitMQ: rabbitMQ,
 		cfg:      cfg,
 		notifier: notifier,
+		sender:   smtpInvitationSender{cfg: cfg},
 	}
+	if rabbitMQ != nil { // tránh interface khác nil bọc con trỏ nil
+		w.publisher = rabbitMQ
+	}
+	return w
+}
+
+// WithEmailStore gắn nơi lưu trạng thái gửi email; bắt buộc để worker gửi email lời mời.
+func (w *InvitationWorker) WithEmailStore(store InvitationEmailStore) *InvitationWorker {
+	w.store = store
+	return w
 }
 
 // Start khởi chạy 2 consumer: send invitation + handle event
@@ -112,22 +133,59 @@ func (w *InvitationWorker) Start(ctx context.Context) error {
 	return nil
 }
 
-// handleSendInvitation — gửi email cho phụ huynh + noti cho student
+// storeErrorPause: nghỉ trước khi trả lỗi DB lên consumer (Nack + requeue ngay) để DB sập không gây vòng lặp nóng.
+var storeErrorPause = 5 * time.Second
+
+// handleSendInvitation — gửi email cho phụ huynh + noti cho student.
+// Lỗi tạm thời được lên lịch gửi lại có backoff, lỗi vĩnh viễn hoặc hết số lần thử thì đánh dấu hỏng; cả hai trường
+// hợp đều Ack message (không bao giờ Nack+requeue vì lỗi gửi, nếu không sẽ lặp liên tục và chạm giới hạn đăng nhập SMTP).
 func (w *InvitationWorker) handleSendInvitation(ctx context.Context, data []byte) error {
 	var msg InvitationSendMessage
 	if err := json.Unmarshal(data, &msg); err != nil {
 		log.Printf("[InvitationWorker] Failed to unmarshal send message: %v", err)
 		return nil // Không retry message hỏng format
 	}
+	if w.store == nil {
+		log.Printf("[InvitationWorker] email store chưa được gắn, bỏ invitation=%s", msg.InvitationID)
+		return nil
+	}
 
-	log.Printf("[InvitationWorker] Processing invitation: student=%s email=%s", msg.StudentName, msg.InviteeEmail)
+	// Tên miền dành riêng/địa chỉ sai không cần cả lượt xác thực SMTP: đánh dấu hỏng ngay.
+	if permanent := w.permanentRecipientError(msg.InviteeEmail); permanent != nil {
+		log.Printf("[InvitationWorker] Not sending email to %s: %v", msg.InviteeEmail, permanent)
+		return w.failInvitation(ctx, msg.InvitationID, permanent)
+	}
 
-	// 1. Gửi email mời phụ huynh
-	if err := utils.SendInvitationEmail(w.cfg, msg.InviteeEmail, msg.StudentName, msg.Relationship, msg.Token); err != nil {
-		log.Printf("[InvitationWorker] FAILED send email to %s: %v", msg.InviteeEmail, err)
-		return err // Retry — RabbitMQ sẽ requeue
+	attempts, claimed, err := w.store.BeginEmailAttempt(ctx, msg.InvitationID)
+	if err != nil {
+		log.Printf("[InvitationWorker] BeginEmailAttempt invitation=%s: %v", msg.InvitationID, err)
+		time.Sleep(storeErrorPause)
+		return err
+	}
+	if !claimed {
+		log.Printf("[InvitationWorker] Bỏ qua invitation=%s: đã gửi/đã hỏng/không còn hiệu lực", msg.InvitationID)
+		return nil
+	}
+
+	log.Printf("[InvitationWorker] Processing invitation: student=%s email=%s attempt=%d/%d", msg.StudentName, msg.InviteeEmail, attempts, invitationMaxEmailAttempts)
+
+	sendErr := w.sender.SendInvitation(msg.InviteeEmail, msg.StudentName, msg.Relationship, msg.Token)
+	if sendErr != nil {
+		log.Printf("[InvitationWorker] FAILED send email to %s (attempt %d/%d): %v", msg.InviteeEmail, attempts, invitationMaxEmailAttempts, sendErr)
+		switch {
+		case utils.IsPermanentEmailError(sendErr):
+			return w.failInvitation(ctx, msg.InvitationID, sendErr)
+		case attempts >= invitationMaxEmailAttempts:
+			return w.failInvitation(ctx, msg.InvitationID, fmt.Errorf("gave up after %d attempts: %w", attempts, sendErr))
+		}
+		return w.scheduleRetry(ctx, msg, attempts, sendErr)
 	}
 	log.Printf("[InvitationWorker] Email sent to %s", msg.InviteeEmail)
+
+	if err := w.store.MarkEmailSent(ctx, msg.InvitationID); err != nil {
+		// Email đã đi: không được Nack (sẽ gửi trùng). Trạng thái sent không ghi được chỉ làm số liệu lệch.
+		log.Printf("[InvitationWorker] MarkEmailSent invitation=%s: %v", msg.InvitationID, err)
+	}
 
 	// 2. Tạo notification cho student: "Đã gửi lời mời thành công"
 	refType := "parent_invitation"
@@ -141,6 +199,44 @@ func (w *InvitationWorker) handleSendInvitation(ctx context.Context, data []byte
 	})
 
 	log.Printf("[InvitationWorker] Done: invitation=%s", msg.InvitationID)
+	return nil
+}
+
+func (w *InvitationWorker) permanentRecipientError(email string) error {
+	switch {
+	case !utils.IsValidEmail(email):
+		return utils.ErrInvalidEmailAddress
+	case utils.IsReservedEmailDomain(email):
+		return utils.ErrReservedEmailDomain
+	}
+	return nil
+}
+
+// failInvitation đánh dấu email lời mời hỏng vĩnh viễn rồi Ack message.
+func (w *InvitationWorker) failInvitation(ctx context.Context, id uuid.UUID, reason error) error {
+	if err := w.store.MarkEmailFailed(ctx, id, reason.Error()); err != nil {
+		log.Printf("[InvitationWorker] MarkEmailFailed invitation=%s: %v", id, err)
+		time.Sleep(storeErrorPause)
+		return err
+	}
+	log.Printf("[InvitationWorker] Email failed permanently: invitation=%s reason=%v", id, reason)
+	return nil
+}
+
+// scheduleRetry ghi lần thử kế tiếp vào DB rồi đẩy message vào delay queue tương ứng.
+func (w *InvitationWorker) scheduleRetry(ctx context.Context, msg InvitationSendMessage, attempts int, sendErr error) error {
+	delay := invitationRetryDelay(attempts)
+	if err := w.store.ScheduleEmailRetry(ctx, msg.InvitationID, sendErr.Error(), time.Now().Add(delay)); err != nil {
+		log.Printf("[InvitationWorker] ScheduleEmailRetry invitation=%s: %v", msg.InvitationID, err)
+	}
+	if w.publisher == nil {
+		return w.failInvitation(ctx, msg.InvitationID, fmt.Errorf("no queue to schedule retry: %w", sendErr))
+	}
+	if err := w.publisher.PublishMessage(ctx, InvitationExchange, invitationRetryKey(delay), msg); err != nil {
+		log.Printf("[InvitationWorker] publish retry invitation=%s: %v", msg.InvitationID, err)
+		return w.failInvitation(ctx, msg.InvitationID, fmt.Errorf("could not schedule retry (%v): %w", err, sendErr))
+	}
+	log.Printf("[InvitationWorker] Retry scheduled: invitation=%s attempt=%d next in %v", msg.InvitationID, attempts+1, delay)
 	return nil
 }
 

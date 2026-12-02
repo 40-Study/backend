@@ -15,6 +15,13 @@ const (
 	ParentInvitationStatusRevoked  = "revoked"
 )
 
+// Trạng thái gửi email lời mời (tách khỏi Status: lời mời vẫn hợp lệ dù email chưa tới nơi).
+const (
+	InvitationEmailStatusPending = "pending"
+	InvitationEmailStatusSent    = "sent"
+	InvitationEmailStatusFailed  = "failed"
+)
+
 const (
 	ParentStudentRelationStatusActive = "active"
 )
@@ -56,6 +63,13 @@ type ParentInvitation struct {
 	Message      *string    `gorm:"type:text" json:"message,omitempty"`
 	InvitationID *uuid.UUID `gorm:"type:uuid" json:"invitation_id,omitempty"` // ID của invitation gốc nếu đây là lời mời lại  nghĩa là cái này sẽ
 	// link trực tiếp tới model này nếu là lời mời lại, còn nếu là lời mời mới thì sẽ để null
+
+	// Theo dõi việc gửi email: số lần đã thử, lần thử kế tiếp và lỗi gần nhất. Worker dừng thử khi
+	// EmailStatus = sent/failed. Không đưa ra API.
+	EmailStatus        string     `gorm:"type:varchar(20);not null;default:'pending'" json:"-"`
+	EmailAttempts      int        `gorm:"not null;default:0" json:"-"`
+	EmailNextAttemptAt *time.Time `json:"-"`
+	EmailLastError     *string    `gorm:"type:text" json:"-"`
 
 	// Relationships
 	Student *User `gorm:"foreignKey:StudentUserID;constraint:OnDelete:CASCADE" json:"student,omitempty"`

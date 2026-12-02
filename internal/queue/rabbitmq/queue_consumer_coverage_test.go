@@ -42,6 +42,11 @@ var knownUnconsumedQueues = map[string]string{
 	"video.results":        "VideoQueueSetup.PublishVideoResultMessage publishes results; no consumer for video.results",
 }
 
+// delayQueueKeyFuncs: hàm sinh routing key của các delay queue (SetupDelayQueue). Key chọn theo độ chờ lúc chạy nên
+// không phân giải tĩnh được; hàng này không có consumer riêng mà được broker dead-letter về hàng đích
+// (InvitationSendQueue), và hàng đích đó vẫn bị gate kiểm tra phải có consumer.
+var delayQueueKeyFuncs = map[string]bool{"invitationRetryKey": true}
+
 type mqSite struct {
 	exchange, key, queue string
 	pos                  string
@@ -208,6 +213,11 @@ func scanRabbitMQ(t *testing.T) mqScan {
 					}
 					if isParam(a[1]) && isParam(a[2]) {
 						return true // hàm bọc chỉ chuyển tiếp exchange/key của caller
+					}
+					if call, ok := a[2].(*ast.CallExpr); ok {
+						if id, ok := call.Fun.(*ast.Ident); ok && delayQueueKeyFuncs[id.Name] {
+							return true // publish vào delay queue: xem delayQueueKeyFuncs
+						}
 					}
 					ex, ok1 := resolve(a[1])
 					key, ok2 := resolve(a[2])
