@@ -79,6 +79,8 @@ type LivestreamService struct {
 	parentRecordingViewer ParentRecordingViewer
 	// users: xem SetUserFinder (tên hiển thị khi vào phòng lấy từ hồ sơ, không từ body).
 	users livestreamUserFinder
+	// stopRecording: xem SetRecordingStopper.
+	stopRecording func(ctx context.Context, sessionID uuid.UUID) error
 }
 
 func NewLivestreamService(
@@ -353,14 +355,7 @@ func (s *LivestreamService) Create(ctx context.Context, hostID uuid.UUID, req dt
 		maxViewers = 100
 	}
 
-	settings := model.LivestreamSettings{
-		IsChatEnabled:        true,
-		IsQAEnabled:          true,
-		IsWhiteboardEnabled:  true,
-		IsScreenShareEnabled: true,
-		IsPollsEnabled:       true,
-		WhiteboardLocked:     false,
-	}
+	settings := defaultLivestreamSettings()
 
 	session := &model.LivestreamSession{
 		BaseModel:       model.BaseModel{ID: sessionID},
@@ -418,6 +413,12 @@ func (s *LivestreamService) Create(ctx context.Context, hostID uuid.UUID, req dt
 	_ = s.analyticsRepo.Create(ctx, analytics)
 
 	return session, nil
+}
+
+// defaultLivestreamSettings: công cụ phòng bật sẵn của phiên mới (tạo tay hoặc tự tạo cho buổi học theo lịch).
+func defaultLivestreamSettings() model.LivestreamSettings {
+	return model.LivestreamSettings{IsChatEnabled: true, IsQAEnabled: true, IsWhiteboardEnabled: true,
+		IsScreenShareEnabled: true, IsPollsEnabled: true}
 }
 
 // ensureMemberOfSession la phan than dung chung cho GetByID/GetParticipants/EnsureSessionMember —
@@ -618,6 +619,11 @@ func (s *LivestreamService) Start(ctx context.Context, userID uuid.UUID, isAdmin
 // bat ky ai doc code cung thay ngay day la duong noi bo — KHONG GOI TU HANDLER, khong nam trong
 // LivestreamServiceInterface (chi app.go giu con tro cu the *LivestreamService de goi truc tiep).
 func (s *LivestreamService) StartAsSystem(ctx context.Context, id uuid.UUID) (*model.LivestreamSession, error) {
+	return s.startAsSystemAt(ctx, id, time.Now())
+}
+
+// startAsSystemAt: thân của StartAsSystem với đồng hồ truyền vào (job mở phòng buổi học dùng đồng hồ của lượt quét).
+func (s *LivestreamService) startAsSystemAt(ctx context.Context, id uuid.UUID, now time.Time) (*model.LivestreamSession, error) {
 	session, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -626,7 +632,7 @@ func (s *LivestreamService) StartAsSystem(ctx context.Context, id uuid.UUID) (*m
 		return nil, errors.New("session not found")
 	}
 	// A delayed task created before rescheduling must not open the room at the old time.
-	if session.ScheduledAt != nil && time.Now().Before(session.ScheduledAt.Add(-5*time.Minute)) {
+	if session.ScheduledAt != nil && now.Before(session.ScheduledAt.Add(-asynq_queue.AutoOpenRoomBefore)) {
 		return session, nil
 	}
 	return s.startSession(ctx, session)
@@ -684,6 +690,41 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 	s.redis.Del(ctx, livestreamJoinedKey(id))
 
 	return s.repo.GetByID(ctx, id)
+}
+
+// SetRecordingStopper: hàm dừng bản ghi đang mở của phiên (LivestreamRecordingService.StopAsSystem) cho EndAsSystem.
+func (s *LivestreamService) SetRecordingStopper(stop func(ctx context.Context, sessionID uuid.UUID) error) {
+	s.stopRecording = stop
+}
+
+// EndAsSystem đóng phiên cho job nền (buổi học theo lịch hết giờ +15 phút), không có người gọi nên không xét quyền,
+// không gọi từ handler. Phiên còn scheduled (phòng chưa từng mở được, vd LiveKit lỗi suốt buổi) hoặc live đều chốt
+// ended; phiên đã kết thúc/huỷ thì không làm gì (chạy lại an toàn). Dừng ghi hình, xoá phòng LiveKit, dọn Redis.
+func (s *LivestreamService) EndAsSystem(ctx context.Context, id uuid.UUID) error {
+	session, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if session == nil || (session.Status != model.LivestreamStatusScheduled && session.Status != model.LivestreamStatusLive) {
+		return nil
+	}
+	if s.stopRecording != nil {
+		if err := s.stopRecording(ctx, id); err != nil && !errors.Is(err, ErrNoOpenRecording) && !errors.Is(err, ErrRecordingUnavailable) {
+			log.Printf("[LIVE] dừng ghi hình phiên %s khi đóng phòng thất bại: %v", id, err)
+		}
+	}
+	if err := s.repo.EndSession(ctx, id); err != nil {
+		return err
+	}
+	if session.Status == model.LivestreamStatusLive {
+		if err := s.livekitSvc.DeleteRoom(ctx, session.RoomName); err != nil {
+			log.Printf("[LIVEKIT] xoá phòng %s khi đóng phiên thất bại: %v", session.RoomName, err)
+		}
+	}
+	if s.redis != nil {
+		s.redis.Del(ctx, livestreamJoinedKey(id))
+	}
+	return nil
 }
 
 // resolveJoinRole (finding review V3-6, issue #58; sua D1 vong 2) quyet dinh vai tro cua nguoi

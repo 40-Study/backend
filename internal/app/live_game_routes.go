@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	"study.com/v1/internal/handler"
 	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/repository"
@@ -35,6 +36,11 @@ func registerLiveGameRoutes(fiberApp *fiber.App, res *Resources, services *Servi
 		res.Config.MinIOBucketName, // bucket private (EnsureBuckets): file chỉ ra ngoài qua presigned
 	)
 	services.Livestream.SetRecordingActiveSource(recordings.IsActive)
+	// Job đóng phòng buổi học hết giờ dừng luôn bản ghi đang chạy (không có người gọi, xem EndAsSystem).
+	services.Livestream.SetRecordingStopper(func(ctx context.Context, sessionID uuid.UUID) error {
+		_, err := recordings.StopAsSystem(ctx, sessionID)
+		return err
+	})
 	var uploader interface {
 		PutStream(ctx context.Context, bucket, objectKey string, reader io.Reader, size int64, contentType string) error
 		CleanupObject(ctx context.Context, bucket, objectKey string) error

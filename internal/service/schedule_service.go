@@ -504,9 +504,6 @@ func (s *ScheduleService) CreateSession(ctx context.Context, classID, actorID uu
 		return nil, err
 	}
 
-	// Schedule reminder via Asynq
-	s.scheduleSessionReminder(ctx, session, classID)
-
 	s.invalidateSessionCache(ctx, classID)
 	return s.sessionResponse(ctx, session)
 }
@@ -795,8 +792,6 @@ func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to create session on %s: %w", sess.Date.Format("2006-01-02"), err)
 		}
-		// Schedule Asynq reminders for each generated session
-		s.scheduleSessionReminder(ctx, &sessions[i], classID)
 		created = append(created, sessions[i])
 		ownSlots[sessionSlotKey(sessions[i])] = struct{}{}
 	}
@@ -1306,7 +1301,10 @@ func (s *ScheduleService) GetMyTimetableWithSessions(ctx context.Context, userID
 	for _, sess := range sessions {
 		id := sess.ID
 		date := sess.Date.Format("2006-01-02")
+		liveID, liveStatus := sessionLiveRoom(&sess, now)
 		entries = append(entries, dto.TimetableEntryDTO{
+			LivestreamSessionID: liveID,
+			LivestreamStatus:    liveStatus,
 			SessionID:           &id,
 			ScheduleID:          sess.ScheduleID,
 			ClassName:           sess.Class.Name,
@@ -1383,35 +1381,6 @@ func (s *ScheduleService) UpdateReminderSetting(ctx context.Context, userID uuid
 // ============================================================================
 // ASYNQ REMINDERS
 // ============================================================================
-
-func (s *ScheduleService) scheduleSessionReminder(ctx context.Context, session *model.ClassSession, classID uuid.UUID) {
-	if s.queue == nil {
-		return
-	}
-
-	// Parse session datetime
-	sessionDateTime, err := session.StartTime.On(session.Date, time.FixedZone("ICT", 7*3600))
-	if err != nil {
-		log.Printf("[schedule] Failed to parse session datetime: %v", err)
-		return
-	}
-
-	payload := asynq_queue.ClassReminderPayload{
-		SessionID:  session.ID,
-		ClassID:    classID,
-		StartTime:  session.StartTime.String(),
-		MinsBefore: 30,
-	}
-
-	// Schedule reminders at 30, 15, 5, 1 minutes before
-	for _, mins := range []int{30, 15, 5, 1} {
-		payload.MinsBefore = mins
-		reminderAt := sessionDateTime.Add(-time.Duration(mins) * time.Minute)
-		if reminderAt.After(time.Now()) {
-			s.queue.ScheduleAt(asynq_queue.TaskLessonReminder, payload, reminderAt, "notifications")
-		}
-	}
-}
 
 // parseClockField đọc giờ trong ngày từ request ("HH:MM" hoặc "HH:MM:SS"). Lỗi là lỗi đầu vào:
 // handler trả 400 qua scheduleFail.

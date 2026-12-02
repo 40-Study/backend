@@ -1444,6 +1444,12 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 - **R2** `GET /api/me/attendances`: mỗi dòng thêm `class_name` (tên lớp), `class_id` (id lớp, dùng để lọc theo lớp vì tên lớp không duy nhất) và `session_title` (chủ đề buổi, không có chủ đề thì `"Buổi N"`). Ba trường này chỉ có ở endpoint này. Lọc buổi live theo lớp: `GET /api/livestream?class_id=` (chỉ thu hẹp trong các buổi người gọi vốn thấy).
 - **R3** Mỗi mục `entries` của timetable (`/api/me/timetable`, `/api/classes/:id/timetable`, timetable của con phụ huynh) thêm `teacher_name`: tên hiển thị của giảng viên chính của lớp (vai trò `primary`, người được gán sớm nhất nếu có nhiều). Lớp không có giảng viên chính thì vắng trường.
 - **R3b** Mỗi mục `entries` của timetable (`/api/me/timetable` gồm lịch lặp, buổi cụ thể và buổi dạy thay; `/api/classes/:id/timetable`; timetable của con phụ huynh, gồm buổi live) luôn có `class_name` (tên lớp) và thêm `course_name` khi lớp gắn một khoá còn sống (không có thì vắng). Lớp đã xoá mềm không còn xuất hiện trong timetable (trước đây lịch/buổi của nó lọt vào với `class_name` rỗng), kể cả mục đọc từ cache lặp tuần 15 phút theo người dùng được ghi trước khi lớp bị xoá. Lớp đã lưu trữ (`archived`) vẫn hiện.
+- **Phòng live tự động cho buổi học theo lịch.** Job nền quét mỗi 30 giây (an toàn khi chạy nhiều instance):
+  - **T-15** (từ 15 phút trước giờ bắt đầu tới giờ kết thúc) với buổi `scheduled`/`in_progress` của lớp `active`: tạo một phiên live cho buổi (host = người dạy thay của buổi nếu có, không thì giảng viên chính của lớp; tiêu đề "Buổi N: chủ đề"; `scheduled_at`/`scheduled_end_at` = giờ buổi), gắn vào `class_sessions.livestream_session_id`, mở phòng LiveKit. Mỗi buổi tối đa một phiên (tạo dưới khoá hàng của buổi); buổi đã có phiên gắn tay giữ phiên đó. LiveKit không tới được: phiên giữ `scheduled`, lượt quét sau thử lại.
+  - Phòng mở xong: thông báo in-app loại mới `live_room_opened` ("Phòng học đã mở", `reference_type = livestream`, `reference_id` = id phiên, web mở `/rooms/:id`) cho giảng viên của lớp, host và học viên đang học lớp, đúng một lần mỗi người. Nhắc lịch T-15/T-0 của buổi vẫn đi qua buổi (`class_session`), không nhắc lần hai qua phiên đã gắn.
+  - **Hết giờ + 15 phút**: phiên còn `scheduled`/`live` được đóng (dừng ghi hình đang chạy, xoá phòng LiveKit, dọn Redis, `status = ended`) và buổi chuyển `completed` (buổi đã huỷ giữ nguyên).
+  - Phiên live tạo tay cũng tự mở lúc **T-15** (trước là T-5); học viên vào phòng chưa live từ **15 phút** trước giờ hẹn (trước là 10).
+- Mục **buổi cụ thể** của `GET /api/me/timetable?sessions_from=&sessions_to=` thêm `livestream_session_id` (phiên live gắn với buổi) và `livestream_status` (trạng thái hiệu lực của phiên: `scheduled` | `live` | `ended` | `cancelled`). Buổi chưa có phiên (hoặc phiên đã xoá) và mục lịch lặp: cả hai vắng.
 - **R4** `DELETE /api/classes/:id/sessions/:sessionId`: buổi đã tới giờ bắt đầu (`date` + `start_time`, giờ Việt Nam) trả `422 { "code": "ERR_SESSION_ALREADY_STARTED", "message": "Buổi học đã bắt đầu hoặc đã diễn ra nên không thể huỷ." }`, buổi không đổi trạng thái.
 
 ### QA6 contract notes (backend-qa6)
@@ -1565,7 +1571,7 @@ Thay đổi đều là bổ sung, các trường cũ giữ nguyên.
 | Không có buổi | 404 | `ERR_NOT_FOUND` | `session not found` |
 | Buổi đã kết thúc (không cấp token, kể cả host) | 409 | `SESSION_ENDED` | `session has ended` |
 | Buổi đã huỷ | 409 | `SESSION_CANCELLED` | `session was cancelled` |
-| Chưa live và chưa tới khung vào sớm (host 30 phút, người khác 10 phút trước giờ hẹn) | 409 | `SESSION_NOT_LIVE` | `session is not live` |
+| Chưa live và chưa tới khung vào sớm (host 30 phút, người khác 15 phút trước giờ hẹn) | 409 | `SESSION_NOT_LIVE` | `session is not live` |
 | Phòng đủ `max_viewers` | 409 | `SESSION_FULL` | `session is full` |
 
 Các endpoint livestream khác trả "không có buổi" (`ErrSessionNotFound`) giờ cũng có `code: ERR_NOT_FOUND` và `message`.

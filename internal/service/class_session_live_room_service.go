@@ -1,0 +1,170 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"study.com/v1/internal/model"
+	asynq_queue "study.com/v1/internal/queue/asynq"
+	"study.com/v1/internal/socket"
+)
+
+// classSessionRoomCloseAfter: phòng của buổi học theo lịch tự đóng sau giờ kết thúc bao lâu.
+const classSessionRoomCloseAfter = 15 * time.Minute
+
+// roomOpenedNoticeWindow: khoảng sau lúc phòng mở mà lượt quét còn (thử) gửi thông báo "phòng đã mở".
+const roomOpenedNoticeWindow = 2 * time.Minute
+
+// ClassSessionLiveRoomService: job nền (quét mỗi 30 giây, chạy được trên nhiều instance) mở và đóng phòng live của
+// buổi học theo lịch (class_sessions). T-15: tạo phiên live cho buổi (host = người dạy thay nếu có, không thì giảng
+// viên chính), gắn vào class_sessions.livestream_session_id, mở phòng LiveKit (StartAsSystem) và báo in-app "phòng đã
+// mở". Hết giờ +15 phút: EndAsSystem và chốt buổi completed. Mọi bước chạy lại an toàn: tạo phiên dưới khoá hàng của
+// buổi (không bao giờ hai phiên cho một buổi), thông báo có id tất định, LiveKit lỗi thì phiên giữ scheduled để lượt
+// quét sau thử lại.
+type ClassSessionLiveRoomService struct {
+	db       *gorm.DB
+	live     *LivestreamService
+	notifier *socket.Notifier
+}
+
+func NewClassSessionLiveRoomService(db *gorm.DB, live *LivestreamService, notifier *socket.Notifier) *ClassSessionLiveRoomService {
+	return &ClassSessionLiveRoomService{db: db, live: live, notifier: notifier}
+}
+
+// vnClassSessionAt: mốc giờ (timestamptz) của cột giờ trong ngày của buổi, theo giờ Việt Nam.
+func vnClassSessionAt(column string) string {
+	return "(cs.date + cs." + column + ") AT TIME ZONE 'Asia/Ho_Chi_Minh'"
+}
+
+// Sweep mở phòng các buổi trong khung [bắt đầu - 15 phút, kết thúc) và đóng phòng các buổi đã quá giờ kết thúc 15 phút.
+// Lỗi của một buổi chỉ ghi log, không chặn các buổi khác; chỉ lỗi đọc danh sách mới trả về.
+func (s *ClassSessionLiveRoomService) Sweep(ctx context.Context, now time.Time) error {
+	if err := s.openDue(ctx, now); err != nil {
+		return err
+	}
+	return s.closeDue(ctx, now)
+}
+
+func (s *ClassSessionLiveRoomService) openDue(ctx context.Context, now time.Time) error {
+	var ids []uuid.UUID
+	err := s.db.WithContext(ctx).Raw(`SELECT cs.id FROM class_sessions cs JOIN classes c ON c.id = cs.class_id
+  WHERE cs.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
+   AND cs.status IN ('scheduled','in_progress')
+   AND `+vnClassSessionAt("start_time")+` <= ? AND `+vnClassSessionAt("end_time")+` > ?
+  ORDER BY cs.date, cs.start_time`, now.Add(asynq_queue.AutoOpenRoomBefore), now).Scan(&ids).Error
+	if err != nil {
+		return fmt.Errorf("read class sessions to open: %w", err)
+	}
+	for _, id := range ids {
+		if err := s.openRoom(ctx, id, now); err != nil {
+			log.Printf("[LIVE-ROOM] mở phòng cho buổi %s thất bại, thử lại lượt sau: %v", id, err)
+		}
+	}
+	return nil
+}
+
+// openRoom: gắn (nếu chưa có) rồi mở phòng của một buổi, và báo "phòng đã mở" khi phòng đang live.
+func (s *ClassSessionLiveRoomService) openRoom(ctx context.Context, classSessionID uuid.UUID, now time.Time) error {
+	liveID, err := s.attachLivestream(ctx, classSessionID)
+	if err != nil || liveID == nil {
+		return err
+	}
+	session, err := s.live.repo.GetByID(ctx, *liveID)
+	if err != nil || session == nil {
+		return err
+	}
+	if session.Status == model.LivestreamStatusScheduled {
+		// LiveKit không tới được: StartAsSystem chưa ghi DB nên phiên vẫn scheduled, lượt quét sau thử lại.
+		if session, err = s.live.startAsSystemAt(ctx, *liveID, now); err != nil {
+			return err
+		}
+	}
+	// Báo trong vài lượt quét đầu sau khi phòng thật sự mở (đủ để thử lại nếu worker chết giữa chừng), không ghi lại
+	// suốt buổi; đo theo đồng hồ thật vì started_at do DB ghi.
+	if session.Status != model.LivestreamStatusLive || (session.StartedAt != nil && time.Since(*session.StartedAt) > roomOpenedNoticeWindow) {
+		return nil
+	}
+	return s.notifyOpened(ctx, session, now)
+}
+
+// attachLivestream tạo phiên live cho buổi dưới khoá hàng của buổi (SELECT ... FOR UPDATE): worker khác cùng lúc chờ
+// khoá rồi thấy buổi đã có phiên, nên mỗi buổi tối đa một phiên dù retry hay nhiều instance. Buổi đã có phiên (tự tạo
+// hoặc gắn tay) giữ nguyên. Trả nil khi buổi không còn mở được hoặc lớp không có giảng viên nào để làm host.
+func (s *ClassSessionLiveRoomService) attachLivestream(ctx context.Context, classSessionID uuid.UUID) (*uuid.UUID, error) {
+	var liveID *uuid.UUID
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var cs model.ClassSession
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("Class").
+			Where("id = ? AND status IN ?", classSessionID, []model.ClassSessionStatus{model.SessionScheduled, model.SessionInProgress}).
+			Take(&cs).Error; err != nil {
+			if err == gorm.ErrRecordNotFound {
+				return nil
+			}
+			return err
+		}
+		if cs.LivestreamSessionID != nil {
+			liveID = cs.LivestreamSessionID
+			return nil
+		}
+		host, err := classSessionHost(tx, &cs)
+		if err != nil || host == nil {
+			if host == nil && err == nil {
+				log.Printf("[LIVE-ROOM] buổi %s: lớp không có giảng viên để làm host, bỏ qua", cs.ID)
+			}
+			return err
+		}
+		start, err := cs.StartTime.On(cs.Date, sessionDayZone)
+		if err != nil {
+			return err
+		}
+		end, err := cs.EndTime.On(cs.Date, sessionDayZone)
+		if err != nil {
+			return err
+		}
+		id := uuid.New()
+		live := model.LivestreamSession{BaseModel: model.BaseModel{ID: id}, Title: classSessionRoomTitle(&cs), HostID: *host,
+			ClassID: cs.ClassID, CourseID: cs.Class.CourseID, RoomName: id.String(), Status: model.LivestreamStatusScheduled,
+			ScheduledAt: &start, ScheduledEndAt: &end, MaxViewers: 100, Settings: defaultLivestreamSettings()}
+		if err := tx.Create(&live).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&model.LivestreamAnalytics{SessionID: id}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.ClassSession{}).Where("id = ?", cs.ID).Update("livestream_session_id", id).Error; err != nil {
+			return err
+		}
+		liveID = &id
+		return nil
+	})
+	return liveID, err
+}
+
+// classSessionHost: người dạy thay của buổi nếu có, không thì giảng viên chính của lớp (gán sớm nhất), không có
+// giảng viên chính thì giảng viên bất kỳ của lớp (gán sớm nhất). Tài khoản đã xoá/khoá không làm host.
+func classSessionHost(tx *gorm.DB, cs *model.ClassSession) (*uuid.UUID, error) {
+	if cs.SubstituteTeacherID != nil {
+		return cs.SubstituteTeacherID, nil
+	}
+	var ids []uuid.UUID
+	err := tx.Raw(`SELECT tc.teacher_id FROM teacher_classes tc JOIN users u ON u.id = tc.teacher_id
+  WHERE tc.class_id = ? AND u.deleted_at IS NULL AND u.is_active
+  ORDER BY (tc.role = 'primary') DESC, tc.assigned_at, tc.id LIMIT 1`, cs.ClassID).Scan(&ids).Error
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	return &ids[0], nil
+}
+
+// classSessionRoomTitle: "Buổi N: chủ đề" (không có chủ đề thì "Buổi N · tên lớp").
+func classSessionRoomTitle(cs *model.ClassSession) string {
+	if cs.Topic != nil && *cs.Topic != "" {
+		return fmt.Sprintf("Buổi %d: %s", cs.SessionNumber, *cs.Topic)
+	}
+	return fmt.Sprintf("Buổi %d · %s", cs.SessionNumber, cs.Class.Name)
+}

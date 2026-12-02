@@ -215,7 +215,7 @@ func (r *ScheduleRepository) GetSessionsByDateRange(ctx context.Context, classID
 func (r *ScheduleRepository) GetSessionsByClassIDsAndDateRange(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error) {
 	var sessions []model.ClassSession
 	err := r.db.WithContext(ctx).
-		Preload("Class").
+		Preload("Class").Preload("LivestreamSession").
 		Where("class_id IN ? AND date >= ? AND date <= ? AND status <> ?", classIDs, startDate, endDate, model.SessionCancelled).
 		Order("date ASC, start_time ASC").
 		Find(&sessions).Error

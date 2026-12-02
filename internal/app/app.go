@@ -91,6 +91,14 @@ func New() (*App, error) {
 	}, "notifications"); err != nil {
 		return nil, fmt.Errorf("register lesson reminder sweep: %w", err)
 	}
+	// Buổi học theo lịch: T-15 tự tạo + mở phòng live và báo "phòng đã mở", hết giờ +15 phút tự đóng phòng. Chạy được
+	// trên nhiều instance (khoá hàng của buổi + id thông báo tất định), xem ClassSessionLiveRoomService.
+	liveRooms := service.NewClassSessionLiveRoomService(resources.DB, services.Livestream, notifier)
+	if err := resources.Queue.Schedule("class_session_live_room_sweep", asynq_queue.EveryInterval(30*time.Second), func(ctx context.Context, _ []byte) error {
+		return liveRooms.Sweep(ctx, time.Now())
+	}, "notifications"); err != nil {
+		return nil, fmt.Errorf("register class session live room sweep: %w", err)
+	}
 	// L6 mục 5: job nền đối chiếu ngân hàng (đơn chờ + đơn vừa hoàn tất), chu kỳ lấy từ config.
 	if services.Payment != nil {
 		if resources.Redis != nil {

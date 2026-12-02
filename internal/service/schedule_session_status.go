@@ -61,3 +61,13 @@ func (s *ScheduleService) sessionResponse(ctx context.Context, sess *model.Class
 	}
 	return out, nil
 }
+
+// sessionLiveRoom: phòng live của buổi (cần Preload("LivestreamSession")) và trạng thái hiệu lực của phòng. Phòng đã xoá
+// mềm (GORM không nạp) hoặc buổi chưa có phòng: cả hai vắng.
+func sessionLiveRoom(sess *model.ClassSession, now time.Time) (*uuid.UUID, *string) {
+	if sess.LivestreamSession == nil {
+		return nil, nil
+	}
+	id, status := sess.LivestreamSession.ID, string(sess.LivestreamSession.EffectiveStatus(now))
+	return &id, &status
+}
