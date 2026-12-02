@@ -372,6 +372,7 @@ func (a *App) Run() error {
 		}
 		return nil
 	case <-sigCtx.Done():
+		stopSignals() // tín hiệu thứ hai (Ctrl-C lần nữa) dừng ngay theo mặc định, không phải chờ hết thời gian ân hạn
 		log.Printf("Server shutting down")
 		a.stopBackground()
 		a.waitBackground(shutdownGrace)

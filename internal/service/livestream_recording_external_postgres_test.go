@@ -24,12 +24,13 @@ import (
 )
 
 type countingUploader struct {
-	mu       sync.Mutex
-	calls    int
-	keys     []string
-	bytes    int64
-	cleanups []string
-	panicMsg string // != "" thì PutStream panic (kiểm recover)
+	mu           sync.Mutex
+	calls        int
+	keys         []string
+	bytes        int64
+	cleanups     []string
+	panicMsg     string // != "" thì PutStream panic (kiểm recover)
+	cleanupPanic bool   // CleanupObject panic (kiểm panic bên trong bước ghi kết quả)
 }
 
 func (u *countingUploader) PutStream(_ context.Context, _, key string, r io.Reader, _ int64, _ string) error {
@@ -49,6 +50,9 @@ func (u *countingUploader) PutStream(_ context.Context, _, key string, r io.Read
 }
 
 func (u *countingUploader) CleanupObject(_ context.Context, _, key string) error {
+	if u.cleanupPanic {
+		panic("cleanup nổ")
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.cleanups = append(u.cleanups, key)

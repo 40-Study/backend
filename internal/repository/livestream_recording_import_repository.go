@@ -76,3 +76,12 @@ func (r *LivestreamRecordingRepository) FailStaleImports(ctx context.Context, se
 	res := q.Updates(map[string]interface{}{"import_status": model.RecordingImportFailed, "import_error": reason})
 	return res.RowsAffected, res.Error
 }
+
+// DeleteExternal xoá mềm một bản ghi ngoài (có source_url) CHỈ khi không có lần lưu đang chạy: điều kiện nằm trong
+// chính câu UPDATE nên một lần lưu vừa được nhận song song không bị xoá mất dòng. false = không xoá (đang pending).
+func (r *LivestreamRecordingRepository) DeleteExternal(ctx context.Context, id uuid.UUID) (bool, error) {
+	res := r.db.WithContext(ctx).
+		Where("id = ? AND source_url IS NOT NULL AND import_status <> 'pending'", id).
+		Delete(&model.LivestreamRecording{})
+	return res.RowsAffected == 1, res.Error
+}

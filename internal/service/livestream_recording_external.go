@@ -28,6 +28,7 @@ type recordingExternalStore interface {
 	ClaimImport(ctx context.Context, id uuid.UUID, now, staleBefore time.Time) (bool, error)
 	FinishImport(ctx context.Context, id uuid.UUID, startedAt time.Time, updates map[string]interface{}) error
 	FailStaleImports(ctx context.Context, sessionID *uuid.UUID, staleBefore time.Time, reason string) (int64, error)
+	DeleteExternal(ctx context.Context, id uuid.UUID) (bool, error)
 }
 
 // recordingUploader: phần storage.MinioClient dùng để stream file về bucket và dọn khi thất bại.
@@ -128,8 +129,8 @@ func (s *LivestreamRecordingService) AddExternal(ctx context.Context, userID uui
 	if err != nil {
 		return nil, err
 	}
-	if s.external == nil {
-		return nil, ErrRecordingUnavailable
+	if s.external == nil || s.external.baseCtx.Err() != nil {
+		return nil, ErrRecordingUnavailable // chưa bật, hoặc máy chủ đang dừng
 	}
 	if session.EffectiveStatus(s.now()) != model.LivestreamStatusEnded {
 		return nil, fmt.Errorf("%w: chỉ thêm bản ghi cho buổi học đã kết thúc", ErrLivestreamStateConflict)
@@ -177,8 +178,8 @@ func (s *LivestreamRecordingService) StartImport(ctx context.Context, userID uui
 	if _, err := s.manageableWritableSession(ctx, userID, isAdmin, sessionID); err != nil {
 		return nil, err
 	}
-	if s.external == nil || s.external.uploader == nil {
-		return nil, ErrRecordingUnavailable
+	if s.external == nil || s.external.uploader == nil || s.external.baseCtx.Err() != nil {
+		return nil, ErrRecordingUnavailable // chưa bật, không có MinIO, hoặc máy chủ đang dừng (không nhận job mới)
 	}
 	// Lần lưu dở quá hạn của phiên hiện là failed trước khi xét (rồi được nhận lại như mọi lần failed).
 	if _, err := s.external.store.FailStaleImports(ctx, &sessionID, s.now().Add(-recordingImportStaleAfter), importReasonTimedOut); err != nil {
@@ -211,22 +212,66 @@ func (s *LivestreamRecordingService) StartImport(ctx context.Context, userID uui
 		return nil, &apperr.KnownError{Status: 429, Code: "RECORDING_IMPORT_BUSY",
 			Message: "Hệ thống đang lưu các bản ghi khác. Vui lòng thử lại sau ít phút."}
 	}
+	// Nhả chỗ ở MỌI đường ra (kể cả panic trong ClaimImport), trừ khi job đã nhận chỗ đó.
+	spawned := false
+	defer func() {
+		if !spawned {
+			<-s.external.slots
+		}
+	}()
 	now := s.now().UTC().Truncate(time.Microsecond) // khớp độ chính xác timestamptz để FinishImport so được
 	claimed, err := s.external.store.ClaimImport(ctx, rec.ID, now, now.Add(-recordingImportStaleAfter))
-	if err != nil || !claimed {
-		<-s.external.slots
-		if err != nil {
-			return nil, err
-		}
+	if err != nil {
+		return nil, err
+	}
+	if !claimed {
 		// Request song song vừa nhận trước: lần chạy đó đang pending.
 		return &dto.RecordingImportResponse{RecordingID: rec.ID, ImportStatus: string(model.RecordingImportPending)}, nil
 	}
 	src, key := *rec.SourceURL, fmt.Sprintf("recordings/%s/%s.mp4", sessionID, rec.ID)
 	s.external.running.Add(1)
+	spawned = true
 	s.external.spawn(func() {
 		defer s.external.running.Done()
 		defer func() { <-s.external.slots }()
 		s.runImport(rec.ID, src, key, now)
 	})
 	return &dto.RecordingImportResponse{RecordingID: rec.ID, ImportStatus: string(model.RecordingImportPending)}, nil
+}
+
+// DeleteExternal: người quản trị phiên xoá một bản ghi NGOÀI (có source_url, kể cả đã lưu về hệ thống), vd link sai hoặc
+// đã đủ giới hạn mỗi buổi. Bản ghi Egress không xoá ở đây. Đang lưu (pending): 409, chờ xong hoặc quá hạn. Có file trên
+// MinIO thì xoá luôn (sau khi xoá dòng, để không còn dòng nào trỏ tới file đã mất).
+func (s *LivestreamRecordingService) DeleteExternal(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID, recID uuid.UUID) error {
+	if _, err := s.manageableWritableSession(ctx, userID, isAdmin, sessionID); err != nil {
+		return err
+	}
+	if s.external == nil {
+		return ErrRecordingUnavailable
+	}
+	if _, err := s.external.store.FailStaleImports(ctx, &sessionID, s.now().Add(-recordingImportStaleAfter), importReasonTimedOut); err != nil {
+		return err
+	}
+	rec, err := s.external.store.FindInSession(ctx, sessionID, recID)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return apperr.NotFound("Không tìm thấy bản ghi của buổi học này.")
+	}
+	if rec.SourceURL == nil {
+		return &apperr.KnownError{Status: 409, Code: "RECORDING_NOT_EXTERNAL", Message: "Chỉ xoá được bản ghi thêm bằng link ngoài."}
+	}
+	deleted, err := s.external.store.DeleteExternal(ctx, rec.ID)
+	if err != nil {
+		return err
+	}
+	if !deleted {
+		return &apperr.KnownError{Status: 409, Code: "RECORDING_IMPORT_PENDING",
+			Message: "Bản ghi đang được lưu về hệ thống. Vui lòng chờ xong rồi xoá."}
+	}
+	if rec.FileKey != "" && s.external.uploader != nil {
+		s.cleanupImport(rec.FileKey)
+	}
+	return nil
 }

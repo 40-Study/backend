@@ -84,8 +84,9 @@ func clipRunes(s string, max int) string {
 func (s *LivestreamRecordingService) runImport(recID uuid.UUID, src, key string, claimedAt time.Time) {
 	ctx, cancel := context.WithTimeout(s.external.baseCtx, recordingImportTimeout)
 	defer cancel()
-	uploadStarted := false
+	uploadStarted, finished := false, false
 	finish := func(err error) {
+		finished = true
 		updates := map[string]interface{}{"import_status": model.RecordingImportDone, "file_key": key, "import_error": nil}
 		if err != nil {
 			log.Printf("[RECORDING] sao bản ghi %s về MinIO thất bại: %v", recID, err)
@@ -104,6 +105,12 @@ func (s *LivestreamRecordingService) runImport(recID uuid.UUID, src, key string,
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			if finished {
+				// Panic nằm trong chính finish (dọn/ghi kết quả): gọi lại sẽ panic lần nữa ngoài recover và làm sập
+				// tiến trình. Chỉ ghi log; lần lưu còn pending sẽ được quét sang failed khi quá hạn.
+				log.Printf("[RECORDING] panic khi ghi kết quả lưu bản ghi %s: %v", recID, r)
+				return
+			}
 			finish(failImport(importReasonUnknown, fmt.Errorf("panic: %v", r)))
 		}
 	}()

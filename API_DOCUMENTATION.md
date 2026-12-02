@@ -1682,6 +1682,15 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
     chờ tối đa 15 giây cho việc này rồi đóng HTTP. Lần lưu `pending` quá thời gian của job (2 giờ, cộng 10 phút; tiến
     trình chết đột ngột) được chuyển sang `failed` với cùng lý do lúc khởi động, khi liệt kê bản ghi của buổi và khi gọi
     import, để web hiện lại nút "Thử lưu lại".
+- `DELETE /api/livestream/:id/recordings/:recId` -> `200 { data: { recording_id } }`: xoá (mềm) một bản ghi NGOÀI (có
+  `source_url`, kể cả đã lưu về hệ thống; nếu có `file_key` thì xoá luôn file trên MinIO và multipart dở). Dùng khi GV
+  thêm nhầm link hoặc đã đủ `RECORDING_EXTERNAL_MAX_PER_SESSION` (xoá xong là thêm được). Quyền và lớp lưu trữ như
+  `recordings/external`. Đang lưu (`pending` chưa quá hạn): `409 RECORDING_IMPORT_PENDING` (điều kiện nằm trong câu xoá
+  nên một lần lưu vừa bắt đầu song song không bị mất dòng); bản ghi Egress (không có `source_url`): `409
+  RECORDING_NOT_EXTERNAL`; không thuộc phiên: `404`.
+- Khi máy chủ đang dừng (sau SIGINT/SIGTERM), `recordings/external` và `recordings/:recId/import` trả `503
+  RECORDING_UNAVAILABLE` (không nhận việc mới trong lúc chờ các lần lưu đang chạy kết thúc). Tín hiệu thứ hai dừng tiến
+  trình ngay.
 - Cột mới của `livestream_recordings` (AutoMigrate thêm cột, không xoá dữ liệu): `source_url` varchar(1000) NULL, `part`
   NULL, `import_status` varchar(20) NOT NULL DEFAULT `'none'` (check `none|pending|done|failed`), `import_error`
   varchar(1000) NULL, `import_started_at` NULL. Bản ghi `completed` có `source_url`, `file_key`, hoặc cả hai (bản ghi
