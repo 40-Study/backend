@@ -1209,19 +1209,24 @@ func findReusableOpenOrder(txDB *gorm.DB, userID uuid.UUID, courseIDs []uuid.UUI
 		return uuid.Nil, nil, ErrOrderInProgress
 	}
 	order := open[0]
+	// Đơn phụ huynh đặt cho người học: chỉ trả lại nguyên đơn; mọi trường hợp khác báo rõ là đơn của phụ huynh.
+	inProgress := ErrOrderInProgress
+	if order.BoughtForSomeoneElse() {
+		inProgress = ErrParentOrderPending
+	}
 	if order.Status != "pending" || order.VoucherID != nil || couponCode != "" {
-		return uuid.Nil, nil, ErrOrderInProgress
+		return uuid.Nil, nil, inProgress
 	}
 	var itemCourseIDs []uuid.UUID
 	if err := txDB.Model(&model.OrderItem{}).Where("order_id = ?", order.ID).Pluck("course_id", &itemCourseIDs).Error; err != nil {
 		return uuid.Nil, nil, err
 	}
 	if !sameCourseSet(itemCourseIDs, courseIDs) {
-		return uuid.Nil, nil, ErrOrderInProgress
+		return uuid.Nil, nil, inProgress
 	}
 	// Đơn phụ huynh đặt cho người học: người học được trả nguyên đơn đó, không được đổi giá/voucher của phụ huynh.
 	if order.BoughtForSomeoneElse() && (!order.TotalAmount.Equal(totalAmount) || !order.DiscountAmount.Equal(discountAmount)) {
-		return uuid.Nil, nil, ErrOrderInProgress
+		return uuid.Nil, nil, ErrParentOrderPending
 	}
 	// So bằng Equal (giá trị), không so chuỗi: decimal đọc từ numeric(12,2) có thể mang scale khác
 	// decimal vừa tính (499000.00 vs 499000) dù cùng số tiền.
