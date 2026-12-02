@@ -39,6 +39,8 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 30
 # Lùi sau lỗi: lần lỗi thứ n chờ min(BASE * 2^(n-1), MAX) giây trước khi đăng nhập lại.
 RETRY_BASE_SECONDS = 20
 RETRY_MAX_SECONDS = 15 * 60
+# Luồng nền thấy phiên bận liên tiếp chừng này lượt thì log một cảnh báo (rồi mỗi chừng ấy lượt nữa).
+BUSY_LOG_EVERY = 3
 
 # Giờ Việt Nam, cố định +07 (VN không có giờ mùa hè), không phụ thuộc tzdata của image.
 VN_TZ = datetime.timezone(datetime.timedelta(hours=7), "ICT")
@@ -60,9 +62,43 @@ def vn_datetime(timestamp):
 
 
 def apply_request_timeout(seconds):
-    """Đặt timeout mặc định cho mọi socket Python của tiến trình (requests/urllib3 của mbbank dùng nó khi không
-    truyền timeout), để một request MB treo không giữ khoá phiên mãi."""
+    """Mọi request HTTP của tiến trình (mbbank gọi requests KHÔNG có timeout) có timeout `seconds`, để một request MB
+    treo không giữ khoá phiên mãi.
+
+    socket.setdefaulttimeout một mình KHÔNG đủ: requests truyền timeout=None xuống urllib3, và urllib3 coi None là
+    "chờ mãi" rồi gọi sock.settimeout(None), đè mất mặc định. Nên bọc HTTPAdapter.send: lời gọi không có timeout (hoặc
+    None) nhận `seconds`; lời gọi đã tự đặt timeout giữ nguyên. Gọi lại thì chỉ đổi giá trị, không bọc chồng.
+    """
+    global _request_timeout_seconds
+    _request_timeout_seconds = seconds
     socket.setdefaulttimeout(seconds)
+    try:
+        from requests.adapters import HTTPAdapter
+    except ImportError:  # không có requests thì không có gì để bọc
+        return
+    if getattr(HTTPAdapter.send, "_mb_default_timeout", False):
+        return
+    original = HTTPAdapter.send
+
+    def send(self, request, *args, **kwargs):
+        if len(args) >= 2:  # send(request, stream, timeout, ...)
+            if args[1] is None:
+                args = (args[0], _request_timeout_seconds) + tuple(args[2:])
+        elif kwargs.get("timeout") is None:
+            kwargs["timeout"] = _request_timeout_seconds
+        return original(self, request, *args, **kwargs)
+
+    send._mb_default_timeout = True
+    HTTPAdapter.send = send
+
+
+_request_timeout_seconds = DEFAULT_REQUEST_TIMEOUT_SECONDS
+
+
+def is_request_rejection(exc):
+    """MB trả lời nhưng từ chối CHÍNH request này (vd khoảng ngày quá dài): mbbank ném MBBankAPIError. Khác lỗi mạng,
+    timeout hay lỗi phiên, lỗi này không nói gì về phiên đăng nhập."""
+    return type(exc).__name__ == "MBBankAPIError"
 
 
 def redact(text, secrets):
@@ -119,6 +155,7 @@ class MBSession:
         self._retry_max = retry_max
         self._clock = clock
         self._client = None
+        self._client_ok = False  # client hiện tại đã có ít nhất một lần gọi thành công (đã đăng nhập được)
         self._lock = threading.Lock()
         self._failures = 0
         self._retry_at = 0.0
@@ -130,7 +167,20 @@ class MBSession:
             return 0
         return min(self._retry_base * (2 ** (self._failures - 1)), self._retry_max)
 
-    def fetch(self, from_dt, to_dt):
+    def _fail(self):
+        """Bỏ client và bắt đầu (hoặc kéo dài) thời gian chờ lùi trước lần đăng nhập sau."""
+        self._client = None
+        self._client_ok = False
+        self._failures += 1
+        self._retry_at = self._clock() + self.retry_delay()
+
+    def fetch(self, from_dt, to_dt, background=False):
+        """Sao kê [from_dt, to_dt]. background=True: lời gọi của luồng làm mới cache (cửa sổ luôn hợp lệ).
+
+        Lỗi nào làm bỏ phiên và chờ lùi: lỗi mạng/timeout/phiên; mọi lỗi khi client chưa từng gọi thành công (đăng nhập
+        hỏng, vd sai mật khẩu); và mọi lỗi của luồng nền. MB từ chối riêng một request trực tiếp (MBBankAPIError, vd
+        khoảng ngày quá dài) trên phiên đang tốt thì chỉ lời gọi đó lỗi, phiên giữ nguyên cho mọi người.
+        """
         if not self._lock.acquire(timeout=self._lock_timeout):
             raise BankSessionBusy("bank session busy, try again later")
         try:
@@ -138,17 +188,21 @@ class MBSession:
                 wait = self._retry_at - self._clock()
                 if wait > 0:
                     raise BankCoolingDown(f"bank login paused for {int(wait) + 1}s after errors")
-                self._client = self._factory()
+                try:
+                    self._client = self._factory()
+                except Exception:
+                    self._fail()
+                    raise
                 self.clients_created += 1
             try:
                 result = self._client.getTransactionAccountHistory(
                     accountNo=self._account_no(), from_date=from_dt, to_date=to_dt,
                 )
-            except Exception:
-                self._client = None
-                self._failures += 1
-                self._retry_at = self._clock() + self.retry_delay()
+            except Exception as e:
+                if background or not self._client_ok or not is_request_rejection(e):
+                    self._fail()
                 raise
+            self._client_ok = True
             self._failures = 0
             self._retry_at = 0.0
         finally:
@@ -179,7 +233,7 @@ class StatementCache:
         now = self._clock()
         to_dt = vn_datetime(now)
         from_dt = (to_dt - datetime.timedelta(days=self.lookback_days)).replace(hour=0, minute=0, second=0, microsecond=0)
-        rows = self.session.fetch(from_dt, to_dt)
+        rows = self.session.fetch(from_dt, to_dt, background=True)
         with self._lock:
             self._rows = rows
             self._covers_from = from_dt.date()
@@ -214,13 +268,22 @@ class StatementCache:
         return self.session.fetch(from_dt, to_dt)
 
     def _run(self):
+        busy_streak = 0
         while not self._stop.is_set():
             try:
                 count = self.refresh()
+                busy_streak = 0
                 logger.debug("statement cache refreshed: %d rows", count)
-            except (BankCoolingDown, BankSessionBusy):
-                pass  # đang chờ lùi sau lỗi đã log, hoặc RPC khác đang dùng phiên: lượt sau thử lại
+            except BankSessionBusy:
+                # Phiên bị giữ suốt nhiều lượt: có thể một request MB đang treo. Log thưa để thấy được, không spam.
+                busy_streak += 1
+                if busy_streak % BUSY_LOG_EVERY == 0:
+                    logger.warning("statement cache refresh: bank session busy for %d refreshes in a row "
+                                   "(a bank request may be stuck)", busy_streak)
+            except BankCoolingDown:
+                busy_streak = 0  # đang chờ lùi sau lỗi đã log: lượt sau thử lại
             except Exception as e:  # luồng nền không được chết; lần sau thử lại (đăng nhập lại khi hết thời gian lùi)
+                busy_streak = 0
                 logger.warning("statement cache refresh failed (retry in %ss): %s: %s",
                                self.session.retry_delay(), type(e).__name__, redact(e, self._secrets))
             self._stop.wait(self.refresh_seconds)

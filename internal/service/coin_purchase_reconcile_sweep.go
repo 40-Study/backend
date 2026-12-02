@@ -44,12 +44,17 @@ func (r *coinSweepRejections) paused(id uuid.UUID, now time.Time) bool {
 	return ok
 }
 
-// reject ghi nhận lỗi; trả true nếu đây là lần đầu (để chỉ log một lần mỗi đợt).
+// reject ghi nhận lỗi; trả true nếu đây là lần đầu trong đợt (để chỉ log một lần mỗi đợt).
 func (r *coinSweepRejections) reject(id uuid.UUID, now time.Time) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.until == nil {
 		r.until = make(map[uuid.UUID]time.Time)
+	}
+	for other, until := range r.until { // dọn lượt đã hết thời gian để yên (đã hoàn tất, rời cửa sổ...)
+		if now.After(until) {
+			delete(r.until, other)
+		}
 	}
 	_, seen := r.until[id]
 	r.until[id] = now.Add(coinSweepRejectedPause)

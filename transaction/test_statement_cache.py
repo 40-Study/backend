@@ -227,7 +227,7 @@ def test_background_thread_refreshes_and_survives_errors():
     cache = StatementCache(_session(bank, retry_base=0.01), refresh_seconds=0.02)
     cache.start()
     try:
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 10
         while time.monotonic() < deadline and cache.rows_for(datetime.datetime.now(), datetime.datetime.now()) is None:
             time.sleep(0.01)
     finally:
@@ -298,19 +298,55 @@ def test_night_payments_are_in_cache_when_container_runs_utc(utc_process):
 
 # ---------- khoá có hạn, lùi sau lỗi ----------
 
+class BlockingBank(FakeBank):
+    """Request MB treo cho tới khi release được set."""
+
+    def __init__(self, rows=()):
+        super().__init__(rows)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def getTransactionAccountHistory(self, **kw):
+        self.entered.set()
+        self.release.wait(10)
+        return super().getTransactionAccountHistory(**kw)
+
+
 def test_busy_session_fails_fast_instead_of_hanging():
     """Một lời gọi ngân hàng treo không được giữ các lời gọi khác: chúng nhận BankSessionBusy sau lock_timeout."""
-    bank = FakeBank([_row("A")], delay=0.5)
+    bank = BlockingBank([_row("A")])
     session = _session(bank, lock_timeout=0.05)
     slow = threading.Thread(target=session.fetch, args=(_dt(1), _dt(2)))
     slow.start()
-    time.sleep(0.05)
+    assert bank.entered.wait(5)
     started = time.monotonic()
     with pytest.raises(BankSessionBusy):
         session.fetch(_dt(1), _dt(2))
-    assert time.monotonic() - started < 0.3
-    slow.join()
+    assert time.monotonic() - started < 3  # rộng tay cho máy CI chậm; không có khoá có hạn thì treo 10 giây
+    bank.release.set()
+    slow.join(5)
     assert [r.refNo for r in session.fetch(_dt(1), _dt(2))] == ["A"]  # hết bận thì dùng lại bình thường
+
+
+def test_refresh_loop_warns_when_the_session_stays_busy(caplog):
+    """Một request MB treo giữ phiên: luồng nền không im lặng mãi mà log cảnh báo, thưa (mỗi BUSY_LOG_EVERY lượt)."""
+    bank = BlockingBank([_row("A")])
+    session = _session(bank, lock_timeout=0.01)
+    stuck = threading.Thread(target=session.fetch, args=(_dt(1), _dt(2)))
+    stuck.start()
+    assert bank.entered.wait(5)
+    cache = StatementCache(session, refresh_seconds=0.01)
+    with caplog.at_level("WARNING"):
+        cache.start()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and "session busy" not in caplog.text:
+            time.sleep(0.01)
+        cache.stop()
+    bank.release.set()
+    stuck.join(5)
+    warnings = [r for r in caplog.records if "session busy" in r.getMessage()]
+    assert warnings, "phiên bận liên tiếp mà không có cảnh báo"
+    assert "3 refreshes in a row" in warnings[0].getMessage()
 
 
 def test_errors_back_off_exponentially_up_to_the_cap():
@@ -346,19 +382,124 @@ def test_success_resets_the_backoff():
 def test_background_refresh_does_not_hammer_logins_while_failing():
     """Mật khẩu sai: luồng nền kéo mỗi 0,01 giây nhưng chỉ đăng nhập lại khi hết thời gian lùi."""
     bank = FakeBank([], fail_times=10_000)
-    cache = StatementCache(_session(bank, retry_base=0.2), refresh_seconds=0.01)
+    cache = StatementCache(_session(bank, retry_base=2.0), refresh_seconds=0.01)
     cache.start()
-    time.sleep(0.5)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and bank.logins == 0:
+        time.sleep(0.01)
+    time.sleep(0.3)  # ~30 lượt làm mới trong lúc còn chờ lùi 2 giây
     cache.stop()
-    assert 1 <= bank.logins <= 3  # 0 giây, ~0,2 giây, ~0,6 giây (lùi gấp đôi)
+    assert bank.logins == 1
+    assert len(bank.fetches) == 1
 
 
-def test_apply_request_timeout_sets_socket_default():
+def test_apply_request_timeout_bounds_requests_without_timeout(monkeypatch):
+    """mbbank gọi requests.post KHÔNG có timeout: với máy chủ nhận kết nối mà không bao giờ trả lời, request phải hết
+    giờ (ReadTimeout) trong khoảng đã đặt, không treo mãi giữ khoá phiên."""
     import socket
 
+    requests = pytest.importorskip("requests")
+    from requests.adapters import HTTPAdapter
+
+    monkeypatch.setattr(HTTPAdapter, "send", HTTPAdapter.send)  # gỡ lớp bọc sau test
     before = socket.getdefaulttimeout()
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    held = []
+    stop = threading.Event()
+
+    def accept_and_ignore():
+        server.settimeout(5)
+        try:
+            conn, _ = server.accept()
+            held.append(conn)  # giữ kết nối, không trả lời
+            stop.wait(10)
+            conn.close()  # không có timeout thì request treo tới đây rồi lỗi kết nối: test đỏ thay vì treo mãi
+        except OSError:
+            pass
+
+    acceptor = threading.Thread(target=accept_and_ignore, daemon=True)
+    acceptor.start()
     try:
-        statement_cache.apply_request_timeout(30)
-        assert socket.getdefaulttimeout() == 30
+        statement_cache.apply_request_timeout(0.5)
+        statement_cache.apply_request_timeout(0.5)  # gọi lại không bọc chồng
+        started = time.monotonic()
+        with pytest.raises(requests.exceptions.ReadTimeout):
+            requests.post(f"http://127.0.0.1:{server.getsockname()[1]}/x", data="{}")
+        assert time.monotonic() - started < 5
     finally:
+        stop.set()
+        for c in held:
+            c.close()
+        server.close()
         socket.setdefaulttimeout(before)
+        statement_cache.apply_request_timeout(statement_cache.DEFAULT_REQUEST_TIMEOUT_SECONDS)
+
+
+class MBBankAPIError(Exception):
+    """Cùng tên lớp lỗi mbbank ném khi MB từ chối một request."""
+
+
+class RejectingBank(FakeBank):
+    """Ngân hàng trả lời được nhưng từ chối khoảng ngày quá dài (MBBankAPIError), như MB với >3 tháng."""
+
+    def getTransactionAccountHistory(self, accountNo, from_date, to_date):
+        if (to_date - from_date).days > 90:
+            self.fetches.append((accountNo, from_date, to_date))
+            raise MBBankAPIError("GW21: range too long")
+        return super().getTransactionAccountHistory(accountNo=accountNo, from_date=from_date, to_date=to_date)
+
+
+def test_request_rejection_on_a_good_session_does_not_back_off():
+    clock = Clock(1000.0)
+    bank = RejectingBank([_row("A")])
+    session = _session(bank, retry_base=20, clock=clock)
+    session.fetch(_dt(1), _dt(2))  # phiên đã đăng nhập được
+    with pytest.raises(MBBankAPIError):
+        session.fetch(datetime.datetime(2026, 1, 1), _dt(2))
+    assert session.retry_delay() == 0
+    assert [r.refNo for r in session.fetch(_dt(1), _dt(2))] == ["A"]  # mọi người khác vẫn dùng phiên bình thường
+    assert session.clients_created == 1
+
+
+def test_rejection_before_any_success_backs_off_like_a_login_failure():
+    """Lỗi khi client chưa từng gọi được (vd sai mật khẩu ném MBBankAPIError) vẫn phải chờ lùi, không đăng nhập liên tục."""
+    clock = Clock(1000.0)
+    bank = RejectingBank([_row("A")])
+    session = _session(bank, retry_base=20, clock=clock)
+    with pytest.raises(MBBankAPIError):
+        session.fetch(datetime.datetime(2026, 1, 1), _dt(2))
+    assert session.retry_delay() == 20
+    with pytest.raises(BankCoolingDown):
+        session.fetch(_dt(1), _dt(2))
+
+
+def test_background_refresh_errors_always_back_off():
+    clock = Clock(1000.0)
+    bank = RejectingBank([_row("A")])
+    session = _session(bank, retry_base=20, clock=clock)
+    session.fetch(_dt(1), _dt(2))
+    with pytest.raises(MBBankAPIError):
+        session.fetch(datetime.datetime(2026, 1, 1), _dt(2), background=True)
+    assert session.retry_delay() == 20
+
+
+def test_client_creation_failure_also_backs_off():
+    clock = Clock(1000.0)
+    calls = []
+
+    def broken_factory():
+        calls.append(1)
+        raise RuntimeError("cannot build client")
+
+    session = MBSession(broken_factory, lambda: "0123", retry_base=20, clock=clock)
+    with pytest.raises(RuntimeError):
+        session.fetch(_dt(1), _dt(2))
+    with pytest.raises(BankCoolingDown):
+        session.fetch(_dt(1), _dt(2))
+    assert len(calls) == 1
+    clock.now += 20
+    with pytest.raises(RuntimeError):
+        session.fetch(_dt(1), _dt(2))
+    assert session.retry_delay() == 40

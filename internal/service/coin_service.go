@@ -21,6 +21,20 @@ import (
 // ErrCoinBankUnavailable (QA4-S7): dịch vụ tra cứu ngân hàng không trả lời (hoặc chưa cấu hình) nên chưa
 // xác minh được giao dịch nạp xu. Handler trả 503 ERR_PAYMENT_PROVIDER_UNAVAILABLE (cùng mã đơn hàng dùng);
 // lỗi gốc chỉ ghi log, không bao giờ trả về người dùng.
+// coinLookupMaxAge — cửa sổ tra một lượt mua xu lùi tối đa chừng này. Lượt PENDING được dùng lại (CreateOrResume) giữ
+// created_at cũ và mã nạp xu không hết hạn, nên cửa sổ có thể lùi hàng tháng; MB từ chối khoảng quá dài (tối đa 3
+// tháng). Khách chuyển khoản thật luôn gần lúc mở lại hộp, nên 90 ngày là đủ.
+const coinLookupMaxAge = 90 * 24 * time.Hour
+
+// coinLookupFrom — đầu cửa sổ tra (ngày giờ VN): ngày tạo lượt mua, nhưng không cũ hơn coinLookupMaxAge.
+func coinLookupFrom(createdAt, now time.Time) time.Time {
+	from := createdAt.Add(-time.Minute)
+	if oldest := now.Add(-coinLookupMaxAge); from.Before(oldest) {
+		from = oldest
+	}
+	return startOfBankDay(from)
+}
+
 // errCoinPurchaseAlreadyProcessed — lượt mua đã rời PENDING (request/job khác vừa xử lý) khi tới bước ghi.
 var errCoinPurchaseAlreadyProcessed = errors.New("purchase already processed")
 
@@ -250,8 +264,9 @@ func (s *CoinService) verifyPendingPurchase(ctx context.Context, purchase *model
 	}
 
 	// Theo NGÀY giờ VN như cửa sổ của đơn hàng (bankLookupWindow): MB lọc sao kê theo ngày VN.
-	toTime := endOfBankDay(time.Now())
-	fromTime := startOfBankDay(purchase.CreatedAt.Add(-time.Minute))
+	now := time.Now()
+	toTime := endOfBankDay(now)
+	fromTime := coinLookupFrom(purchase.CreatedAt, now)
 	// Có hạn như đơn hàng (bankLookupTimeout): gRPC treo thì trả 503, không treo request.
 	lookupCtx, cancel := context.WithTimeout(ctx, bankLookupTimeout)
 	result, err := s.transactionService.CheckTransaction(lookupCtx, *purchase.PaymentReference, fromTime, toTime)
