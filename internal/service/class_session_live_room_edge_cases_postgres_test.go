@@ -74,6 +74,11 @@ func TestClassSessionLiveRoomAdoptsOverlappingManualLivestream_Postgres(t *testi
 	if got.LivestreamSessionID == nil || *got.LivestreamSessionID != manual.ID || got.LivestreamSession.Status != model.LivestreamStatusLive {
 		t.Fatalf("phải gắn và mở phiên tạo tay trùng giờ: %+v", got.LivestreamSession)
 	}
+	// Phiên được nhận làm phòng của buổi: host là giảng viên chính, giờ theo buổi.
+	if l := got.LivestreamSession; l.HostID != f.teacher || !l.ScheduledAt.Equal(liveRoomNow.Add(10*time.Minute)) ||
+		!l.ScheduledEndAt.Equal(liveRoomNow.Add(70*time.Minute)) {
+		t.Fatalf("host và giờ của phiên tạo tay phải theo buổi: %+v", l)
+	}
 	var count int64
 	f.db.Model(&model.LivestreamSession{}).Where("class_id = ?", f.classID).Count(&count)
 	if count != 1 {

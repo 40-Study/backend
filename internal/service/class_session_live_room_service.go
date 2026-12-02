@@ -128,16 +128,26 @@ func (s *ClassSessionLiveRoomService) attachLivestream(ctx context.Context, clas
   ORDER BY abs(extract(epoch FROM l.scheduled_at - ?::timestamptz)), l.id LIMIT 1`, cs.ClassID, end, start, start).Scan(&manual).Error; err != nil {
 			return err
 		}
+		host, err := classSessionHost(tx, &cs)
+		if err != nil {
+			return err
+		}
 		if len(manual) == 1 {
+			// Phiên tạo tay được nhận làm phòng của buổi: giờ và host đi theo buổi (mở đúng T-15 của buổi, người dạy
+			// thay làm host nếu có); lớp không có giảng viên nào thì giữ host cũ.
+			updates := map[string]interface{}{"scheduled_at": start, "scheduled_end_at": end}
+			if host != nil {
+				updates["host_id"] = *host
+			}
+			if err := tx.Model(&model.LivestreamSession{}).Where("id = ?", manual[0]).Updates(updates).Error; err != nil {
+				return err
+			}
 			liveID = &manual[0]
 			return tx.Model(&model.ClassSession{}).Where("id = ?", cs.ID).Update("livestream_session_id", manual[0]).Error
 		}
-		host, err := classSessionHost(tx, &cs)
-		if err != nil || host == nil {
-			if host == nil && err == nil {
-				log.Printf("[LIVE-ROOM] buổi %s: lớp không có giảng viên để làm host, bỏ qua", cs.ID)
-			}
-			return err
+		if host == nil {
+			log.Printf("[LIVE-ROOM] buổi %s: lớp không có giảng viên để làm host, bỏ qua", cs.ID)
+			return nil
 		}
 		id := uuid.New()
 		live := model.LivestreamSession{BaseModel: model.BaseModel{ID: id}, Title: classSessionRoomTitle(&cs), HostID: *host,

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 	"study.com/v1/internal/model"
 	asynq_queue "study.com/v1/internal/queue/asynq"
 )
@@ -15,11 +16,11 @@ import (
 //   - buổi dời mà giờ mới vẫn trong khung mở [bắt đầu - 15 phút, kết thúc): phòng dời theo giờ mới;
 //   - dời ra ngoài khung (xa hơn T-15, hoặc đã qua giờ kết thúc): đóng phòng cũ và bỏ gắn, lượt quét tạo phòng mới lúc
 //     T-15 của giờ mới;
-//   - phòng đã đóng (kết thúc/huỷ) mà buổi còn hiệu lực và chưa hết giờ (mở lại sau huỷ, dời sau khi đã đóng): bỏ gắn để
-//     lượt quét tạo phòng mới.
+//   - phòng đã đóng (kết thúc/huỷ) mà buổi vừa được mở lại sau huỷ, hoặc thật sự dời giờ, và chưa hết giờ: bỏ gắn để
+//     lượt quét tạo phòng mới. Buổi chốt completed (hay sửa trạng thái khác) giữ phòng đã đóng để còn trỏ tới bản ghi.
 //
 // Bỏ gắn có điều kiện (đúng phòng cũ) nên không đè phòng mà lượt quét vừa gắn.
-func (s *ClassSessionLiveRoomService) SyncSession(ctx context.Context, saved *model.ClassSession, now time.Time) error {
+func (s *ClassSessionLiveRoomService) SyncSession(ctx context.Context, saved *model.ClassSession, now time.Time, reactivated bool) error {
 	// Đọc lại hàng: struct của người gọi có thể đọc trước khi lượt quét gắn phòng.
 	var cs model.ClassSession
 	if err := s.db.WithContext(ctx).Take(&cs, "id = ?", saved.ID).Error; err != nil {
@@ -47,13 +48,14 @@ func (s *ClassSessionLiveRoomService) SyncSession(ctx context.Context, saved *mo
 	if err != nil {
 		return err
 	}
+	moved := live.ScheduledAt == nil || !live.ScheduledAt.Equal(start) || live.ScheduledEndAt == nil || !live.ScheduledEndAt.Equal(end)
 	if closed {
-		if now.Before(end) {
+		if cs.Status != model.SessionCompleted && (reactivated || moved) && now.Before(end) {
 			return s.detach(ctx, &cs, live.ID)
 		}
 		return nil
 	}
-	if live.ScheduledAt != nil && live.ScheduledAt.Equal(start) && live.ScheduledEndAt != nil && live.ScheduledEndAt.Equal(end) {
+	if !moved {
 		return nil
 	}
 	if now.Before(start.Add(-asynq_queue.AutoOpenRoomBefore)) || !now.Before(end) {
@@ -62,8 +64,13 @@ func (s *ClassSessionLiveRoomService) SyncSession(ctx context.Context, saved *mo
 		}
 		return s.detach(ctx, &cs, live.ID)
 	}
-	live.ScheduledAt, live.ScheduledEndAt = &start, &end
-	return s.live.repo.Update(ctx, live)
+	return s.setRoomTimes(ctx, s.db.WithContext(ctx), live.ID, start, end)
+}
+
+// setRoomTimes ghi ĐÚNG hai cột giờ của phiên (không Save cả hàng: không hoàn tác start/end mà worker khác vừa ghi).
+func (s *ClassSessionLiveRoomService) setRoomTimes(_ context.Context, db *gorm.DB, liveID uuid.UUID, start, end time.Time) error {
+	return db.Model(&model.LivestreamSession{}).Where("id = ?", liveID).
+		Updates(map[string]interface{}{"scheduled_at": start, "scheduled_end_at": end}).Error
 }
 
 func (s *ClassSessionLiveRoomService) detach(ctx context.Context, cs *model.ClassSession, liveID uuid.UUID) error {

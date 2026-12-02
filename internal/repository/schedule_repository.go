@@ -236,10 +236,10 @@ func (r *ScheduleRepository) GetCancelledScheduledSessions(ctx context.Context, 
 
 // UpdateSession ghi ĐÚNG các cột người gọi đã sửa (tên cột DB), không Save cả hàng: struct đọc trước đó có thể đã cũ
 // (job phòng live vừa gắn livestream_session_id, hoặc vừa chốt completed), Save cả hàng sẽ xoá/hoàn tác các ghi đó.
-// Không truyền cột nào thì không ghi gì.
+// Không truyền cột nào là lỗi lập trình (gọi kiểu Save cũ), trả lỗi thay vì lặng lẽ không ghi.
 func (r *ScheduleRepository) UpdateSession(ctx context.Context, session *model.ClassSession, columns ...string) error {
 	if len(columns) == 0 {
-		return nil
+		return errors.New("UpdateSession: no columns to update")
 	}
 	session.UpdatedAt = time.Now()
 	return r.db.WithContext(ctx).Model(session).Select(append(columns, "updated_at")).Updates(session).Error

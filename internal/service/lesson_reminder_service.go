@@ -128,10 +128,19 @@ func (s *LessonReminderService) deliver(ctx context.Context, occurrence reminder
 		if len(children) > 0 {
 			continue
 		}
-		// Buổi học cụ thể được tự mở phòng đúng T-15 kèm "Phòng học đã mở" cho giảng viên/học viên
-		// (ClassSessionLiveRoomService): thông báo đó thay nhắc "bắt đầu sau 15 phút". Phụ huynh (nhánh trên) vẫn nhận.
+		// Người đã THẬT SỰ nhận "Phòng học đã mở" của buổi (ClassSessionLiveRoomService) không nhận thêm nhắc "bắt đầu
+		// sau 15 phút"; phòng chưa mở được (LiveKit lỗi, lớp không có giảng viên...) thì vẫn nhắc như cũ. Phụ huynh (nhánh
+		// trên) không nhận thông báo phòng nên luôn được nhắc.
 		if mins > 0 && occurrence.ReferenceType == "class_session" {
-			continue
+			var opened int64
+			if err := s.db.WithContext(ctx).Raw(`SELECT count(*) FROM live_room_opened_receipts r
+  JOIN class_sessions cs ON cs.livestream_session_id = r.livestream_session_id
+  WHERE cs.id = ? AND r.user_id = ?`, occurrence.ID, userID).Scan(&opened).Error; err != nil {
+				return err
+			}
+			if opened > 0 {
+				continue
+			}
 		}
 		referenceType := occurrence.ReferenceType
 		recipientContent := content

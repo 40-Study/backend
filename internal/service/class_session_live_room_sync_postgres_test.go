@@ -45,7 +45,7 @@ func TestClassSessionLiveRoomFollowsReschedule_Postgres(t *testing.T) {
 
 	// Dời sớm 5 phút, vẫn trong khung mở: cùng phòng, giờ mới.
 	moveClassSession(t, f, &cs, day, "10:05", "11:00")
-	if err := rooms.SyncSession(ctx, &cs, liveRoomNow); err != nil {
+	if err := rooms.SyncSession(ctx, &cs, liveRoomNow, false); err != nil {
 		t.Fatal(err)
 	}
 	got := reloadClassSession(t, f, cs.ID)
@@ -57,7 +57,7 @@ func TestClassSessionLiveRoomFollowsReschedule_Postgres(t *testing.T) {
 
 	// Dời sang 13:00 (ngoài khung): phòng cũ huỷ + bỏ gắn; lượt quét lúc 12:46 tạo phòng mới cho giờ mới.
 	moveClassSession(t, f, &cs, day, "13:00", "14:00")
-	if err := rooms.SyncSession(ctx, &cs, liveRoomNow); err != nil {
+	if err := rooms.SyncSession(ctx, &cs, liveRoomNow, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := reloadClassSession(t, f, cs.ID); got.LivestreamSessionID != nil {

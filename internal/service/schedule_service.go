@@ -68,7 +68,7 @@ type ScheduleService struct {
 	// parentNotice (lane BE-TRACK): báo phụ huynh khi con vắng/muộn — schedule_parent_notice.go.
 	parentNotice attendanceNoticeSender
 	// liveRoomSync: xem SetLiveRoomSync (schedule_live_room_hook.go).
-	liveRoomSync func(ctx context.Context, session *model.ClassSession, now time.Time) error
+	liveRoomSync func(ctx context.Context, session *model.ClassSession, now time.Time, reactivated bool) error
 }
 
 func NewScheduleService(
@@ -652,11 +652,14 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 		columns = append(columns, "notes")
 	}
 
-	if err := s.repo.UpdateSession(ctx, session, columns...); err != nil {
-		return nil, err
+	if len(columns) > 0 {
+		if err := s.repo.UpdateSession(ctx, session, columns...); err != nil {
+			return nil, err
+		}
 	}
 	if req.Date != nil || req.StartTime != nil || req.EndTime != nil || req.Status != nil {
-		s.syncLiveRoom(ctx, session) // chỉ ngày/giờ/trạng thái ảnh hưởng phòng live; sửa ghi chú, chủ đề thì không
+		// Chỉ ngày/giờ/trạng thái ảnh hưởng phòng live; sửa ghi chú, chủ đề thì không.
+		s.syncLiveRoomChange(ctx, session, reactivated)
 	}
 
 	s.invalidateSessionCache(ctx, session.ClassID)
