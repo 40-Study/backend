@@ -118,7 +118,7 @@ func TestParentBuy_PaidSelfPaced_ChildOwnsOrderAndIsEnrolled_Postgres(t *testing
 		t.Fatalf("đơn: user=%s beneficiary=%s buyer=%s status=%s; muốn con/con/phụ huynh/pending",
 			saved.UserID, saved.BeneficiaryUserID, saved.BuyerID, saved.Status)
 	}
-	if !order.PurchasedByParent || order.BuyerID != f.parent.ID || order.PaymentState != dto.PaymentStatePending {
+	if !order.PurchasedByParent || order.PurchaserID != f.parent.ID || order.PaymentState != dto.PaymentStatePending {
 		t.Fatalf("response: %+v; muốn purchased_by_parent, buyer = phụ huynh, pending", order)
 	}
 

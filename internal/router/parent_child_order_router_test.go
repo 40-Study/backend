@@ -88,6 +88,9 @@ func TestParentChildOrderRoute_CreatesWithKeyAndKeepsC6(t *testing.T) {
 	if st, b := post(path, "", body); st != fiber.StatusBadRequest || !strings.Contains(b, "ERR_IDEMPOTENCY_KEY_REQUIRED") || svc.calls != 0 {
 		t.Fatalf("thiếu key: %d %s (gọi %d lần)", st, b, svc.calls)
 	}
+	if st, b := post(path, strings.Repeat("k", 129), body); st != fiber.StatusBadRequest || !strings.Contains(b, "IDEMPOTENCY_KEY_INVALID") || svc.calls != 0 {
+		t.Fatalf("key quá dài: %d %s", st, b)
+	}
 	if st, b := post(path, "k-1", `{"course_ids":[]}`); st != fiber.StatusBadRequest || !strings.Contains(b, "ERR_VALIDATION") || svc.calls != 0 {
 		t.Fatalf("không có khoá: %d %s", st, b)
 	}

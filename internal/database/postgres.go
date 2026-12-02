@@ -63,6 +63,11 @@ func Migrate(db *gorm.DB) error {
 	if err := migrateInstantColumnsUp(db); err != nil {
 		return err
 	}
+	// orders.buyer_id / beneficiary_user_id (phụ huynh mua cho con): điền + NOT NULL trước AutoMigrate, xem
+	// order_buyer_beneficiary_backfill.go.
+	if err := migrateOrderBuyerBeneficiaryColumns(db); err != nil {
+		return err
+	}
 
 	if err := db.AutoMigrate(
 		// ===== 1. Base Tables (độc lập) =====

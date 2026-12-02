@@ -515,6 +515,9 @@ func (s *OrderService) createOrder(ctx context.Context, userID uuid.UUID, req dt
 			if err := rejectChildOpenOrders(txDB, userID, courseIDs); err != nil {
 				return err
 			}
+			if err := rejectChildScheduleClashes(ctx, txDB, userID, courseIDs, classPicks, opts.clashes); err != nil {
+				return err
+			}
 		} else {
 			reuseID, repriced, err = findReusableOpenOrder(txDB, userID, courseIDs, req.CouponCode, totalAmount, discountAmount)
 			if err != nil {
@@ -784,6 +787,16 @@ func (s *OrderService) CancelOrder(ctx context.Context, userID, orderID uuid.UUI
 	if order.UserID != userID && !isAdmin {
 		return ErrOrderForbidden
 	}
+	// Đơn phụ huynh mua cho con: con xem và trả được nhưng không huỷ; phụ huynh huỷ qua CancelOrderAsPurchaser.
+	if !isAdmin && order.BoughtForSomeoneElse() {
+		return ErrParentCreatedOrder
+	}
+	return s.cancelLoadedOrder(ctx, order, orderID, reason)
+}
+
+// cancelLoadedOrder: phần huỷ chung sau khi đã kiểm quyền (chủ đơn/admin, hoặc phụ huynh đã đặt đơn cho con).
+func (s *OrderService) cancelLoadedOrder(ctx context.Context, order *model.Order, orderID uuid.UUID, reason string) error {
+	var err error
 
 	// Review #76 vòng 3 MAJOR 3 (quyết định chủ dự án): đơn processing đã có mã chuyển khoản có thể
 	// đã được trả tiền. TRƯỚC ĐÂY huỷ thẳng sang cancelled, tiền mất dấu vết. Giờ đối chiếu ngân hàng
@@ -1099,7 +1112,7 @@ func (s *OrderService) toOrderResponseWith(order *model.Order, items []model.Ord
 		RefundReason:         order.RefundReason,
 		RefundTransactionRef: order.RefundTransactionRef,
 		RefundedAt:           order.RefundedAt,
-		BuyerID:              order.BuyerID,
+		PurchaserID:          order.BuyerID,
 		BeneficiaryUserID:    order.BeneficiaryUserID,
 		PurchasedByParent:    order.BoughtForSomeoneElse(),
 	}
@@ -1192,6 +1205,10 @@ func findReusableOpenOrder(txDB *gorm.DB, userID uuid.UUID, courseIDs []uuid.UUI
 		return uuid.Nil, nil, err
 	}
 	if !sameCourseSet(itemCourseIDs, courseIDs) {
+		return uuid.Nil, nil, ErrOrderInProgress
+	}
+	// Đơn phụ huynh đặt cho người học: người học được trả nguyên đơn đó, không được đổi giá/voucher của phụ huynh.
+	if order.BoughtForSomeoneElse() && (!order.TotalAmount.Equal(totalAmount) || !order.DiscountAmount.Equal(discountAmount)) {
 		return uuid.Nil, nil, ErrOrderInProgress
 	}
 	// So bằng Equal (giá trị), không so chuỗi: decimal đọc từ numeric(12,2) có thể mang scale khác

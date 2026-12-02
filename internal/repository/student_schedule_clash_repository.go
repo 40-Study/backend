@@ -61,18 +61,23 @@ ORDER BY a.date, b.start_time
 LIMIT 1`
 
 // FindClash trả lần trùng đầu tiên giữa lớp classID và các lớp học viên đang học (GetStudentClassIDs: còn là thành viên,
-// lớp chưa xoá, khoá theo lớp còn ghi danh), hoặc nil khi không trùng. Xét cả lịch lặp tuần lẫn buổi cụ thể.
-func (r *StudentScheduleClashRepository) FindClash(ctx context.Context, studentID, classID uuid.UUID) (*ScheduleClash, error) {
+// lớp chưa xoá, khoá theo lớp còn ghi danh) cộng `also` (lớp đã chọn trong đơn mở khác / cùng đơn), hoặc nil khi không
+// trùng. Xét cả lịch lặp tuần lẫn buổi cụ thể. `db`: transaction tạo đơn (nil = kết nối thường).
+func (r *StudentScheduleClashRepository) FindClash(ctx context.Context, db *gorm.DB, studentID, classID uuid.UUID, also []uuid.UUID) (*ScheduleClash, error) {
+	if db == nil {
+		db = r.db
+	}
 	mine, err := r.schedule.GetStudentClassIDs(ctx, studentID)
 	if err != nil {
 		return nil, fmt.Errorf("student classes: %w", err)
 	}
+	mine = append(mine, also...)
 	if len(mine) == 0 {
 		return nil, nil
 	}
 	for _, q := range []string{weeklyClashSQL, sessionClashSQL} {
 		var rows []ScheduleClash
-		if err := r.db.WithContext(ctx).Raw(q, classID, mine).Scan(&rows).Error; err != nil {
+		if err := db.WithContext(ctx).Raw(q, classID, mine).Scan(&rows).Error; err != nil {
 			return nil, fmt.Errorf("schedule clash: %w", err)
 		}
 		if len(rows) > 0 {

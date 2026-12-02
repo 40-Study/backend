@@ -1,54 +1,78 @@
 package database
 
-// Test Postgres THẬT cho orders.buyer_id / beneficiary_user_id (order_buyer_beneficiary_backfill.go), chạy qua Migrate
-// như lúc API khởi động: đơn cũ (cột NULL) được điền = user_id, chạy lại không đổi gì, hai cột NOT NULL, và CHECK chặn
-// đơn ghi danh người khác với chủ đơn.
+// Test Postgres THẬT cho orders.buyer_id / beneficiary_user_id (order_buyer_beneficiary_backfill.go) qua Migrate đầy đủ
+// như lúc API khởi động: DB cũ (chưa có cột) được điền = user_id và NOT NULL; chạy Migrate lần nữa KHÔNG đụng lại
+// (AutoMigrate không DROP NOT NULL, CHECK không bị xoá/tạo lại); CHECK chặn đơn ghi danh người khác chủ đơn.
 
 import (
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/testutil/pgtest"
 )
 
-func TestOrderBuyerBeneficiaryBackfill_Postgres(t *testing.T) {
+func orderCheckOID(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+	var oid int64
+	db.Raw(`SELECT c.oid FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+		WHERE c.conname = 'chk_orders_beneficiary_is_owner' AND t.relnamespace = current_schema()::regnamespace`).Scan(&oid)
+	return oid
+}
+
+func orderBuyerNullable(t *testing.T, db *gorm.DB) []string {
+	t.Helper()
+	var cols []string
+	db.Raw(`SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'orders'
+		AND column_name IN ('buyer_id', 'beneficiary_user_id') AND is_nullable = 'YES'`).Scan(&cols)
+	return cols
+}
+
+func TestOrderBuyerBeneficiaryMigration_Postgres(t *testing.T) {
 	db := pgtest.IsolatedSchema(t, Migrate)
 	owner := backfillUser(t, db, "buyer-owner")
 	parent := backfillUser(t, db, "buyer-parent")
 
-	// Đơn "cũ": tạo xong đưa hai cột về NULL như trước khi có cột.
-	if err := db.Exec("ALTER TABLE orders ALTER COLUMN buyer_id DROP NOT NULL, ALTER COLUMN beneficiary_user_id DROP NOT NULL").Error; err != nil {
-		t.Fatal(err)
-	}
+	// DB "cũ": có đơn, chưa có hai cột (bỏ CHECK và cột sau khi tạo đơn).
 	old := model.Order{UserID: owner, OrderNumber: "QA-BB-" + uuid.NewString()[:12], Status: "completed",
 		Subtotal: decimal.NewFromInt(100000), TotalAmount: decimal.NewFromInt(100000)}
 	if err := db.Create(&old).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("UPDATE orders SET buyer_id = NULL, beneficiary_user_id = NULL WHERE id = ?", old.ID).Error; err != nil {
+	if err := db.Exec(`ALTER TABLE orders DROP CONSTRAINT chk_orders_beneficiary_is_owner;
+		ALTER TABLE orders DROP COLUMN buyer_id, DROP COLUMN beneficiary_user_id`).Error; err != nil {
 		t.Fatal(err)
 	}
 
-	for i := 0; i < 2; i++ { // idempotent
-		if err := RunPostMigrations(db); err != nil {
-			t.Fatalf("RunPostMigrations lần %d: %v", i+1, err)
-		}
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate trên DB cũ: %v", err)
 	}
 	var got model.Order
 	if err := db.First(&got, "id = ?", old.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if got.BuyerID != owner || got.BeneficiaryUserID != owner {
-		t.Fatalf("đơn cũ sau backfill: buyer=%s beneficiary=%s, muốn cả hai = chủ đơn %s", got.BuyerID, got.BeneficiaryUserID, owner)
+		t.Fatalf("đơn cũ: buyer=%s beneficiary=%s, muốn cả hai = chủ đơn %s", got.BuyerID, got.BeneficiaryUserID, owner)
+	}
+	if cols := orderBuyerNullable(t, db); len(cols) != 0 {
+		t.Fatalf("cột còn nullable: %v", cols)
+	}
+	checkOID := orderCheckOID(t, db)
+	if checkOID == 0 {
+		t.Fatal("thiếu chk_orders_beneficiary_is_owner")
 	}
 
-	var nullable []string
-	db.Raw(`SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'orders'
-		AND column_name IN ('buyer_id', 'beneficiary_user_id') AND is_nullable = 'YES'`).Scan(&nullable)
-	if len(nullable) != 0 {
-		t.Fatalf("cột còn nullable: %v", nullable)
+	// Khởi động lần nữa: không còn gì để làm, CHECK giữ nguyên (cùng OID), cột vẫn NOT NULL.
+	if err := Migrate(db); err != nil {
+		t.Fatalf("Migrate lần 2: %v", err)
+	}
+	if cols := orderBuyerNullable(t, db); len(cols) != 0 {
+		t.Fatalf("Migrate lần 2 làm cột nullable: %v", cols)
+	}
+	if oid := orderCheckOID(t, db); oid != checkOID {
+		t.Fatalf("Migrate lần 2 tạo lại CHECK (oid %d -> %d), muốn giữ nguyên", checkOID, oid)
 	}
 
 	// Đơn phụ huynh mua cho con hợp lệ; đơn ghi danh người khác chủ đơn bị CHECK chặn.

@@ -31,16 +31,30 @@ func SetupParentTuitionRoutes(api fiber.Router, cfg *config.Config, h *handler.P
 	orders.Get("/:orderId/payment-status", h.GetPaymentStatus)
 	orders.Post("/:orderId/check-payment", h.CheckPayment)
 	orders.Get("/:orderId/receipt", h.DownloadReceipt)
+	// Phụ huynh huỷ đơn chính mình đã mua cho con (con không huỷ được đơn đó).
+	orders.Post("/:orderId/cancel", h.CancelChildOrder)
 }
 
 // requireIdempotencyKey: route thanh toán hộ BẮT BUỘC Idempotency-Key (middleware Idempotency coi thiếu header là hành
 // vi cũ, không chống gửi lại).
+// maxIdempotencyKeyLen: như middleware.Idempotency (idempotencyMaxKeyLen).
+const maxIdempotencyKeyLen = 128
+
 func requireIdempotencyKey() fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		if strings.TrimSpace(c.Get(middleware.IdempotencyKeyHeader)) == "" {
+		key := strings.TrimSpace(c.Get(middleware.IdempotencyKeyHeader))
+		if key == "" {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 				"code":    "ERR_IDEMPOTENCY_KEY_REQUIRED",
 				"message": "Thiếu header Idempotency-Key cho yêu cầu thanh toán.",
+			})
+		}
+		// Cùng giới hạn với middleware.Idempotency. Key được lưu (đơn mua cho con: kèm tiền tố phụ huynh) vào cột
+		// varchar(255), key quá dài từng thành lỗi DB 500.
+		if len(key) > maxIdempotencyKeyLen {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"code":    "IDEMPOTENCY_KEY_INVALID",
+				"message": "Idempotency-Key quá dài (tối đa 128 ký tự).",
 			})
 		}
 		return c.Next()

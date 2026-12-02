@@ -71,9 +71,10 @@ type OrderResponse struct {
 	// Buyer (QA4-A08, contract 5): người mua, chỉ có ở GET /orders/:id (admin xem đơn bất kỳ; chủ đơn thấy
 	// chính mình). Danh sách đơn không có trường này.
 	Buyer *OrderBuyer `json:"buyer,omitempty"`
-	// BuyerID / BeneficiaryUserID: người trả đơn và người được ghi danh (phụ huynh mua cho con: buyer = phụ huynh,
-	// beneficiary = con = chủ đơn). PurchasedByParent: buyer khác người học. PurchasedBy: tên người trả, chỉ ở chi tiết đơn.
-	BuyerID           uuid.UUID   `json:"buyer_id"`
+	// LƯU Ý: `buyer` (ở trên, giữ tên cũ) là CHỦ ĐƠN = người học. Người đặt đơn khi khác người học (phụ huynh mua cho
+	// con) là `purchaser_id` / `purchased_by`. PurchaserID = orders.buyer_id (bằng chủ đơn khi tự mua); BeneficiaryUserID =
+	// người được ghi danh (= chủ đơn). PurchasedByParent: người đặt khác người học. PurchasedBy: người đặt, chỉ ở chi tiết.
+	PurchaserID       uuid.UUID   `json:"purchaser_id"`
 	BeneficiaryUserID uuid.UUID   `json:"beneficiary_user_id"`
 	PurchasedByParent bool        `json:"purchased_by_parent,omitempty"`
 	PurchasedBy       *OrderBuyer `json:"purchased_by,omitempty"`
@@ -232,6 +233,10 @@ type AdminOrderListItem struct {
 	// LateRefunds (L6 mục 3): từng khoản tiền về muộn của đơn (số khoản chờ hoàn, tổng tiền, mã giao
 	// dịch). nil khi đơn chưa từng nhận tiền về muộn. refund_needed / late_refunded_at giữ nguyên nghĩa.
 	LateRefunds *LateRefundSummary `json:"late_refunds,omitempty"`
+	// Đơn phụ huynh mua cho con (người đặt khác chủ đơn): người đặt, để admin xử lý hoàn tiền biết ai đã đặt/trả.
+	PurchasedByParent bool       `json:"purchased_by_parent,omitempty"`
+	PurchaserID       *uuid.UUID `json:"purchaser_id,omitempty"`
+	PurchaserEmail    string     `json:"purchaser_email,omitempty"`
 }
 
 // LateRefundSummary — các khoản tiền về muộn của một đơn, cho trang admin đơn hàng.

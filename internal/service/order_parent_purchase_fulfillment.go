@@ -34,21 +34,24 @@ func parentPurchaseFulfilled(ctx context.Context, tx *gorm.DB, order *model.Orde
 	}
 	db := tx.WithContext(ctx)
 
-	var active int64
-	if err := db.Model(&model.ParentStudentRelation{}).
-		Where("parent_user_id = ? AND student_user_id = ? AND status = ?", order.BuyerID, order.UserID, model.ParentStudentStatusActive).
-		Count(&active).Error; err != nil {
-		log.Printf("[ParentPurchase] đơn %s: không kiểm được liên kết lúc ghi danh: %v", order.ID, err)
-	} else if active == 0 {
+	// Kiểm liên kết cũng trong SAVEPOINT: lỗi SQL ở đây (ctx huỷ, lock timeout) không được làm hỏng transaction ghi danh.
+	withSavepoint(db, "parent_purchase_link_check", func(sp *gorm.DB) error {
+		var active int64
+		if err := sp.Model(&model.ParentStudentRelation{}).
+			Where("parent_user_id = ? AND student_user_id = ? AND status = ?", order.BuyerID, order.UserID, model.ParentStudentStatusActive).
+			Count(&active).Error; err != nil {
+			return fmt.Errorf("check parent link: %w", err)
+		}
+		if active > 0 {
+			return nil
+		}
 		log.Printf("[ParentPurchase] đơn %s: liên kết phụ huynh %s - con %s không còn active lúc ghi danh", order.ID, order.BuyerID, order.UserID)
-		withSavepoint(db, "parent_purchase_link_marker", func(sp *gorm.DB) error {
-			actor := order.BuyerID.String()
-			return sp.Create(&model.OrderStatusHistory{
-				ID: uuid.New(), CreatedAt: time.Now(), OrderID: order.ID, FromStatus: order.Status, ToStatus: buyerLinkInactiveStatus,
-				Reason: "Parent-child link was no longer active when the paid order was fulfilled", Actor: &actor,
-			}).Error
-		})
-	}
+		actor := order.BuyerID.String()
+		return sp.Create(&model.OrderStatusHistory{
+			ID: uuid.New(), CreatedAt: time.Now(), OrderID: order.ID, FromStatus: order.Status, ToStatus: buyerLinkInactiveStatus,
+			Reason: "Parent-child link was no longer active when the paid order was fulfilled", Actor: &actor,
+		}).Error
+	})
 
 	withSavepoint(db, "parent_purchase_notify", func(sp *gorm.DB) error {
 		return createParentPurchaseNotifications(sp, order, items)
@@ -80,7 +83,7 @@ func createParentPurchaseNotifications(db *gorm.DB, order *model.Order, items []
 		{
 			ID: uuid.New(), CreatedAt: time.Now(), UserID: order.UserID, NotificationType: "payment_success",
 			Title:         "Phụ huynh đã mua khoá học cho bạn",
-			Content:       fmt.Sprintf("%s đã mua khoá học %s cho bạn. Bạn đã được ghi danh và có thể vào học ngay.", parentName, courses),
+			Content:       fmt.Sprintf("%s đã mua khoá học %s cho bạn. Bạn đã được ghi danh vào khoá học.", parentName, courses),
 			ReferenceType: &refType, ReferenceID: &order.ID, Data: datatypes.JSON(data),
 		},
 		{

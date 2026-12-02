@@ -6,9 +6,11 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/repository"
@@ -22,7 +24,8 @@ const (
 )
 
 type childOrderCreator interface {
-	CreateOrderForChild(ctx context.Context, parentID, childID uuid.UUID, req dto.CreateOrderRequest) (*dto.OrderResponse, error)
+	CreateOrderForChild(ctx context.Context, parentID, childID uuid.UUID, req dto.CreateOrderRequest, clashes scheduleClashFinder) (*dto.OrderResponse, error)
+	CancelOrderAsPurchaser(ctx context.Context, parentID, childID, orderID uuid.UUID, reason string) error
 }
 
 type cohortChecker interface {
@@ -30,7 +33,7 @@ type cohortChecker interface {
 }
 
 type scheduleClashFinder interface {
-	FindClash(ctx context.Context, studentID, classID uuid.UUID) (*repository.ScheduleClash, error)
+	FindClash(ctx context.Context, db *gorm.DB, studentID, classID uuid.UUID, also []uuid.UUID) (*repository.ScheduleClash, error)
 }
 
 // SetPurchase bật mua cho con. Tách khỏi constructor để các test trả hộ sẵn có không phải dựng thêm phụ thuộc.
@@ -38,8 +41,9 @@ func (s *ParentTuitionService) SetPurchase(creator childOrderCreator, cohorts co
 	s.creator, s.cohorts, s.clashes = creator, cohorts, clashes
 }
 
-// CreateChildOrder: kiểm liên kết + quyền thanh toán, mỗi khoá theo lớp phải có lớp và lớp không trùng giờ với lớp con
-// đang học, rồi tạo đơn mua ngay cho con (người trả = phụ huynh). Con đã học khoá / đang có đơn mở cho khoá: 409.
+// CreateChildOrder: kiểm liên kết + quyền thanh toán, mỗi khoá theo lớp phải có lớp, rồi tạo đơn mua ngay cho con
+// (người đặt = phụ huynh). Trùng lịch (lớp con đang học, lớp ở đơn mở khác, lớp khác trong cùng đơn), con đã học khoá,
+// con đang có đơn mở cho khoá: 409, kiểm trong transaction tạo đơn (OrderService.createOrder).
 func (s *ParentTuitionService) CreateChildOrder(ctx context.Context, parentID, childID uuid.UUID, idempotencyKey string, req dto.ParentChildOrderRequest) (*dto.ParentChildOrderDTO, error) {
 	if err := s.requirePayer(ctx, parentID, childID); err != nil {
 		return nil, err
@@ -69,29 +73,37 @@ func (s *ParentTuitionService) CreateChildOrder(ctx context.Context, parentID, c
 		if !cohort {
 			continue
 		}
-		classID, ok := picks[courseID]
-		if !ok {
+		if _, ok := picks[courseID]; !ok {
 			known := apperr.BadRequestCode(ClassRequiredCode, "Khoá học này học theo lớp. Hãy chọn lớp cho con.")
 			known.Fields = map[string]any{"course_id": courseID}
 			return nil, known
-		}
-		clash, err := s.clashes.FindClash(ctx, childID, classID)
-		if err != nil {
-			return nil, err
-		}
-		if clash != nil {
-			return nil, scheduleConflictError(courseID, classID, clash)
 		}
 	}
 
 	order, err := s.creator.CreateOrderForChild(ctx, parentID, childID, dto.CreateOrderRequest{
 		Source: "buy_now", CourseIDs: req.CourseIDs, ClassSelections: req.ClassSelections,
 		CouponCode: req.CouponCode, Note: req.Note, IdempotencyKey: idempotencyKey,
-	})
+	}, s.clashes)
 	if err != nil {
 		return nil, err
 	}
 	return &dto.ParentChildOrderDTO{OrderResponse: *order, PaymentState: orderPaymentState(order, s.now())}, nil
+}
+
+// CancelChildOrder: phụ huynh huỷ đơn chính mình đã mua cho con (con không huỷ được đơn đó). Cần liên kết + quyền thanh
+// toán như các thao tác đơn khác của phụ huynh. Đơn có mã chuyển khoản được đối chiếu ngân hàng trước khi huỷ.
+func (s *ParentTuitionService) CancelChildOrder(ctx context.Context, parentID, childID, orderID uuid.UUID, reason string) error {
+	if err := s.requirePayer(ctx, parentID, childID); err != nil {
+		return err
+	}
+	if s.creator == nil {
+		return fmt.Errorf("parent purchase is not configured")
+	}
+	err := s.creator.CancelOrderAsPurchaser(ctx, parentID, childID, orderID, reason)
+	if errors.Is(err, ErrOrderNotFound) {
+		return apperr.NotFound("Không tìm thấy đơn hàng.")
+	}
+	return err
 }
 
 func scheduleConflictError(courseID, classID uuid.UUID, clash *repository.ScheduleClash) error {
@@ -100,7 +112,7 @@ func scheduleConflictError(courseID, classID uuid.UUID, clash *repository.Schedu
 		when = fmt.Sprintf("ngày %s, %s–%s", vnDate(clash.Date), clash.StartTime, clash.EndTime)
 	}
 	known := apperr.ConflictCode(ScheduleConflictCode,
-		fmt.Sprintf("Lớp này trùng giờ với lớp %s con đang học (%s). Hãy chọn lớp khác.", clash.ClassName, when))
+		fmt.Sprintf("Lớp này trùng giờ với lớp %s con đang học hoặc đã chọn (%s). Hãy chọn lớp khác.", clash.ClassName, when))
 	known.Fields = map[string]any{
 		"course_id": courseID, "class_id": classID,
 		"conflict_class_id": clash.ClassID, "conflict_class_name": clash.ClassName,

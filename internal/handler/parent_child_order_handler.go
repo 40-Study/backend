@@ -33,6 +33,26 @@ func (h *ParentTuitionHandler) CreateChildOrder(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"message": "success", "data": order})
 }
 
+// CancelChildOrder POST /parent/children/:id/orders/:orderId/cancel — phụ huynh huỷ đơn chính mình đã mua cho con.
+// Body tuỳ chọn { "reason": "..." }.
+func (h *ParentTuitionHandler) CancelChildOrder(c *fiber.Ctx) error {
+	parentID, childID, orderID, ok, err := parentOrderIDs(c)
+	if !ok {
+		return err
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = c.BodyParser(&req)
+	if svcErr := h.svc.CancelChildOrder(c.Context(), parentID, childID, orderID, strings.TrimSpace(req.Reason)); svcErr != nil {
+		if errors.Is(svcErr, service.ErrInvalidStateTransition) {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"code": "ERR_ORDER_NOT_CANCELLABLE", "message": "Đơn này không còn huỷ được."})
+		}
+		return respondParentPaymentError(c, svcErr)
+	}
+	return parentSuccess(c, fiber.Map{"order_id": orderID, "status": "cancelled"})
+}
+
 // respondChildOrderError: cùng mã lỗi như POST /orders cho các lỗi chung (voucher, đơn đang đối chiếu, khoá ngừng bán,
 // lớp đầy...). Lỗi nghiệp vụ đã biết khác đi qua KnownError (liên kết, quyền, đã học, đơn mở, trùng lịch, chưa chọn lớp).
 func respondChildOrderError(c *fiber.Ctx, err error) error {

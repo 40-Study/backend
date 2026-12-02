@@ -480,7 +480,7 @@ func RunPostMigrations(db *gorm.DB) error {
 		return err
 	}
 	// Người mua / người học của đơn (phụ huynh mua cho con), xem order_buyer_beneficiary_backfill.go.
-	if err := runOrderBuyerBeneficiaryBackfill(db); err != nil {
+	if err := ensureOrderBeneficiaryCheck(db); err != nil {
 		return err
 	}
 

@@ -23,6 +23,9 @@ type createOrderOptions struct {
 	buyerID uuid.UUID
 	// forChild: phụ huynh mua cho con: con đã học khoá hoặc đang có đơn mở cho khoá thì chặn, không tái dùng đơn đang mở.
 	forChild bool
+	// clashes: kiểm lớp chọn không trùng giờ với lớp con đang học, lớp đã chọn ở đơn mở khác và các lớp khác trong
+	// cùng đơn. Chạy trong transaction, sau khoá advisory theo người học.
+	clashes scheduleClashFinder
 }
 
 const (
@@ -31,6 +34,23 @@ const (
 	// ChildOrderOpenCode: con đang có đơn chưa thanh toán chứa khoá này (409); phụ huynh trả đơn đó ở tab Học phí.
 	ChildOrderOpenCode = "ERR_CHILD_ORDER_OPEN"
 )
+
+// ErrParentCreatedOrder: con (chủ đơn) huỷ đơn phụ huynh đã đặt cho mình. Con vẫn xem và thanh toán được.
+var ErrParentCreatedOrder = apperr.ForbiddenCode("ERR_ORDER_CREATED_BY_PARENT",
+	"Đơn này do phụ huynh tạo cho bạn nên chỉ phụ huynh huỷ được. Bạn vẫn có thể thanh toán đơn.")
+
+// CancelOrderAsPurchaser: phụ huynh huỷ đơn CHÍNH MÌNH đã đặt cho con (gọi sau khi đã kiểm liên kết). Đơn không phải
+// của con: 404; đơn con tự tạo hoặc phụ huynh khác đặt: 403 (phụ huynh không huỷ thay con).
+func (s *OrderService) CancelOrderAsPurchaser(ctx context.Context, parentID, childID, orderID uuid.UUID, reason string) error {
+	order, err := s.orderRepo.GetByID(orderID)
+	if err != nil || order.UserID != childID {
+		return ErrOrderNotFound
+	}
+	if !order.BoughtForSomeoneElse() || order.BuyerID != parentID {
+		return apperr.ForbiddenCode("ERR_NOT_ORDER_PURCHASER", "Bạn chỉ huỷ được đơn do chính bạn mua cho con.")
+	}
+	return s.cancelLoadedOrder(ctx, order, orderID, reason)
+}
 
 // childEnrolledError: 409 ERR_ALREADY_ENROLLED kèm course_id, đồng thời errors.Is(err, ErrAlreadyEnrolled).
 func childEnrolledError(courseID uuid.UUID) error {
@@ -49,12 +69,13 @@ func childOrderOpenError(orderID uuid.UUID) error {
 // CreateOrderForChild tạo đơn mua ngay cho con, người trả là phụ huynh. Gọi SAU khi đã kiểm liên kết và quyền thanh
 // toán (ParentTuitionService.CreateChildOrder). Idempotency-key được tách không gian theo phụ huynh để không đụng key
 // con tự gửi cho đơn của mình.
-func (s *OrderService) CreateOrderForChild(ctx context.Context, parentID, childID uuid.UUID, req dto.CreateOrderRequest) (*dto.OrderResponse, error) {
+func (s *OrderService) CreateOrderForChild(ctx context.Context, parentID, childID uuid.UUID, req dto.CreateOrderRequest,
+	clashes scheduleClashFinder) (*dto.OrderResponse, error) {
 	req.Source = "buy_now"
 	if req.IdempotencyKey != "" {
 		req.IdempotencyKey = "parent:" + parentID.String() + ":" + req.IdempotencyKey
 	}
-	return s.createOrder(ctx, childID, req, createOrderOptions{buyerID: parentID, forChild: true})
+	return s.createOrder(ctx, childID, req, createOrderOptions{buyerID: parentID, forChild: true, clashes: clashes})
 }
 
 // rejectEnrolledCourses: người học đã có ghi danh còn hiệu lực (chưa xoá, chưa hết hạn) ở một trong các khoá.
@@ -86,10 +107,7 @@ func rejectChildOpenOrders(txDB *gorm.DB, userID uuid.UUID, courseIDs []uuid.UUI
 		return held
 	}
 	var open []model.Order
-	err := txDB.
-		Where("user_id = ? AND status IN ('pending','processing')", userID).
-		Where("(status = 'processing' AND payment_transaction_id IS NOT NULL AND payment_transaction_id <> '') OR (payment_code_expired_at IS NOT NULL AND payment_code_expired_at >= ?) OR (payment_code_expired_at IS NULL AND created_at >= ?)",
-			now, now.Add(-pendingOrderDefaultTTL)).
+	err := openOrdersOf(txDB, userID, now).
 		Where("EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = orders.id AND oi.course_id IN ?)", courseIDs).
 		Order("created_at").Limit(1).Find(&open).Error
 	if err != nil {
@@ -97,6 +115,46 @@ func rejectChildOpenOrders(txDB *gorm.DB, userID uuid.UUID, courseIDs []uuid.UUI
 	}
 	if len(open) > 0 {
 		return childOrderOpenError(open[0].ID)
+	}
+	return nil
+}
+
+// openOrdersOf: đơn còn mở của người học (cùng điều kiện findReusableOpenOrder: chờ thanh toán còn hạn, hoặc đã có giao
+// dịch đang đối chiếu).
+func openOrdersOf(txDB *gorm.DB, userID uuid.UUID, now time.Time) *gorm.DB {
+	return txDB.Model(&model.Order{}).
+		Where("orders.user_id = ? AND orders.status IN ('pending','processing')", userID).
+		Where("(orders.status = 'processing' AND orders.payment_transaction_id IS NOT NULL AND orders.payment_transaction_id <> '') OR (orders.payment_code_expired_at IS NOT NULL AND orders.payment_code_expired_at >= ?) OR (orders.payment_code_expired_at IS NULL AND orders.created_at >= ?)",
+			now, now.Add(-pendingOrderDefaultTTL))
+}
+
+// rejectChildScheduleClashes: mỗi lớp chọn trong đơn không trùng giờ với lớp con đang học, lớp đã chọn ở đơn mở khác của
+// con (chưa trả nhưng sẽ xếp lớp khi trả), và lớp chọn trước nó trong cùng đơn. Chạy trong transaction tạo đơn.
+func rejectChildScheduleClashes(ctx context.Context, txDB *gorm.DB, childID uuid.UUID, courseIDs []uuid.UUID,
+	picks map[uuid.UUID]*model.Class, clashes scheduleClashFinder) error {
+	if clashes == nil || len(picks) == 0 {
+		return nil
+	}
+	var also []uuid.UUID
+	err := openOrdersOf(txDB, childID, time.Now()).
+		Joins("JOIN order_items oi ON oi.order_id = orders.id AND oi.class_id IS NOT NULL").
+		Distinct().Pluck("oi.class_id", &also).Error
+	if err != nil {
+		return fmt.Errorf("child open order classes: %w", err)
+	}
+	for _, courseID := range courseIDs {
+		class := picks[courseID]
+		if class == nil {
+			continue
+		}
+		clash, err := clashes.FindClash(ctx, txDB, childID, class.ID, also)
+		if err != nil {
+			return err
+		}
+		if clash != nil {
+			return scheduleConflictError(courseID, class.ID, clash)
+		}
+		also = append(also, class.ID)
 	}
 	return nil
 }

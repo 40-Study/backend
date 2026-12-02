@@ -14,13 +14,14 @@ type Order struct {
 	CreatedAt      time.Time       `gorm:"autoCreateTime;index:idx_orders_user_created,priority:2,sort:desc" json:"created_at"`
 	UpdatedAt      time.Time       `gorm:"autoUpdateTime" json:"updated_at"`
 	UserID         uuid.UUID       `gorm:"type:uuid;not null;index;index:idx_orders_user_created,priority:1" json:"user_id"`
-	// BuyerID: người đặt và trả đơn. Bằng UserID khi học viên tự mua; là phụ huynh khi phụ huynh mua cho con
+	// BuyerID: người đặt đơn. Bằng UserID khi học viên tự mua; là phụ huynh khi phụ huynh mua cho con
 	// (POST /parent/children/:id/orders). BeneficiaryUserID: học viên được ghi danh, LUÔN bằng UserID (CHECK
 	// chk_orders_beneficiary_is_owner): mọi chỗ đọc order.UserID (ghi danh, xếp lớp, voucher, giỏ, "Đơn hàng của tôi",
 	// quyền xem đơn) vốn đã hiểu là người học, nên đơn phụ huynh mua thuộc về con và chạy qua đúng các luồng đó.
-	// Cả hai NOT NULL sau RunPostMigrations (order_buyer_beneficiary_backfill.go); BeforeCreate điền mặc định = UserID.
-	BuyerID           uuid.UUID `gorm:"type:uuid" json:"buyer_id"` // index idx_orders_buyer_created: RunPostMigrations
-	BeneficiaryUserID uuid.UUID `gorm:"type:uuid" json:"beneficiary_user_id"`
+	// Cả hai NOT NULL (DB cũ được điền trước AutoMigrate, order_buyer_beneficiary_backfill.go); BeforeCreate điền mặc
+	// định = UserID.
+	BuyerID           uuid.UUID `gorm:"type:uuid;not null" json:"purchaser_id"`
+	BeneficiaryUserID uuid.UUID `gorm:"type:uuid;not null" json:"beneficiary_user_id"`
 	OrderNumber    string          `gorm:"type:varchar(50);uniqueIndex;not null" json:"order_number"`
 	Subtotal       decimal.Decimal `gorm:"type:decimal(12,2);not null" json:"subtotal"`
 	DiscountAmount decimal.Decimal `gorm:"type:decimal(12,2);default:0" json:"discount_amount"`
