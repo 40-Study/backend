@@ -33,8 +33,7 @@ func respondLiveGameError(c *fiber.Ctx, err error) error {
 	case errors.Is(err, service.ErrSessionNotFound), errors.Is(err, service.ErrClassNotFound):
 		return liveGameFail(c, fiber.StatusNotFound, apperr.NotFoundCode, "Không tìm thấy buổi học.")
 	case errors.Is(err, service.ErrClassArchived):
-		// Trên các route này ErrClassArchived chỉ đến từ thêm / lưu / xoá bản ghi.
-		return liveGameFail(c, fiber.StatusConflict, "CLASS_ARCHIVED", "Lớp đã lưu trữ, không thể thay đổi bản ghi.")
+		return liveGameFail(c, fiber.StatusConflict, "CLASS_ARCHIVED", "Lớp đã lưu trữ, chỉ được xem. Hãy mở lại lớp để thay đổi.")
 	case errors.Is(err, service.ErrLivestreamStateConflict):
 		return liveGameFail(c, fiber.StatusConflict, "LIVESTREAM_STATE_CONFLICT", err.Error())
 	}
@@ -48,6 +47,14 @@ func respondLiveGameError(c *fiber.Ctx, err error) error {
 	}
 	log.Printf("[ERROR] %s %s: %v", c.Method(), c.Path(), err)
 	return liveGameFail(c, fiber.StatusInternalServerError, "ERR_INTERNAL", internalErrorMessage)
+}
+
+// respondRecordingWriteError: như respondLiveGameError, nhưng lớp lưu trữ có câu riêng cho thêm / lưu / xoá bản ghi.
+func respondRecordingWriteError(c *fiber.Ctx, err error) error {
+	if errors.Is(err, service.ErrClassArchived) {
+		return liveGameFail(c, fiber.StatusConflict, "CLASS_ARCHIVED", "Lớp đã lưu trữ, không thể thay đổi bản ghi.")
+	}
+	return respondLiveGameError(c, err)
 }
 
 // liveGameUser: user_id từ AuthMiddleware; ok=false nghĩa là đã ghi 401.

@@ -325,9 +325,13 @@ func (s *LivestreamRecordingService) externalStartedAt(ctx context.Context, sess
 	return base, nil
 }
 
-// CanManage: người gọi được thêm / lưu về hệ thống / xoá bản ghi của phiên (cùng luật manageableWritableSession: quyền
-// quản trị phiên và lớp chưa lưu trữ). Trả ở GET recordings để web bật công cụ theo từng phiên.
+// CanManage: người gọi được quản lý bản ghi của phiên này (cùng luật manageableWritableSession: quyền quản trị phiên và
+// lớp chưa lưu trữ) VÀ tính năng bản ghi ngoài đang bật. Thêm bản ghi còn cần buổi đã kết thúc. Trả ở GET recordings để
+// web bật công cụ theo từng phiên.
 func (s *LivestreamRecordingService) CanManage(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID uuid.UUID) bool {
+	if s.external == nil {
+		return false
+	}
 	_, err := s.manageableWritableSession(ctx, userID, isAdmin, sessionID)
 	return err == nil
 }

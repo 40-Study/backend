@@ -91,7 +91,7 @@ func (h *LiveGameHandler) AddExternalRecording(c *fiber.Ctx) error {
 	}
 	item, err := h.recordings.AddExternal(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID, req)
 	if err != nil {
-		return respondLiveGameError(c, err)
+		return respondRecordingWriteError(c, err)
 	}
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"message": "success", "data": item})
 }
@@ -112,7 +112,7 @@ func (h *LiveGameHandler) ImportRecording(c *fiber.Ctx) error {
 	}
 	res, err := h.recordings.StartImport(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID, recID)
 	if err != nil {
-		return respondLiveGameError(c, err)
+		return respondRecordingWriteError(c, err)
 	}
 	status := fiber.StatusAccepted // đang sao ở nền
 	if res.ImportStatus == "done" {
@@ -136,7 +136,7 @@ func (h *LiveGameHandler) DeleteExternalRecording(c *fiber.Ctx) error {
 		return nil
 	}
 	if err := h.recordings.DeleteExternal(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID, recID); err != nil {
-		return respondLiveGameError(c, err)
+		return respondRecordingWriteError(c, err)
 	}
 	return liveGameOK(c, fiber.Map{"recording_id": recID})
 }

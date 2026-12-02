@@ -131,8 +131,9 @@ func TestLiveGame_ListRecordingsHasCanManage(t *testing.T) {
 	recs := service.NewLivestreamRecordingService(stubRecAccess{&model.LivestreamSession{Status: model.LivestreamStatusEnded}}, newEmptyRecStore(), nil, nil, "videos")
 	h := NewLiveGameHandler(recs, nil, nil, nil)
 	status, body := liveGameCall(t, h.ListRecordings, fiber.MethodGet)
-	if status != 200 || body["can_manage"] != true {
-		t.Fatalf("GET recordings phải có can_manage cạnh data: %d %v", status, body)
+	// Tính năng bản ghi ngoài chưa bật (không EnableExternal): can_manage false dù người gọi quản trị được phiên.
+	if status != 200 || body["can_manage"] != false {
+		t.Fatalf("GET recordings phải có can_manage=false cạnh data khi chưa bật: %d %v", status, body)
 	}
 	if _, isList := body["data"].([]interface{}); !isList {
 		t.Fatalf("data vẫn là mảng: %v", body["data"])
@@ -153,4 +154,20 @@ func (emptyRecStore) ListBySession(context.Context, uuid.UUID) ([]model.Livestre
 }
 func (emptyRecStore) UpdateIfOpen(context.Context, uuid.UUID, map[string]interface{}) error {
 	return nil
+}
+
+func TestLiveGame_ClassArchivedMessagePerRoute(t *testing.T) {
+	for name, c := range map[string]struct {
+		fn   func(*fiber.Ctx, error) error
+		want string
+	}{
+		"route bản ghi": {respondRecordingWriteError, "Lớp đã lưu trữ, không thể thay đổi bản ghi."},
+		"route khác":    {respondLiveGameError, "Lớp đã lưu trữ, chỉ được xem. Hãy mở lại lớp để thay đổi."},
+	} {
+		fn := c.fn
+		status, body := liveGameCall(t, func(ctx *fiber.Ctx) error { return fn(ctx, service.ErrClassArchived) }, fiber.MethodGet)
+		if status != 409 || body["code"] != "CLASS_ARCHIVED" || body["message"] != c.want {
+			t.Errorf("%s: %d %v", name, status, body)
+		}
+	}
 }

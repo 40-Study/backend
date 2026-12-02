@@ -1664,8 +1664,9 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
     các phần nhỏ hơn đã thêm trước đó (`duration_seconds`, phần không rõ thời lượng tính 1 phút), để các phần không hiện
     cùng giờ. Phần nhỏ hơn thêm sau không dời giờ các phần đã có.
   - Cạnh `data` có `can_manage: bool` (envelope `{ message, data: [...], can_manage }`, `data` vẫn là mảng): người gọi
-    được thêm / lưu về hệ thống / xoá bản ghi của phiên này không, cùng luật với ba route đó (quản trị phiên và lớp chưa
-    lưu trữ). Web dùng nó để bật công cụ theo từng phiên.
+    được quản lý bản ghi của phiên này (quản trị phiên, lớp chưa lưu trữ, và tính năng bản ghi ngoài đang bật; cùng luật
+    quyền với thêm / lưu về hệ thống / xoá). Riêng thêm bản ghi còn cần buổi đã kết thúc (khác: `409
+    RECORDING_SESSION_NOT_ENDED`). Web dùng nó để bật công cụ theo từng phiên.
 - `POST /api/livestream/:id/recordings/external` body `{ url, duration_seconds?, part? }` -> `201 { data: <phần tử như GET
   recordings> }` (`status: "completed"`, `source: "external"`, `import_status: "none"`). Quyền như `/recording/start`
   (host, GV lớp, instructor khoá, admin; người khác `403`, người không xem được lớp `404`); lớp đã lưu trữ: `409
