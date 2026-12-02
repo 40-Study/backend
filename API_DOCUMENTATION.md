@@ -1449,7 +1449,8 @@ soát** và báo các `SYSTEM_ADMIN`; admin chọn cộng hạn hoặc đã hoà
 | GET | `/api/admin/platform-fee/invoices?subscription_id=&status=&page=&page_size=` | Hoá đơn |
 | POST | `/api/admin/platform-fee/invoices/:id/verify` | Admin đối chiếu hộ |
 
-**Job `platform_fee_reconcile`** (mỗi 5 phút): huỷ hoá đơn chờ quá hạn trả hơn 1 ngày, rồi đối chiếu ngân hàng mọi hoá
+**Đối chiếu nền** (trong job đối chiếu thanh toán chung `payment_reconcile_sweep` (`PAYMENT_RECONCILE_INTERVAL_MINUTES`), cùng chu kỳ với đơn hàng và nạp xu; không
+còn job riêng): huỷ hoá đơn chờ quá hạn trả hơn 1 ngày, rồi đối chiếu ngân hàng mọi hoá
 đơn chờ còn hạn và hoá đơn bị huỷ trong 7 ngày qua (tối đa 50 lượt tra mỗi lần, xoay vòng theo lần kiểm gần nhất nên
 không hoá đơn nào bị bỏ đói). Đối tác không bấm kiểm tra vẫn được ghi nhận và mở khoá; tiền cho hoá đơn đã huỷ vào hàng
 đối soát.
@@ -1457,7 +1458,8 @@ không hoá đơn nào bị bỏ đói). Đối tác không bấm kiểm tra v�
 **Job `platform_fee_period`** (mỗi giờ, chạy lặp an toàn, duyệt hết theo trang): còn <= 30 ngày thì tạo sẵn hoá đơn cho kỳ của đăng ký; nhắc
 hạn ở mốc 30, 7, 1 ngày (mỗi mốc một lần cho mỗi hạn, thông báo `system`, `reference_type = platform_subscription`);
 hết hạn thì ghi `LOCKED` và báo khoá một lần. Thông báo tới giảng viên, hoặc tới các `ORG_OWNER` của tổ chức. Trả tiền
-thành công gửi thông báo `payment_success`.
+thành công báo qua kênh thanh toán chung: sự kiện socket `payment_status` `{ reference_type: "platform_fee_invoice",
+reference_id, status: "completed", amount, paid_at }` và thông báo in-app `payment_success` (đúng một lần mỗi hoá đơn).
 
 ### Xin phép vắng (Discord #6)
 

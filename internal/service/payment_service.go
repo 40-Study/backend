@@ -110,6 +110,8 @@ type PaymentService struct {
 	completionNotifier *PaymentCompletionNotifier
 	// coinSweep: đối chiếu lượt mua xu đang chờ trong cùng job nền (CoinService.ReconcilePendingPurchases). nil = tắt.
 	coinSweep func(ctx context.Context, now time.Time) CoinSweepResult
+	// platformFeeSweep: đối chiếu hoá đơn phí sàn theo kỳ trong cùng job nền (PlatformFeeService.ReconcilePendingInvoices). nil = tắt.
+	platformFeeSweep func(ctx context.Context, now time.Time) PlatformFeeSweepResult
 }
 
 // M3-09 (review vòng 3b, bổ sung vòng 4; Minor vòng 4b/5 xóa nốt paymentEventRepo): TRƯỚC ĐÂY
@@ -143,6 +145,11 @@ func (s *PaymentService) SetClassSelection(cs *ClassSelectionService) { s.classS
 // SetCompletionNotifier nối kênh báo đơn hoàn tất (gọi 1 lần lúc khởi tạo, app/services.go).
 func (s *PaymentService) SetCompletionNotifier(n *PaymentCompletionNotifier) {
 	s.completionNotifier = n
+}
+
+// SetPlatformFeeSweep cho job đối chiếu nền quét cả hoá đơn phí sàn đang chờ (gọi 1 lần lúc khởi tạo, app).
+func (s *PaymentService) SetPlatformFeeSweep(fn func(ctx context.Context, now time.Time) PlatformFeeSweepResult) {
+	s.platformFeeSweep = fn
 }
 
 // SetCoinSweep cho job đối chiếu nền quét cả lượt mua xu đang chờ (gọi 1 lần lúc khởi tạo, app/services.go).

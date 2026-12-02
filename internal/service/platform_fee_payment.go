@@ -309,15 +309,26 @@ func (s *PlatformFeeService) payInvoiceTx(tx *gorm.DB, invoiceID uuid.UUID, bank
 	return &inv, end, nil
 }
 
-// afterInvoicePaid — sau commit: bỏ cache khoá, báo đối tác, đẩy sự kiện thanh toán.
+// afterInvoicePaid — sau commit: bỏ cache khoá, báo đối tác qua kênh thanh toán dùng chung (socket payment_status để
+// hộp thoại QR đang mở cập nhật ngay + thông báo in-app payment_success). Gọi đúng một lần cho mỗi hoá đơn: chỉ bên
+// thắng khoá ghi PAID mới tới đây.
 func (s *PlatformFeeService) afterInvoicePaid(ctx context.Context, inv *model.PlatformFeeInvoice, paidUntil time.Time) {
 	s.lock.Invalidate(inv.OwnerType, inv.OwnerID)
-	if sub, err := s.repo.GetSubscription(ctx, inv.SubscriptionID); err == nil && sub != nil {
-		s.notifyOwnerTyped(ctx, sub, "payment_success", "Đã nhận phí sàn",
-			fmt.Sprintf("Đã nhận %s phí sàn (%s). Hạn mới: %s.", platformFeeVND(inv.Amount), platformFeePeriodLabel(inv.Period),
-				formatPlatformFeeDate(paidUntil)), &inv.ID)
+	sub, err := s.repo.GetSubscription(ctx, inv.SubscriptionID)
+	if err != nil || sub == nil {
+		return
 	}
-	if s.onPaid != nil {
-		s.onPaid(inv, paidUntil)
+	title := "Đã nhận phí sàn"
+	content := fmt.Sprintf("Đã nhận %s phí sàn (%s). Hạn mới: %s.", platformFeeVND(inv.Amount), platformFeePeriodLabel(inv.Period),
+		formatPlatformFeeDate(paidUntil))
+	if s.completionNotifier == nil {
+		s.notifyOwnerTyped(ctx, sub, "payment_success", title, content, &inv.ID)
+		return
 	}
+	paidAt := s.now()
+	if inv.PaidAt != nil {
+		paidAt = *inv.PaidAt
+	}
+	s.completionNotifier.Notify(PaymentCompleted{Kind: PaymentKindPlatformFeeInvoice, ReferenceID: inv.ID, Amount: inv.Amount,
+		PaidAt: paidAt, Recipients: s.platformFeeRecipients(ctx, sub), Title: title, Content: content})
 }

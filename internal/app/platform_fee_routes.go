@@ -51,6 +51,12 @@ func newPlatformFeeModule(res *Resources, services *Services) *platformFeeModule
 		services.CourseService.SetPartnerGate(lock)
 	}
 	service.SetCourseSalesPartnerGate(lock)
+	// Thanh toán hoá đơn dùng chung đường thanh toán QR: báo qua PaymentCompletionNotifier, đối chiếu ngân hàng trong
+	// job đối chiếu chung (PaymentService.RunReconcileSweep), không có job riêng.
+	svc.SetCompletionNotifier(services.PaymentCompletion)
+	if services.Payment != nil {
+		services.Payment.SetPlatformFeeSweep(svc.ReconcilePendingInvoices)
+	}
 	return &platformFeeModule{repo: repo, Lock: lock, Service: svc}
 }
 
@@ -71,8 +77,8 @@ func (m *platformFeeModule) lockMiddleware(res *Resources) fiber.Handler {
 	return middleware.PlatformFeeLock(res.Config, m.Lock)
 }
 
-// registerPlatformFeeRoutes: API phí sàn + job kỳ (mỗi giờ: tạo hoá đơn trước hạn, nhắc hạn 30/7/1 ngày, ghi khoá) +
-// job đối chiếu ngân hàng (mỗi 5 phút) để hoá đơn đã chuyển khoản được ghi nhận và mở khoá dù đối tác không bấm kiểm tra.
+// registerPlatformFeeRoutes: API phí sàn + job kỳ (mỗi giờ: tạo hoá đơn trước hạn, nhắc hạn 30/7/1 ngày, ghi khoá).
+// Đối chiếu ngân hàng của hoá đơn chạy trong job đối chiếu thanh toán chung (newPlatformFeeModule nối vào).
 func registerPlatformFeeRoutes(fiberApp *fiber.App, res *Resources, m *platformFeeModule, permChecker *middleware.PermissionChecker, auditRec middleware.AuditRecorder) {
 	router.SetupPlatformFeeRoutes(fiberApp.Group("/api"), res.Config, handler.NewPlatformFeeHandler(m.Service), res.Redis, permChecker, auditRec)
 	if res.Queue == nil {
@@ -82,14 +88,5 @@ func registerPlatformFeeRoutes(fiberApp *fiber.App, res *Resources, m *platformF
 		return m.Service.RunPeriodJobNow(ctx)
 	}, "low"); err != nil {
 		log.Printf("Warning: register platform fee period job: %v", err)
-	}
-	if err := res.Queue.Schedule("platform_fee_reconcile", asynq_queue.EveryInterval(5*time.Minute), func(ctx context.Context, _ []byte) error {
-		if r := m.Service.ReconcilePendingInvoices(ctx, time.Now()); r.Paid+r.Expired+r.Errors > 0 {
-			log.Printf("[PLATFORM-FEE-SWEEP] kiểm %d hoá đơn, ghi nhận %d, huỷ quá hạn %d, lỗi %d (ngân hàng lỗi %d)",
-				r.Checked, r.Paid, r.Expired, r.Errors, r.BankErrors)
-		}
-		return nil
-	}, "low"); err != nil {
-		log.Printf("Warning: register platform fee reconcile job: %v", err)
 	}
 }

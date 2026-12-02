@@ -12,6 +12,7 @@ func wirePaymentCompletion(s *Services, notifier *socket.Notifier) {
 	if notifier != nil { // không gán *socket.Notifier nil vào interface (typed nil sẽ panic khi gửi)
 		completion = service.NewPaymentCompletionNotifier(notifier, s.Notification)
 	}
+	s.PaymentCompletion = completion
 	s.Payment.SetCompletionNotifier(completion)
 	s.Coin.SetCompletionNotifier(completion)
 	s.Payment.SetCoinSweep(s.Coin.ReconcilePendingPurchases)

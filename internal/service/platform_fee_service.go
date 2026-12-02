@@ -50,8 +50,9 @@ type PlatformFeeService struct {
 	bank          TransactionServiceInterface
 	notifications platformFeeNotifications
 	now           func() time.Time
-	// onPaid: gọi sau khi một hoá đơn được trả (đã commit), ví dụ để đẩy sự kiện thanh toán realtime. nil = bỏ qua.
-	onPaid func(inv *model.PlatformFeeInvoice, paidUntil time.Time)
+	// completionNotifier: socket payment_status + thông báo in-app khi hoá đơn được trả (dùng chung với đơn hàng, nạp
+	// xu). nil = chỉ gửi thông báo in-app trực tiếp.
+	completionNotifier *PaymentCompletionNotifier
 }
 
 // NewPlatformFeeService: bank nil = chưa cấu hình tra cứu ngân hàng (kiểm tra thanh toán trả 503).
@@ -59,9 +60,9 @@ func NewPlatformFeeService(repo *repository.PlatformFeeRepository, lock *Platfor
 	return &PlatformFeeService{repo: repo, lock: lock, bank: bank, notifications: notifications, now: time.Now}
 }
 
-// SetOnPaid nối hành động sau khi hoá đơn được trả (gọi một lần lúc khởi tạo).
-func (s *PlatformFeeService) SetOnPaid(fn func(inv *model.PlatformFeeInvoice, paidUntil time.Time)) {
-	s.onPaid = fn
+// SetCompletionNotifier nối kênh báo thanh toán hoàn tất dùng chung (gọi một lần lúc khởi tạo).
+func (s *PlatformFeeService) SetCompletionNotifier(n *PaymentCompletionNotifier) {
+	s.completionNotifier = n
 }
 
 // PlatformFeeOwner — đối tác đang thao tác (suy từ vai đang chọn trong token).
