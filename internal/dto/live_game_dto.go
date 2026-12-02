@@ -22,6 +22,24 @@ type RecordingItemResponse struct {
 	EndedAt         *time.Time `json:"ended_at"`
 	DurationSeconds *int       `json:"duration_seconds"`
 	PlaybackURL     *string    `json:"playback_url"`
+	// Source: "hosted" = file trên MinIO (playback_url ký sẵn 1 giờ), "external" = link ở nền tảng khác (playback_url
+	// chính là link đó). ImportStatus: none|pending|done|failed (sao link ngoài về MinIO). Part: số phần GV nhập.
+	Source       string `json:"source"`
+	ImportStatus string `json:"import_status"`
+	Part         *int   `json:"part"`
+}
+
+// AddExternalRecordingRequest: POST /api/livestream/:id/recordings/external.
+type AddExternalRecordingRequest struct {
+	URL             string `json:"url"`
+	DurationSeconds *int   `json:"duration_seconds"`
+	Part            *int   `json:"part"`
+}
+
+// RecordingImportResponse: POST /api/livestream/:id/recordings/:recId/import.
+type RecordingImportResponse struct {
+	RecordingID  uuid.UUID `json:"recording_id"`
+	ImportStatus string    `json:"import_status"`
 }
 
 // StreakMeResponse: GET /api/gamification/streak/me.

@@ -18,6 +18,16 @@ const (
 	RecordingStatusFailed    LivestreamRecordingStatus = "failed"
 )
 
+// RecordingImportStatus: trạng thái sao một bản ghi ngoài (source_url) về MinIO.
+type RecordingImportStatus string
+
+const (
+	RecordingImportNone    RecordingImportStatus = "none"
+	RecordingImportPending RecordingImportStatus = "pending"
+	RecordingImportDone    RecordingImportStatus = "done"
+	RecordingImportFailed  RecordingImportStatus = "failed"
+)
+
 // RecordingOpenStatusesSQL: các trạng thái "đang ghi" (chưa kết thúc). SSOT cho partial unique index bên dưới
 // và cho truy vấn tìm bản ghi đang mở — hai nơi phải cùng một định nghĩa thì chặn "ghi 2 lần" mới đúng.
 const RecordingOpenStatusesSQL = "status IN ('starting','active','stopping')"
@@ -41,8 +51,19 @@ type LivestreamRecording struct {
 	StartedBy uuid.UUID                 `gorm:"type:uuid;not null" json:"started_by"`
 	StartedAt time.Time                 `gorm:"type:timestamptz;not null" json:"started_at"`
 	EndedAt   *time.Time                `gorm:"type:timestamptz" json:"ended_at,omitempty"`
-	// DurationSeconds: thời lượng file do Egress báo (FileInfo.Duration); nil khi chưa xong.
+	// DurationSeconds: thời lượng file do Egress báo (FileInfo.Duration); nil khi chưa xong. Bản ghi ngoài: GV nhập (tuỳ chọn).
 	DurationSeconds *int `json:"duration_seconds,omitempty"`
+
+	// Bản ghi NGOÀI: link phát ở nền tảng khác (vd ClassIn) do GV thêm vào buổi đã kết thúc. Một dòng có source_url,
+	// file_key, hoặc cả hai (đã sao về MinIO). Có file_key thì phát bằng URL MinIO ký sẵn, không thì phát thẳng source_url.
+	SourceURL *string `gorm:"type:varchar(1000)" json:"source_url,omitempty"`
+	// Part: số thứ tự phần do GV nhập cho bản ghi ngoài; danh sách xếp part trước (NULL cuối), rồi started_at.
+	Part *int `json:"part,omitempty"`
+	// Sao bản ghi ngoài về MinIO: none -> pending -> done | failed (failed được chạy lại). ImportStartedAt dùng để nhận ra
+	// một lần chạy đã chết (tiến trình khởi động lại) và cho chạy lại.
+	ImportStatus    RecordingImportStatus `gorm:"type:varchar(20);not null;default:'none';check:chk_live_rec_import_status,import_status IN ('none','pending','done','failed')" json:"import_status"`
+	ImportError     *string               `gorm:"type:varchar(1000)" json:"import_error,omitempty"`
+	ImportStartedAt *time.Time            `gorm:"type:timestamptz" json:"-"`
 
 	Session *LivestreamSession `gorm:"foreignKey:LivestreamSessionID;constraint:OnDelete:CASCADE" json:"-"`
 }

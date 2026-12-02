@@ -51,6 +51,7 @@ type LivestreamRecordingService struct {
 	presigner recordingPresigner
 	bucket    string
 	now       func() time.Time
+	external  *recordingExternal // nil = chưa bật bản ghi ngoài (EnableExternal)
 }
 
 func NewLivestreamRecordingService(access recordingSessionAccess, store recordingStore, egress EgressClient, presigner recordingPresigner, bucket string) *LivestreamRecordingService {

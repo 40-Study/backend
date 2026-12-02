@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"io"
 	"log"
 
 	"github.com/gofiber/fiber/v2"
@@ -21,14 +23,22 @@ func registerLiveGameRoutes(fiberApp *fiber.App, res *Resources, services *Servi
 		log.Printf("[RECORDING] Egress chưa cấu hình (%v): ghi hình buổi học sẽ trả 503 RECORDING_UNAVAILABLE. Xem API_DOCUMENTATION.md mục ghi hình.", err)
 		egress = nil
 	}
+	recordingRepo := repository.NewLivestreamRecordingRepository(res.DB)
 	recordings := service.NewLivestreamRecordingService(
 		services.Livestream,
-		repository.NewLivestreamRecordingRepository(res.DB),
+		recordingRepo,
 		egress,
 		res.MinioWrapper,
 		res.Config.MinIOBucketName, // bucket private (EnsureBuckets): file chỉ ra ngoài qua presigned
 	)
 	services.Livestream.SetRecordingActiveSource(recordings.IsActive)
+	var uploader interface {
+		PutStream(ctx context.Context, bucket, objectKey string, reader io.Reader, size int64, contentType string) error
+	}
+	if res.MinioWrapper != nil {
+		uploader = res.MinioWrapper // MinIO không cấu hình thì vẫn thêm link được, chỉ nút sao về MinIO trả 503
+	}
+	recordings.EnableExternal(recordingRepo, uploader, res.Config.RecordingExternalHosts, res.Config.RecordingImportMaxBytes)
 	services.Livestream.SetParentRecordingViewer(repository.NewParentChildReadRepository(res.DB))
 
 	streaks := service.NewStreakService(res.DB, res.Config.StreakFreezePriceCoins).

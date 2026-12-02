@@ -95,13 +95,33 @@ func (s *LivestreamRecordingService) toItem(ctx context.Context, rec *model.Live
 		item.Status = string(model.RecordingStatusActive)
 		item.EndedAt, item.DurationSeconds = nil, nil
 	}
-	if rec.Status == model.RecordingStatusCompleted && rec.FileKey != "" && s.presigner != nil {
+	item.Source, item.ImportStatus, item.Part = recordingSourceHosted, string(rec.ImportStatus), rec.Part
+	if item.ImportStatus == "" {
+		item.ImportStatus = string(model.RecordingImportNone)
+	}
+	if rec.FileKey == "" && rec.SourceURL != nil {
+		item.Source = recordingSourceExternal
+	}
+	if rec.Status != model.RecordingStatusCompleted {
+		return item
+	}
+	if rec.FileKey != "" && s.presigner != nil {
 		url, err := s.presigner.GetPresignedDownloadURL(ctx, s.bucket, rec.FileKey, recordingPlaybackTTL)
-		if err != nil {
-			log.Printf("[RECORDING] ký URL xem lại %s thất bại: %v", rec.ID, err)
-		} else {
+		if err == nil {
 			item.PlaybackURL = &url
+			return item
 		}
+		log.Printf("[RECORDING] ký URL xem lại %s thất bại: %v", rec.ID, err)
+	}
+	// Không có file trên MinIO (hoặc ký URL lỗi): bản ghi ngoài phát thẳng link gốc.
+	if rec.SourceURL != nil {
+		item.PlaybackURL = rec.SourceURL
+		item.Source = recordingSourceExternal
 	}
 	return item
 }
+
+const (
+	recordingSourceHosted   = "hosted"
+	recordingSourceExternal = "external"
+)

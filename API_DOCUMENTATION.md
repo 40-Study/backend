@@ -1614,14 +1614,39 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
   khỏi chính buổi đó (con nhận `403 KICKED` thì phụ huynh cũng không xem), phiên chưa kết thúc hoặc đã huỷ: `403
   NOT_SESSION_MEMBER`. Lớp đã xoá: `404`. Buổi chỉ gắn khoá (không lớp) chưa mở cho phụ huynh. Danh sách buổi cho phụ huynh: `GET /api/parent/children/:id/live-sessions?status=ended` (mục phụ huynh). "Đã kết thúc"
   dùng cùng định nghĩa với bộ lọc `status=ended` (gồm buổi quá giờ chưa bắt đầu).
-  `playback_url` là presigned MinIO hạn 1 giờ, chỉ có khi `completed`. Vẫn đọc được khi Egress tắt.
+  `playback_url` chỉ có khi `completed`. Vẫn đọc được khi Egress tắt. Mỗi phần tử có thêm `source`, `import_status`, `part`:
+  - `source: "hosted"`: file trên MinIO, `playback_url` là presigned hạn 1 giờ.
+  - `source: "external"`: link ở nền tảng khác (vd ClassIn), `playback_url` chính là link đó (phát thẳng, không ký).
+  - `import_status`: `none|pending|done|failed` (sao link ngoài về MinIO, xem dưới); `part`: số phần GV nhập hoặc `null`.
+  - Thứ tự: `part` tăng dần (`null` cuối), rồi `started_at` tăng dần.
+- `POST /api/livestream/:id/recordings/external` body `{ url, duration_seconds?, part? }` -> `201 { data: <phần tử như GET
+  recordings> }` (`status: "completed"`, `source: "external"`, `import_status: "none"`). Quyền như `/recording/start`
+  (host, GV lớp, instructor khoá, admin; người khác `403`, người không xem được lớp `404`). Buổi phải đã kết thúc (gồm buổi
+  quá giờ chưa bắt đầu), khác: `409 LIVESTREAM_STATE_CONFLICT`. `url`: `https`, không có `user:pass`, tối đa 1000 ký tự,
+  host khớp ĐÚNG một host trong `RECORDING_EXTERNAL_HOSTS` (mặc định `playback.eeo.cn`, cách dấu phẩy; không nhận host
+  con), không phải IP nội bộ (loopback, private, link-local, CGNAT); sai: `400 RECORDING_URL_INVALID`. `duration_seconds`
+  0..86400, `part` 1..100, sai: `400 ERR_VALIDATION`.
+- `POST /api/livestream/:id/recordings/:recId/import` -> `{ data: { recording_id, import_status } }`: sao link ngoài về
+  MinIO ở nền. `202` + `pending` khi vừa bắt đầu hoặc đang chạy (không mở lần chạy thứ hai: nhận việc bằng một câu UPDATE
+  có điều kiện); `200` + `done` khi đã có file. Quyền như trên. Bản ghi không thuộc phiên: `404`; không có link ngoài: `409
+  RECORDING_NO_SOURCE`; link không còn hợp lệ theo danh sách host hiện tại: `400 RECORDING_URL_INVALID`; MinIO chưa cấu
+  hình: `503 RECORDING_UNAVAILABLE`. Job: tải bằng client riêng (chỉ theo chuyển hướng tới host được phép và `https`, tối
+  đa 5 lần; từ chối kết nối tới IP nội bộ SAU khi phân giải DNS), stream thẳng vào MinIO (đệm một phần 16 MiB), dừng khi
+  `Content-Length` hoặc số byte thực nhận vượt `RECORDING_IMPORT_MAX_BYTES` (mặc định 2 GiB), tối đa 2 giờ. Xong:
+  `file_key = recordings/<session_id>/<recording_id>.mp4`, giữ `source_url`, `import_status: done`, từ đó `source:
+  "hosted"`. Lỗi: `import_status: failed` + `import_error` (chỉ trong DB/log), gọi lại để chạy lại; `pending` quá 2 giờ 30
+  phút (tiến trình chết) cũng được chạy lại.
+- Cột mới của `livestream_recordings` (AutoMigrate thêm cột, không xoá dữ liệu): `source_url` varchar(1000) NULL, `part`
+  NULL, `import_status` varchar(20) NOT NULL DEFAULT `'none'` (check `none|pending|done|failed`), `import_error`
+  varchar(1000) NULL, `import_started_at` NULL. Một dòng có `source_url`, `file_key`, hoặc cả hai.
 - Trạng thái: repo chưa có webhook LiveKit nên bản ghi được chốt khi stop và được đồng bộ (Egress `ListEgress`) mỗi lần
   liệt kê / bắt đầu lại; egress chết mà DB chưa biết không khoá phiên. `GET /livestream/:id` có `active_recording = true`
   khi phòng LiveKit đang ghi HOẶC có bản ghi chưa xong trong DB.
 - File: `MINIO_BUCKET_NAME` (bucket private), key `recordings/<session_id>/<recording_id>.mp4`.
 - Cấu hình: `LIVEKIT_EGRESS_ENABLED=true`, service `livekit_egress` trong `docker-compose.yaml` (dùng chung Redis với
   LiveKit; nặng ~2-4 GB RAM, `docker compose up -d livekit_egress` khi cần), `LIVEKIT_EGRESS_S3_ENDPOINT` = địa chỉ MinIO
-  mà container egress tới được (compose: `http://minio:9000`; rỗng = `http://MINIO_HOST:MINIO_PORT`). Thiếu cấu hình thì
+  mà container egress tới được (compose: `http://minio:9000`; rỗng = `http://MINIO_HOST:MINIO_PORT`). Bản ghi ngoài:
+  `RECORDING_EXTERNAL_HOSTS`, `RECORDING_IMPORT_MAX_BYTES`. Thiếu cấu hình thì
   khởi động API ghi log `[RECORDING] Egress chưa cấu hình` và chỉ các route ghi hình trả 503.
 
 **Chuỗi ngày học + đóng băng.** Cần đăng nhập; phụ huynh bị chặn ở route mua (`403 COIN_WALLET_NOT_FOR_PARENT`).

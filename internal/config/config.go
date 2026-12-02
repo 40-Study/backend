@@ -95,6 +95,10 @@ type Config struct {
 	// địa chỉ MinIO mà CONTAINER egress tới được (vd http://minio:9000); rỗng = http(s)://MINIO_HOST:MINIO_PORT.
 	LivekitEgressEnabled    bool   `mapstructure:"LIVEKIT_EGRESS_ENABLED"`
 	LivekitEgressS3Endpoint string `mapstructure:"LIVEKIT_EGRESS_S3_ENDPOINT"`
+	// Bản ghi ngoài. RecordingExternalHosts: danh sách host (cách dấu phẩy) được nhận làm link bản ghi và được tải về
+	// MinIO; RecordingImportMaxBytes: giới hạn kích thước một file khi sao về MinIO.
+	RecordingExternalHosts  string `mapstructure:"RECORDING_EXTERNAL_HOSTS"`
+	RecordingImportMaxBytes int64  `mapstructure:"RECORDING_IMPORT_MAX_BYTES"`
 	// StreakFreezePriceCoins: giá một lượt đóng băng chuỗi học (xu).
 	StreakFreezePriceCoins int64 `mapstructure:"STREAK_FREEZE_PRICE_COINS"`
 	// LearningEventRetentionDays (lane BE-TRACK): số ngày giữ sự kiện thô learning_session_events; phiên đã tổng hợp
@@ -266,6 +270,8 @@ func LoadConfig() (*Config, error) {
 	// Lane BE-LIVE-GAME (C3): default để Unmarshal thấy biến môi trường (cùng lý do QA-B-02 ở trên).
 	viper.SetDefault("LIVEKIT_EGRESS_ENABLED", false)
 	viper.SetDefault("LIVEKIT_EGRESS_S3_ENDPOINT", "")
+	viper.SetDefault("RECORDING_EXTERNAL_HOSTS", DefaultRecordingExternalHosts)
+	viper.SetDefault("RECORDING_IMPORT_MAX_BYTES", DefaultRecordingImportMaxBytes)
 	// 50 xu ~ một bài học hoàn thành vài lần: đủ "đắt" để freeze là lựa chọn có cân nhắc, không rẻ tới mức mua tích trữ.
 	viper.SetDefault("STREAK_FREEZE_PRICE_COINS", DefaultStreakFreezePriceCoins)
 	viper.SetDefault("LEARNING_EVENT_RETENTION_DAYS", DefaultLearningEventRetentionDays)
@@ -473,6 +479,12 @@ func (c *Config) ResolvedAllowedOrigins() string {
 	}
 	return c.AllowedOrigins
 }
+
+// Mặc định bản ghi ngoài: link phát của ClassIn; mỗi file sao về MinIO tối đa 2 GiB.
+const (
+	DefaultRecordingExternalHosts        = "playback.eeo.cn"
+	DefaultRecordingImportMaxBytes int64 = 2 << 30
+)
 
 // DefaultTrustedProxies (review PR #69 BLOCKER, QA 260927): mac dinh khi TRUSTED_PROXIES rong —
 // CHI localhost (nginx/Next.js chay tren cung may trong dev, hoac reverse-proxy tren cung host

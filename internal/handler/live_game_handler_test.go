@@ -82,3 +82,36 @@ func TestLiveGame_ErrorMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveGame_ExternalRecordingRoutes(t *testing.T) {
+	recs := service.NewLivestreamRecordingService(stubRecAccess{&model.LivestreamSession{Status: model.LivestreamStatusEnded}}, nil, nil, nil, "videos")
+	h := NewLiveGameHandler(recs, nil, nil, nil)
+	app := fiber.New()
+	uid := uuid.New()
+	auth := func(c *fiber.Ctx) error { c.Locals("user_id", uid); return c.Next() }
+	app.Post("/livestream/:id/recordings/external", auth, h.AddExternalRecording)
+	app.Post("/livestream/:id/recordings/:recId/import", auth, h.ImportRecording)
+	call := func(path, body string) (int, map[string]interface{}) {
+		req := httptest.NewRequest(fiber.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		var out map[string]interface{}
+		_ = json.Unmarshal(raw, &out)
+		return resp.StatusCode, out
+	}
+	sid := uuid.NewString()
+	if status, body := call("/livestream/"+sid+"/recordings/external", "{bad"); status != 400 || body["code"] != "ERR_VALIDATION" {
+		t.Fatalf("body hỏng: %d %v", status, body)
+	}
+	// Chưa bật bản ghi ngoài (EnableExternal): 503 như ghi hình.
+	if status, body := call("/livestream/"+sid+"/recordings/external", `{"url":"https://playback.eeo.cn/v.mp4"}`); status != 503 || body["code"] != "RECORDING_UNAVAILABLE" {
+		t.Fatalf("chưa bật: %d %v", status, body)
+	}
+	if status, body := call("/livestream/"+sid+"/recordings/abc/import", ""); status != 404 {
+		t.Fatalf("recId sai dạng: %d %v", status, body)
+	}
+}

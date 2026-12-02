@@ -73,6 +73,52 @@ func (h *LiveGameHandler) ListRecordings(c *fiber.Ctx) error {
 	return liveGameOK(c, items)
 }
 
+// AddExternalRecording handles POST /api/livestream/:id/recordings/external
+func (h *LiveGameHandler) AddExternalRecording(c *fiber.Ctx) error {
+	userID, ok := liveGameUser(c)
+	if !ok {
+		return nil
+	}
+	sessionID, ok := liveGameParamID(c, "id", sessionNotFoundMsg)
+	if !ok {
+		return nil
+	}
+	var req dto.AddExternalRecordingRequest
+	if err := c.BodyParser(&req); err != nil {
+		return liveGameFail(c, fiber.StatusBadRequest, "ERR_VALIDATION", "Dữ liệu gửi lên không hợp lệ.")
+	}
+	item, err := h.recordings.AddExternal(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID, req)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"message": "success", "data": item})
+}
+
+// ImportRecording handles POST /api/livestream/:id/recordings/:recId/import
+func (h *LiveGameHandler) ImportRecording(c *fiber.Ctx) error {
+	userID, ok := liveGameUser(c)
+	if !ok {
+		return nil
+	}
+	sessionID, ok := liveGameParamID(c, "id", sessionNotFoundMsg)
+	if !ok {
+		return nil
+	}
+	recID, ok := liveGameParamID(c, "recId", "Không tìm thấy bản ghi của buổi học này.")
+	if !ok {
+		return nil
+	}
+	res, err := h.recordings.StartImport(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID, recID)
+	if err != nil {
+		return respondLiveGameError(c, err)
+	}
+	status := fiber.StatusAccepted // đang sao ở nền
+	if res.ImportStatus == "done" {
+		status = fiber.StatusOK
+	}
+	return c.Status(status).JSON(fiber.Map{"message": "success", "data": res})
+}
+
 // GetMyStreak handles GET /api/gamification/streak/me
 func (h *LiveGameHandler) GetMyStreak(c *fiber.Ctx) error {
 	userID, ok := liveGameUser(c)
