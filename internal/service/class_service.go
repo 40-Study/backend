@@ -213,7 +213,7 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 			return nil, err
 		}
 		if !exists {
-			return nil, errors.New("course not found")
+			return nil, errCourseNotFoundForClass
 		}
 	}
 
@@ -258,6 +258,13 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 			if !member {
 				return nil, ErrNotOrgMember
 			}
+		}
+	}
+
+	// Khoá tự học không có lớp (xét SAU quyền để người ngoài không dò được hình thức học của khoá người khác).
+	if req.CourseID != nil {
+		if err := ensureCourseAcceptsClasses(ctx, s.courseRepo, *req.CourseID); err != nil {
+			return nil, err
 		}
 	}
 
@@ -496,7 +503,7 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 			return nil, err
 		}
 		if !exists {
-			return nil, errors.New("course not found")
+			return nil, errCourseNotFoundForClass
 		}
 		// S4: đổi khoá chuyển quyền sở hữu lớp (chủ khoá là chủ lớp), nên đòi CẢ HAI: người gọi là chủ lớp
 		// hiện tại (người tạo, chủ khoá cũ, admin) VÀ là chủ khoá đích. Chỉ kiểm khoá đích thì giảng viên
@@ -512,6 +519,13 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 			}
 			if !owner {
 				return nil, ErrNotCourseInstructor
+			}
+		}
+		// Chuyển lớp sang một khoá KHÁC cũng là đưa lớp vào khoá: khoá đích phải là khoá theo lớp. Đặt lại đúng khoá hiện tại
+		// (form sửa lớp luôn gửi course_id) không đổi gì nên không kiểm, để lớp cũ của khoá tự học vẫn sửa được tên/lịch.
+		if class.CourseID == nil || *class.CourseID != *req.CourseID {
+			if err := ensureCourseAcceptsClasses(ctx, s.courseRepo, *req.CourseID); err != nil {
+				return nil, err
 			}
 		}
 		class.CourseID = req.CourseID

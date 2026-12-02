@@ -541,6 +541,11 @@ func RunPostMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Khoá tự học không có lớp: khoá đang có lớp chưa lưu trữ thành khoá theo lớp, xem cohort_for_courses_with_classes.go.
+	if err := runCohortForCoursesWithClasses(db); err != nil {
+		return err
+	}
+
 	logNotValidCheckConstraints(db)
 
 	log.Printf("Post-migrations applied: %d statement group(s)\n", len(statements))

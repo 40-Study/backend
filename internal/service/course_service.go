@@ -523,6 +523,17 @@ func (s *CourseService) UpdateCourse(ctx context.Context, id, actorUserID uuid.U
 		course.Level = *req.Level
 	}
 	if req.DeliveryMode != nil {
+		// Khoá tự học không có lớp: chỉ chặn khi ĐỔI từ cohort sang self_paced mà khoá còn lớp chưa lưu trữ (gửi lại đúng giá trị
+		// hiện tại không đổi gì, nên khoá cũ còn lớp vẫn sửa các trường khác được).
+		if *req.DeliveryMode == model.CourseDeliveryModeSelfPaced && course.DeliveryMode == model.CourseDeliveryModeCohort {
+			live, err := s.courseRepo.CountLiveClasses(ctx, course.ID)
+			if err != nil {
+				return nil, err
+			}
+			if live > 0 {
+				return nil, ErrCourseHasClasses
+			}
+		}
 		course.DeliveryMode = *req.DeliveryMode
 	}
 	if req.Language != nil {

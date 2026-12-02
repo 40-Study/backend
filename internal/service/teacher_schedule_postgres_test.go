@@ -286,7 +286,8 @@ func TestTeacherSchedule_SubstituteSeesSessionAndViewerAccess(t *testing.T) {
 			t.Errorf("buổi %v: teacher_role=%q, muốn %q", *en.SessionID == other.ID, en.TeacherRole, want)
 		}
 	}
-	// Học viên không có teacher_role.
+	// Học viên (còn ghi danh khoá của lớp) không có teacher_role.
+	enrollInCourse(t, e.f.db, e.student.ID, e.course.ID)
 	st, err := e.svc.GetMyTimetableWithSessions(ctx, e.student.ID, "STUDENT", ictDateOffset(0), ictDateOffset(7), dto.TimetableOrgFilter{})
 	if err != nil || len(st.Entries) == 0 || st.Entries[0].TeacherRole != "" || st.Entries[0].StudentCount != nil {
 		t.Errorf("học viên không được thấy vai/tiến độ của giảng viên: %+v err=%v", st.Entries, err)

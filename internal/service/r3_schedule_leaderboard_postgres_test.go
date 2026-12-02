@@ -168,7 +168,8 @@ func TestR3_MyTimetable_KemBuoiHocCuThe(t *testing.T) {
 	if _, err := svc.GetMyTimetableWithSessions(ctx, e.coTeacher.ID, "TEACHER", day("2031-01-01"), day("2032-06-01"), dto.TimetableOrgFilter{}); !errors.Is(err, ErrTimetableRangeInvalid) {
 		t.Errorf("khoảng quá dài: err=%v, muốn ErrTimetableRangeInvalid", err)
 	}
-	// Học viên của lớp xem cùng khoảng ngày thấy cùng buổi.
+	// Học viên của lớp (còn ghi danh khoá của lớp) xem cùng khoảng ngày thấy cùng buổi.
+	enrollInCourse(t, e.f.db, e.student.ID, e.course.ID)
 	stu, err := svc.GetMyTimetableWithSessions(ctx, e.student.ID, "STUDENT", day("2031-03-01"), day("2031-03-31"), dto.TimetableOrgFilter{})
 	if err != nil {
 		t.Fatal(err)

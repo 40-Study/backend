@@ -56,6 +56,9 @@ func classErrorStatus(err error) int {
 	case errors.Is(err, service.ErrClassArchived):
 		// W3-BE: ghi vào lớp đã lưu trữ.
 		return fiber.StatusConflict
+	case errors.Is(err, service.ErrCourseNotCohort):
+		// Khoá tự học không có lớp: 422 kèm mã COURSE_NOT_COHORT (classErrorBody).
+		return fiber.StatusUnprocessableEntity
 	default:
 		return 0
 	}
@@ -96,6 +99,8 @@ func classErrorBody(err error) fiber.Map {
 		body["code"] = "CLASS_DELETE_ADMIN_ONLY"
 	case errors.Is(err, service.ErrClassArchived):
 		body["code"] = "CLASS_ARCHIVED"
+	case errors.Is(err, service.ErrCourseNotCohort):
+		body["code"] = service.CourseNotCohortCode
 	}
 	return body
 }

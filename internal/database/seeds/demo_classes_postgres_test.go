@@ -93,6 +93,10 @@ func TestSeedDemoClasses_Postgres_IdempotentVaHienDungNguoi(t *testing.T) {
 		users[email] = u
 	}
 	courses := seedDemoCoursesOnce(t, s, users)
+	// Lịch học viên chỉ hiện lớp của khoá mà họ còn ghi danh (student1 học lớp Python, student2 học lớp React).
+	if err := s.SeedDemoEnrollments(users, courses); err != nil {
+		t.Fatalf("seed enrollments: %v", err)
+	}
 
 	var first demoClassCounts
 	for run := 1; run <= 2; run++ {

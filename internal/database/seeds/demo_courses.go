@@ -116,6 +116,7 @@ func (s *Seeder) upsertCourse(spec courseSpec, instructorID, categoryID uuid.UUI
 		PublishedAt:    &publishedAt,
 		IsFeatured:     spec.IsFeatured,
 		IsFree:         spec.IsFree,
+		DeliveryMode:   spec.DeliveryMode,
 	}
 
 	if spec.DiscountPrice > 0 {
@@ -129,6 +130,13 @@ func (s *Seeder) upsertCourse(spec courseSpec, instructorID, categoryID uuid.UUI
 		Attrs(course).
 		FirstOrCreate(&course).Error; err != nil {
 		return model.Course{}, fmt.Errorf("failed to seed course %s: %w", spec.Slug, err)
+	}
+	// Khoá có lớp demo luôn là khoá theo lớp, kể cả DB đã seed từ trước khi có luật "khoá tự học không có lớp" (Attrs chỉ áp lúc tạo).
+	if spec.DeliveryMode == model.CourseDeliveryModeCohort && course.DeliveryMode != model.CourseDeliveryModeCohort {
+		if err := s.db.Model(&model.Course{}).Where("id = ?", course.ID).Update("delivery_mode", model.CourseDeliveryModeCohort).Error; err != nil {
+			return model.Course{}, fmt.Errorf("failed to set delivery_mode of course %s: %w", spec.Slug, err)
+		}
+		course.DeliveryMode = model.CourseDeliveryModeCohort
 	}
 	return course, nil
 }

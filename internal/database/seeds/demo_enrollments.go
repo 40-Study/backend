@@ -25,6 +25,11 @@ var demoEnrollments = []enrollmentSpec{
 	// 50% của 6 bài = 3 bài hoàn thành trong 3 ngày liền gần nhất: student2 có chuỗi 3 ngày và huy hiệu "Bước chân đầu
 	// tiên" là THẬT (QA-A-04: trước là 10% = 0 bài mà vẫn có chuỗi 3 ngày và huy hiệu đó).
 	{StudentEmail: "student2@demo.com", CourseSlug: "python-cho-khoa-hoc-du-lieu", Progress: 50},
+	// Mọi học viên trong lớp demo phải có ghi danh ĐANG HỌC vào khoá của lớp (lớp chỉ dành cho người đã ghi danh khoá): student2 học lớp
+	// ReactJS K12 và student1 học lớp Python Data K3, nên hai người này ghi danh thêm khoá tương ứng thay vì bị gỡ khỏi lớp (lớp
+	// có bài nộp, điểm và điểm danh của họ).
+	{StudentEmail: "student2@demo.com", CourseSlug: "react-nextjs-tu-co-ban-den-nang-cao", Progress: 30},
+	{StudentEmail: "student1@demo.com", CourseSlug: "python-cho-khoa-hoc-du-lieu", Progress: 40},
 }
 
 // SeedDemoEnrollments ghi danh học viên demo và sinh tiến độ từng bài học

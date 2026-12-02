@@ -14,6 +14,8 @@ import (
 
 type CourseRepositoryInterface interface {
 	Exists(ctx context.Context, id uuid.UUID) (bool, error)
+	// CountLiveClasses: số lớp chưa lưu trữ (draft, active) và chưa xoá của khoá; lớp đã lưu trữ không tính.
+	CountLiveClasses(ctx context.Context, courseID uuid.UUID) (int64, error)
 	Create(ctx context.Context, course *model.Course) error
 	GetAll(ctx context.Context, params CourseFilterDBParams) ([]model.Course, int64, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Course, error)
@@ -67,6 +69,13 @@ func (r *CourseRepository) Exists(ctx context.Context, id uuid.UUID) (bool, erro
 	var count int64
 	err := r.db.WithContext(ctx).Model(&model.Course{}).Where("id = ?", id).Count(&count).Error
 	return count > 0, err
+}
+
+func (r *CourseRepository) CountLiveClasses(ctx context.Context, courseID uuid.UUID) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.Class{}).
+		Where("course_id = ? AND status <> ?", courseID, "archived").Count(&n).Error
+	return n, err
 }
 
 func (r *CourseRepository) Create(ctx context.Context, course *model.Course) error {
