@@ -58,6 +58,14 @@ func (h *AIHandler) Health(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"message": "success", "data": h.svc.Health(c.Context())})
 }
 
+func aiActiveRole(c *fiber.Ctx) string {
+	role, _ := c.Locals("active_role").(string)
+	if role == "" {
+		return "STUDENT"
+	}
+	return role
+}
+
 // Chat handles POST /api/ai/chat
 func (h *AIHandler) Chat(c *fiber.Ctx) error {
 	userID, ok := aiUserID(c)
@@ -68,7 +76,7 @@ func (h *AIHandler) Chat(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return aiBadBody(c)
 	}
-	out, err := h.svc.Chat(c.Context(), userID, req)
+	out, err := h.svc.ChatWithRole(c.Context(), userID, aiActiveRole(c), req)
 	if err != nil {
 		return respondAIError(c, err)
 	}

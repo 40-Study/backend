@@ -19,4 +19,6 @@ func SetupStudyAssistRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Cli
 	api.Post("/study-assist/observe", origin, auth, aiUserRateLimit(rdb, "rl:study:observe", 10), h.Observe)
 	api.Post("/study-assist/status", origin, auth, aiUserRateLimit(rdb, "rl:study:status", 10), h.Status)
 	api.Post("/study-assist/document", origin, middleware.MaxBodyBytes(4<<20), auth, aiUserRateLimit(rdb, "rl:study:document", 30), h.Document)
+	api.Post("/study-assist/context", origin, middleware.MaxBodyBytes(256<<10), auth, aiUserRateLimit(rdb, "rl:study:context", 30), h.SaveContext)
+	api.Post("/study-assist/ask/stream", origin, middleware.MaxBodyBytes(16<<10), auth, aiUserRateLimit(rdb, "rl:study:ask", 15), h.AskStream)
 }
