@@ -18,6 +18,8 @@ TRANSACTION_SERVICE_TOKEN=chuoi-ngau-nhien-dai
 # Tuỳ chọn: chu kỳ kéo sao kê vào cache (giây, mặc định 20) và số ngày sao kê giữ trong cache (mặc định 3).
 # MB_STATEMENT_REFRESH_SECONDS=20
 # MB_STATEMENT_LOOKBACK_DAYS=3
+# Timeout mỗi request tới MB (giây, mặc định 30).
+# MB_REQUEST_TIMEOUT_SECONDS=30
 ```
 
 **2. Chạy:**
@@ -73,7 +75,10 @@ gRPC giữ **một** phiên MB đã đăng nhập (`statement_cache.MBSession`) 
 `GetTransactions` lọc từ cache theo ngày (giống bộ lọc của MB). Cache không trả lời khi chưa kéo được lần nào, khi lần
 kéo thành công gần nhất cũ hơn 3 chu kỳ (luồng nền đang lỗi), hoặc khi cửa sổ hỏi cũ hơn phạm vi cache; khi đó RPC gọi
 thẳng ngân hàng qua đúng phiên dùng chung, nên không bao giờ trả `not_found` từ dữ liệu cũ. Phiên và cache an toàn
-khi nhiều luồng gRPC gọi cùng lúc. Tên đăng nhập/mật khẩu được che (`***`) trong mọi log và `error_message`.
+khi nhiều luồng gRPC gọi cùng lúc: chờ phiên tối đa 8 giây rồi trả `status=error` (không treo), mỗi request MB có
+timeout, và sau lỗi phiên chờ lùi (20 giây, gấp đôi mỗi lần, tối đa 15 phút) trước khi đăng nhập lại để không làm MB
+khoá tài khoản. Mọi mốc ngày tính theo giờ Việt Nam (+07) dù container chạy múi giờ nào, vì MB lọc sao kê theo ngày VN.
+Tên đăng nhập/mật khẩu được che (`***`) trong mọi log và `error_message`.
 
 Backend Go xử lý từng giao dịch: dedupe theo `transaction_id`, nên poll lại cùng sao kê không ghi trùng, còn lần
 chuyển thứ hai vào một đơn đã đóng được gắn cờ hoàn tiền muộn như lần đầu.
