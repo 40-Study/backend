@@ -1067,6 +1067,23 @@ Hai bước: tải tệp lên, rồi gửi tin kèm `upload_id`.
 - Lỗi: 400 `ATTACHMENT_FILE_REQUIRED` (thiếu `file`), 400 `ATTACHMENT_TYPE_NOT_ALLOWED`, 413 `ATTACHMENT_TOO_LARGE`, 401.
 - Tệp vào bucket private; chưa gửi kèm tin nào thì chỉ người tải lên dùng được. Không gửi trong **24 giờ** thì bị job
   nền xoá (mỗi giờ quét một lần).
+- **Hạn mức mỗi người** (2026-12-02), cấu hình qua biến môi trường, `<= 0` thì dùng mặc định:
+
+| Hạn mức | Mặc định | Biến | Vượt thì |
+|---------|----------|------|----------|
+| Số lần tải lên mỗi phút | 20 | `MESSAGE_UPLOAD_PER_MINUTE` | 429 `{ code: "ATTACHMENT_RATE_LIMITED", message, retry_after }` + header `Retry-After` |
+| Số tệp đã tải lên mà chưa gửi | 20 | `MESSAGE_UPLOAD_MAX_PENDING` | 429 `{ code: "ATTACHMENT_QUOTA_EXCEEDED", reason: "pending", limit, message }` |
+| Tổng byte tải lên trong 24 giờ trượt (tính cả tệp đã gửi) | 200 MB (`209715200`) | `MESSAGE_UPLOAD_DAILY_BYTES` | 429 `{ code: "ATTACHMENT_QUOTA_EXCEEDED", reason: "daily_bytes", limit, message }` |
+
+  Hạn mức tệp chờ/byte được kiểm trước khi đẩy tệp lên kho và chốt lại khi ghi (khoá theo người), nên tải song song
+  không lọt quá hạn mức. Gửi tệp kèm tin, hoặc gỡ tệp (bên dưới), thì tệp đó không còn tính là "chưa gửi". Hạn mức byte
+  là tổng byte **đã tải lên** trong 24 giờ: gỡ tệp, xoá tin hay xoá nhóm không trả lại byte (tệp vẫn được tính tới khi
+  quá 24 giờ kể từ lúc tải). Redis lỗi thì route trả 503 (như mọi route dùng limiter chung).
+
+**`DELETE /api/attachments/:upload_id`** (cần đăng nhập) → **200** `{ message }`. Gỡ một tệp **chưa gửi** của chính
+mình (vd người dùng bỏ tệp khỏi ô soạn): trả lại một chỗ trong hạn mức tệp chờ gửi, xoá tệp khỏi kho (cố gắng, lỗi kho
+không làm hỏng request). `upload_id` đã gỡ thì không gửi kèm tin được nữa (404 `ATTACHMENT_NOT_FOUND`). 404
+`ATTACHMENT_NOT_FOUND` khi id sai định dạng, không tồn tại, của người khác, đã gửi kèm tin, hoặc đã gỡ.
 
 **2. `POST /api/conversations/:id/messages`** nhận thêm `attachments: [upload_id, ...]` (tối đa 10, id trùng được gộp).
 `content` có thể bỏ trống khi có tệp. Không gửi `type` thì server tự đặt `IMAGE` (toàn ảnh) hoặc `FILE` (có tệp khác).
@@ -1083,6 +1100,12 @@ Tin và tệp được ghi trong cùng một transaction: lỗi thì không có 
 `attachments: [{ id, file_name, file_url, url_expires_at, file_size, mime_type }]`. `file_url` là **presigned URL 15
 phút**, chỉ cấp cho thành viên hội thoại (người ngoài nhận 404 như trước); hết hạn thì đọc lại tin để lấy link mới.
 Gói nhẹ `conversation_new_message` có thêm `attachment_count` (bỏ qua khi 0).
+
+**Xoá** (2026-12-02): xoá tin (`DELETE /api/conversations/:id/messages/:messageId`) hoặc xoá nhóm (hội thoại nhóm bị xoá
+mềm) không gọi kho tệp, nên kho chậm/lỗi không làm hỏng thao tác xoá; link đã cấp hết hạn sau tối đa 15 phút và không
+được cấp lại. Job nền mỗi giờ (cùng job dọn tệp không gửi) xoá object của tin đã xoá hoặc hội thoại đã xoá; dòng
+`message_uploads` được giữ tới khi quá 24 giờ kể từ lúc tải để hạn mức byte vẫn tính. Rời nhóm/hội thoại không xoá gì:
+thành viên còn lại vẫn đọc tin và tệp.
 
 ### 20d. File PDF chứng chỉ (2026-12-01)
 

@@ -100,6 +100,11 @@ type Config struct {
 	// LearningEventRetentionDays (lane BE-TRACK): số ngày giữ sự kiện thô learning_session_events; phiên đã tổng hợp
 	// (learning_sessions) giữ mãi. <= 0 thì dùng mặc định.
 	LearningEventRetentionDays int `mapstructure:"LEARNING_EVENT_RETENTION_DAYS"`
+	// Tệp đính kèm tin nhắn (POST /api/attachments/upload): số lần tải lên tối đa mỗi phút mỗi người, số tệp chờ gửi
+	// tối đa mỗi người, tổng byte tải lên tối đa mỗi người trong 24 giờ trượt. <= 0 thì dùng mặc định.
+	MessageUploadPerMinute  int   `mapstructure:"MESSAGE_UPLOAD_PER_MINUTE"`
+	MessageUploadMaxPending int   `mapstructure:"MESSAGE_UPLOAD_MAX_PENDING"`
+	MessageUploadDailyBytes int64 `mapstructure:"MESSAGE_UPLOAD_DAILY_BYTES"`
 
 	// JWT Configuration
 	JWTSecret            string `mapstructure:"JWT_SECRET"`
@@ -164,6 +169,13 @@ const DefaultStreakFreezePriceCoins = 50
 
 // DefaultLearningEventRetentionDays — mặc định của LEARNING_EVENT_RETENTION_DAYS (lane BE-TRACK).
 const DefaultLearningEventRetentionDays = 90
+
+// Mặc định hạn mức tải tệp đính kèm tin nhắn: 20 lần/phút, 20 tệp chờ gửi, 200 MB mỗi 24 giờ (tệp tối đa 4 MB).
+const (
+	DefaultMessageUploadPerMinute  = 20
+	DefaultMessageUploadMaxPending = 20
+	DefaultMessageUploadDailyBytes = int64(200 << 20)
+)
 
 // DefaultParentInvitationDailyLimit — mặc định của PARENT_INVITATION_DAILY_LIMIT khi biến thiếu hoặc không hợp lệ.
 const DefaultParentInvitationDailyLimit = 10
@@ -269,6 +281,9 @@ func LoadConfig() (*Config, error) {
 	// 50 xu ~ một bài học hoàn thành vài lần: đủ "đắt" để freeze là lựa chọn có cân nhắc, không rẻ tới mức mua tích trữ.
 	viper.SetDefault("STREAK_FREEZE_PRICE_COINS", DefaultStreakFreezePriceCoins)
 	viper.SetDefault("LEARNING_EVENT_RETENTION_DAYS", DefaultLearningEventRetentionDays)
+	viper.SetDefault("MESSAGE_UPLOAD_PER_MINUTE", DefaultMessageUploadPerMinute)
+	viper.SetDefault("MESSAGE_UPLOAD_MAX_PENDING", DefaultMessageUploadMaxPending)
+	viper.SetDefault("MESSAGE_UPLOAD_DAILY_BYTES", DefaultMessageUploadDailyBytes)
 
 	// Transaction Service
 	viper.SetDefault("TRANSACTION_SERVICE_HOST", "localhost")
