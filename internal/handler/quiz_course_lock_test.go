@@ -25,7 +25,9 @@ type lockedQuizSvc struct {
 	gotAdmin bool
 }
 
-func (s *lockedQuizSvc) EnsureQuizCourseEditable(context.Context, uuid.UUID) error { return s.lockErr }
+func (s *lockedQuizSvc) EnsureQuizCourseEditable(context.Context, uuid.UUID, bool) error {
+	return s.lockErr
+}
 func (s *lockedQuizSvc) EnsureNewQuizCourseEditable(_ context.Context, userID uuid.UUID, isAdmin bool, _, _ *uuid.UUID) error {
 	s.gotUser, s.gotAdmin = userID, isAdmin
 	return s.lockErr
@@ -129,5 +131,21 @@ func TestQuizCourseVisibility_HiddenQuizIs404(t *testing.T) {
 		if code, body := doQuiz(t, app, "GET", path, ""); code != 404 {
 			t.Errorf("quiz của khoá bị ẩn: GET %s = %d %s, muốn 404", path, code, body)
 		}
+	}
+}
+
+// Chủ khoá hết hạn phí sàn: sửa / xoá quiz đã có trả 403 PLATFORM_FEE_EXPIRED trước khi tới handler ghi.
+func TestQuizCourseEditLock_PartnerFeeExpiredBlocksWrites(t *testing.T) {
+	svc := &lockedQuizSvc{lockErr: service.ErrPartnerFeeExpiredManage}
+	app := quizLockApp(svc)
+	qid := uuid.NewString()
+	for _, tc := range [][3]string{{"PUT", "/quizzes/" + qid, `{"title":"QA-quiz"}`}, {"DELETE", "/quizzes/" + qid, ""}} {
+		code, body := doQuiz(t, app, tc[0], tc[1], tc[2])
+		if code != 403 || !strings.Contains(body, "PLATFORM_FEE_EXPIRED") {
+			t.Errorf("%s %s = %d %s, muốn 403 PLATFORM_FEE_EXPIRED", tc[0], tc[1], code, body)
+		}
+	}
+	if svc.writes != 0 {
+		t.Fatalf("chủ khoá hết hạn nhưng handler ghi vẫn chạy %d lần", svc.writes)
 	}
 }

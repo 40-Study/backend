@@ -13,7 +13,7 @@ import (
 // tạo/sửa/xoá được. Tách thành middleware ở router thay vì chèn vào từng handler/service ghi quiz
 // để không đổi QuizServiceInterface/constructor (PR #80 đang sửa chính các hàm đó).
 type QuizCourseEditLocker interface {
-	EnsureQuizCourseEditable(ctx context.Context, quizID uuid.UUID) error
+	EnsureQuizCourseEditable(ctx context.Context, quizID uuid.UUID, isAdmin bool) error
 	EnsureNewQuizCourseEditable(ctx context.Context, userID uuid.UUID, isAdmin bool, lessonID, courseID *uuid.UUID) error
 }
 
@@ -22,6 +22,10 @@ type QuizCourseEditLocker interface {
 var _ QuizCourseEditLocker = (*service.QuizService)(nil)
 
 // quizLocker — nil khi service là fake trong test handler/router cũ (không cài guard).
+// QuizService phải khớp QuizCourseEditLocker: middleware tìm nó bằng type assertion lúc chạy, lệch chữ ký thì khoá sửa
+// quiz tắt âm thầm.
+var _ QuizCourseEditLocker = (*service.QuizService)(nil)
+
 func (h *QuizHandler) quizLocker() QuizCourseEditLocker {
 	l, _ := h.service.(QuizCourseEditLocker)
 	return l
@@ -33,6 +37,10 @@ func respondQuizLockCheck(c *fiber.Ctx, err error) error {
 	}
 	if writeCourseLocked(c, err) {
 		return nil
+	}
+	// Phí sàn của chủ khoá hết hạn: 403 PLATFORM_FEE_EXPIRED.
+	if handled, sendErr := respondIfKnownError(c, err); handled {
+		return sendErr
 	}
 	switch err {
 	case service.ErrQuizCourseMismatch:
@@ -70,15 +78,14 @@ func (h *QuizHandler) CourseEditLock(param string) fiber.Handler {
 		if locker == nil || err != nil {
 			return c.Next()
 		}
-		if checker, ok := h.service.(quizEditAccessChecker); ok {
-			if userID, ok := c.Locals("user_id").(uuid.UUID); ok {
-				isAdmin := isAdminActor(c, h.permChecker, userID)
-				if resp, handled := respondQuizGateError(c, checker.CheckQuizEditAccess(c.Context(), quizID, userID, isAdmin)); handled {
-					return resp
-				}
+		userID, hasUser := c.Locals("user_id").(uuid.UUID)
+		isAdmin := hasUser && isAdminActor(c, h.permChecker, userID)
+		if checker, ok := h.service.(quizEditAccessChecker); ok && hasUser {
+			if resp, handled := respondQuizGateError(c, checker.CheckQuizEditAccess(c.Context(), quizID, userID, isAdmin)); handled {
+				return resp
 			}
 		}
-		return respondQuizLockCheck(c, locker.EnsureQuizCourseEditable(c.Context(), quizID))
+		return respondQuizLockCheck(c, locker.EnsureQuizCourseEditable(c.Context(), quizID, isAdmin))
 	}
 }
 

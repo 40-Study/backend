@@ -1040,6 +1040,10 @@ func (s *ScheduleService) StudentCheckIn(ctx context.Context, sessionID, student
 		return nil, err
 	}
 	// W3-BE: lớp đã lưu trữ chỉ đọc, kể cả điểm danh tự động của học viên (quyền xét trước ở requireStudentSessionAccess).
+	// Phí sàn: lớp của đối tác hết hạn thì học viên không tự điểm danh vào / ra.
+	if classPartnerLocked(ctx, session.ClassID) {
+		return nil, ErrPartnerLocked
+	}
 	if err := ensureClassWritable(ctx, s.classRepo, session.ClassID); err != nil {
 		return nil, err
 	}
@@ -1078,6 +1082,10 @@ func (s *ScheduleService) StudentCheckOut(ctx context.Context, sessionID, studen
 	session, err := s.sessionClass(ctx, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	// Phí sàn: lớp của đối tác hết hạn thì học viên không tự điểm danh vào / ra.
+	if classPartnerLocked(ctx, session.ClassID) {
+		return nil, ErrPartnerLocked
 	}
 	if err := ensureClassWritable(ctx, s.classRepo, session.ClassID); err != nil {
 		return nil, err

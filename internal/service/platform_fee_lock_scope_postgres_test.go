@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
 )
@@ -65,7 +66,7 @@ func (f *pfFixture) orgClass() pfOrgClass {
 	return o
 }
 
-// H1: lớp của trung tâm hết hạn khoá mọi thao tác quản lý của giảng viên lớp và chủ trung tâm, theo chính lớp đó, nên
+// lớp của trung tâm hết hạn khoá mọi thao tác quản lý của giảng viên lớp và chủ trung tâm, theo chính lớp đó, nên
 // đổi vai / rời ngữ cảnh tổ chức (không còn qua middleware) không né được. Host phiên live của lớp cũng bị chặn.
 func TestPlatformFee_LockedClassManageBlockedRegardlessOfTokenContext(t *testing.T) {
 	f := newPFFixture(t)
@@ -107,7 +108,7 @@ func TestPlatformFee_LockedClassManageBlockedRegardlessOfTokenContext(t *testing
 	}
 }
 
-// H1 (khoá học): giảng viên hết hạn không sửa / tạo khoá dù đang ở vai nào; học ở tài khoản học viên thì vẫn được.
+// giảng viên hết hạn không sửa / tạo khoá dù đang ở vai nào; học ở tài khoản học viên thì vẫn được.
 func TestPlatformFee_LockedTeacherCannotEditCoursesFromAnyRole(t *testing.T) {
 	f := newPFFixture(t)
 	teacher := f.user("pf-edit-teacher")
@@ -132,7 +133,7 @@ func TestPlatformFee_LockedTeacherCannotEditCoursesFromAnyRole(t *testing.T) {
 	}
 }
 
-// H2: trung tâm hết hạn — học viên của lớp trung tâm không học được nội dung khoá qua lớp đó, không xem bài tập của lớp,
+// trung tâm hết hạn — học viên của lớp trung tâm không học được nội dung khoá qua lớp đó, không xem bài tập của lớp,
 // lớp không hiện để chọn / mua; học viên học khoá đó mà không qua lớp trung tâm vẫn học được (khoá thuộc giảng viên).
 func TestPlatformFee_OrgLockBlocksLearningThroughItsClasses(t *testing.T) {
 	f := newPFFixture(t)
@@ -197,5 +198,149 @@ func TestPlatformFee_MyClassReportsPartnerLock(t *testing.T) {
 	got, err = sel.MyClassInCourse(ctx, o.student.ID, o.course.ID)
 	if err != nil || got == nil || got.ClassID != o.class.ID || !got.PartnerLocked {
 		t.Fatalf("hết hạn: %+v, %v, muốn vẫn trả lớp với partner_locked=true", got, err)
+	}
+}
+
+// Điểm danh lớp của trung tâm hết hạn: giảng viên lớp và chủ trung tâm không đọc / ghi (kể cả khi đã đổi vai trong
+// token), học viên không tự điểm danh; admin hệ thống vẫn làm được.
+func TestPlatformFee_LockedClassAttendanceBlocked(t *testing.T) {
+	f := newPFFixture(t)
+	o := f.orgClass()
+	ctx := WithPartnerGate(context.Background(), f.lock)
+	owner := f.user("pf-att-owner")
+	sched := NewScheduleService(repository.NewScheduleRepository(f.db), repository.NewClassRepository(f.db),
+		repository.NewCourseRepository(f.db), nil, nil).WithAuthorizer(pfOrgAuthz{owner: owner.ID, orgID: o.org.ID})
+	y, m, d := time.Now().In(sessionDayZone).Date()
+	session := model.ClassSession{ClassID: o.class.ID, SessionNumber: 1, Date: time.Date(y, m, d, 0, 0, 0, 0, time.UTC),
+		StartTime: "00:00", EndTime: "23:59", Status: model.SessionScheduled}
+	if err := f.db.Create(&session).Error; err != nil {
+		t.Fatalf("tạo buổi: %v", err)
+	}
+	mark := dto.MarkAttendanceDTO{StudentID: o.student.ID.String(), Status: string(model.AttendancePresent)}
+
+	att, err := sched.MarkAttendance(ctx, session.ID, mark, o.teacher.ID, false)
+	if err != nil {
+		t.Fatalf("còn hạn: giảng viên điểm danh được: %v", err)
+	}
+	if _, err := sched.GetSessionAttendances(ctx, session.ID, owner.ID, false); err != nil {
+		t.Fatalf("còn hạn: chủ trung tâm xem điểm danh được: %v", err)
+	}
+	if _, err := sched.StudentCheckIn(ctx, session.ID, o.student.ID); err != nil {
+		t.Fatalf("còn hạn: học viên tự điểm danh được: %v", err)
+	}
+
+	f.expire(o.sub, time.Hour)
+	attID := att.ID
+	status := string(model.AttendanceLate)
+	for name, call := range map[string]func() error{
+		"mark (giảng viên)":    func() error { _, err := sched.MarkAttendance(ctx, session.ID, mark, o.teacher.ID, false); return err },
+		"mark (chủ trung tâm)": func() error { _, err := sched.MarkAttendance(ctx, session.ID, mark, owner.ID, false); return err },
+		"bulk": func() error {
+			_, err := sched.BulkMarkAttendance(ctx, session.ID, dto.BulkMarkAttendanceDTO{Attendances: []dto.MarkAttendanceDTO{mark}}, o.teacher.ID, false)
+			return err
+		},
+		"update": func() error {
+			_, err := sched.UpdateAttendance(ctx, session.ID, attID, dto.UpdateSessionAttendanceDTO{Status: &status}, o.teacher.ID, false)
+			return err
+		},
+		"read (giảng viên)":    func() error { _, err := sched.GetSessionAttendances(ctx, session.ID, o.teacher.ID, false); return err },
+		"read (chủ trung tâm)": func() error { _, err := sched.GetSessionAttendances(ctx, session.ID, owner.ID, false); return err },
+	} {
+		if err := call(); !errors.Is(err, ErrPartnerFeeExpiredManage) {
+			t.Errorf("hết hạn: %s phải bị chặn bằng PLATFORM_FEE_EXPIRED, err=%v", name, err)
+		}
+	}
+	if _, err := sched.StudentCheckIn(ctx, session.ID, o.student.ID); !errors.Is(err, ErrPartnerLocked) {
+		t.Errorf("hết hạn: học viên tự điểm danh phải bị chặn, err=%v", err)
+	}
+	if _, err := sched.StudentCheckOut(ctx, session.ID, o.student.ID); !errors.Is(err, ErrPartnerLocked) {
+		t.Errorf("hết hạn: học viên tự điểm danh ra phải bị chặn, err=%v", err)
+	}
+	if _, err := sched.UpdateAttendance(ctx, session.ID, attID, dto.UpdateSessionAttendanceDTO{Status: &status}, f.admin.ID, true); err != nil {
+		t.Errorf("admin hệ thống không bị chặn: %v", err)
+	}
+}
+
+// Học viên tự mua khoá (đơn hoàn tất không qua lớp trung tâm) mà cũng ở lớp của trung tâm hết hạn: vẫn học khoá được,
+// chỉ phần của lớp bị khoá. Học viên có quyền học qua chính lớp đó (mua kèm lớp của trung tâm) thì bị khoá cả khoá.
+func TestPlatformFee_SelfBoughtCourseSurvivesLockedCentreClass(t *testing.T) {
+	f := newPFFixture(t)
+	o := f.orgClass()
+	ctx := context.Background()
+	buyer, viaClass := f.user("pf-n5-buyer"), f.user("pf-n5-via-class")
+	order := func(user model.User, classID *uuid.UUID) {
+		ord := model.Order{UserID: user.ID, OrderNumber: "QA-PF-" + uuid.NewString()[:12], Status: "completed"}
+		if err := f.db.Create(&ord).Error; err != nil {
+			t.Fatalf("tạo đơn: %v", err)
+		}
+		if err := f.db.Create(&model.OrderItem{OrderID: ord.ID, CourseID: o.course.ID, ClassID: classID}).Error; err != nil {
+			t.Fatalf("tạo dòng đơn: %v", err)
+		}
+	}
+	order(buyer, nil)
+	order(viaClass, &o.class.ID)
+	for _, u := range []model.User{buyer, viaClass} {
+		if err := f.db.Create(&model.StudentClass{StudentID: u.ID, ClassID: o.class.ID, Status: "active"}).Error; err != nil {
+			t.Fatalf("xếp lớp: %v", err)
+		}
+		if err := f.db.Create(&model.Enrollment{UserID: u.ID, CourseID: o.course.ID}).Error; err != nil {
+			t.Fatalf("ghi danh: %v", err)
+		}
+	}
+	f.expire(o.sub, time.Hour)
+	if f.lock.LearnerCourseLocked(ctx, buyer.ID, o.course.ID) {
+		t.Error("học viên tự mua khoá không được bị khoá cả khoá vì lớp trung tâm hết hạn")
+	}
+	if !f.lock.LearnerCourseLocked(ctx, viaClass.ID, o.course.ID) || !f.lock.LearnerCourseLocked(ctx, o.student.ID, o.course.ID) {
+		t.Error("học viên học khoá qua lớp của trung tâm hết hạn phải bị khoá")
+	}
+	if !f.lock.ClassLocked(ctx, o.class.ID) {
+		t.Error("lớp của trung tâm hết hạn vẫn bị khoá với mọi học viên")
+	}
+}
+
+// "Bài tập của tôi": bài của lớp trung tâm hết hạn bị bỏ ngay trong truy vấn, nên total và từng trang khớp nhau
+// (không trừ total sau khi đã cắt trang).
+func TestPlatformFee_MyAssignmentsTotalMatchesPagesWhenClassLocked(t *testing.T) {
+	f := newPFFixture(t)
+	o := f.orgClass()
+	ctx := WithPartnerGate(context.Background(), f.lock)
+	free := model.Class{Name: "QA PF free class", Status: "active", CreatedBy: &o.teacher.ID}
+	if err := f.db.Create(&free).Error; err != nil {
+		t.Fatalf("tạo lớp: %v", err)
+	}
+	if err := f.db.Create(&model.StudentClass{StudentID: o.student.ID, ClassID: free.ID, Status: "active"}).Error; err != nil {
+		t.Fatalf("xếp lớp: %v", err)
+	}
+	for _, classID := range []uuid.UUID{o.class.ID, o.class.ID, o.class.ID, free.ID, free.ID} {
+		a := model.Assignment{Title: "QA PF mine " + uuid.NewString()[:6], Description: "d", Language: pq.StringArray{"python"},
+			ClassID: &classID, IsPublished: true}
+		if err := f.db.Create(&a).Error; err != nil {
+			t.Fatalf("tạo bài: %v", err)
+		}
+	}
+	svc := &AssignmentService{repo: repository.NewAssignmentRepository(f.db), classAccess: repository.NewClassRepository(f.db)}
+	if got, err := svc.GetMine(ctx, o.student.ID, 1, 2); err != nil || got.Total != 5 {
+		t.Fatalf("còn hạn: total=%v err=%v, muốn 5", got, err)
+	}
+	f.expire(o.sub, time.Hour)
+	seen := 0
+	for page := 1; page <= 3; page++ {
+		got, err := svc.GetMine(ctx, o.student.ID, page, 2)
+		if err != nil {
+			t.Fatalf("trang %d: %v", page, err)
+		}
+		if got.Total != 2 {
+			t.Fatalf("trang %d: total=%d, muốn 2 (chỉ bài của lớp còn hạn)", page, got.Total)
+		}
+		for _, a := range got.Data {
+			if a.ClassID == nil || *a.ClassID != free.ID {
+				t.Fatalf("trang %d lộ bài của lớp bị khoá: %+v", page, a)
+			}
+		}
+		seen += len(got.Data)
+	}
+	if seen != 2 {
+		t.Fatalf("duyệt hết các trang thấy %d bài, muốn 2", seen)
 	}
 }

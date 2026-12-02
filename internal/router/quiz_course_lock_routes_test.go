@@ -69,7 +69,7 @@ type lockingQuizSvc struct {
 	locked uuid.UUID
 }
 
-func (s *lockingQuizSvc) EnsureQuizCourseEditable(_ context.Context, quizID uuid.UUID) error {
+func (s *lockingQuizSvc) EnsureQuizCourseEditable(_ context.Context, quizID uuid.UUID, _ bool) error {
 	if quizID == s.locked {
 		return service.ErrCourseLockedForReview
 	}

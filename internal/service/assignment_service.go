@@ -369,21 +369,23 @@ func (s *AssignmentService) GetMine(ctx context.Context, actorID uuid.UUID, page
 	if pageSize > 100 {
 		pageSize = 100
 	}
-	assignments, total, err := s.repo.GetVisibleToStudent(ctx, actorID, page, pageSize)
+	// Phí sàn: bỏ bài của lớp / phiên thuộc đối tác đang hết hạn (học viên không làm được tới khi đối tác gia hạn). Lọc
+	// trong truy vấn để total và các trang khớp nhau.
+	var locked []uuid.UUID
+	if g := activePartnerGate(ctx); g != nil {
+		classIDs, err := s.repo.StudentActiveClassIDs(ctx, actorID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range classIDs {
+			if g.ClassLocked(ctx, id) {
+				locked = append(locked, id)
+			}
+		}
+	}
+	assignments, total, err := s.repo.GetVisibleToStudent(ctx, actorID, locked, page, pageSize)
 	if err != nil {
 		return nil, err
-	}
-	// Phí sàn: bỏ bài của lớp / phiên thuộc đối tác đang hết hạn (học viên không làm được tới khi đối tác gia hạn).
-	if g := activePartnerGate(ctx); g != nil {
-		kept := assignments[:0]
-		for _, a := range assignments {
-			if g.AssignmentLocked(ctx, a.ID) {
-				total--
-				continue
-			}
-			kept = append(kept, a)
-		}
-		assignments = kept
 	}
 	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments)
 	if err != nil {

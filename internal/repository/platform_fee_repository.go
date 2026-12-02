@@ -308,18 +308,23 @@ func (r *PlatformFeeRepository) LivestreamClass(ctx context.Context, sessionID u
 	return row.ID, err
 }
 
-// StudentInLockedOrgClassOfCourse: học viên đang ở (active) một lớp của khoá courseID thuộc trung tâm đã hết hạn phí sàn.
+// StudentInLockedOrgClassOfCourse: học viên đang ở (active) một lớp của khoá courseID thuộc trung tâm đã hết hạn phí sàn,
+// và quyền học khoá đến từ lớp đó: học viên tự mua khoá (đơn hoàn tất có khoá này, không qua lớp của trung tâm đang hết
+// hạn) thì vẫn học khoá được, chỉ phần của lớp bị khoá.
 func (r *PlatformFeeRepository) StudentInLockedOrgClassOfCourse(ctx context.Context, userID, courseID uuid.UUID) (bool, error) {
 	var exists bool
 	err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (
 		SELECT 1 FROM student_classes sc
 		JOIN classes c ON c.id = sc.class_id AND c.deleted_at IS NULL
 		JOIN platform_subscriptions ps ON ps.owner_type = 'ORG' AND ps.owner_id = c.organization_id AND ps.paid_until <= now()
-		WHERE sc.student_id = ? AND c.course_id = ? AND (sc.status = 'active' OR sc.status = '' OR sc.status IS NULL))`,
-		userID, courseID).Scan(&exists).Error
+		WHERE sc.student_id = ? AND c.course_id = ? AND (sc.status = 'active' OR sc.status = '' OR sc.status IS NULL))
+	AND NOT EXISTS (
+		SELECT 1 FROM order_items oi
+		JOIN orders o ON o.id = oi.order_id AND o.status = 'completed'
+		WHERE o.user_id = ? AND oi.course_id = ? AND (oi.class_id IS NULL OR NOT EXISTS (
+			SELECT 1 FROM classes c2
+			JOIN platform_subscriptions ps2 ON ps2.owner_type = 'ORG' AND ps2.owner_id = c2.organization_id AND ps2.paid_until <= now()
+			WHERE c2.id = oi.class_id)))`,
+		userID, courseID, userID, courseID).Scan(&exists).Error
 	return exists, err
 }
-
-// ClassOfLockedOrgSQL — điều kiện (trên bảng classes, không alias) "lớp thuộc trung tâm đang hết hạn phí sàn".
-const ClassOfLockedOrgSQL = `EXISTS (SELECT 1 FROM platform_subscriptions ps
-	WHERE ps.owner_type = 'ORG' AND ps.owner_id = classes.organization_id AND ps.paid_until <= now())`

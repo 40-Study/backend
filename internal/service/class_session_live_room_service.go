@@ -49,16 +49,22 @@ func (s *ClassSessionLiveRoomService) Sweep(ctx context.Context, now time.Time) 
 }
 
 func (s *ClassSessionLiveRoomService) openDue(ctx context.Context, now time.Time) error {
-	var ids []uuid.UUID
-	err := s.db.WithContext(ctx).Raw(`SELECT cs.id FROM class_sessions cs JOIN classes c ON c.id = cs.class_id
+	var due []struct{ ID, ClassID uuid.UUID }
+	err := s.db.WithContext(ctx).Raw(`SELECT cs.id, cs.class_id FROM class_sessions cs JOIN classes c ON c.id = cs.class_id
   WHERE cs.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
    AND cs.status IN ('scheduled','in_progress')
    AND `+vnClassSessionAt("start_time")+` <= ? AND `+vnClassSessionAt("end_time")+` > ?
-  ORDER BY cs.date, cs.start_time`, now.Add(asynq_queue.AutoOpenRoomBefore), now).Scan(&ids).Error
+  ORDER BY cs.date, cs.start_time`, now.Add(asynq_queue.AutoOpenRoomBefore), now).Scan(&due).Error
 	if err != nil {
 		return fmt.Errorf("read class sessions to open: %w", err)
 	}
-	for _, id := range ids {
+	for _, d := range due {
+		// Phí sàn: lớp của đối tác đang hết hạn thì không tạo phiên, không mở phòng, không báo "phòng đã mở". Gia hạn
+		// xong, lượt quét sau (buổi còn trong khung giờ) mở phòng như thường.
+		if classPartnerLocked(ctx, d.ClassID) {
+			continue
+		}
+		id := d.ID
 		callCtx, cancel := context.WithTimeout(ctx, liveRoomCallTimeout)
 		err := s.openRoom(callCtx, id, now)
 		cancel()

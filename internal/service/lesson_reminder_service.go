@@ -73,6 +73,10 @@ func (s *LessonReminderService) Sweep(ctx context.Context, now time.Time) error 
 		return fmt.Errorf("read lesson reminders: %w", err)
 	}
 	for _, occurrence := range occurrences {
+		// Phí sàn: lớp của đối tác đang hết hạn không nhắc giờ học (lớp đang tạm khoá).
+		if classPartnerLocked(ctx, occurrence.ClassID) {
+			continue
+		}
 		phase := 0
 		if now.Before(occurrence.StartsAt) {
 			// Only emit the early notice near its threshold, never several late notices together.

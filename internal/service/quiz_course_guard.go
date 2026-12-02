@@ -99,8 +99,9 @@ func (s *QuizService) ensureQuizCourseVisible(ctx context.Context, quiz *model.Q
 
 // EnsureQuizCourseEditable — Q5 cho quiz/câu hỏi ĐÃ CÓ: quiz gắn với BẤT KỲ khoá nào đang chờ
 // duyệt thì ErrCourseLockedForReview (kể cả admin, cùng luật ensureCourseEditable). Quiz không
-// tồn tại trả nil để handler phía sau trả 404 như cũ.
-func (s *QuizService) EnsureQuizCourseEditable(ctx context.Context, quizID uuid.UUID) error {
+// tồn tại trả nil để handler phía sau trả 404 như cũ. Người sửa không phải admin: chủ khoá hết hạn phí sàn thì
+// ErrPartnerFeeExpiredManage (sửa quiz / câu hỏi đã có không né được khoá bằng cách đổi vai).
+func (s *QuizService) EnsureQuizCourseEditable(ctx context.Context, quizID uuid.UUID, isAdmin bool) error {
 	quiz, err := s.repo.GetQuizByID(ctx, quizID)
 	if err != nil {
 		return err
@@ -113,8 +114,7 @@ func (s *QuizService) EnsureQuizCourseEditable(ctx context.Context, quizID uuid.
 		return err
 	}
 	for _, course := range courses {
-		// Chỉ luật chờ duyệt ở đây (không có người gọi); khoá phí sàn của chủ khoá kiểm ở nhánh có actor bên dưới.
-		if err := ensureCourseEditable(ctx, course, true); err != nil {
+		if err := ensureCourseEditable(ctx, course, isAdmin); err != nil {
 			return err
 		}
 	}

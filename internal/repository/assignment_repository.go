@@ -21,7 +21,10 @@ type AssignmentRepositoryInterface interface {
 	GetByClass(ctx context.Context, classID uuid.UUID, page, pageSize int, publishedOnly bool) ([]model.Assignment, int64, error)
 	GetPublishedBySession(ctx context.Context, sessionID uuid.UUID) ([]model.Assignment, error)
 	// GetVisibleToStudent (QA7-S7-09, C16): bài tập ĐÃ công bố mà học viên thấy được qua MỌI lớp đang học và MỌI phiên của các lớp đó.
-	GetVisibleToStudent(ctx context.Context, studentID uuid.UUID, page, pageSize int) ([]model.Assignment, int64, error)
+	// excludeClassIDs: bỏ bài của các lớp này (lớp của đối tác hết hạn phí sàn) ngay trong truy vấn để total khớp phân trang.
+	GetVisibleToStudent(ctx context.Context, studentID uuid.UUID, excludeClassIDs []uuid.UUID, page, pageSize int) ([]model.Assignment, int64, error)
+	// StudentActiveClassIDs: các lớp học viên đang học (nguồn của bài tập học viên thấy).
+	StudentActiveClassIDs(ctx context.Context, studentID uuid.UUID) ([]uuid.UUID, error)
 	Update(ctx context.Context, assignment *model.Assignment) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	// DeleteIfNoSubmissions (QA4-T01): xoá mềm assignment chỉ khi chưa có bài nộp nào, trong MỘT câu lệnh (không có cửa
@@ -160,11 +163,14 @@ func buildStudentVisibleAssignmentsQuery(db *gorm.DB, studentID uuid.UUID) *gorm
 			studentID, studentID, studentID)
 }
 
-func (r *AssignmentRepository) GetVisibleToStudent(ctx context.Context, studentID uuid.UUID, page, pageSize int) ([]model.Assignment, int64, error) {
+func (r *AssignmentRepository) GetVisibleToStudent(ctx context.Context, studentID uuid.UUID, excludeClassIDs []uuid.UUID, page, pageSize int) ([]model.Assignment, int64, error) {
 	var assignments []model.Assignment
 	var total int64
 
 	query := buildStudentVisibleAssignmentsQuery(r.db.WithContext(ctx), studentID)
+	if len(excludeClassIDs) > 0 {
+		query = query.Where("COALESCE(assignments.class_id, (SELECT ls.class_id FROM livestream_sessions ls WHERE ls.id = assignments.session_id)) NOT IN ?", excludeClassIDs)
+	}
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
@@ -175,6 +181,13 @@ func (r *AssignmentRepository) GetVisibleToStudent(ctx context.Context, studentI
 		Order("assignments.created_at DESC, assignments.id DESC").
 		Find(&assignments).Error
 	return assignments, total, err
+}
+
+func (r *AssignmentRepository) StudentActiveClassIDs(ctx context.Context, studentID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := r.db.WithContext(ctx).Raw("SELECT class_id FROM student_classes WHERE student_id = ? AND "+StudentClassActiveCondition, studentID).
+		Scan(&ids).Error
+	return ids, err
 }
 
 func (r *AssignmentRepository) GetPublishedBySession(ctx context.Context, sessionID uuid.UUID) ([]model.Assignment, error) {
