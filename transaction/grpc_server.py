@@ -3,11 +3,11 @@ import grpc
 import hmac
 import time
 from concurrent import futures
-import datetime
 import logging
 import os
 import mbbank
 import service_token
+import statement_cache
 
 import transaction_pb2
 import transaction_pb2_grpc
@@ -50,13 +50,23 @@ class TokenAuthInterceptor(grpc.ServerInterceptor):
 
 
 def parse_timestamp(ts):
-    """Convert unix timestamp to datetime"""
-    return datetime.datetime.fromtimestamp(ts)
+    """Unix timestamp -> datetime theo giờ VN (MB lọc sao kê theo ngày VN), không theo múi giờ của container."""
+    return statement_cache.vn_datetime(ts)
 
 
 def get_mbbank_client():
-    """Create MB Bank client"""
+    """Create MB Bank client (đăng nhập). Chỉ MBSession gọi: một phiên dùng chung, không tạo mới mỗi lần hỏi."""
     return mbbank.MBBank(username=USERNAME, password=PASSWORD)
+
+
+def new_mb_session():
+    """Phiên MB dùng chung. Đọc get_mbbank_client/ACCOUNT_NO lúc gọi (không lúc tạo) để test thay được."""
+    return statement_cache.MBSession(lambda: get_mbbank_client(), lambda: ACCOUNT_NO)
+
+
+def _redact(err):
+    """Chuỗi lỗi an toàn để log và trả về Go: không bao giờ chứa tên đăng nhập/mật khẩu MB."""
+    return statement_cache.redact(err, (USERNAME, PASSWORD))
 
 
 def _mentions_payment_code(trans, payment_code):
@@ -94,7 +104,20 @@ def _to_matched_transaction(trans):
 
 
 class TransactionServicer(transaction_pb2_grpc.TransactionServiceServicer):
-    """gRPC Service implementation for MB Bank transactions"""
+    """gRPC Service implementation for MB Bank transactions.
+
+    statements: StatementCache dùng chung (đọc sao kê từ cache, tự gọi ngân hàng khi cache không trả lời được).
+    None (test, hoặc chạy không có luồng nền) thì mọi lần hỏi gọi thẳng ngân hàng qua MỘT phiên dùng chung.
+    """
+
+    def __init__(self, statements=None):
+        self._statements = statements
+        self._session = statements.session if statements is not None else new_mb_session()
+
+    def _statement(self, from_dt, to_dt):
+        if self._statements is not None:
+            return self._statements.statement(from_dt, to_dt)
+        return self._session.fetch(from_dt, to_dt)
 
     def CheckTransaction(self, request, context):
         """Check if a transaction exists with given payment code"""
@@ -115,17 +138,11 @@ class TransactionServicer(transaction_pb2_grpc.TransactionServiceServicer):
                     error_message="from_timestamp must be before to_timestamp"
                 )
 
-            mb = get_mbbank_client()
-            transactions = mb.getTransactionAccountHistory(
-                accountNo=ACCOUNT_NO,
-                from_date=from_dt,
-                to_date=to_dt
-            )
+            history = self._statement(from_dt, to_dt)
 
             # Khách có thể chuyển NHIỀU lần vào cùng một mã đơn: trả MỌI giao dịch ghi có khớp mã (field
             # `transactions`), không dừng ở giao dịch đầu. Trước đây dừng ở giao dịch đầu nên lần chuyển
             # thứ hai không bao giờ tới được backend Go và cờ hoàn tiền muộn không bật.
-            history = getattr(transactions, 'transactionHistoryList', None) or []
             matches = [
                 trans for trans in history
                 if _mentions_payment_code(trans, payment_code) and _is_credit(trans)
@@ -152,11 +169,12 @@ class TransactionServicer(transaction_pb2_grpc.TransactionServiceServicer):
             )
 
         except Exception as e:
-            logger.error(f"Error checking transaction: {str(e)}")
+            message = _redact(e)
+            logger.error(f"Error checking transaction: {message}")
             return transaction_pb2.CheckTransactionResponse(
                 found=False,
                 status="error",
-                error_message=str(e)
+                error_message=message
             )
 
     def GetTransactions(self, request, context):
@@ -171,18 +189,13 @@ class TransactionServicer(transaction_pb2_grpc.TransactionServiceServicer):
             from_dt = parse_timestamp(from_ts)
             to_dt = parse_timestamp(to_ts)
 
-            mb = get_mbbank_client()
-            transactions = mb.getTransactionAccountHistory(
-                accountNo=ACCOUNT_NO,
-                from_date=from_dt,
-                to_date=to_dt
-            )
+            history = self._statement(from_dt, to_dt)
 
             result_transactions = []
             count = 0
 
-            if hasattr(transactions, 'transactionHistoryList') and transactions.transactionHistoryList:
-                for trans in transactions.transactionHistoryList[:limit]:
+            if history:
+                for trans in history[:limit]:
                     result_transactions.append(transaction_pb2.TransactionData(
                         posting_date=getattr(trans, 'postingDate', ''),
                         transaction_date=getattr(trans, 'transactionDate', ''),
@@ -207,7 +220,7 @@ class TransactionServicer(transaction_pb2_grpc.TransactionServiceServicer):
             )
 
         except Exception as e:
-            logger.error(f"Error getting transactions: {str(e)}")
+            logger.error(f"Error getting transactions: {_redact(e)}")
             return transaction_pb2.GetTransactionsResponse(
                 success=False,
                 count=0,
@@ -222,7 +235,7 @@ class TransactionServicer(transaction_pb2_grpc.TransactionServiceServicer):
         )
 
 
-def serve(port=50051, max_workers=10, token=""):
+def serve(port=50051, max_workers=10, token="", statements=None):
     """Start gRPC server. Token rỗng chỉ được phép khi ALLOW_INSECURE_TRANSACTIONS=1 (dev), còn lại từ chối khởi động."""
     if not token:
         # load_service_token raise MissingServiceTokenError khi không có cờ dev; có cờ thì trả "" kèm cảnh báo.
@@ -230,7 +243,7 @@ def serve(port=50051, max_workers=10, token=""):
     interceptors = [TokenAuthInterceptor(token)] if token else []
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=max_workers), interceptors=interceptors)
     transaction_pb2_grpc.add_TransactionServiceServicer_to_server(
-        TransactionServicer(), server
+        TransactionServicer(statements), server
     )
 
     server.add_insecure_port(f'[::]:{port}')
@@ -245,9 +258,24 @@ if __name__ == '__main__':
     PASSWORD = os.getenv("MB_PASSWORD", "")
     ACCOUNT_NO = os.getenv("MB_ACCOUNT_NO", "")
 
-    server = serve(token=service_token.load_service_token())
+    statement_cache.apply_request_timeout(statement_cache.int_env(
+        os.environ, "MB_REQUEST_TIMEOUT_SECONDS", statement_cache.DEFAULT_REQUEST_TIMEOUT_SECONDS, 1))
+    statements = statement_cache.StatementCache(
+        new_mb_session(),
+        refresh_seconds=statement_cache.int_env(
+            os.environ, "MB_STATEMENT_REFRESH_SECONDS",
+            statement_cache.DEFAULT_REFRESH_SECONDS, statement_cache.MIN_REFRESH_SECONDS),
+        lookback_days=statement_cache.int_env(
+            os.environ, "MB_STATEMENT_LOOKBACK_DAYS", statement_cache.DEFAULT_LOOKBACK_DAYS, 1),
+        secrets=(USERNAME, PASSWORD),
+    )
+    statements.start()
+    logger.info(f"MB statement cache: refresh every {statements.refresh_seconds}s, last {statements.lookback_days} days")
+
+    server = serve(token=service_token.load_service_token(), statements=statements)
     try:
         while True:
             time.sleep(86400)
     except KeyboardInterrupt:
+        statements.stop()
         server.stop(0)
