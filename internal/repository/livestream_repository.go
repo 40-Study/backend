@@ -148,7 +148,10 @@ func (r *LivestreamRepository) GetAll(ctx context.Context, userID uuid.UUID, isA
 		return nil, 0, err
 	}
 
+	// Nạp lớp và khoá (của buổi, và của lớp) để danh sách trả class_name/course_name mà không thêm request; GORM bỏ
+	// qua lớp/khoá đã xoá mềm nên tên của chúng vắng.
 	err := utils.ApplyPagination(query, page, pageSize).
+		Preload("Class.Course").Preload("Course").
 		Order("created_at DESC, id DESC"). // id phá hoà: các buổi tạo cùng lúc không nhảy trang
 		Find(&sessions).Error
 

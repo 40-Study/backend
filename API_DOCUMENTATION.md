@@ -1857,6 +1857,9 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
   coi như chưa nộp. Trước đây chỉ loại bài có bài nộp `accepted`.
 - `GET /api/me/assignments`: mỗi phần tử thêm `class_name` (lớp của bài; bài theo phiên livestream lấy lớp của phiên) và
   `course_id` (khoá của phiên, không có thì khoá của lớp). Vắng khi không xác định được (vd lớp không gắn khoá).
+- `GET /api/me/assignments` thêm `course_name` (tên khoá ứng với `course_id`); `GET /api/livestream` thêm `class_name` (tên
+  lớp của buổi) và `course_name` (khoá của buổi, không có thì khoá của lớp). Vắng khi lớp không gắn khoá, hoặc lớp/khoá đã xoá
+  mềm. Tên nạp kèm truy vấn danh sách (preload theo trang), không thêm request; các endpoint chi tiết không có hai trường này.
 - `GET /api/discussions`: gắn đăng nhập tuỳ chọn như `GET /api/discussions/:slug`. Có token hợp lệ thì mỗi bài có
   `user_vote` (`upvote`/`downvote`, vắng khi chưa vote). Không token vẫn `200` như cũ; token hỏng/hết hạn: `401` (giống route
   chi tiết).
