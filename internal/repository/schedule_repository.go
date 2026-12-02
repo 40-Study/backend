@@ -26,12 +26,13 @@ type ScheduleRepositoryInterface interface {
 
 	// ClassSession
 	CreateSession(ctx context.Context, session *model.ClassSession) error
+	// CreateSessionSerialized: kiểm giờ rồi tạo + gán số buổi dưới khoá tạo buổi của lớp (dùng chung với tạo từ lịch lặp).
+	CreateSessionSerialized(ctx context.Context, session *model.ClassSession, beforeCreate func(ctx context.Context) error) error
 	GetSessionByID(ctx context.Context, id uuid.UUID) (*model.ClassSession, error)
 	GetSessionsByClassID(ctx context.Context, classID uuid.UUID, page, pageSize int, opts SessionListOptions) ([]model.ClassSession, int64, int, error)
 	GetSessionsByDateRange(ctx context.Context, classID uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
 	UpdateSession(ctx context.Context, session *model.ClassSession) error
 	DeleteSession(ctx context.Context, id uuid.UUID) error
-	GetNextSessionNumber(ctx context.Context, classID uuid.UUID) (int, error)
 	GetUpcomingSessions(ctx context.Context, classID uuid.UUID, limit int) ([]model.ClassSession, error)
 	GetSessionsByClassIDsAndDateRange(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
 	GetCancelledScheduledSessions(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
@@ -74,7 +75,7 @@ type ScheduleRepositoryInterface interface {
 	// CreateScheduleOccurrence tạo buổi cho một ngày của lịch lặp đúng một lần: hai lời gọi đồng thời cùng (lịch, ngày)
 	// chỉ một bên tạo, bên kia nhận lại buổi đã có (created=false). Buổi lẻ cùng lớp, cùng ngày, đúng khung giờ của lịch
 	// mà chưa gắn lịch nào được gắn vào lịch này thay vì tạo trùng. beforeCreate (nếu có) chạy ngay trước khi tạo mới.
-	CreateScheduleOccurrence(ctx context.Context, session *model.ClassSession, beforeCreate func() error) (*model.ClassSession, bool, error)
+	CreateScheduleOccurrence(ctx context.Context, session *model.ClassSession, beforeCreate func(ctx context.Context) error) (*model.ClassSession, bool, error)
 	GetSchedulesByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.ClassSchedule, error)
 	FilterClassIDsByOrganization(ctx context.Context, classIDs []uuid.UUID, filter dto.TimetableOrgFilter) ([]uuid.UUID, error)
 	GetClassOrganizations(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassOrganization, error)
@@ -240,22 +241,6 @@ func (r *ScheduleRepository) DeleteSession(ctx context.Context, id uuid.UUID) er
 	return r.db.WithContext(ctx).Delete(&model.ClassSession{}, "id = ?", id).Error
 }
 
-func (r *ScheduleRepository) GetNextSessionNumber(ctx context.Context, classID uuid.UUID) (int, error) {
-	var maxNum *int
-	err := r.db.WithContext(ctx).
-		Model(&model.ClassSession{}).
-		Where("class_id = ?", classID).
-		Select("COALESCE(MAX(session_number), 0)").
-		Scan(&maxNum).Error
-	if err != nil {
-		return 1, err
-	}
-	if maxNum == nil {
-		return 1, nil
-	}
-	return *maxNum + 1, nil
-}
-
 func (r *ScheduleRepository) GetUpcomingSessions(ctx context.Context, classID uuid.UUID, limit int) ([]model.ClassSession, error) {
 	var sessions []model.ClassSession
 	// QA4-N12: caller (lịch con của phụ huynh) đọc sess.Class.Name và sess.Schedule.Room; thiếu Preload
@@ -274,7 +259,7 @@ func (r *ScheduleRepository) GetUpcomingSessions(ctx context.Context, classID uu
 // này (một giảng viên không dạy hai nơi cùng lúc). Giao khoảng nửa mở: buổi 19:00-20:00 và buổi
 // 20:00-21:00 liền nhau không bị coi là trùng.
 func (r *ScheduleRepository) HasOverlappingSession(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay, excludeID *uuid.UUID) (bool, error) {
-	q := r.db.WithContext(ctx).
+	q := r.conn(ctx).
 		Table("class_sessions AS cs").
 		// Table("... AS cs") bỏ qua bộ lọc xoá mềm tự động của GORM, nên phải lọc tay: buổi đã xoá mềm và buổi của
 		// lớp đã xoá mềm không chiếm giờ (review R3 MINOR 3).

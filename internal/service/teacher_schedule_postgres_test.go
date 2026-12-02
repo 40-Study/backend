@@ -197,8 +197,10 @@ func TestTeacherSchedule_AttendanceReadAndWriteAreSeparate(t *testing.T) {
 func TestTeacherSchedule_AttendanceTimingAndLateAdditions(t *testing.T) {
 	e := newTeacherScheduleEnv(t)
 	ctx := context.Background()
-	future := e.session(t, ictDateOffset(3), "08:00", "09:00", &e.substitute)
-	ended := e.session(t, ictDateOffset(-2), "08:00", "09:00", &e.substitute)
+	// Ngày mai 00:00: chưa tới giờ bắt đầu nhưng cửa sổ của người dạy thay (24 giờ trước) đã mở từ 00:00 hôm nay, nên mọi giờ chạy
+	// test đều đúng; hôm qua 08:00-09:00: đã kết thúc, còn trong thời hạn bổ sung (48 giờ sau).
+	future := e.session(t, ictDateOffset(1), "00:00", "01:00", &e.substitute)
+	ended := e.session(t, ictDateOffset(-1), "08:00", "09:00", &e.substitute)
 
 	for _, who := range []struct {
 		name string
@@ -240,7 +242,7 @@ func TestTeacherSchedule_AttendanceTimingAndLateAdditions(t *testing.T) {
 func TestTeacherSchedule_SubstituteSeesSessionAndViewerAccess(t *testing.T) {
 	e := newTeacherScheduleEnv(t)
 	ctx := context.Background()
-	sess := e.session(t, ictDateOffset(1), "19:30", "21:30", &e.substitute)
+	sess := e.session(t, ictDateOffset(0), "00:00", "23:59", &e.substitute) // cả ngày hôm nay: luôn trong cửa sổ
 
 	detail, err := e.svc.GetSessionByID(ctx, sess.ID, e.substitute.ID, false)
 	if err != nil {

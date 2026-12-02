@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -43,9 +44,10 @@ type ClassRepositoryInterface interface {
 	RemoveTeacher(ctx context.Context, classID, teacherID uuid.UUID) error
 	// GetTeacherRole: vai (primary/assistant) của giảng viên trong lớp; "" khi chưa được phân công.
 	GetTeacherRole(ctx context.Context, classID, teacherID uuid.UUID) (string, error)
-	// IsSubstituteInClass / IsSubstituteForLivestream: người dạy thay của một buổi chưa huỷ (không thuộc teacher_classes).
-	IsSubstituteInClass(ctx context.Context, classID, userID uuid.UUID) (bool, error)
-	IsSubstituteForLivestream(ctx context.Context, livestreamSessionID, userID uuid.UUID) (bool, error)
+	// ListSubstituteSessionsInClass / ListSubstituteSessionsForLivestream: buổi chưa huỷ trong [from, to] (ngày) mà userID dạy thay
+	// (không thuộc teacher_classes). Cửa sổ giờ chính xác do service quyết định (substitute_access_window.go).
+	ListSubstituteSessionsInClass(ctx context.Context, classID, userID uuid.UUID, from, to time.Time) ([]model.ClassSession, error)
+	ListSubstituteSessionsForLivestream(ctx context.Context, livestreamSessionID, userID uuid.UUID, from, to time.Time) ([]model.ClassSession, error)
 	// GetPrimaryTeacherID: giảng viên chính hiện tại của lớp; nil khi lớp chưa có.
 	GetPrimaryTeacherID(ctx context.Context, classID uuid.UUID) (*uuid.UUID, error)
 	// SwapPrimaryTeacher đặt teacherID làm giảng viên chính và hạ giảng viên chính cũ (nếu có) xuống trợ giảng trong MỘT transaction.

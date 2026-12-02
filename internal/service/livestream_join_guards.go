@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -31,6 +32,12 @@ func joinConflict(code, message, legacy string) *apperr.KnownError {
 		WithFields(map[string]any{"error": legacy})
 }
 
+// Khung vào sớm trước giờ hẹn của phiên chưa live.
+const (
+	hostEarlyJoin        = 30 * time.Minute
+	participantEarlyJoin = 10 * time.Minute
+)
+
 // checkJoinable: phiên đã kết thúc/đã huỷ thì không ai vào được (không cấp token LiveKit); phiên chưa live chỉ vào
 // sớm được trong khung giờ cho phép (host 30 phút, người khác 10 phút trước giờ hẹn).
 func checkJoinable(session *model.LivestreamSession, isHost bool, now time.Time) error {
@@ -43,15 +50,40 @@ func checkJoinable(session *model.LivestreamSession, isHost bool, now time.Time)
 		return joinConflict(JoinCodeSessionCancelled, "Buổi học đã bị huỷ.", "session was cancelled")
 	}
 	if session.ScheduledAt != nil {
-		earlyMinutes := 10
+		early := participantEarlyJoin
 		if isHost {
-			earlyMinutes = 30
+			early = hostEarlyJoin
 		}
-		if now.After(session.ScheduledAt.Add(-time.Duration(earlyMinutes) * time.Minute)) {
+		if now.After(session.ScheduledAt.Add(-early)) {
 			return nil
 		}
 	}
 	return joinConflict(JoinCodeSessionNotLive, "Buổi học chưa bắt đầu.", "session is not live")
+}
+
+// checkSubstituteStartWindow: người dạy thay chỉ bắt đầu được phiên từ hostEarlyJoin trước giờ hẹn (như host vào sớm). Phiên không có
+// giờ hẹn thì lấy giờ bắt đầu của buổi học họ dạy thay (cùng khung hostEarlyJoin): không để cửa sổ truy cập rộng 24 giờ của buổi
+// biến thành quyền bắt đầu phiên sớm 24 giờ.
+func (s *LivestreamService) checkSubstituteStartWindow(ctx context.Context, session *model.LivestreamSession, userID uuid.UUID, now time.Time) error {
+	tooEarly := fmt.Errorf("%w: chưa tới giờ bắt đầu buổi học", ErrLivestreamStateConflict)
+	if session.ScheduledAt != nil {
+		if now.After(session.ScheduledAt.Add(-hostEarlyJoin)) {
+			return nil
+		}
+		return tooEarly
+	}
+	from, to := substituteQueryRange(now)
+	sessions, err := s.classRepo.ListSubstituteSessionsForLivestream(ctx, session.ID, userID, from, to)
+	if err != nil {
+		return fmt.Errorf("failed to verify substitute teacher: %w", err)
+	}
+	for i := range sessions {
+		start, startErr := sessions[i].StartTime.On(sessions[i].Date, sessionDayZone)
+		if startErr == nil && substituteWindowOpen(&sessions[i], now) && now.After(start.Add(-hostEarlyJoin)) {
+			return nil
+		}
+	}
+	return tooEarly
 }
 
 func errSessionFull() error {

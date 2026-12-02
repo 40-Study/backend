@@ -205,3 +205,95 @@ func TestCreateSessionFromSchedule_AdoptsManualSessionAndRespectsCancelled(t *te
 		t.Fatalf("buổi đã huỷ bị tạo lại: %d buổi", n)
 	}
 }
+
+// Sinh hàng loạt, tạo lẻ và tạo từ lịch lặp dùng chung khoá tạo buổi của lớp: chạy đồng thời không sinh hai buổi cho cùng
+// (lịch, ngày) hay cùng khung giờ, và số thứ tự buổi không trùng, không lỗ hổng. Thay lockClassSessionCreation bằng hàm rỗng
+// thì ca này ĐỎ (trùng buổi hoặc trùng số thứ tự).
+func TestSessionCreation_GenerateManualAndFromScheduleShareOneLock(t *testing.T) {
+	e := newTeacherScheduleEnv(t)
+	ctx := context.Background()
+	sch := e.schedule(t, e.class.ID, time.Monday, "08:00", "09:00")
+	mondays := []time.Time{nextWeekday(time.Monday), nextWeekday(time.Monday).AddDate(0, 0, 7), nextWeekday(time.Monday).AddDate(0, 0, 14)}
+	first, last := mondays[0], mondays[len(mondays)-1]
+	// Tạo lẻ ở các ngày khác thứ Hai, mỗi ngày một khung giờ riêng nên đều phải thành công.
+	manual := []time.Time{first.AddDate(0, 0, 1), first.AddDate(0, 0, 2), first.AddDate(0, 0, 3), first.AddDate(0, 0, 4)}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	run := func(fn func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := fn(); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	for _, d := range mondays {
+		req := dto.CreateSessionFromScheduleDTO{ScheduleID: sch.ID.String(), Date: d.Format("2006-01-02")}
+		for i := 0; i < 3; i++ {
+			run(func() error {
+				_, _, err := e.svc.CreateSessionFromSchedule(ctx, e.class.ID, e.coTeacher.ID, false, req)
+				return err
+			})
+		}
+	}
+	for i := 0; i < 3; i++ {
+		run(func() error {
+			_, _, err := e.svc.GenerateSessions(ctx, e.class.ID, e.coTeacher.ID, false,
+				dto.GenerateSessionsDTO{StartDate: first.Format("2006-01-02"), EndDate: last.Format("2006-01-02")})
+			// Lần sinh đến sau khi mọi ngày đã có buổi trả 409 trùng giờ: đúng, không phải lỗi của test.
+			if errors.Is(err, ErrSessionOverlap) {
+				return nil
+			}
+			return err
+		})
+	}
+	for _, d := range manual {
+		run(func() error {
+			_, err := e.svc.CreateSession(ctx, e.class.ID, e.coTeacher.ID, false,
+				dto.CreateClassSessionDTO{Date: d.Format("2006-01-02"), StartTime: "10:00", EndTime: "11:00"})
+			return err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("yêu cầu đồng thời: %v", err)
+	}
+
+	var sessions []model.ClassSession
+	e.f.db.Where("class_id = ?", e.class.ID).Find(&sessions)
+	want := len(mondays) + len(manual)
+	if len(sessions) != want {
+		t.Fatalf("có %d buổi, muốn %d (mỗi thứ Hai đúng một buổi + %d buổi lẻ)", len(sessions), want, len(manual))
+	}
+	perSlot, numbers, maxNum := map[string]int{}, map[int]int{}, 0
+	for _, s := range sessions {
+		perSlot[sessionSlotKey(s)]++
+		numbers[s.SessionNumber]++
+		if s.SessionNumber > maxNum {
+			maxNum = s.SessionNumber
+		}
+	}
+	for slot, n := range perSlot {
+		if n != 1 {
+			t.Errorf("khung giờ %s có %d buổi, muốn 1", slot, n)
+		}
+	}
+	for num, n := range numbers {
+		if n != 1 {
+			t.Errorf("số thứ tự %d được gán cho %d buổi, muốn 1", num, n)
+		}
+	}
+	if maxNum != want || len(numbers) != want {
+		t.Errorf("số thứ tự lớn nhất=%d với %d số khác nhau, muốn đúng 1..%d liền nhau", maxNum, len(numbers), want)
+	}
+	for _, d := range mondays {
+		var linked int64
+		e.f.db.Model(&model.ClassSession{}).Where("class_id = ? AND schedule_id = ? AND date = ?::date", e.class.ID, sch.ID, d.Format("2006-01-02")).Count(&linked)
+		if linked != 1 {
+			t.Errorf("ngày %s có %d buổi thuộc lịch, muốn 1", d.Format("2006-01-02"), linked)
+		}
+	}
+}

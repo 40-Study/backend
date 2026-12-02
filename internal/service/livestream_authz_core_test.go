@@ -18,6 +18,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	livekit "github.com/livekit/protocol/livekit"
@@ -53,8 +54,8 @@ func (f *fakeClassRepoJoin) StudentClassExists(ctx context.Context, classID, stu
 }
 
 // Người dạy thay: các test cũ không có buổi nào được chỉ định dạy thay.
-func (f *fakeClassRepoJoin) IsSubstituteForLivestream(ctx context.Context, livestreamSessionID, userID uuid.UUID) (bool, error) {
-	return false, nil
+func (f *fakeClassRepoJoin) ListSubstituteSessionsForLivestream(ctx context.Context, livestreamSessionID, userID uuid.UUID, from, to time.Time) ([]model.ClassSession, error) {
+	return nil, nil
 }
 
 func (f *fakeClassRepoJoin) IsUserRelatedToClass(ctx context.Context, classID, userID uuid.UUID) (bool, error) {
