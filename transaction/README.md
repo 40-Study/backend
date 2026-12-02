@@ -15,6 +15,9 @@ MB_ACCOUNT_NO=your_account_number
 # Thiếu biến này service (cả REST lẫn gRPC) từ chối khởi động, docker-compose cũng không lên.
 TRANSACTION_SERVICE_TOKEN=chuoi-ngau-nhien-dai
 # Chỉ máy dev, thay cho token: ALLOW_INSECURE_TRANSACTIONS=1 (chạy không xác thực, có cảnh báo). KHÔNG dùng ở production.
+# Tuỳ chọn: chu kỳ kéo sao kê vào cache (giây, mặc định 20) và số ngày sao kê giữ trong cache (mặc định 3).
+# MB_STATEMENT_REFRESH_SECONDS=20
+# MB_STATEMENT_LOOKBACK_DAYS=3
 ```
 
 **2. Chạy:**
@@ -61,6 +64,16 @@ Một giao dịch **khớp** khi `payment_code` nằm trong `description` hoặc
 (`creditAmount` > 0). Giao dịch ghi nợ bị bỏ qua dù có chứa mã: khoản hoàn tiền của admin cũng ghi mã đơn trong
 nội dung, nếu coi là tiền khách chuyển thì backend sẽ gắn cờ "cần hoàn tiền" cho chính khoản hoàn đó. Số tiền
 không đọc được thì giữ giao dịch lại để backend tự đối chiếu, không giấu một khoản có thể là tiền thật.
+
+### Một phiên MB và cache sao kê
+
+gRPC giữ **một** phiên MB đã đăng nhập (`statement_cache.MBSession`) và chỉ đăng nhập lại khi lần gọi trước lỗi
+(phiên hết hạn, mạng), thay vì đăng nhập lại mỗi lần backend hỏi. Một luồng nền kéo sao kê
+`MB_STATEMENT_LOOKBACK_DAYS` ngày gần nhất mỗi `MB_STATEMENT_REFRESH_SECONDS` giây vào cache; `CheckTransaction` và
+`GetTransactions` lọc từ cache theo ngày (giống bộ lọc của MB). Cache không trả lời khi chưa kéo được lần nào, khi lần
+kéo thành công gần nhất cũ hơn 3 chu kỳ (luồng nền đang lỗi), hoặc khi cửa sổ hỏi cũ hơn phạm vi cache; khi đó RPC gọi
+thẳng ngân hàng qua đúng phiên dùng chung, nên không bao giờ trả `not_found` từ dữ liệu cũ. Phiên và cache an toàn
+khi nhiều luồng gRPC gọi cùng lúc. Tên đăng nhập/mật khẩu được che (`***`) trong mọi log và `error_message`.
 
 Backend Go xử lý từng giao dịch: dedupe theo `transaction_id`, nên poll lại cùng sao kê không ghi trùng, còn lần
 chuyển thứ hai vào một đơn đã đóng được gắn cờ hoàn tiền muộn như lần đầu.

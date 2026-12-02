@@ -8,12 +8,14 @@ một server gRPC thật trên cổng tạm, để field/số thứ tự sai tro
 
 Chạy: cd transaction && python -m pytest -q
 """
+import datetime
 import importlib.util
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import time
 import types
 
 import grpc
@@ -151,3 +153,39 @@ def test_unparseable_credit_is_kept_not_hidden(call):
 def test_thousands_separator_credit_counts_as_credit(call):
     resp = call([_tx("REF-COMMA", "1,500,000")])
     assert [t.transaction_id for t in resp.transactions] == ["REF-COMMA"]
+
+
+def test_cached_statement_serves_every_check_with_one_login(pb):
+    """Có cache: nhiều lần Go hỏi chỉ đọc cache, không đăng nhập/gọi ngân hàng lại mỗi lần."""
+    pb2, pb2_grpc = pb
+    import grpc_server
+    import statement_cache
+
+    calls = {"logins": 0, "fetches": 0}
+    today = datetime.date.today()
+
+    def history(**_):
+        calls["fetches"] += 1
+        return types.SimpleNamespace(transactionHistoryList=[_tx("REF-1", "100000", date=today.strftime("%d/%m/%Y 09:00:00"))])
+
+    def login():
+        calls["logins"] += 1
+        return types.SimpleNamespace(getTransactionAccountHistory=history)
+
+    cache = statement_cache.StatementCache(statement_cache.MBSession(login, lambda: "0123"))
+    cache.refresh()
+    port = _free_port()
+    server = grpc_server.serve(port=port, token=TOKEN, statements=cache)
+    try:
+        from_ts = int(time.mktime(today.timetuple()))
+        with grpc.insecure_channel(f"127.0.0.1:{port}") as ch:
+            stub = pb2_grpc.TransactionServiceStub(ch)
+            for _ in range(3):
+                resp = stub.CheckTransaction(
+                    pb2.CheckTransactionRequest(payment_code=CODE, from_timestamp=from_ts, to_timestamp=from_ts + 86399),
+                    metadata=(("x-transaction-token", TOKEN),), timeout=10,
+                )
+                assert resp.found and resp.transaction_id == "REF-1"
+    finally:
+        server.stop(0)
+    assert calls == {"logins": 1, "fetches": 1}

@@ -58,7 +58,12 @@ type CoinService struct {
 	// C4: VerifyPurchase chỉ cộng xu khi có giao dịch NGÂN HÀNG THẬT khớp mã + số tiền,
 	// không tin tưởng user tự bấm "verify". nil nếu gRPC service không khởi tạo được.
 	transactionService TransactionServiceInterface
+	// completionNotifier: socket payment_status + thông báo in-app khi lượt mua xu hoàn tất. nil = tắt.
+	completionNotifier *PaymentCompletionNotifier
 }
+
+// SetCompletionNotifier nối kênh báo thanh toán hoàn tất (gọi 1 lần lúc khởi tạo, app/services.go).
+func (s *CoinService) SetCompletionNotifier(n *PaymentCompletionNotifier) { s.completionNotifier = n }
 
 func NewCoinService(
 	walletRepo *repository.CoinWalletRepository,
@@ -224,6 +229,13 @@ func (s *CoinService) VerifyPurchase(ctx context.Context, userID, purchaseID uui
 	if purchase.Status != model.CoinPurchasePending {
 		return nil, errors.New("purchase is not pending")
 	}
+	return s.verifyPendingPurchase(ctx, purchase)
+}
+
+// verifyPendingPurchase — phần đối chiếu ngân hàng + cộng xu của VerifyPurchase, dùng chung cho job nền
+// (ReconcilePendingPurchases). Caller đã kiểm quyền và purchase đang PENDING.
+func (s *CoinService) verifyPendingPurchase(ctx context.Context, purchase *model.CoinPurchase) (*dto.CoinPurchaseResponse, error) {
+	purchaseID, userID := purchase.ID, purchase.UserID
 	if s.transactionService == nil {
 		log.Printf("[Coin] verify %s: chưa cấu hình dịch vụ tra cứu ngân hàng", purchaseID)
 		return nil, ErrCoinBankUnavailable
@@ -359,6 +371,7 @@ func (s *CoinService) VerifyPurchase(ctx context.Context, userID, purchaseID uui
 		return nil, err
 	}
 
+	s.notifyPurchaseCompleted(purchase, totalCoins)
 	return toCoinPurchaseResponse(purchase), nil
 }
 

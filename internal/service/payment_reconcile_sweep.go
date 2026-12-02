@@ -51,7 +51,7 @@ const (
 	// reconcileSweepTimeout — một lượt phải xong trước khi khoá hết hạn.
 	reconcileSweepTimeout = reconcileLockTTL - time.Minute
 	// defaultReconcileSweepInterval — chu kỳ khi không cấu hình (SetSweepInterval).
-	defaultReconcileSweepInterval = 10 * time.Minute
+	defaultReconcileSweepInterval = time.Minute
 )
 
 // errBankLookupFailed — lần tra ngân hàng không cho kết quả tin được (gRPC lỗi, timeout, Python báo error).
@@ -171,6 +171,11 @@ func (s *PaymentService) RunReconcileSweep(ctx context.Context) error {
 	if res.BankDown {
 		log.Printf("[PAYMENT-SWEEP] CẢNH BÁO: ngân hàng/dịch vụ giao dịch lỗi %d lần liên tiếp, lượt quét dừng sớm; chu kỳ sau sẽ thử lại", reconcileMaxConsecutiveBankErrors)
 	}
+	if s.coinSweep != nil && sweepCtx.Err() == nil {
+		coin := s.coinSweep(sweepCtx, time.Now())
+		log.Printf("[COIN-SWEEP] xong: đã kiểm=%d hoàn tất=%d lỗi=%d (ngân hàng=%d) ngắt=%t",
+			coin.Checked, coin.Completed, coin.Errors, coin.BankErrors, coin.BankDown)
+	}
 	return err
 }
 
@@ -195,7 +200,8 @@ func (s *PaymentService) ReconcileSweep(ctx context.Context, now time.Time) (Rec
 	if err := db.WithContext(ctx).
 		Where("status = ? AND payment_transaction_id IS NOT NULL AND payment_transaction_id <> '' AND created_at > ?",
 			"processing", now.Add(-reconcileProcessingWindow)).
-		Order("created_at ASC").Limit(reconcileMaxLookupsPerSweep).Find(&processing).Error; err != nil {
+		// Đơn người dùng đã bấm "Tôi đã chuyển khoản" trước (tiền nhiều khả năng đã về), rồi mới tới đơn cũ nhất.
+		Order("transfer_reported_at IS NULL, created_at ASC").Limit(reconcileMaxLookupsPerSweep).Find(&processing).Error; err != nil {
 		return res, fmt.Errorf("list processing orders: %w", err)
 	}
 	// Đơn hoàn tất phải tra bằng MÃ THANH TOÁN (payment_code): payment_transaction_id của chúng là mã giao dịch

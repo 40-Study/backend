@@ -123,7 +123,7 @@ jobs:
           if [ -f transaction/requirements.txt ]; then pip install -r transaction/requirements.txt; fi
 
       - name: Lint check
-        run: python -m py_compile transaction/api.py transaction/grpc_server.py
+        run: python -m py_compile transaction/api.py transaction/grpc_server.py transaction/statement_cache.py
 
       # S6: xác thực token dùng chung giữa backend Go và service giao dịch (REST + gRPC).
       - name: Service token tests

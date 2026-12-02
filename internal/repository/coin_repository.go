@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -272,4 +273,14 @@ func (r *CoinPurchaseRepository) CreateOrResume(ctx context.Context, purchase *m
 		}
 		return tx.Create(purchase).Error
 	})
+}
+
+// ListPendingSince — lượt mua xu còn chờ chuyển khoản, tạo sau `since`, cũ nhất trước: job đối chiếu nền dùng để hoàn tất
+// cả lượt người dùng đã đóng hộp thoại QR.
+func (r *CoinPurchaseRepository) ListPendingSince(ctx context.Context, since time.Time, limit int) ([]model.CoinPurchase, error) {
+	var purchases []model.CoinPurchase
+	err := r.db.WithContext(ctx).
+		Where("status = ? AND payment_reference IS NOT NULL AND payment_reference <> '' AND created_at > ?", model.CoinPurchasePending, since).
+		Order("created_at ASC").Limit(limit).Find(&purchases).Error
+	return purchases, err
 }

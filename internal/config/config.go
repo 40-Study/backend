@@ -143,7 +143,7 @@ type Config struct {
 	// AIServiceAddr (lane BE-AI): host:port gRPC của ai.AIService (repo 40-Study/AI). Rỗng = tắt AI (route AI 503).
 	AIServiceAddr string `mapstructure:"AI_SERVICE_ADDR"`
 	// PaymentReconcileIntervalMinutes (L6 mục 5): chu kỳ (phút) của job nền đối chiếu ngân hàng cho đơn
-	// chờ và đơn vừa hoàn tất. Mặc định 10; hợp lệ 1-59 (cron theo phút), ngoài khoảng thì
+	// chờ, đơn vừa hoàn tất và lượt mua xu đang chờ. Mặc định 1 (đọc sao kê từ cache của service Python nên rẻ); hợp lệ 1-59 (cron theo phút), ngoài khoảng thì
 	// LoadConfig báo lỗi lúc khởi động thay vì lặng lẽ đổi giá trị.
 	PaymentReconcileIntervalMinutes int `mapstructure:"PAYMENT_RECONCILE_INTERVAL_MINUTES"`
 	// MigrateLockTimeoutMinutes (L9 mục 3): thời gian tối đa (phút) một tiến trình khởi động chờ khoá migrate khi
@@ -205,7 +205,7 @@ func parseParentInvitationDailyLimit(raw string) (int, string) {
 }
 
 // DefaultPaymentReconcileIntervalMinutes — mặc định của PAYMENT_RECONCILE_INTERVAL_MINUTES.
-const DefaultPaymentReconcileIntervalMinutes = 10
+const DefaultPaymentReconcileIntervalMinutes = 1
 
 // validatePaymentReconcileInterval là hàm thuần để unit test: 1-59 phút. Job đăng ký "@every Nm" nên đều với
 // mọi N; trần 59 chỉ giữ chu kỳ ở mức phút hợp lý cho một job đối chiếu.
