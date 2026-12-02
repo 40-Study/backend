@@ -168,7 +168,7 @@ func (h *StudyAssistHandler) Report(c *fiber.Ctx) error {
 	if err != nil {
 		return studyError(c, err)
 	}
-	report, err := h.svc.Report(c.Context(), key, user, teacher)
+	report, truncated, err := h.svc.ReportWithTruncation(c.Context(), key, user, teacher)
 	if err != nil {
 		return studyError(c, err)
 	}
@@ -182,7 +182,9 @@ func (h *StudyAssistHandler) Report(c *fiber.Ctx) error {
 			report[i].UserName = names[report[i].UserID]
 		}
 	}
-	return c.JSON(fiber.Map{"data": report})
+	// truncated (chỉ có ý nghĩa với giáo viên): true khi danh sách học sinh bị cắt ở giới hạn đọc. Trường thêm vào cạnh
+	// "data" nên client cũ đọc "data" như trước.
+	return c.JSON(fiber.Map{"data": report, "truncated": truncated})
 }
 
 func (h *StudyAssistHandler) Observe(c *fiber.Ctx) error {
