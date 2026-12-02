@@ -171,7 +171,7 @@ func (r *AssignmentRepository) GetVisibleToStudent(ctx context.Context, studentI
 	// id làm tie-breaker: bài cùng created_at không được nhảy trang giữa hai lần gọi.
 	// Nạp lớp (trực tiếp, hoặc lớp của phiên) để danh sách trả được class_name/course_id mà không thêm request.
 	err := utils.ApplyPagination(query, page, pageSize).
-		Preload("Class").Preload("Session.Class").
+		Preload("Class.Course").Preload("Session.Class.Course").Preload("Session.Course").
 		Order("assignments.created_at DESC, assignments.id DESC").
 		Find(&assignments).Error
 	return assignments, total, err

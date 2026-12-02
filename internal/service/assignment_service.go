@@ -747,13 +747,14 @@ func (s *AssignmentService) toResponseDTO(a model.Assignment) dto.AssignmentResp
 		endTime = &t
 	}
 
-	className, courseID := assignmentClassContext(a)
+	className, courseID, courseName := assignmentClassContext(a)
 	return dto.AssignmentResponseDTO{
 		ID:                  a.ID,
 		SessionID:           a.SessionID,
 		ClassID:             a.ClassID,
 		ClassName:           className,
 		CourseID:            courseID,
+		CourseName:          courseName,
 		Type:                a.Type,
 		Title:               a.Title,
 		Description:         a.Description,
@@ -780,20 +781,36 @@ func (s *AssignmentService) toResponseDTO(a model.Assignment) dto.AssignmentResp
 // assignmentClassContext: tên lớp và khoá của bài từ quan hệ ĐÃ nạp sẵn (Class, Session.Class); quan hệ chưa nạp thì nil.
 // Bài theo lớp lấy lớp trực tiếp; bài theo phiên lấy lớp của phiên, khoá ưu tiên course_id của phiên rồi tới của lớp
 // (cùng thứ tự COALESCE với danh sách bài chưa làm của trang khoá học).
-func assignmentClassContext(a model.Assignment) (className *string, courseID *uuid.UUID) {
+func assignmentClassContext(a model.Assignment) (className *string, courseID *uuid.UUID, courseName *string) {
 	class := a.Class
+	var ownCourse *model.Course
 	if class == nil && a.Session != nil {
 		class = a.Session.Class
-		courseID = a.Session.CourseID
+		courseID, ownCourse = a.Session.CourseID, a.Session.Course
 	}
+	className, courseName = classCourseNames(class, courseID, ownCourse)
+	if class != nil && courseID == nil {
+		courseID = class.CourseID
+	}
+	return className, courseID, courseName
+}
+
+// classCourseNames: tên lớp và tên khoá từ quan hệ ĐÃ nạp sẵn. Khoá riêng (ownCourseID, vd khoá của buổi live) được ưu
+// tiên; không có thì lấy khoá của lớp (class.Course). Quan hệ chưa nạp hoặc đã xoá mềm (GORM không nạp) thì vắng.
+func classCourseNames(class *model.Class, ownCourseID *uuid.UUID, ownCourse *model.Course) (className, courseName *string) {
 	if class != nil {
 		name := class.Name
 		className = &name
-		if courseID == nil {
-			courseID = class.CourseID
-		}
 	}
-	return className, courseID
+	course := ownCourse
+	if ownCourseID == nil && class != nil {
+		course = class.Course
+	}
+	if course != nil {
+		title := course.Title
+		courseName = &title
+	}
+	return className, courseName
 }
 
 func (s *AssignmentService) GetSandbox(ctx context.Context, assignmentID uuid.UUID, userID uuid.UUID) (*dto.SandboxResponseDTO, error) {

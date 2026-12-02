@@ -1240,6 +1240,7 @@ func (s *LivestreamService) toResponseDTO(session model.LivestreamSession) dto.L
 		scheduledEndAt = &t
 	}
 
+	className, courseName := classCourseNames(session.Class, session.CourseID, session.Course)
 	return dto.LivestreamResponseDTO{
 		ID:              session.ID,
 		Title:           session.Title,
@@ -1247,6 +1248,8 @@ func (s *LivestreamService) toResponseDTO(session model.LivestreamSession) dto.L
 		HostID:          session.HostID,
 		ClassID:         session.ClassID,
 		CourseID:        session.CourseID,
+		ClassName:       className,
+		CourseName:      courseName,
 		LessonContentID: session.LessonContentID,
 		RoomName:        session.RoomName,
 		Status:          string(session.EffectiveStatus(time.Now())),

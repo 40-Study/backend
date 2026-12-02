@@ -48,6 +48,8 @@ type AssignmentResponseDTO struct {
 	// /me/assignments điền; vắng khi không xác định được (vd lớp không gắn khoá).
 	ClassName    *string    `json:"class_name,omitempty"`
 	CourseID     *uuid.UUID `json:"course_id,omitempty"`
+	// CourseName: tên khoá ứng với course_id (khoá đã xoá thì vắng). Chỉ GET /me/assignments điền.
+	CourseName *string `json:"course_name,omitempty"`
 	Type         string     `json:"type"`
 	Title        string     `json:"title"`
 	Description  string     `json:"description"`

@@ -85,6 +85,10 @@ type LivestreamResponseDTO struct {
 	// theo người xem: học viên/người khác thấy "ended"; CHỦ buổi thấy "scheduled" (vẫn Start được) — cờ này cho UI
 	// đánh dấu "quá giờ" ở cả hai.
 	IsOverdue bool `json:"is_overdue"`
+	// ClassName/CourseName: tên lớp và khoá của buổi (khoá của buổi, không có thì khoá của lớp). Chỉ GET /livestream
+	// điền; vắng khi lớp/khoá đã xoá mềm hoặc lớp không gắn khoá.
+	ClassName  *string `json:"class_name,omitempty"`
+	CourseName *string `json:"course_name,omitempty"`
 }
 
 type LivestreamListDTO struct {
