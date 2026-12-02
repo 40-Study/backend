@@ -31,3 +31,13 @@ type ParentPaymentStatusDTO struct {
 	PaymentStatusResponse
 	PaymentState string `json:"payment_state"`
 }
+
+// ParentChildOrderRequest — POST /parent/children/:id/orders: phụ huynh mua ngay cho con (không qua giỏ).
+// Khoá theo lớp BẮT BUỘC có lựa chọn lớp trong class_selections (phụ huynh chọn lớp cho con). coupon_code là voucher
+// của con (giới hạn mỗi người, "đơn đầu tiên"... xét trên con). Idempotency-Key ở header.
+type ParentChildOrderRequest struct {
+	CourseIDs       []string            `json:"course_ids" validate:"required,min=1,max=10,dive,uuid"`
+	ClassSelections []ClassSelectionDTO `json:"class_selections,omitempty" validate:"omitempty,dive"`
+	CouponCode      string              `json:"coupon_code,omitempty"`
+	Note            string              `json:"note,omitempty"`
+}

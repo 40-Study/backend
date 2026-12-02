@@ -13,6 +13,10 @@ import (
 // cùng lý do registerLessonAttachmentRoutes — không sửa Repositories/Services/Handlers mà các lane khác đang đụng.
 func registerParentTuitionAbsenceRoutes(fiberApp *fiber.App, res *Resources, repos *Repositories, services *Services, permChecker *middleware.PermissionChecker) {
 	tuition := service.NewParentTuitionService(repos.ParentStudent, repos.User, services.Order, services.Payment, repos.OrderStatusHistory)
+	// Mua cho con: đơn tạo qua OrderService (người học = con), chọn lớp + kiểm trùng lịch của con.
+	if services.ClassSelection != nil {
+		tuition.SetPurchase(services.Order, services.ClassSelection, repository.NewStudentScheduleClashRepository(res.DB))
+	}
 	router.SetupParentTuitionRoutes(fiberApp.Group("/api"), res.Config, handler.NewParentTuitionHandler(tuition), res.Redis)
 
 	absence := service.NewAbsenceRequestService(res.DB, repos.ParentStudent, repos.Schedule, repos.Class, repos.Course, permChecker, services.Notification)

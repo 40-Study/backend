@@ -24,6 +24,7 @@ import (
 type ParentTuitionServiceInterface interface {
 	ListChildOrders(ctx context.Context, parentID, childID uuid.UUID, page, limit int, status string) (*dto.ParentChildOrderListDTO, error)
 	GetChildOrder(ctx context.Context, parentID, childID, orderID uuid.UUID) (*dto.ParentChildOrderDTO, error)
+	CreateChildOrder(ctx context.Context, parentID, childID uuid.UUID, idempotencyKey string, req dto.ParentChildOrderRequest) (*dto.ParentChildOrderDTO, error)
 	CreatePaymentIntent(ctx context.Context, parentID, childID, orderID uuid.UUID, paymentMethod string) (*dto.PaymentIntentResponse, error)
 	GetPaymentStatus(ctx context.Context, parentID, childID, orderID uuid.UUID) (*dto.ParentPaymentStatusDTO, error)
 	ConfirmTransfer(ctx context.Context, parentID, childID, orderID uuid.UUID) (*dto.ParentPaymentStatusDTO, error)
@@ -46,6 +47,10 @@ type ParentTuitionService struct {
 	payments PaymentServiceInterface
 	history  repository.OrderStatusHistoryRepositoryInterface // người trả đơn cho biên lai (parent_tuition_payer.go)
 	now      func() time.Time
+	// Mua cho con (parent_child_purchase.go); nil = tính năng chưa bật, CreateChildOrder trả lỗi.
+	creator childOrderCreator
+	cohorts cohortChecker
+	clashes scheduleClashFinder
 }
 
 func NewParentTuitionService(links repository.ParentStudentRepositoryInterface, users repository.UserRepositoryInterface,
@@ -191,12 +196,17 @@ func (s *ParentTuitionService) Receipt(ctx context.Context, parentID, childID, o
 	}
 	// Chỉ in "Người thanh toán" khi đã ghi nhận phụ huynh trả đơn (parent_tuition_payer.go); không thì chỉ in người tải
 	// biên lai, không gán nhầm người đang tải là người đã trả.
-	payerID, paidByParent, err := parentPayerOf(s.history, order.ID, nil)
-	if err != nil {
-		log.Printf("[ParentTuition] đọc người trả đơn %s cho biên lai: %v", order.ID, err)
-	}
-	if paidByParent {
-		data.PayerName = s.userName(ctx, payerID)
+	// Đơn phụ huynh mua cho con: người mua ghi ngay trên đơn (buyer_id), học viên là con.
+	if order.PurchasedByParent {
+		data.PayerName = s.userName(ctx, order.BuyerID)
+	} else {
+		payerID, paidByParent, err := parentPayerOf(s.history, order.ID, nil)
+		if err != nil {
+			log.Printf("[ParentTuition] đọc người trả đơn %s cho biên lai: %v", order.ID, err)
+		}
+		if paidByParent {
+			data.PayerName = s.userName(ctx, payerID)
+		}
 	}
 	data.DownloadedBy = s.userName(ctx, parentID)
 	for _, it := range order.Items {

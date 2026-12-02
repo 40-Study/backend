@@ -71,6 +71,12 @@ type OrderResponse struct {
 	// Buyer (QA4-A08, contract 5): người mua, chỉ có ở GET /orders/:id (admin xem đơn bất kỳ; chủ đơn thấy
 	// chính mình). Danh sách đơn không có trường này.
 	Buyer *OrderBuyer `json:"buyer,omitempty"`
+	// BuyerID / BeneficiaryUserID: người trả đơn và người được ghi danh (phụ huynh mua cho con: buyer = phụ huynh,
+	// beneficiary = con = chủ đơn). PurchasedByParent: buyer khác người học. PurchasedBy: tên người trả, chỉ ở chi tiết đơn.
+	BuyerID           uuid.UUID   `json:"buyer_id"`
+	BeneficiaryUserID uuid.UUID   `json:"beneficiary_user_id"`
+	PurchasedByParent bool        `json:"purchased_by_parent,omitempty"`
+	PurchasedBy       *OrderBuyer `json:"purchased_by,omitempty"`
 }
 
 // OrderBuyer — người mua của một đơn (QA4-A08).

@@ -479,6 +479,10 @@ func RunPostMigrations(db *gorm.DB) error {
 	if err := runOrderPaymentCodeBackfill(db); err != nil {
 		return err
 	}
+	// Người mua / người học của đơn (phụ huynh mua cho con), xem order_buyer_beneficiary_backfill.go.
+	if err := runOrderBuyerBeneficiaryBackfill(db); err != nil {
+		return err
+	}
 
 	// Đổi user_name cũ của tài khoản Google đang trùng prefix email (issue #105), xem google_user_name_backfill.go.
 	if err := runGoogleUserNameBackfill(db); err != nil {
