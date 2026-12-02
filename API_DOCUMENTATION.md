@@ -1637,14 +1637,57 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
   khỏi chính buổi đó (con nhận `403 KICKED` thì phụ huynh cũng không xem), phiên chưa kết thúc hoặc đã huỷ: `403
   NOT_SESSION_MEMBER`. Lớp đã xoá: `404`. Buổi chỉ gắn khoá (không lớp) chưa mở cho phụ huynh. Danh sách buổi cho phụ huynh: `GET /api/parent/children/:id/live-sessions?status=ended` (mục phụ huynh). "Đã kết thúc"
   dùng cùng định nghĩa với bộ lọc `status=ended` (gồm buổi quá giờ chưa bắt đầu).
-  `playback_url` là presigned MinIO hạn 1 giờ, chỉ có khi `completed`. Vẫn đọc được khi Egress tắt.
+  `playback_url` chỉ có khi `completed`. Vẫn đọc được khi Egress tắt. Mỗi phần tử có thêm `source`, `import_status`, `part`:
+  - `source: "hosted"`: file trên MinIO, `playback_url` là presigned hạn 1 giờ.
+  - `source: "external"`: link ở nền tảng khác (vd ClassIn), `playback_url` chính là link đó (phát thẳng, không ký).
+  - `import_status`: `none|pending|done|failed` (sao link ngoài về MinIO, xem dưới); `part`: số phần GV nhập hoặc `null`.
+  - `import_error` (chỉ người quản trị phiên: host, GV lớp, instructor khoá, admin; học viên/phụ huynh KHÔNG có trường
+    này): lý do ngắn của lần sao thất bại, một trong: "Tệp quá dung lượng cho phép.", "Link không trỏ tới tệp video
+    MP4.", "Link chuyển hướng tới host không được phép.", "Link không truy cập được." (có thể kèm "(HTTP 404)"), "Không
+    lưu được về hệ thống.", "Quá thời gian lưu, hãy thử lại." (quá giờ, máy chủ dừng giữa chừng, hoặc lần lưu bị bỏ dở),
+    "Lỗi không xác định khi lưu về hệ thống. Hãy thử lại.". Không chứa URL, host hay IP (chi tiết chỉ ở log).
+  - Thứ tự: `part` tăng dần (`null` cuối), rồi `started_at` tăng dần.
+- `POST /api/livestream/:id/recordings/external` body `{ url, duration_seconds?, part? }` -> `201 { data: <phần tử như GET
+  recordings> }` (`status: "completed"`, `source: "external"`, `import_status: "none"`). Quyền như `/recording/start`
+  (host, GV lớp, instructor khoá, admin; người khác `403`, người không xem được lớp `404`); lớp đã lưu trữ: `409
+  CLASS_ARCHIVED` (như sửa/bắt đầu buổi). Buổi phải đã kết thúc (gồm buổi quá giờ chưa bắt đầu), khác: `409
+  LIVESTREAM_STATE_CONFLICT`. `url`: `https`, cổng mặc định (không ghi hoặc `:443`), không có `user:pass`, tối đa 1000 ký
+  tự, host khớp ĐÚNG một host trong `RECORDING_EXTERNAL_HOSTS` (mặc định `playback.eeo.cn`, cách dấu phẩy; không nhận host
+  con), không phải IP nội bộ/đặc biệt (loopback, private, link-local, CGNAT, 0/8, 192.0.0/24, 198.18/15, 240/4, NAT64,
+  6to4); sai: `400 RECORDING_URL_INVALID`. `duration_seconds` 0..86400, `part` 1..100, sai: `400 ERR_VALIDATION`. Mỗi buổi
+  tối đa `RECORDING_EXTERNAL_MAX_PER_SESSION` (mặc định 20) bản ghi ngoài, quá: `409 RECORDING_LIMIT_REACHED`.
+- `POST /api/livestream/:id/recordings/:recId/import` -> `{ data: { recording_id, import_status } }`: sao link ngoài về
+  MinIO ở nền. `202` + `pending` khi vừa bắt đầu hoặc đang chạy (không mở lần chạy thứ hai: nhận việc bằng một câu UPDATE
+  có điều kiện); `200` + `done` khi đã có file. Quyền và lớp lưu trữ như trên. Mỗi instance chạy cùng lúc tối đa
+  `RECORDING_IMPORT_CONCURRENCY` (mặc định 2) lần sao; đầy thì `429 RECORDING_IMPORT_BUSY` (không xếp hàng, bấm lại sau).
+  Bản ghi không thuộc phiên: `404`; không có link ngoài: `409 RECORDING_NO_SOURCE`; link không còn hợp lệ theo danh sách
+  host hiện tại: `400 RECORDING_URL_INVALID`; MinIO chưa cấu hình: `503 RECORDING_UNAVAILABLE`.
+  - Job: tải bằng client riêng (chỉ theo chuyển hướng tới host được phép, `https`, cổng 443, tối đa 5 lần, đích chuyển
+    hướng tối đa 8000 ký tự; từ chối kết nối tới IP nội bộ SAU khi phân giải DNS). Chỉ nhận **video**: `Content-Type`
+    `video/*` hoặc `application/octet-stream` VÀ hộp `ftyp` của MP4 ở byte 4..8, kiểm trước khi ghi gì vào MinIO (trang
+    HTML/đăng nhập trả 200 bị từ chối, link gốc vẫn được phát). Stream thẳng vào MinIO (đệm một phần 16 MiB), dừng khi
+    `Content-Length` hoặc số byte thực nhận vượt `RECORDING_IMPORT_MAX_BYTES` (mặc định 2 GiB; giá trị <= 0 về mặc
+    định), tối đa 2 giờ.
+  - Xong: `file_key = recordings/<session_id>/<recording_id>.mp4`, giữ `source_url`, `import_status: done`, từ đó
+    `source: "hosted"`. Lỗi (kể cả panic): `import_status: failed` + `import_error`, object/multipart dở được dọn bằng
+    context mới; gọi lại để chạy lại.
+  - Máy chủ dừng (SIGINT/SIGTERM): lần lưu đang chạy bị huỷ, ghi `failed` ("Quá thời gian lưu, hãy thử lại."), máy chủ
+    chờ tối đa 15 giây cho việc này rồi đóng HTTP. Lần lưu `pending` quá thời gian của job (2 giờ, cộng 10 phút; tiến
+    trình chết đột ngột) được chuyển sang `failed` với cùng lý do lúc khởi động, khi liệt kê bản ghi của buổi và khi gọi
+    import, để web hiện lại nút "Thử lưu lại".
+- Cột mới của `livestream_recordings` (AutoMigrate thêm cột, không xoá dữ liệu): `source_url` varchar(1000) NULL, `part`
+  NULL, `import_status` varchar(20) NOT NULL DEFAULT `'none'` (check `none|pending|done|failed`), `import_error`
+  varchar(1000) NULL, `import_started_at` NULL. Bản ghi `completed` có `source_url`, `file_key`, hoặc cả hai (bản ghi
+  Egress đang ghi/lỗi có thể chưa có file).
 - Trạng thái: repo chưa có webhook LiveKit nên bản ghi được chốt khi stop và được đồng bộ (Egress `ListEgress`) mỗi lần
   liệt kê / bắt đầu lại; egress chết mà DB chưa biết không khoá phiên. `GET /livestream/:id` có `active_recording = true`
   khi phòng LiveKit đang ghi HOẶC có bản ghi chưa xong trong DB.
 - File: `MINIO_BUCKET_NAME` (bucket private), key `recordings/<session_id>/<recording_id>.mp4`.
 - Cấu hình: `LIVEKIT_EGRESS_ENABLED=true`, service `livekit_egress` trong `docker-compose.yaml` (dùng chung Redis với
   LiveKit; nặng ~2-4 GB RAM, `docker compose up -d livekit_egress` khi cần), `LIVEKIT_EGRESS_S3_ENDPOINT` = địa chỉ MinIO
-  mà container egress tới được (compose: `http://minio:9000`; rỗng = `http://MINIO_HOST:MINIO_PORT`). Thiếu cấu hình thì
+  mà container egress tới được (compose: `http://minio:9000`; rỗng = `http://MINIO_HOST:MINIO_PORT`). Bản ghi ngoài:
+  `RECORDING_EXTERNAL_HOSTS`, `RECORDING_IMPORT_MAX_BYTES`, `RECORDING_IMPORT_CONCURRENCY`,
+  `RECORDING_EXTERNAL_MAX_PER_SESSION`. Thiếu cấu hình thì
   khởi động API ghi log `[RECORDING] Egress chưa cấu hình` và chỉ các route ghi hình trả 503.
 
 **Chuỗi ngày học + đóng băng.** Cần đăng nhập; phụ huynh bị chặn ở route mua (`403 COIN_WALLET_NOT_FOR_PARENT`).

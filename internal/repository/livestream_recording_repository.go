@@ -37,11 +37,12 @@ func (r *LivestreamRecordingRepository) FindOpen(ctx context.Context, sessionID 
 	return &rec, nil
 }
 
-// ListBySession: theo thứ tự ghi (đoạn bắt đầu sớm nhất trước) để các phần của một buổi phát đúng trình tự.
+// ListBySession: theo thứ tự phần: part GV nhập (bản ghi ngoài) trước, NULL cuối; rồi đoạn bắt đầu sớm nhất trước, để
+// các phần của một buổi phát đúng trình tự.
 func (r *LivestreamRecordingRepository) ListBySession(ctx context.Context, sessionID uuid.UUID) ([]model.LivestreamRecording, error) {
 	var recs []model.LivestreamRecording
 	err := r.db.WithContext(ctx).Where("livestream_session_id = ?", sessionID).
-		Order("started_at ASC, id ASC").Find(&recs).Error
+		Order("part ASC NULLS LAST, started_at ASC, id ASC").Find(&recs).Error
 	return recs, err
 }
 

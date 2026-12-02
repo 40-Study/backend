@@ -51,6 +51,7 @@ type LivestreamRecordingService struct {
 	presigner recordingPresigner
 	bucket    string
 	now       func() time.Time
+	external  *recordingExternal // nil = chưa bật bản ghi ngoài (EnableExternal)
 }
 
 func NewLivestreamRecordingService(access recordingSessionAccess, store recordingStore, egress EgressClient, presigner recordingPresigner, bucket string) *LivestreamRecordingService {
@@ -143,9 +144,24 @@ func (s *LivestreamRecordingService) List(ctx context.Context, userID uuid.UUID,
 	if _, err := s.access.ViewableSession(ctx, userID, isAdmin, sessionID); err != nil {
 		return nil, err
 	}
+	if s.external != nil {
+		// Lần sao 'pending' đã quá hạn (tiến trình chết) hiện là failed để GV bấm chạy lại, không treo "đang sao".
+		if _, err := s.external.store.FailStaleImports(ctx, &sessionID, s.now().Add(-recordingImportStaleAfter), importReasonTimedOut); err != nil {
+			log.Printf("[RECORDING] đánh dấu lần sao quá hạn của phiên %s thất bại: %v", sessionID, err)
+		}
+	}
 	recs, err := s.store.ListBySession(ctx, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	// import_error chỉ cho người quản trị phiên (host, GV lớp, instructor khoá, admin); học viên, phụ huynh không thấy.
+	showImportError := false
+	for i := range recs {
+		if recs[i].ImportError != nil {
+			_, merr := s.access.ManageableSession(ctx, userID, isAdmin, sessionID)
+			showImportError = merr == nil
+			break
+		}
 	}
 	out := make([]dto.RecordingItemResponse, 0, len(recs))
 	for i := range recs {
@@ -153,7 +169,11 @@ func (s *LivestreamRecordingService) List(ctx context.Context, userID uuid.UUID,
 		if rec.Status.IsOpen() {
 			s.refresh(ctx, rec)
 		}
-		out = append(out, s.toItem(ctx, rec))
+		item := s.toItem(ctx, rec)
+		if showImportError {
+			item.ImportError = rec.ImportError
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }
