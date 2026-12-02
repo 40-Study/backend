@@ -28,6 +28,9 @@ type EnrollmentResponseDTO struct {
 	CourseSlug      string          `json:"course_slug,omitempty"`
 	CourseThumbnail *string         `json:"course_thumbnail,omitempty"`
 	CourseCategory  string          `json:"course_category,omitempty"`
+	// CourseDeliveryMode: self_paced | cohort, lấy từ courses.delivery_mode (đã có sẵn nhờ Preload("Course")) để thẻ "Khoá học của
+	// tôi" hiện nhãn hình thức học mà không gọi thêm API.
+	CourseDeliveryMode string `json:"course_delivery_mode,omitempty"`
 	// InstructorID/Instructor (việc phụ lane A, mở khoá E1 QA vòng 2): trước đây DTO không có
 	// giảng viên nên web dựng instructor.id = "" và hộp "Tin nhắn mới" lọc mất mọi khoá, báo sai
 	// "chưa đăng ký khoá nào". Cùng shape với CourseResponseDTO để web dùng lại mapper sẵn có.

@@ -26,3 +26,26 @@ func TestClassErrorMapping_CourseNotCohort(t *testing.T) {
 		t.Errorf("lỗi lạ phải để nguyên (0), có %d", got)
 	}
 }
+
+// Sĩ số thấp hơn số học viên và khoảng ngày ngược: 422 kèm mã ổn định và thông điệp tiếng Việt.
+func TestClassErrorMapping_UpdateRules(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		code string
+	}{
+		{service.ErrClassCapacityBelowEnrolled, "CLASS_CAPACITY_BELOW_ENROLLED"},
+		{service.ErrClassInvalidDateRange, "CLASS_INVALID_DATE_RANGE"},
+	} {
+		wrapped := fmt.Errorf("update class: %w", c.err)
+		if got := classErrorStatus(wrapped); got != fiber.StatusUnprocessableEntity {
+			t.Errorf("%s: status = %d, muốn 422", c.code, got)
+		}
+		body := classErrorBody(wrapped)
+		if body["code"] != c.code {
+			t.Errorf("code = %v, muốn %s", body["code"], c.code)
+		}
+		if msg, _ := body["message"].(string); msg == "" {
+			t.Errorf("%s: thiếu message", c.code)
+		}
+	}
+}

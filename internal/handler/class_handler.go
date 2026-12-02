@@ -56,8 +56,9 @@ func classErrorStatus(err error) int {
 	case errors.Is(err, service.ErrClassArchived):
 		// W3-BE: ghi vào lớp đã lưu trữ.
 		return fiber.StatusConflict
-	case errors.Is(err, service.ErrCourseNotCohort):
-		// Khoá tự học không có lớp: 422 kèm mã COURSE_NOT_COHORT (classErrorBody).
+	case errors.Is(err, service.ErrCourseNotCohort), errors.Is(err, service.ErrClassCapacityBelowEnrolled),
+		errors.Is(err, service.ErrClassInvalidDateRange):
+		// 422 kèm mã ổn định (classErrorBody): khoá tự học không có lớp, sĩ số thấp hơn số học viên, khoảng ngày ngược.
 		return fiber.StatusUnprocessableEntity
 	default:
 		return 0
@@ -101,6 +102,10 @@ func classErrorBody(err error) fiber.Map {
 		body["code"] = "CLASS_ARCHIVED"
 	case errors.Is(err, service.ErrCourseNotCohort):
 		body["code"] = service.CourseNotCohortCode
+	case errors.Is(err, service.ErrClassCapacityBelowEnrolled):
+		body["code"] = service.ClassCapacityBelowEnrolledCode
+	case errors.Is(err, service.ErrClassInvalidDateRange):
+		body["code"] = service.ClassInvalidDateRangeCode
 	}
 	return body
 }

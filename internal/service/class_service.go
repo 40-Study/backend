@@ -541,6 +541,15 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 		class.Status = *req.Status
 	}
 	if req.MaxStudents != nil {
+		// Số chỗ mới không được thấp hơn số học viên đang giữ chỗ (cùng cách đếm với lúc xếp lớp, EnrollStudentWithLock). Chỉ kiểm khi
+		// request gửi max_students, để lớp cũ đã vượt sĩ số vẫn sửa được các trường khác.
+		enrolled, err := s.classRepo.GetStudentCount(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if int64(*req.MaxStudents) < enrolled {
+			return nil, ErrClassCapacityBelowEnrolled
+		}
 		class.MaxStudents = req.MaxStudents
 	}
 	if req.StartDate != nil {
@@ -556,6 +565,11 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 			return nil, errors.New("invalid end_date format, expected YYYY-MM-DD")
 		}
 		class.EndDate = &t
+	}
+	// Khoảng ngày xét trên giá trị SAU khi áp request (gửi riêng một đầu vẫn so với đầu còn lại đã lưu); chỉ kiểm khi request đổi ngày.
+	if (req.StartDate != nil || req.EndDate != nil) && class.StartDate != nil && class.EndDate != nil &&
+		class.EndDate.Format("2006-01-02") < class.StartDate.Format("2006-01-02") {
+		return nil, ErrClassInvalidDateRange
 	}
 
 	if err := s.classRepo.Update(ctx, class); err != nil {
