@@ -238,6 +238,9 @@ func completeOrderFulfillment(
 		}
 	}
 
+	// Phụ huynh mua cho con: kiểm lại liên kết lúc ghi danh (không làm hỏng ghi danh). Thông báo gửi sau commit.
+	parentPurchaseFulfilled(ctx, tx, order)
+
 	return nil
 }
 

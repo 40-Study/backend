@@ -112,10 +112,15 @@ type OrderService struct {
 	paymentReconciler PaymentReconciler
 	// classSelection: chọn lớp khi mua (class_selection_service.go). nil = tính năng tắt: class_id/class_selections bị bỏ qua.
 	classSelection *ClassSelectionService
+	// completionNotifier: báo đơn 0đ phụ huynh mua cho con (con + phụ huynh) sau commit, cùng kênh với đơn trả tiền.
+	completionNotifier *PaymentCompletionNotifier
 }
 
 // SetClassSelection nối luồng chọn lớp (gọi 1 lần lúc khởi tạo, app/services.go).
 func (s *OrderService) SetClassSelection(cs *ClassSelectionService) { s.classSelection = cs }
+
+// SetCompletionNotifier nối kênh báo đơn hoàn tất (app/payment_completion_wiring.go).
+func (s *OrderService) SetCompletionNotifier(n *PaymentCompletionNotifier) { s.completionNotifier = n }
 
 // PaymentReconciler — phần của PaymentService mà OrderService cần khi huỷ đơn.
 type PaymentReconciler interface {
@@ -223,6 +228,12 @@ const pendingOrderDefaultTTL = 24 * time.Hour
 var afterOpenOrderCheckHook func()
 
 func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dto.CreateOrderRequest) (*dto.OrderResponse, error) {
+	return s.createOrder(ctx, userID, req, createOrderOptions{})
+}
+
+// createOrder: userID là chủ đơn = người học (ghi danh, xếp lớp, voucher, giỏ đều theo người này). opts.buyerID khác
+// uuid.Nil khi người trả là người khác (phụ huynh mua cho con, xem order_parent_purchase.go).
+func (s *OrderService) createOrder(ctx context.Context, userID uuid.UUID, req dto.CreateOrderRequest, opts createOrderOptions) (*dto.OrderResponse, error) {
 	// H3-01b (review vòng 4): quét lazy — trước khi tạo đơn mới, chuyển các đơn pending/
 	// processing CỦA USER ĐÓ đã quá hạn sang "expired" + hoàn used_count voucher đã reserve.
 	// KHÔNG cần cron/worker riêng: mỗi lần user tạo đơn mới là một cơ hội dọn các đơn cũ CHÍNH
@@ -316,6 +327,12 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 
 	if len(courseIDs) == 0 {
 		return nil, errors.New("no courses selected")
+	}
+	// Phụ huynh mua cho con: con đã học khoá này thì không tạo đơn (kiểm lại trong transaction sau khoá advisory).
+	if opts.forChild {
+		if err := rejectEnrolledCourses(s.orderRepo.TxDB().WithContext(ctx), userID, courseIDs); err != nil {
+			return nil, err
+		}
 	}
 
 	// Get course details and calculate pricing
@@ -442,6 +459,9 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 	if voucher != nil {
 		order.VoucherID = &voucher.ID
 	}
+	if opts.buyerID != uuid.Nil {
+		order.BuyerID = opts.buyerID
+	}
 
 	if req.Note != "" {
 		order.Notes = &req.Note
@@ -493,9 +513,21 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 		if err := txDB.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "create_order:"+userID.String()).Error; err != nil {
 			return err
 		}
-		reuseID, repriced, err := findReusableOpenOrder(txDB, userID, courseIDs, req.CouponCode, totalAmount, discountAmount)
-		if err != nil {
-			return err
+		var reuseID uuid.UUID
+		var repriced *model.Order
+		if opts.forChild {
+			// Không tái dùng đơn đang mở của con: đơn đó do con (hoặc lần mua trước) tạo, phụ huynh trả nó ở tab Học phí.
+			if err := rejectChildOpenOrders(txDB, userID, courseIDs); err != nil {
+				return err
+			}
+			if err := rejectChildScheduleClashes(ctx, txDB, userID, courseIDs, classPicks, opts.clashes); err != nil {
+				return err
+			}
+		} else {
+			reuseID, repriced, err = findReusableOpenOrder(txDB, userID, courseIDs, req.CouponCode, totalAmount, discountAmount)
+			if err != nil {
+				return err
+			}
 		}
 		if afterOpenOrderCheckHook != nil {
 			afterOpenOrderCheckHook()
@@ -635,6 +667,13 @@ func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dt
 	if isFreeOrder && s.classSelection != nil {
 		s.classSelection.AssignOrderClasses(ctx, userID, order.ID, items)
 	}
+	// Đơn 0đ phụ huynh mua cho con hoàn tất ngay trong transaction (không qua đối soát): báo con và phụ huynh ở đây.
+	// Đơn 0đ con tự đăng ký không có thông báo thanh toán (như trước).
+	if isFreeOrder && order.BoughtForSomeoneElse() && s.completionNotifier != nil {
+		for _, ev := range orderCompletionEvents(s.orderRepo.TxDB(), order, uuid.Nil, time.Now()) {
+			s.completionNotifier.Notify(ev)
+		}
+	}
 
 	// item 26 (review web vòng 1): chỉ xóa khỏi giỏ hàng đúng các course ĐÃ CHỌN — trước đây
 	// luôn DeleteByUserID (xóa TOÀN BỘ giỏ) dù client chỉ chọn một phần. Không có course_ids
@@ -681,6 +720,13 @@ func (s *OrderService) GetOrderByID(ctx context.Context, orderID, actorUserID uu
 		log.Printf("[Order] %s: không đọc được người mua %s: %v", order.ID, order.UserID, err)
 	} else {
 		resp.Buyer = buyer
+	}
+	if order.BoughtForSomeoneElse() {
+		if payer, err := orderBuyerOf(ctx, s.orderRepo.TxDB(), order.BuyerID); err != nil {
+			log.Printf("[Order] %s: không đọc được người trả %s: %v", order.ID, order.BuyerID, err)
+		} else {
+			resp.PurchasedBy = payer
+		}
 	}
 	return resp, nil
 }
@@ -753,6 +799,16 @@ func (s *OrderService) CancelOrder(ctx context.Context, userID, orderID uuid.UUI
 	if order.UserID != userID && !isAdmin {
 		return ErrOrderForbidden
 	}
+	// Đơn phụ huynh mua cho con: con xem và trả được nhưng không huỷ; phụ huynh huỷ qua CancelOrderAsPurchaser.
+	if !isAdmin && order.BoughtForSomeoneElse() {
+		return ErrParentCreatedOrder
+	}
+	return s.cancelLoadedOrder(ctx, order, orderID, reason)
+}
+
+// cancelLoadedOrder: phần huỷ chung sau khi đã kiểm quyền (chủ đơn/admin, hoặc phụ huynh đã đặt đơn cho con).
+func (s *OrderService) cancelLoadedOrder(ctx context.Context, order *model.Order, orderID uuid.UUID, reason string) error {
+	var err error
 
 	// Review #76 vòng 3 MAJOR 3 (quyết định chủ dự án): đơn processing đã có mã chuyển khoản có thể
 	// đã được trả tiền. TRƯỚC ĐÂY huỷ thẳng sang cancelled, tiền mất dấu vết. Giờ đối chiếu ngân hàng
@@ -1068,6 +1124,9 @@ func (s *OrderService) toOrderResponseWith(order *model.Order, items []model.Ord
 		RefundReason:         order.RefundReason,
 		RefundTransactionRef: order.RefundTransactionRef,
 		RefundedAt:           order.RefundedAt,
+		PurchaserID:          order.BuyerID,
+		BeneficiaryUserID:    order.BeneficiaryUserID,
+		PurchasedByParent:    order.BoughtForSomeoneElse(),
 	}
 
 	return response
@@ -1158,6 +1217,10 @@ func findReusableOpenOrder(txDB *gorm.DB, userID uuid.UUID, courseIDs []uuid.UUI
 		return uuid.Nil, nil, err
 	}
 	if !sameCourseSet(itemCourseIDs, courseIDs) {
+		return uuid.Nil, nil, ErrOrderInProgress
+	}
+	// Đơn phụ huynh đặt cho người học: người học được trả nguyên đơn đó, không được đổi giá/voucher của phụ huynh.
+	if order.BoughtForSomeoneElse() && (!order.TotalAmount.Equal(totalAmount) || !order.DiscountAmount.Equal(discountAmount)) {
 		return uuid.Nil, nil, ErrOrderInProgress
 	}
 	// So bằng Equal (giá trị), không so chuỗi: decimal đọc từ numeric(12,2) có thể mang scale khác
