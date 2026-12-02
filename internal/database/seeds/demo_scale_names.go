@@ -24,7 +24,7 @@ var scaleMaleMiddle = []string{"Văn", "Hữu", "Minh", "Đức", "Quang", "Thà
 var scaleFemaleMiddle = []string{"Thị", "Ngọc", "Thu", "Thanh", "Hồng", "Khánh", "Phương", "Bảo", "Mai", "Diệu", "Kim", "Tú", "Hà", "Quỳnh"}
 
 var scaleMaleGiven = []string{"Anh", "Bảo", "Cường", "Dũng", "Đạt", "Hải", "Hiếu", "Hoàng", "Huy", "Khánh", "Khoa", "Long", "Minh", "Nam", "Nghĩa", "Phong", "Phúc", "Quân", "Sơn", "Thắng", "Thành", "Tiến", "Trung", "Tuấn", "Việt", "Vinh", "Đức", "Kiên", "Lâm", "Tài", "Hưng", "Duy", "Bách", "Toàn", "Khôi"}
-var scaleFemaleGiven = []string{"Anh", "Châu", "Chi", "Dung", "Giang", "Hà", "Hạnh", "Hoa", "Hương", "Lan", "Linh", "Loan", "Mai", "My", "Ngân", "Nhung", "Như", "Oanh", "Phương", "Quỳnh", "Thảo", "Thu", "Thủy", "Trang", "Trinh", "Uyên", "Vy", "Yến", "Hằng", "Ly", "Ngọc", "Nhi", "Trâm", "Diệp", "An"}
+var scaleFemaleGiven = []string{"Anh", "Châu", "Chi", "Dung", "Giang", "Hà", "Hạnh", "Hoa", "Hương", "Lan", "Linh", "Loan", "Mai", "My", "Ngân", "Nhung", "Như", "Oanh", "Phương", "Quỳnh", "Thảo", "Thu", "Thuỷ", "Trang", "Trinh", "Uyên", "Vy", "Yến", "Hằng", "Ly", "Ngọc", "Nhi", "Trâm", "Diệp", "An"}
 
 // scaleNewPerson sinh một họ tên đầy đủ (họ + đệm + tên).
 func scaleNewPerson(r *rand.Rand) scalePerson {

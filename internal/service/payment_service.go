@@ -106,6 +106,10 @@ type PaymentService struct {
 	sweepInterval time.Duration
 	// sweepFailures (L9 mục 1): đơn từng tra ngân hàng lỗi ở lượt quét trước — xem payment_sweep_failures.go.
 	sweepFailures bankFailureLedger
+	// completionNotifier: socket payment_status + thông báo in-app khi đơn hoàn tất (payment_completion_notifier.go). nil = tắt.
+	completionNotifier *PaymentCompletionNotifier
+	// coinSweep: đối chiếu lượt mua xu đang chờ trong cùng job nền (CoinService.ReconcilePendingPurchases). nil = tắt.
+	coinSweep func(ctx context.Context, now time.Time) CoinSweepResult
 }
 
 // M3-09 (review vòng 3b, bổ sung vòng 4; Minor vòng 4b/5 xóa nốt paymentEventRepo): TRƯỚC ĐÂY
@@ -135,6 +139,16 @@ func NewPaymentService(
 
 // SetClassSelection nối luồng chọn lớp (gọi 1 lần lúc khởi tạo, app/services.go).
 func (s *PaymentService) SetClassSelection(cs *ClassSelectionService) { s.classSelection = cs }
+
+// SetCompletionNotifier nối kênh báo đơn hoàn tất (gọi 1 lần lúc khởi tạo, app/services.go).
+func (s *PaymentService) SetCompletionNotifier(n *PaymentCompletionNotifier) {
+	s.completionNotifier = n
+}
+
+// SetCoinSweep cho job đối chiếu nền quét cả lượt mua xu đang chờ (gọi 1 lần lúc khởi tạo, app/services.go).
+func (s *PaymentService) SetCoinSweep(fn func(ctx context.Context, now time.Time) CoinSweepResult) {
+	s.coinSweep = fn
+}
 
 // completeOrderFulfillment (item 14, review vòng 1 — "gọi đúng logic tạo enrollment đang dùng
 // ở CheckAndProcessPayment, tách thành hàm dùng chung, không copy"): tạo enrollment cho từng
