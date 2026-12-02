@@ -6,11 +6,24 @@ import (
 	"gorm.io/gorm"
 )
 
+// MaxPage: trang lớn nhất được nhận. Chặn page khổng lồ (vd 9e18) để (page-1)*pageSize không tràn int thành offset âm
+// (Postgres báo lỗi -> 500) và không bắt DB bỏ qua hàng tỉ dòng.
+const MaxPage = 100000
+
+// ClampPage đưa page về 1..MaxPage.
+func ClampPage(page int) int {
+	if page < 1 {
+		return 1
+	}
+	if page > MaxPage {
+		return MaxPage
+	}
+	return page
+}
+
 // ApplyPagination applies OFFSET and LIMIT to a query.
 func ApplyPagination(query *gorm.DB, page, pageSize int) *gorm.DB {
-	if page < 1 {
-		page = 1
-	}
+	page = ClampPage(page)
 	if pageSize < 1 || pageSize > 100 {
 		pageSize = 20
 	}

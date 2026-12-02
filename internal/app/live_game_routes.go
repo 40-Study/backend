@@ -29,6 +29,7 @@ func registerLiveGameRoutes(fiberApp *fiber.App, res *Resources, services *Servi
 		res.Config.MinIOBucketName, // bucket private (EnsureBuckets): file chỉ ra ngoài qua presigned
 	)
 	services.Livestream.SetRecordingActiveSource(recordings.IsActive)
+	services.Livestream.SetParentRecordingViewer(repository.NewParentChildReadRepository(res.DB))
 
 	streaks := service.NewStreakService(res.DB, res.Config.StreakFreezePriceCoins).
 		WithMilestoneNotifier(newParentActivityNotifier(res, services)) // lane BE-TRACK: báo PH mốc chuỗi (child_achievement)

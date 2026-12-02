@@ -75,6 +75,8 @@ type LivestreamService struct {
 	cfg            *config.Config
 	// recordingActive (lane BE-LIVE-GAME, C3): xem SetRecordingActiveSource.
 	recordingActive func(ctx context.Context, sessionID uuid.UUID) bool
+	// parentRecordingViewer: xem SetParentRecordingViewer.
+	parentRecordingViewer ParentRecordingViewer
 	// users: xem SetUserFinder (tên hiển thị khi vào phòng lấy từ hồ sơ, không từ body).
 	users livestreamUserFinder
 }
@@ -674,7 +676,8 @@ func (s *LivestreamService) resolveJoinRole(ctx context.Context, userID uuid.UUI
 		return "", fmt.Errorf("failed to load class: %w", err)
 	}
 	if class == nil {
-		return "", errors.New("class not found")
+		// Lớp đã xoá mềm: lỗi chuẩn (404 ở handler), không phải một errors.New trùng chữ mà handler không nhận ra (500).
+		return "", ErrClassNotFound
 	}
 
 	isTeacher, err := s.isClassTeacherOrInstructor(ctx, userID, class)

@@ -145,7 +145,7 @@ func (r *LivestreamRepository) GetAll(ctx context.Context, userID uuid.UUID, isA
 	}
 
 	err := utils.ApplyPagination(query, page, pageSize).
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC"). // id phá hoà: các buổi tạo cùng lúc không nhảy trang
 		Find(&sessions).Error
 
 	return sessions, total, err

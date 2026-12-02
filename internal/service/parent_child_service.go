@@ -22,6 +22,7 @@ type ParentChildServiceInterface interface {
 	GetChildAssignment(ctx context.Context, parentID, childID, assignmentID uuid.UUID) (*dto.ParentChildAssignmentDetailDto, error)
 	GetChildInsights(ctx context.Context, parentID, childID uuid.UUID, period string) (*dto.ParentChildInsightsDto, error)
 	GetRecommendedCourses(ctx context.Context, parentID, childID uuid.UUID, limit int) (*dto.RecommendedCoursesResponseDto, error)
+	ListChildLiveSessions(ctx context.Context, parentID, childID uuid.UUID, statuses []string, page, pageSize int) (*dto.ParentChildLiveSessionsResponseDto, error)
 }
 
 type ParentChildService struct {

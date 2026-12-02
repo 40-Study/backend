@@ -799,6 +799,9 @@ phiên và cũng không phải GV của lớp/instructor của khoá chứa lớ
   là **thành viên phiên** (host/GV lớp/instructor khoá/học sinh đã enroll) mới xem được chi
   tiết/roster (**403** nếu không); `GET /api/livestream` chỉ liệt kê các phiên người gọi có
   quan hệ, trừ khi người gọi có quyền `SYSTEM_SETTINGS_MANAGE` (thấy toàn bộ).
+- `GET /api/livestream?status=&page=&page_size=` phân trang sẵn: `{ data, total, page, page_size }`, `page_size` 1-100
+  (ngoài khoảng về 20), xếp `created_at` giảm dần với `id` phá hoà nên các trang không lặp/sót khi nhiều buổi tạo cùng lúc.
+  Web cần lấy hết buổi đã kết thúc thì đọc `total` và gọi các trang tiếp theo (`page=2, 3, ...`).
 - **Mã lỗi 403 cố định** (field `message` trong envelope JSON, web nên ghim vào field này thay
   vì so chuỗi): `NOT_SESSION_MEMBER` (không phải thành viên phiên/lớp), `NOT_SESSION_HOST`
   (thiếu quyền quản trị), `CANNOT_KICK_HOST`, `WHITEBOARD_LOCKED`, `KICKED` (đã bị kick khỏi
@@ -1580,6 +1583,15 @@ Lưu ý: bản contract đầu tiên ghi "con không liên kết -> 404"; đã c
 - `GET /recommended-courses?limit=` (#7, mặc định 10, tối đa 20): `{ items: [ <CourseResponseDTO như GET /courses> + reason ] }`.
   Khoá đã xuất bản, chưa xoá, con chưa ghi danh; ưu tiên cùng danh mục với khoá con đang/đã học (qua ghi danh hoặc lớp),
   xếp theo số học viên rồi điểm đánh giá; thiếu thì bù khoá phổ biến nhất còn lại. `reason` tiếng Việt.
+- `GET /live-sessions?status=&page=&page_size=`: buổi live của các lớp con đang học (`student_classes` active, lớp chưa
+  xoá), mới nhất trước (`COALESCE(started_at, scheduled_at, created_at)` giảm dần, `id` phá hoà). Chỉ cần liên kết
+  `active`, **không** cần `can_view_progress`. Bỏ buổi con bị kick (cùng luật với quyền xem bản ghi). `page` lớn hơn
+  100000 bị kẹp về 100000 (cả `GET /livestream`). **Envelope giống `GET /livestream`, không bọc `message`**: `{ data: [{ id,
+  title, class_id, class_name, status, scheduled_at|null, scheduled_end_at|null, started_at|null, ended_at|null,
+  has_recording }], total, page, page_size }` (`page_size` 1-100, ngoài khoảng về 20). `status` lọc như `GET /livestream`
+  (nhiều giá trị cách dấu phẩy; `ended` gồm cả buổi quá giờ chưa bắt đầu, và `status` trả ra là trạng thái hiển thị đó);
+  bỏ trống = mọi trạng thái. `has_recording` = có ít nhất một bản ghi `completed`; mở bằng `GET /api/livestream/:id/recordings`.
+  Chưa liên kết / liên kết chưa active: `403 ERR_CHILD_NOT_LINKED`; id con sai dạng: `400 ERR_INVALID_ID`.
 
 ### Ghi hình live, đóng băng chuỗi học, đổi xu lấy voucher (contract C3, 29/11)
 
@@ -1594,9 +1606,15 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
 - `POST /api/livestream/:id/recording/stop` -> `{ recording_id, status: "stopping"|"completed" }` (`failed` nếu Egress
   báo lỗi). Không có bản ghi đang chạy: `404 ERR_NOT_FOUND`. Quyền và 503 như start.
 - `GET /api/livestream/:id/recordings` -> `[ { id, status: "active"|"completed"|"failed", started_at, ended_at|null,
-  duration_seconds|null, playback_url|null } ]`, mới nhất trước. Người xem được phiên (như `GET /livestream/:id`; người lạ
-  `403 NOT_SESSION_MEMBER`, phiên không có `404`). `playback_url` là presigned MinIO hạn 1 giờ, chỉ có khi `completed`.
-  Vẫn đọc được khi Egress tắt.
+  duration_seconds|null, playback_url|null } ]`, theo thứ tự ghi: đoạn bắt đầu sớm nhất trước (`started_at` tăng dần), nên
+  phần tử thứ i là "Phần i". Người xem được phiên (như `GET /livestream/:id`; người lạ `403 NOT_SESSION_MEMBER`, phiên
+  không có `404`), cộng thêm **phụ huynh** có liên kết `active` với một học viên đang học (`student_classes` active) lớp của
+  phiên, CHỈ khi phiên đã `ended`. Quyền này chỉ để xem bản ghi: phụ huynh vẫn nhận `403` ở `GET /livestream/:id`, join,
+  chat, bảng trắng. Liên kết `pending`/`revoked`, phụ huynh không liên kết, con đã rời hoặc hoàn thành lớp, con bị kick
+  khỏi chính buổi đó (con nhận `403 KICKED` thì phụ huynh cũng không xem), phiên chưa kết thúc hoặc đã huỷ: `403
+  NOT_SESSION_MEMBER`. Lớp đã xoá: `404`. Buổi chỉ gắn khoá (không lớp) chưa mở cho phụ huynh. Danh sách buổi cho phụ huynh: `GET /api/parent/children/:id/live-sessions?status=ended` (mục phụ huynh). "Đã kết thúc"
+  dùng cùng định nghĩa với bộ lọc `status=ended` (gồm buổi quá giờ chưa bắt đầu).
+  `playback_url` là presigned MinIO hạn 1 giờ, chỉ có khi `completed`. Vẫn đọc được khi Egress tắt.
 - Trạng thái: repo chưa có webhook LiveKit nên bản ghi được chốt khi stop và được đồng bộ (Egress `ListEgress`) mỗi lần
   liệt kê / bắt đầu lại; egress chết mà DB chưa biết không khoá phiên. `GET /livestream/:id` có `active_recording = true`
   khi phòng LiveKit đang ghi HOẶC có bản ghi chưa xong trong DB.
