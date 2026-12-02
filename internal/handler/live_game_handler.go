@@ -119,6 +119,26 @@ func (h *LiveGameHandler) ImportRecording(c *fiber.Ctx) error {
 	return c.Status(status).JSON(fiber.Map{"message": "success", "data": res})
 }
 
+// DeleteExternalRecording handles DELETE /api/livestream/:id/recordings/:recId
+func (h *LiveGameHandler) DeleteExternalRecording(c *fiber.Ctx) error {
+	userID, ok := liveGameUser(c)
+	if !ok {
+		return nil
+	}
+	sessionID, ok := liveGameParamID(c, "id", sessionNotFoundMsg)
+	if !ok {
+		return nil
+	}
+	recID, ok := liveGameParamID(c, "recId", "Không tìm thấy bản ghi của buổi học này.")
+	if !ok {
+		return nil
+	}
+	if err := h.recordings.DeleteExternal(c.Context(), userID, isAdminActor(c, h.permChecker, userID), sessionID, recID); err != nil {
+		return respondLiveGameError(c, err)
+	}
+	return liveGameOK(c, fiber.Map{"recording_id": recID})
+}
+
 // GetMyStreak handles GET /api/gamification/streak/me
 func (h *LiveGameHandler) GetMyStreak(c *fiber.Ctx) error {
 	userID, ok := liveGameUser(c)

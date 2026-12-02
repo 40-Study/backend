@@ -51,6 +51,7 @@ func SetupLiveGameRoutes(api fiber.Router, cfg *config.Config, h *handler.LiveGa
 	// Bản ghi ngoài (link ClassIn...) cho buổi đã kết thúc, và sao link đó về MinIO ở nền. Quyền như start/stop.
 	api.Post("/livestream/:id/recordings/external", auth, h.AddExternalRecording)
 	api.Post("/livestream/:id/recordings/:recId/import", auth, h.ImportRecording)
+	api.Delete("/livestream/:id/recordings/:recId", auth, h.DeleteExternalRecording)
 
 	// Chuỗi ngày học + đóng băng chuỗi (trừ xu nên cũng chặn phụ huynh như ví xu).
 	api.Get("/gamification/streak/me", auth, h.GetMyStreak)
