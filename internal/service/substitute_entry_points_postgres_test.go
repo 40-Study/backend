@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 )
 
-// Người dạy thay xem được lớp (chỉ đọc) khi còn một buổi chưa huỷ; huỷ buổi hoặc người khác thì 404 như người ngoài.
+// Người dạy thay xem được lớp (chỉ đọc) khi một buổi chưa huỷ của họ đang trong cửa sổ truy cập; huỷ buổi, ngoài cửa sổ hay
+// người khác thì 404 như người ngoài.
 func TestSubstitute_CanOpenClassReadOnlyWhileSessionActive(t *testing.T) {
 	e := newTeacherScheduleEnv(t)
 	ctx := context.Background()
@@ -18,7 +22,13 @@ func TestSubstitute_CanOpenClassReadOnlyWhileSessionActive(t *testing.T) {
 	if _, err := classes.GetClassByID(ctx, e.class.ID, e.substitute.ID, false); !errors.Is(err, ErrClassNotFound) {
 		t.Fatalf("chưa được chỉ định dạy thay: err=%v, muốn ErrClassNotFound", err)
 	}
-	sess := e.session(t, ictDateOffset(2), "08:00", "09:00", &e.substitute)
+	// Buổi cách xa hai phía (trước hết hạn bổ sung, sau mốc mở cửa sổ) không cấp gì.
+	e.session(t, ictDateOffset(-6), "08:00", "09:00", &e.substitute)
+	e.session(t, ictDateOffset(6), "08:00", "09:00", &e.substitute)
+	if _, err := classes.GetClassByID(ctx, e.class.ID, e.substitute.ID, false); !errors.Is(err, ErrClassNotFound) {
+		t.Fatalf("buổi ngoài cửa sổ: err=%v, muốn ErrClassNotFound", err)
+	}
+	sess := e.session(t, ictDateOffset(0), "00:00", "23:59", &e.substitute) // cả ngày hôm nay: luôn trong cửa sổ
 	got, err := classes.GetClassByID(ctx, e.class.ID, e.substitute.ID, false)
 	if err != nil {
 		t.Fatalf("người dạy thay mở lớp: %v", err)
@@ -47,7 +57,7 @@ func TestSubstitute_CanOpenClassReadOnlyWhileSessionActive(t *testing.T) {
 		t.Errorf("đọc điểm danh buổi đã huỷ: err=%v, muốn ErrAttendanceReadForbidden", err)
 	}
 	// Lớp đã xoá mềm: người dạy thay nhận 404 có mã, không phải lỗi chung.
-	live := e.session(t, ictDateOffset(3), "08:00", "09:00", &e.substitute)
+	live := e.session(t, ictDateOffset(0), "00:00", "23:59", &e.substitute)
 	if err := e.f.db.Delete(&e.class).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -78,16 +88,14 @@ func TestTeacherSchedule_ViewerCannotMarkInArchivedClass(t *testing.T) {
 	}
 }
 
-// Người dạy thay vào phòng livestream của đúng buổi được chỉ định với vai giảng viên; buổi khác của lớp thì không.
-func TestSubstitute_JoinsLivestreamOfOwnSessionAsTeacher(t *testing.T) {
+// Người dạy thay vào phòng livestream của đúng buổi được chỉ định với vai giảng viên và điều hành phòng đó (host của riêng
+// buổi này); buổi khác của lớp, buổi ngoài cửa sổ hay đã huỷ thì không.
+func TestSubstitute_JoinsAndRunsLivestreamOfOwnSession(t *testing.T) {
 	f := newLiveRoomFixture(t)
 	ctx := context.Background()
-	sub := model.User{Email: "sub-" + f.host.String() + "@40study.test", PasswordHash: "x", UserName: "sub-" + f.host.String()[:8]}
-	mustCreate(t, f.db, &sub)
+	sub := f.extraUser("sub")
 	live, other := f.session(model.LivestreamStatusLive, 0, 100, false), f.session(model.LivestreamStatusLive, 0, 100, false)
-	cs := model.ClassSession{ClassID: f.classID, SessionNumber: 1, Date: ictDateOffset(0), StartTime: "00:00", EndTime: "23:59",
-		Status: model.SessionScheduled, SubstituteTeacherID: &sub.ID, LivestreamSessionID: &live.ID}
-	mustCreate(t, f.db, &cs)
+	cs := f.substituteSession(t, sub, ictDateOffset(0), "00:00", "23:59", &live)
 
 	if _, err := f.svc.Join(ctx, other.ID, sub.ID, false, dto.JoinLivestreamDTO{}); !errors.Is(err, ErrNotSessionMember) {
 		t.Errorf("buổi live khác của lớp: err=%v, muốn ErrNotSessionMember", err)
@@ -99,28 +107,151 @@ func TestSubstitute_JoinsLivestreamOfOwnSessionAsTeacher(t *testing.T) {
 	if p.Role != string(model.ParticipantRoleTeacher) {
 		t.Errorf("vai = %q, muốn teacher", p.Role)
 	}
-	// Vai teacher để publish, nhưng KHÔNG có quyền quản trị phòng LiveKit (kick/mute/xoá phòng qua token).
-	if n := len(f.lk.tokens); n != 1 || f.lk.tokens[0].IsHost {
-		t.Errorf("token của người dạy thay: %+v, muốn đúng 1 token không IsHost", f.lk.tokens)
+	if n := len(f.lk.tokens); n != 1 || !f.lk.tokens[0].IsHost {
+		t.Errorf("token của người dạy thay: %+v, muốn đúng 1 token IsHost (host của buổi mình)", f.lk.tokens)
 	}
-	// Cùng định nghĩa thành viên cho chat/bảng trắng; phiên live khác của lớp thì không.
 	if err := f.svc.EnsureSessionMember(ctx, live.ID, sub.ID); err != nil {
 		t.Errorf("EnsureSessionMember phiên của buổi mình: %v", err)
 	}
+	if err := f.svc.EnsureSessionManage(ctx, live.ID, sub.ID); err != nil {
+		t.Errorf("EnsureSessionManage phiên của buổi mình: %v", err)
+	}
+	// Phiên khác của cùng lớp: không vào, không điều hành, không kiểm duyệt.
 	if err := f.svc.EnsureSessionMember(ctx, other.ID, sub.ID); !errors.Is(err, ErrNotSessionMember) {
 		t.Errorf("EnsureSessionMember phiên khác: err=%v, muốn ErrNotSessionMember", err)
 	}
-	if err := f.svc.EnsureSessionManage(ctx, live.ID, sub.ID); err == nil {
-		t.Errorf("người dạy thay không được quản trị phiên")
+	if err := f.svc.EnsureSessionManage(ctx, other.ID, sub.ID); err == nil {
+		t.Errorf("người dạy thay không được điều hành phiên khác của lớp")
+	}
+	if _, err := f.svc.End(ctx, sub.ID, false, other.ID); err == nil {
+		t.Errorf("người dạy thay kết thúc được phiên khác của lớp")
+	}
+	// Không vượt quá quyền host: không sửa/xoá bản ghi phiên.
+	title := "Đổi tên bởi người dạy thay"
+	if _, err := f.svc.Update(ctx, sub.ID, false, live.ID, dto.UpdateLivestreamDTO{Title: &title}); err == nil {
+		t.Errorf("người dạy thay không được sửa phiên")
+	}
+	if err := f.svc.Delete(ctx, sub.ID, false, live.ID); err == nil {
+		t.Errorf("người dạy thay không được xoá phiên")
 	}
 	// Giảng viên lớp thật vẫn là host phòng.
 	if _, err := f.svc.Join(ctx, live.ID, f.teacher, false, dto.JoinLivestreamDTO{}); err != nil || !f.lk.tokens[len(f.lk.tokens)-1].IsHost {
 		t.Errorf("giảng viên lớp mất quyền quản trị phòng: err=%v tokens=%+v", err, f.lk.tokens)
 	}
+	// Điều hành: kết thúc phiên đang live của buổi mình.
+	if _, err := f.svc.End(ctx, sub.ID, false, live.ID); err != nil {
+		t.Errorf("người dạy thay kết thúc phiên của buổi mình: %v", err)
+	}
+	// Buổi huỷ: mất mọi quyền.
 	if err := f.db.Model(&model.ClassSession{}).Where("id = ?", cs.ID).Update("status", model.SessionCancelled).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.resolveJoinRole(ctx, sub.ID, &live); !errors.Is(err, ErrNotSessionMember) {
 		t.Errorf("buổi đã huỷ: err=%v, muốn ErrNotSessionMember", err)
 	}
+	if err := f.svc.EnsureSessionManage(ctx, live.ID, sub.ID); err == nil {
+		t.Errorf("buổi đã huỷ: người dạy thay vẫn điều hành được phiên")
+	}
+}
+
+// Người dạy thay bắt đầu được phiên của buổi mình trong khung vào sớm của host (30 phút trước giờ hẹn); sớm hơn thì 409,
+// phiên khác của lớp hay buổi ngoài cửa sổ thì bị từ chối như người ngoài.
+func TestSubstitute_StartsOwnLivestreamWithinStartWindow(t *testing.T) {
+	f := newLiveRoomFixture(t)
+	ctx := context.Background()
+	sub := f.extraUser("sub")
+	soon := f.session(model.LivestreamStatusScheduled, 10*time.Minute, 100, false)
+	later := f.session(model.LivestreamStatusScheduled, 3*time.Hour, 100, false)
+	outside := f.session(model.LivestreamStatusScheduled, 10*time.Minute, 100, false)
+	unassigned := f.session(model.LivestreamStatusScheduled, 10*time.Minute, 100, false)
+	f.substituteSession(t, sub, ictDateOffset(0), "00:00", "23:59", &soon)
+	f.substituteSession(t, sub, ictDateOffset(0), "00:00", "23:59", &later)
+	f.substituteSession(t, sub, ictDateOffset(-6), "08:00", "09:00", &outside)
+
+	if _, err := f.svc.Start(ctx, sub.ID, false, later.ID); !errors.Is(err, ErrLivestreamStateConflict) {
+		t.Errorf("bắt đầu sớm hơn khung vào sớm: err=%v, muốn ErrLivestreamStateConflict", err)
+	}
+	for name, id := range map[string]uuid.UUID{"buổi ngoài cửa sổ": outside.ID, "phiên không gán": unassigned.ID} {
+		if _, err := f.svc.Start(ctx, sub.ID, false, id); err == nil {
+			t.Errorf("%s: người dạy thay bắt đầu được phiên", name)
+		}
+	}
+	// Phiên không có giờ hẹn: lấy giờ bắt đầu của buổi học thay cho giờ hẹn, không để cửa sổ 24 giờ của buổi thành quyền bắt đầu sớm.
+	unscheduledSoon := f.session(model.LivestreamStatusScheduled, 0, 100, false)
+	unscheduledLater := f.session(model.LivestreamStatusScheduled, 0, 100, false)
+	if err := f.db.Model(&model.LivestreamSession{}).Where("id IN ?", []uuid.UUID{unscheduledSoon.ID, unscheduledLater.ID}).Update("scheduled_at", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.substituteSession(t, sub, ictDateOffset(0), "00:00", "23:59", &unscheduledSoon)
+	f.substituteSession(t, sub, ictDateOffset(1), "00:00", "01:00", &unscheduledLater) // cửa sổ mở từ hôm nay nhưng chưa tới giờ
+	if _, err := f.svc.Start(ctx, sub.ID, false, unscheduledLater.ID); !errors.Is(err, ErrLivestreamStateConflict) {
+		t.Errorf("phiên không giờ hẹn, buổi ngày mai: err=%v, muốn ErrLivestreamStateConflict", err)
+	}
+	if _, err := f.svc.Start(ctx, sub.ID, false, unscheduledSoon.ID); err != nil {
+		t.Errorf("phiên không giờ hẹn, buổi hôm nay đã bắt đầu: %v", err)
+	}
+	started, err := f.svc.Start(ctx, sub.ID, false, soon.ID)
+	if err != nil {
+		t.Fatalf("người dạy thay bắt đầu phiên của buổi mình: %v", err)
+	}
+	if started.Status != model.LivestreamStatusLive || started.HostID != f.host {
+		t.Errorf("sau khi bắt đầu: status=%s host=%s, muốn live và host không đổi", started.Status, started.HostID)
+	}
+	if _, err := f.svc.Start(ctx, f.extraUser("stranger").ID, false, unassigned.ID); err == nil {
+		t.Errorf("người ngoài bắt đầu được phiên")
+	}
+}
+
+// Cửa sổ truy cập của người dạy thay: 24 giờ trước giờ bắt đầu tới 48 giờ sau giờ kết thúc (giờ Việt Nam), buổi huỷ không cấp gì.
+func TestSubstituteWindowOpen_Boundaries(t *testing.T) {
+	day := time.Date(2031, 3, 3, 0, 0, 0, 0, time.UTC)
+	sess := &model.ClassSession{Date: day, StartTime: "19:00", EndTime: "21:00", Status: model.SessionScheduled}
+	at := func(d, h, m int) time.Time { return time.Date(2031, 3, d, h, m, 0, 0, sessionDayZone) }
+	cases := []struct {
+		name string
+		now  time.Time
+		want bool
+	}{
+		{"trước mốc mở cửa sổ một phút", at(2, 18, 59), false},
+		{"đúng mốc mở cửa sổ (24 giờ trước giờ bắt đầu)", at(2, 19, 0), true},
+		{"đang diễn ra", at(3, 20, 0), true},
+		{"sau khi kết thúc", at(4, 20, 0), true},
+		{"một phút trước hết hạn bổ sung (48 giờ sau giờ kết thúc)", at(5, 20, 59), true},
+		{"đúng lúc hết hạn bổ sung", at(5, 21, 0), false},
+		{"nhiều ngày sau", at(10, 12, 0), false},
+		{"UTC quy về ICT: 12:30 UTC = 19:30 ICT", time.Date(2031, 3, 3, 12, 30, 0, 0, time.UTC), true},
+	}
+	for _, c := range cases {
+		if got := substituteWindowOpen(sess, c.now); got != c.want {
+			t.Errorf("%s: open=%v, muốn %v", c.name, got, c.want)
+		}
+	}
+	cancelled := *sess
+	cancelled.Status = model.SessionCancelled
+	if substituteWindowOpen(&cancelled, at(3, 20, 0)) {
+		t.Errorf("buổi đã huỷ không được cấp cửa sổ")
+	}
+	bad := &model.ClassSession{Date: day, StartTime: "xx", EndTime: "yy", Status: model.SessionScheduled}
+	if substituteWindowOpen(bad, at(3, 12, 0)) {
+		t.Errorf("giờ hỏng không được cấp cửa sổ (đóng khi lỗi)")
+	}
+}
+
+func (f *liveRoomFixture) extraUser(tag string) model.User {
+	f.t.Helper()
+	s := uuid.NewString()
+	u := model.User{Email: tag + "-" + s + "@40study.test", PasswordHash: "x", UserName: tag + "-" + s[:8]}
+	mustCreate(f.t, f.db, &u)
+	return u
+}
+
+// substituteSession: buổi học của lớp trong fixture do sub dạy thay, gắn với phiên live ls.
+func (f *liveRoomFixture) substituteSession(t *testing.T, sub model.User, day time.Time, start, end string, ls *model.LivestreamSession) model.ClassSession {
+	t.Helper()
+	var n int64
+	f.db.Model(&model.ClassSession{}).Where("class_id = ?", f.classID).Count(&n)
+	cs := model.ClassSession{ClassID: f.classID, SessionNumber: int(n) + 1, Date: day, StartTime: model.TimeOfDay(start), EndTime: model.TimeOfDay(end),
+		Status: model.SessionScheduled, SubstituteTeacherID: &sub.ID, LivestreamSessionID: &ls.ID}
+	mustCreate(t, f.db, &cs)
+	return cs
 }

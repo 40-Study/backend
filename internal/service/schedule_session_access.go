@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/apperr"
@@ -52,17 +53,12 @@ func (s *ScheduleService) sessionAccess(ctx context.Context, session *model.Clas
 	if err != nil {
 		return sessionActorAccess{}, err
 	}
-	return substituteAccess(base, session, actorID), nil
-}
-
-// isActiveSubstitute: actorID được chỉ định dạy thay buổi này và buổi chưa huỷ (buổi huỷ không còn gì để dạy/điểm danh).
-func isActiveSubstitute(session *model.ClassSession, actorID uuid.UUID) bool {
-	return session.SubstituteTeacherID != nil && *session.SubstituteTeacherID == actorID && session.Status != model.SessionCancelled
+	return substituteAccess(base, session, actorID, time.Now()), nil
 }
 
 // substituteAccess: người được chỉ định dạy thay đúng buổi này có đủ quyền đọc/ghi điểm danh buổi đó (trừ admin giữ vai admin).
-func substituteAccess(base sessionActorAccess, session *model.ClassSession, actorID uuid.UUID) sessionActorAccess {
-	if isActiveSubstitute(session, actorID) && base.role != sessionRoleAdmin {
+func substituteAccess(base sessionActorAccess, session *model.ClassSession, actorID uuid.UUID, now time.Time) sessionActorAccess {
+	if isActiveSubstitute(session, actorID, now) && base.role != sessionRoleAdmin {
 		return sessionActorAccess{role: sessionRoleSubstitute, canRead: true, canWrite: true}
 	}
 	return base

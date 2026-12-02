@@ -267,6 +267,47 @@ func (s *LivestreamService) getManageableSession(ctx context.Context, userID uui
 	return session, nil
 }
 
+// runSessionAccess: quyền ĐIỀU HÀNH phiên đang/sắp diễn ra (bắt đầu, kết thúc, mute, kick, khoá bảng, chia sẻ màn hình,
+// kiểm duyệt chat, quyền quản trị phòng LiveKit): người quản trị được phiên (canManageSession) HOẶC người dạy thay của buổi
+// học gắn với phiên này khi buổi đang trong cửa sổ truy cập của họ (substitute_access_window.go). viaSubstitute=true khi quyền
+// chỉ đến từ việc dạy thay. Người dạy thay KHÔNG sửa/xoá phiên, không đụng bản ghi hay quản trị lớp: các thao tác đó vẫn dùng
+// canManageSession. Lỗi hạ tầng trả về nguyên văn, không biến thành "được phép".
+func (s *LivestreamService) runSessionAccess(ctx context.Context, userID uuid.UUID, isAdmin bool, session *model.LivestreamSession) (viaSubstitute bool, err error) {
+	manageErr := s.canManageSession(ctx, userID, isAdmin, session)
+	if manageErr == nil {
+		return false, nil
+	}
+	open, err := hasOpenSubstituteForLivestream(ctx, s.classRepo, session.ID, userID, time.Now())
+	if err != nil {
+		return false, fmt.Errorf("failed to verify substitute teacher: %w", err)
+	}
+	if !open {
+		return false, manageErr
+	}
+	return true, nil
+}
+
+// getRunnableSession: như getManageableSession nhưng theo runSessionAccess.
+func (s *LivestreamService) getRunnableSession(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID uuid.UUID) (*model.LivestreamSession, error) {
+	session, _, err := s.loadRunnableSession(ctx, userID, isAdmin, sessionID)
+	return session, err
+}
+
+func (s *LivestreamService) loadRunnableSession(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID uuid.UUID) (*model.LivestreamSession, bool, error) {
+	session, err := s.repo.GetByID(ctx, sessionID)
+	if err != nil {
+		return nil, false, err
+	}
+	if session == nil {
+		return nil, false, ErrSessionNotFound
+	}
+	viaSubstitute, err := s.runSessionAccess(ctx, userID, isAdmin, session)
+	if err != nil {
+		return nil, false, err
+	}
+	return session, viaSubstitute, nil
+}
+
 func (s *LivestreamService) Create(ctx context.Context, hostID uuid.UUID, req dto.CreateLivestreamDTO) (*model.LivestreamSession, error) {
 	classID, err := uuid.Parse(req.ClassID)
 	if err != nil {
@@ -553,9 +594,15 @@ func (s *LivestreamService) Delete(ctx context.Context, userID uuid.UUID, isAdmi
 }
 
 func (s *LivestreamService) Start(ctx context.Context, userID uuid.UUID, isAdmin bool, id uuid.UUID) (*model.LivestreamSession, error) {
-	session, err := s.getManageableSession(ctx, userID, isAdmin, id)
+	session, viaSubstitute, err := s.loadRunnableSession(ctx, userID, isAdmin, id)
 	if err != nil {
 		return nil, err
+	}
+	// Người dạy thay chỉ bắt đầu được trong khung giờ vào sớm của host (checkJoinable); host/quản trị giữ nguyên như trước.
+	if viaSubstitute {
+		if err := s.checkSubstituteStartWindow(ctx, session, userID, time.Now()); err != nil {
+			return nil, err
+		}
 	}
 	// W3-BE: lớp đã lưu trữ chỉ đọc (quyền đã xét ở getManageableSession).
 	if err := ensureClassWritable(ctx, s.classRepo, session.ClassID); err != nil {
@@ -618,7 +665,7 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 }
 
 func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin bool, id uuid.UUID) (*model.LivestreamSession, error) {
-	session, err := s.getManageableSession(ctx, userID, isAdmin, id)
+	session, err := s.getRunnableSession(ctx, userID, isAdmin, id)
 	if err != nil {
 		return nil, err
 	}
@@ -689,7 +736,7 @@ func (s *LivestreamService) resolveJoinRole(ctx context.Context, userID uuid.UUI
 	}
 
 	// Người dạy thay của buổi học gắn với phiên này vào phòng với vai giảng viên (không thêm vào teacher_classes).
-	isSubstitute, err := s.classRepo.IsSubstituteForLivestream(ctx, session.ID, userID)
+	isSubstitute, err := hasOpenSubstituteForLivestream(ctx, s.classRepo, session.ID, userID, time.Now())
 	if err != nil {
 		return "", fmt.Errorf("failed to verify substitute teacher: %w", err)
 	}
@@ -761,7 +808,7 @@ func (s *LivestreamService) EnsureSessionMember(ctx context.Context, sessionID, 
 	}
 	if !related {
 		// Người dạy thay chỉ là thành viên của phiên gắn với buổi của mình (không mở rộng IsUserRelatedToClass theo lớp).
-		isSubstitute, err := s.classRepo.IsSubstituteForLivestream(ctx, session.ID, userID)
+		isSubstitute, err := hasOpenSubstituteForLivestream(ctx, s.classRepo, session.ID, userID, time.Now())
 		if err != nil {
 			return fmt.Errorf("failed to verify substitute teacher: %w", err)
 		}
@@ -779,7 +826,11 @@ func (s *LivestreamService) hasRoomAdminRights(ctx context.Context, session *mod
 	if role != model.ParticipantRoleTeacher {
 		return false
 	}
-	return userID == session.HostID || isAdmin || s.canManageSession(ctx, userID, false, session) == nil
+	if userID == session.HostID || isAdmin {
+		return true
+	}
+	_, err := s.runSessionAccess(ctx, userID, false, session)
+	return err == nil
 }
 
 // EnsureSessionManage (V3-6, issue #58): uy quyen cho canManageSession (host/GV lop/instructor
@@ -787,7 +838,7 @@ func (s *LivestreamService) hasRoomAdminRights(ctx context.Context, session *mod
 // co nhanh admin (D2 chi ap dung cho quan tri PHIEN LIVE — End/Kick/Mute/khoa bang — khong mo
 // rong sang kiem duyet chat).
 func (s *LivestreamService) EnsureSessionManage(ctx context.Context, sessionID, userID uuid.UUID) error {
-	_, err := s.getManageableSession(ctx, userID, false, sessionID)
+	_, err := s.getRunnableSession(ctx, userID, false, sessionID)
 	return err
 }
 
@@ -971,7 +1022,7 @@ func (s *LivestreamService) GetParticipants(ctx context.Context, userID uuid.UUI
 func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {
 	// V3-6 (issue #58): mute la thao tac quan tri — actorID (nguoi goi) phai la host/GV lop/
 	// instructor khoa/admin; targetID la nguoi bi mute.
-	session, err := s.getManageableSession(ctx, actorID, isAdmin, sessionID)
+	session, err := s.getRunnableSession(ctx, actorID, isAdmin, sessionID)
 	if err != nil {
 		return err
 	}
@@ -1008,7 +1059,7 @@ func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UU
 func (s *LivestreamService) KickParticipant(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {
 	// V3-6 (issue #58): kick la thao tac quan tri — actorID (nguoi goi) phai la host/GV lop/
 	// instructor khoa/admin; targetID la nguoi bi da ra.
-	session, err := s.getManageableSession(ctx, actorID, isAdmin, sessionID)
+	session, err := s.getRunnableSession(ctx, actorID, isAdmin, sessionID)
 	if err != nil {
 		return err
 	}
@@ -1035,7 +1086,7 @@ func (s *LivestreamService) KickParticipant(ctx context.Context, actorID uuid.UU
 
 func (s *LivestreamService) LockWhiteboard(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID uuid.UUID, locked bool) error {
 	// V3-6 (issue #58): khoa/mo bang la thao tac quan tri.
-	session, err := s.getManageableSession(ctx, actorID, isAdmin, sessionID)
+	session, err := s.getRunnableSession(ctx, actorID, isAdmin, sessionID)
 	if err != nil {
 		return err
 	}
@@ -1110,7 +1161,7 @@ func (s *LivestreamService) StartScreenShare(ctx context.Context, actorID uuid.U
 	// targetID (rong o tang handler = actorID, tuc host tu chia se). Truoc day StartScreenShare
 	// chi kiem quyen NGUOI GOI ma khong lam gi ca — hoc sinh van khong publish duoc vi
 	// CanPublish mac dinh (D3) la false, nen "duyet" chi la kiem quyen suong, khong cap gi.
-	session, err := s.getManageableSession(ctx, actorID, isAdmin, sessionID)
+	session, err := s.getRunnableSession(ctx, actorID, isAdmin, sessionID)
 	if err != nil {
 		return err
 	}
@@ -1132,7 +1183,7 @@ func (s *LivestreamService) StartScreenShare(ctx context.Context, actorID uuid.U
 }
 
 func (s *LivestreamService) StopScreenShare(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {
-	session, err := s.getManageableSession(ctx, actorID, isAdmin, sessionID)
+	session, err := s.getRunnableSession(ctx, actorID, isAdmin, sessionID)
 	if err != nil {
 		return err
 	}

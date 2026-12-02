@@ -390,11 +390,11 @@ func (s *ClassService) GetOrganizationClasses(ctx context.Context, orgID uuid.UU
 
 func (s *ClassService) GetClassByID(ctx context.Context, id, actorUserID uuid.UUID, isAdmin bool) (*dto.ClassResponseDTO, error) {
 	if err := s.ensureVisible(ctx, id, actorUserID, isAdmin); err != nil {
-		// Người dạy thay của một buổi chưa huỷ xem được lớp (chỉ đọc); không được thêm vào teacher_classes.
+		// Người dạy thay xem được lớp (chỉ đọc) trong cửa sổ truy cập của buổi mình dạy; không được thêm vào teacher_classes.
 		if !errors.Is(err, ErrClassNotFound) {
 			return nil, err
 		}
-		if sub, subErr := s.classRepo.IsSubstituteInClass(ctx, id, actorUserID); subErr != nil || !sub {
+		if sub, subErr := hasOpenSubstituteInClass(ctx, s.classRepo, id, actorUserID, time.Now()); subErr != nil || !sub {
 			if subErr != nil {
 				return nil, subErr
 			}

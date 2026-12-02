@@ -51,10 +51,10 @@ func (s *ScheduleService) CreateSessionFromSchedule(ctx context.Context, classID
 		EndTime:    schedule.EndTime,
 		Status:     model.SessionScheduled,
 	}
-	// beforeCreate chạy trong transaction giữ khoá của lớp; kiểm giờ dùng kết nối riêng của pool nên không thấy dòng chưa commit của
-	// chính transaction này, đủ vì khoá đã loại các lần tạo từ lịch lặp khác của lớp.
-	got, created, err := s.repo.CreateScheduleOccurrence(ctx, session, func() error {
-		return s.ensureSessionSlotFree(ctx, classID, date, session.StartTime, session.EndTime, nil)
+	// beforeCreate chạy trong transaction giữ khoá tạo buổi của lớp (chung với tạo lẻ và sinh hàng loạt), trên chính kết nối của
+	// transaction đó qua txCtx.
+	got, created, err := s.repo.CreateScheduleOccurrence(ctx, session, func(txCtx context.Context) error {
+		return s.ensureSessionSlotFree(txCtx, classID, date, session.StartTime, session.EndTime, nil)
 	})
 	if err != nil {
 		return nil, false, err

@@ -481,18 +481,8 @@ func (s *ScheduleService) CreateSession(ctx context.Context, classID, actorID uu
 		return nil, err
 	}
 
-	if err := s.ensureSessionSlotFree(ctx, classID, date, startTime, endTime, nil); err != nil {
-		return nil, err
-	}
-
-	nextNum, err := s.repo.GetNextSessionNumber(ctx, classID)
-	if err != nil {
-		return nil, err
-	}
-
 	session := &model.ClassSession{
 		ClassID:       classID,
-		SessionNumber: nextNum,
 		Date:          date,
 		StartTime:     startTime,
 		EndTime:       endTime,
@@ -506,7 +496,11 @@ func (s *ScheduleService) CreateSession(ctx context.Context, classID, actorID uu
 		session.Notes = &req.Notes
 	}
 
-	if err := s.repo.CreateSession(ctx, session); err != nil {
+	// Kiểm giờ trống + gán số buổi + tạo nằm chung một khoá của lớp với sinh hàng loạt và tạo từ lịch lặp.
+	err = s.repo.CreateSessionSerialized(ctx, session, func(txCtx context.Context) error {
+		return s.ensureSessionSlotFree(txCtx, classID, date, startTime, endTime, nil)
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -550,8 +544,9 @@ func (s *ScheduleService) GetSessionsByClass(ctx context.Context, classID, actor
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now()
 	for i := range sessions {
-		data[i].Viewer = substituteAccess(classAccess, &sessions[i], actorID).archivedAdjusted(archived).viewer()
+		data[i].Viewer = substituteAccess(classAccess, &sessions[i], actorID, now).archivedAdjusted(archived).viewer()
 	}
 
 	return &dto.ClassSessionListDTO{
@@ -568,7 +563,7 @@ func (s *ScheduleService) GetSessionByID(ctx context.Context, id, actorID uuid.U
 		return nil, err
 	}
 	// Người dạy thay đúng buổi này xem được buổi dù không thuộc lớp; người khác phải đọc được lớp.
-	substitute := isActiveSubstitute(session, actorID)
+	substitute := isActiveSubstitute(session, actorID, time.Now())
 	if !substitute {
 		if err := s.requireClassRead(ctx, actorID, isAdmin, session.ClassID); err != nil {
 			return nil, err
@@ -764,11 +759,6 @@ func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID
 		return nil, nil, apperr.BadRequest("no sessions generated for the given date range")
 	}
 
-	nextNum, err := s.repo.GetNextSessionNumber(ctx, classID)
-	if err != nil {
-		return nil, nil, err
-	}
-
 	// Sinh hàng loạt cũng qua cùng luật giờ với CreateSession (review R3 MINOR 4). Buổi trùng giờ với một buổi
 	// đã có (của lớp hoặc của giảng viên lớp) bị BỎ QUA thay vì làm hỏng cả lô: chạy lại "sinh buổi" cho một
 	// khoảng ngày đã sinh trước đó phải idempotent (không nhân đôi buổi, cũng không 409 vì chính các buổi
@@ -788,23 +778,23 @@ func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID
 	}
 	created := make([]model.ClassSession, 0, len(sessions))
 	for i := range sessions {
-		err := s.ensureSessionSlotFree(ctx, classID, sessions[i].Date, sessions[i].StartTime, sessions[i].EndTime, nil)
+		// Từng buổi kiểm giờ và tạo dưới khoá của lớp (chung với tạo lẻ và tạo từ lịch lặp), số buổi gán lúc tạo nên buổi bị
+		// bỏ qua không để lại lỗ hổng.
+		sess := &sessions[i]
+		err := s.repo.CreateSessionSerialized(ctx, sess, func(txCtx context.Context) error {
+			return s.ensureSessionSlotFree(txCtx, classID, sess.Date, sess.StartTime, sess.EndTime, nil)
+		})
 		if errors.Is(err, ErrSessionOverlap) || errors.Is(err, ErrSessionTimeOrder) {
 			reason := dto.SkippedSessionOverlap
-			if _, dup := ownSlots[sessionSlotKey(sessions[i])]; dup {
+			if _, dup := ownSlots[sessionSlotKey(*sess)]; dup {
 				reason = dto.SkippedSessionDuplicate
 			}
-			skipped = append(skipped, dto.SkippedSessionDTO{Date: sessions[i].Date.Format("2006-01-02"), Reason: reason})
+			skipped = append(skipped, dto.SkippedSessionDTO{Date: sess.Date.Format("2006-01-02"), Reason: reason})
 			continue
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("failed to create session on %s: %w", sess.Date.Format("2006-01-02"), err)
 		}
-		sessions[i].SessionNumber = nextNum
-		if err := s.repo.CreateSession(ctx, &sessions[i]); err != nil {
-			return nil, nil, fmt.Errorf("failed to create session #%d: %w", sessions[i].SessionNumber, err)
-		}
-		nextNum++
 		// Schedule Asynq reminders for each generated session
 		s.scheduleSessionReminder(ctx, &sessions[i], classID)
 		created = append(created, sessions[i])
