@@ -95,7 +95,7 @@ func (s *ScheduleService) cancelWithLessonShift(ctx context.Context, sessionID, 
 			fresh.LessonID, fresh.SectionID = nil, nil
 			cols = append(cols, "lesson_id", "section_id")
 		}
-		if err := s.repo.UpdateSessionColumnsInTx(txCtx, fresh, cols...); err != nil {
+		if err := s.repo.UpdateSession(txCtx, fresh, cols...); err != nil {
 			return err
 		}
 		touched = append(touched, fresh.ID)

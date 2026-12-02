@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 )
@@ -47,7 +48,6 @@ type ScheduleRepositoryInterface interface {
 	CreateScheduleInTx(ctx context.Context, schedule *model.ClassSchedule) error
 	CreateNumberedSessionInTx(ctx context.Context, session *model.ClassSession) error
 	LockSessionForUpdate(ctx context.Context, sessionID uuid.UUID) (*model.ClassSession, error)
-	UpdateSessionColumnsInTx(ctx context.Context, session *model.ClassSession, columns ...string) error
 	HasMakeupFor(ctx context.Context, sessionID uuid.UUID) (bool, error)
 	SessionSubstitutes(ctx context.Context, sessionIDs []uuid.UUID) ([]uuid.UUID, error)
 	ActiveParentsOf(ctx context.Context, studentIDs []uuid.UUID) ([]ParentChild, error)
@@ -266,7 +266,9 @@ func (r *ScheduleRepository) UpdateSession(ctx context.Context, session *model.C
 		return errors.New("UpdateSession: no columns to update")
 	}
 	session.UpdatedAt = time.Now()
-	return r.db.WithContext(ctx).Model(session).Select(append(columns, "updated_at")).Updates(session).Error
+	// r.conn: chạy trong transaction của ctx nếu có (vd. huỷ buổi dưới khoá của lớp), không thì r.db.
+	cols := append(append([]string{}, columns...), "updated_at")
+	return r.conn(ctx).Model(session).Select(cols).Omit(clause.Associations).Updates(session).Error
 }
 
 func (r *ScheduleRepository) DeleteSession(ctx context.Context, id uuid.UUID) error {

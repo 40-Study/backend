@@ -118,15 +118,6 @@ func (r *ScheduleRepository) LockSessionForUpdate(ctx context.Context, sessionID
 	return &sessions[0], nil
 }
 
-// UpdateSessionColumnsInTx chỉ ghi các cột đã đổi của buổi (không ghi đè cả dòng từ struct cũ) trên kết nối của ctx.
-func (r *ScheduleRepository) UpdateSessionColumnsInTx(ctx context.Context, session *model.ClassSession, columns ...string) error {
-	if len(columns) == 0 {
-		return nil
-	}
-	cols := append(append([]string{}, columns...), "updated_at")
-	return r.conn(ctx).Model(session).Select(cols).Omit(clause.Associations).Updates(session).Error
-}
-
 // HasMakeupFor: buổi đã huỷ này đã sinh buổi bù (bài đã dồn).
 func (r *ScheduleRepository) HasMakeupFor(ctx context.Context, sessionID uuid.UUID) (bool, error) {
 	var n int64
