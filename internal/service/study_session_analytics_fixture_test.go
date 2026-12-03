@@ -126,7 +126,7 @@ func (w *interventionWorld) issue(n int) *InterventionQuizSet {
 func (w *interventionWorld) bin(user uuid.UUID, start float64, focus float64, camera bool) StudyAttentionBin {
 	b := StudyAttentionBin{BinStartSec: start, OnTabSeconds: 28, InteractionCount: 3, FocusScore: focus, State: model.AttentionStateFocused, CameraMode: "off", CalibrationQuality: "none"}
 	if camera {
-		b.GazeAlignedSeconds, b.CameraMode, b.CalibrationQuality = 20, "on", "initial"
+		b.GazeAlignedSeconds, b.LookAwaySeconds, b.CameraMode, b.CalibrationQuality = 20, 10, "on", "initial"
 	}
 	return b
 }

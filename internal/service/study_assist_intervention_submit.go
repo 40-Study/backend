@@ -15,7 +15,7 @@ import (
 )
 
 // interventionLateTolerance absorbs client/server clock skew: a submit this close after the deadline is not "timed out".
-const interventionLateTolerance = 3 * time.Second
+const interventionLateTolerance = 5 * time.Second
 
 type InterventionAnswer struct {
 	QuestionID string `json:"question_id"`

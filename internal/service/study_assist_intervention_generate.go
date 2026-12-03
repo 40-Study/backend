@@ -65,7 +65,7 @@ func (s *StudySessionAnalyticsService) generateIntervention(ctx context.Context,
 	if client := aiharness.ForFlow(studyFlowDistractionQuiz); client != nil {
 		hctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		var raw json.RawMessage
-		err := client.Flow(hctx, studyFlowDistractionQuiz, systemContext, payload, &raw)
+		err := client.FlowWithProfile(hctx, studyFlowDistractionQuiz, "FAST", systemContext, payload, &raw)
 		cancel()
 		if err == nil {
 			var questions []storedInterventionQuestion

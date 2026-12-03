@@ -91,24 +91,38 @@ func pct(part, whole float64) float64 {
 	return round1(math.Min(100, 100*part/whole))
 }
 
+// cameraSeconds is the time the camera produced gaze data: gaze aligned, taking notes, looking away and face absent
+// partition camera-on time. The AI coach uses the same definition, so the KPI and the report agree.
+func cameraSeconds(b AnalyticsBin) float64 {
+	if b.CameraMode != "on" {
+		return 0
+	}
+	return b.GazeAlignedSecondsValue() + b.TakingNotesSeconds + b.LookAwaySeconds + b.FaceAbsentSeconds
+}
+
+// GazeAlignedSecondsValue is the gaze seconds, 0 when the camera was off (the field is null then).
+func (b AnalyticsBin) GazeAlignedSecondsValue() float64 {
+	if b.GazeAlignedSeconds == nil {
+		return 0
+	}
+	return *b.GazeAlignedSeconds
+}
+
 func computeKPIs(bins []AnalyticsBin, qis []AnalyticsIntervention) AnalyticsKPIs {
 	var k AnalyticsKPIs
-	var focus, onTab, gaze float64
-	cameraBins := 0
+	var focus, onTab, gaze, camera float64
 	for _, b := range bins {
 		focus += b.FocusScore
 		onTab += b.OnTabSeconds
-		if b.CameraMode == "on" && b.GazeAlignedSeconds != nil {
-			gaze += *b.GazeAlignedSeconds
-			cameraBins++
-		}
+		gaze += b.GazeAlignedSecondsValue()
+		camera += cameraSeconds(b)
 	}
 	if len(bins) > 0 {
 		k.FocusScore = round1(focus / float64(len(bins)))
 		k.OnTabPct = pct(onTab, attentionBinSeconds*float64(len(bins)))
 	}
-	if cameraBins > 0 {
-		g := pct(gaze, attentionBinSeconds*float64(cameraBins))
+	if camera > 0 {
+		g := pct(gaze, camera)
 		k.GazeAlignedPct = &g
 	}
 	measured, recovered := 0, 0
