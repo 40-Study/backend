@@ -776,8 +776,15 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 	}
 	started := time.Now()
 	teacher, _ := uuid.Parse(user)
+	request := map[string]interface{}{"output": input.Output, "count": input.Count, "prompt": input.Prompt}
+	if designAutoOutput(input.Output) { // không gắn skill: harness tự suy loại và số lượng
+		request = map[string]interface{}{"output": "auto", "prompt": input.Prompt}
+		if input.Count > 0 {
+			request["count"] = input.Count
+		}
+	}
 	payload := map[string]interface{}{
-		"request":          map[string]interface{}{"output": input.Output, "count": input.Count, "prompt": input.Prompt},
+		"request":          request,
 		"documents":        input.Documents,
 		"history":          input.History,
 		"skills":           input.Skills,
@@ -798,7 +805,7 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 		}
 	}, &out)
 	if err == nil && out.Artifact != nil {
-		if out.Artifact.Kind != input.Output {
+		if !designAutoOutput(input.Output) && out.Artifact.Kind != input.Output {
 			err = errors.New("artifact kind mismatch")
 		} else {
 			err = ValidateTeachingArtifact(out.Artifact)
