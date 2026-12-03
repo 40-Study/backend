@@ -85,6 +85,7 @@ type AIPlatformToolService struct {
 	d       AIPlatformToolDeps
 	vectors *aiCourseVectorCache
 	now     func() time.Time
+	manage  AITeacherManageDeps // công cụ quản lý của giảng viên (ai_platform_tools_teacher_manage*.go)
 }
 
 func NewAIPlatformToolService(d AIPlatformToolDeps) *AIPlatformToolService {

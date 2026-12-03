@@ -42,6 +42,7 @@ func registerAIRoutes(fiberApp *fiber.App, res *Resources, services *Services, p
 	// Cổng tool nền tảng: AI harness gọi ngược về đây (chữ ký HMAC + actor token) để lấy dữ liệu qua đúng các service
 	// đang phục vụ web. Cùng service đó kiểm đính kèm của lượt chat và thẻ hành động AI đề xuất.
 	tools := newAIPlatformToolService(res, services)
+	tools.SetTeacherManage(newAITeacherManageDeps(res, services, permChecker))
 	svc.SetPlatformTools(tools)
 	router.SetupAIPlatformToolRoutes(fiberApp.Group("/api"), handler.NewAIPlatformToolHandler(tools))
 	router.SetupAIRoutes(fiberApp.Group("/api"), res.Config, handler.NewAIHandler(svc, permChecker), res.Redis, permChecker)
