@@ -271,7 +271,7 @@ func queueConsumerCount(t *testing.T, mgmtURL, queue string) int {
 func TestRabbitMQService_RestoreSkipsConsumerAlreadyLiveOnCurrentConnection(t *testing.T) {
 	mgmtURL := os.Getenv("RABBITMQ_MGMT_URL")
 	if mgmtURL == "" {
-		t.Skip("RABBITMQ_MGMT_URL chưa đặt: cần management API để đếm consumer")
+		requireMgmtURL(t)
 	}
 	svc := newReconnectTestService(t)
 
