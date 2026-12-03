@@ -21,12 +21,23 @@ func ClampPage(page int) int {
 	return page
 }
 
+// ClampPageSize chuẩn hoá page_size/limit của mọi API phân trang: thiếu hoặc < 1 thì dùng defaultSize, lớn hơn
+// maxSize thì KẸP về maxSize. Không được đưa giá trị quá lớn về mặc định: client xin 100 mà nhận 20 (hoặc 10) dòng
+// sẽ tưởng đã lấy đủ và bỏ sót dữ liệu (vd số đơn "chờ duyệt" sai).
+func ClampPageSize(pageSize, defaultSize, maxSize int) int {
+	if pageSize < 1 {
+		return defaultSize
+	}
+	if pageSize > maxSize {
+		return maxSize
+	}
+	return pageSize
+}
+
 // ApplyPagination applies OFFSET and LIMIT to a query.
 func ApplyPagination(query *gorm.DB, page, pageSize int) *gorm.DB {
 	page = ClampPage(page)
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = ClampPageSize(pageSize, 20, 100)
 	offset := (page - 1) * pageSize
 	return query.Offset(offset).Limit(pageSize)
 }

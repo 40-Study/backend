@@ -13,6 +13,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 type ReviewServiceInterface interface {
@@ -151,9 +152,7 @@ func (s *ReviewService) GetReviewsByCourse(ctx context.Context, courseID uuid.UU
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 10
-	}
+	pageSize = utils.ClampPageSize(pageSize, 10, 50)
 
 	reviews, total, err := s.repo.GetReviewsByCourseID(ctx, courseID, page, pageSize)
 	if err != nil {

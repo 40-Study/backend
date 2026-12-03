@@ -19,3 +19,23 @@ func TestContainsLikePattern_EscapeKyTuDacBiet(t *testing.T) {
 		}
 	}
 }
+
+// page_size lớn hơn giới hạn phải bị KẸP về giới hạn, không rơi về mặc định: client xin 100 mà nhận 20 sẽ tưởng
+// đã lấy đủ. Thiếu hoặc < 1 mới dùng mặc định.
+func TestClampPageSize_KepVeToiDaKhongVeMacDinh(t *testing.T) {
+	cases := []struct{ in, def, max, want int }{
+		{0, 20, 50, 20},
+		{-5, 20, 50, 20},
+		{1, 20, 50, 1},
+		{50, 20, 50, 50},
+		{51, 20, 50, 50},
+		{100, 20, 50, 50},
+		{1000, 10, 50, 50},
+		{30, 10, 50, 30},
+	}
+	for _, c := range cases {
+		if got := ClampPageSize(c.in, c.def, c.max); got != c.want {
+			t.Errorf("ClampPageSize(%d, %d, %d) = %d, muốn %d", c.in, c.def, c.max, got, c.want)
+		}
+	}
+}

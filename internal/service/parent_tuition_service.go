@@ -12,6 +12,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/receipt"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // ParentTuitionService — học phí cho phụ huynh (Discord #8, quyết định "PH trả hộ đơn của con"). Phụ huynh không tạo
@@ -85,9 +86,7 @@ func (s *ParentTuitionService) ListChildOrders(ctx context.Context, parentID, ch
 	if err := s.requirePayer(ctx, parentID, childID); err != nil {
 		return nil, err
 	}
-	if limit < 1 || limit > 50 {
-		limit = 10
-	}
+	limit = utils.ClampPageSize(limit, 10, 50)
 	list, err := s.orders.GetUserOrders(ctx, childID, page, limit, status)
 	if err != nil {
 		return nil, fmt.Errorf("list child orders: %w", err)

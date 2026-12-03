@@ -16,6 +16,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // ErrQuizAttemptAlreadySubmitted (R8, review 260919): attempt đã completed_at != nil khi
@@ -658,9 +659,7 @@ func (s *QuizService) GetAllQuizzes(ctx context.Context, lessonID, courseID, ses
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 10
-	}
+	pageSize = utils.ClampPageSize(pageSize, 10, 50)
 
 	quizzes, total, err := s.repo.ListQuizzes(ctx, lessonID, courseID, sessionID, page, pageSize)
 	if err != nil {
@@ -1788,9 +1787,7 @@ func (s *QuizService) GetMyCreatedQuizzes(ctx context.Context, userID uuid.UUID,
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 10
-	}
+	pageSize = utils.ClampPageSize(pageSize, 10, 50)
 
 	quizzes, total, err := s.repo.GetQuizzesByCreator(ctx, userID, page, pageSize)
 	if err != nil {

@@ -116,9 +116,7 @@ func (s *RoleService) GetAllRoles(ctx context.Context, page, pageSize int, keywo
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	// S6: trước đây ai có ORG_ROLES_MANAGE cũng liệt kê được role của MỌI tổ chức (bỏ qua
 	// organization_id thì lấy hết). Người không phải admin luôn bị ép về tổ chức đang active.

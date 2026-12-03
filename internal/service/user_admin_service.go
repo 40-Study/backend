@@ -11,6 +11,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // Phase 1 quản lý người dùng (2026-09-28) — contract:
@@ -61,9 +62,7 @@ func (s *UserAdminService) ListUsers(ctx context.Context, filter repository.Admi
 		page = 1
 	}
 	limit := filter.Limit
-	if limit < 1 || limit > 100 {
-		limit = 20
-	}
+	limit = utils.ClampPageSize(limit, 20, 100)
 	filter.Page = page
 	filter.Limit = limit
 

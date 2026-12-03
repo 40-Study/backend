@@ -176,9 +176,7 @@ func (s *DiscussionService) ListPosts(ctx context.Context, category string, page
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 10
-	}
+	pageSize = utils.ClampPageSize(pageSize, 10, 50)
 
 	posts, total, err := s.repo.ListForumPosts(ctx, category, page, pageSize)
 	if err != nil {
@@ -231,9 +229,7 @@ func (s *DiscussionService) ListPostsByLesson(ctx context.Context, lessonID uuid
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 10
-	}
+	pageSize = utils.ClampPageSize(pageSize, 10, 50)
 
 	posts, total, err := s.repo.ListPostsByLessonID(ctx, lessonID, page, pageSize)
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"study.com/v1/internal/model"
 	asynq_queue "study.com/v1/internal/queue/asynq"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 type ScheduleServiceInterface interface {
@@ -526,9 +527,7 @@ func (s *ScheduleService) GetSessionsByClass(ctx context.Context, classID, actor
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	sessions, total, page, err := s.repo.GetSessionsByClassID(ctx, classID, page, pageSize, opts)
 	if err != nil {
@@ -1158,9 +1157,7 @@ func (s *ScheduleService) GetMyAttendances(ctx context.Context, studentID uuid.U
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	atts, total, err := s.repo.GetStudentAttendanceHistory(ctx, studentID, page, pageSize)
 	if err != nil {

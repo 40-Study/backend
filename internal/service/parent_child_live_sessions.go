@@ -17,9 +17,7 @@ func (s *ParentChildService) ListChildLiveSessions(ctx context.Context, parentID
 		return nil, err
 	}
 	page = utils.ClampPage(page)
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	sessions, extras, total, err := s.readRepo.ListChildLiveSessions(ctx, parentID, childID, statuses, page, pageSize)
 	if err != nil {
