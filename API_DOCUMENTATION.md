@@ -1270,6 +1270,36 @@ Mọi route cần đăng nhập. AI chưa cấu hình / không kết nối đư�
 | POST | `/api/ai/code-hint` | 10 lượt/phút/user | Xem dưới |
 | POST | `/api/ai/quiz/generate` | `COURSES_CREATE` (giảng viên; admin qua `*`), 5 lượt/phút/user | Body `{ content (1..20000), num_questions (1..20), difficulty: easy\|medium\|hard, language: vi\|en }` → `{ data: { questions: [ { type, question, choices: [], correct_answer, explanation } ] } }`. Chỉ trả câu hỏi nháp, không lưu |
 
+**Chat qua AI harness: ngữ cảnh trang, đính kèm, thẻ hành động (tương thích ngược)** — khi cờ harness `chat` bật
+(`AI_HARNESS_ENABLED`, `AI_HARNESS_FLOWS`), body của `/api/ai/chat` và `/api/ai/chat/stream` nhận thêm hai trường tuỳ chọn:
+
+- `page?: { kind, id?, path }` — màn hình đang mở; `kind` ∈ `home|course|lesson|video|live_session|schedule|parent|parent_child|teacher|teacher_class|studio|other`
+  (giá trị lạ thành `other`). Chỉ là bối cảnh cho AI, không cấp quyền gì.
+- `attachments?: [{ kind, id }]`, tối đa 5 (nhiều hơn → 400 `ERR_VALIDATION`); `kind` ∈ `course|lesson|video|session|child|class`.
+  Backend kiểm quyền từng đính kèm theo người đang đăng nhập (bài học phải mở học được, `child` phải là con đang liên kết,
+  `class`/`session` phải là lớp mình thuộc về...). Cái không hợp lệ bị bỏ, AI chỉ nhận tiêu đề của cái hợp lệ.
+- Phản hồi có thêm `actions?: [{ kind, target_id, label, href?, text?, recipient_user_id? }]` (JSON `/ai/chat`, và event cuối
+  `is_final: true` của SSE). `kind` ∈ `open_course|open_lesson|message_child|message_teacher`. Backend đã kiểm đích hợp lệ với
+  người đang chat nhưng **không thực hiện gì**: `open_*` chỉ điều hướng tới `href`; `message_*` chỉ gửi `text` tới
+  `recipient_user_id` qua `POST /api/conversations/direct` rồi `POST /api/conversations/:id/messages` sau khi người dùng xác nhận.
+- Vai trò gửi sang AI lấy từ `active_role` của JWT (`STUDENT|TEACHER|PARENT`; `SYSTEM_ADMIN` còn quyền quản trị → `ADMIN`).
+
+**POST `/api/internal/ai-tools/:tool`** — cổng nội bộ để AI harness lấy dữ liệu thật; **không dùng JWT người dùng**. Bắt buộc
+header `X-Harness-Timestamp` + `X-Harness-Signature` (HMAC-SHA256 của `"<unix_ts>.<sha256_hex(body)>"` bằng
+`AI_HARNESS_SHARED_SECRET`, lệch tối đa 300 s) và body `{ "actor": "<actor token>", "args": {...} }`. Actor token do backend cấp
+vào `bundle.platform_actor` khi mở run chat (`v1.<b64url(json{uid,role,exp,rid})>.<hmac>`, hết hạn sau timeout của run + 60 s).
+Danh tính và vai trò chỉ lấy từ token; `args` (child_id, lesson_id...) chỉ là đầu vào và luôn được service kiểm lại.
+
+- **401** chữ ký hoặc token sai/hết hạn; **404** tool không tồn tại; còn lại **200** `{ "ok": true, "data": {...} }` hoặc
+  `{ "ok": false, "error": { "code", "message" } }` với `code` ∈ `permission_denied|not_linked|not_enrolled|not_found|invalid_args|unavailable`.
+- Tool: `get_my_schedule`, `get_my_recent_learning`, `get_my_assignments`, `get_my_grades` (học viên; lịch cả giảng viên);
+  `list_my_children`, `get_child_overview|schedule|recent_learning|grades|attendance|assignments` (phụ huynh, theo liên kết active và
+  `can_view_*`); `search_courses`, `get_course_overview`, `get_teacher_profile` (mọi vai, chỉ dữ liệu công khai);
+  `get_lesson_content` (đã ghi danh, bài học thử, giảng viên của khoá/lớp, admin; còn lại `not_enrolled`);
+  `get_my_classes`, `get_class_insights` (giảng viên của lớp).
+- Kết quả đã rút gọn: không email, số điện thoại, ngân hàng, địa chỉ, URL tệp, test ẩn hay đáp án.
+- `search_courses` xếp hạng ngữ nghĩa qua harness `POST /v1/embed` khi có; harness không có route embedding thì dùng khớp từ khoá không dấu.
+
 **POST `/api/ai/code-hint`** — body `{ assignment_id? | lesson_content_id? (đúng MỘT trong hai), language, source_code (1..20000), last_submission_id?, hint_level: 1|2|3 }`
 → `{ data: { hint, error_category, hint_level } }`.
 
