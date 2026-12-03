@@ -38,6 +38,8 @@ type ScheduleRepositoryInterface interface {
 	GetSessionsByClassIDsAndDateRange(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
 	GetCancelledScheduledSessions(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
 	HasOverlappingSession(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay, excludeID *uuid.UUID) (bool, error)
+	// HasOverlappingWeeklyOccurrence: buổi lặp tuần CHƯA sinh thành class_sessions (buổi "ma" mà thời khoá biểu vẫn vẽ) giao giờ.
+	HasOverlappingWeeklyOccurrence(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error)
 
 	// Lịch theo khung chương trình (schedule_repository_plan.go).
 	RunInClassSessionLock(ctx context.Context, classID uuid.UUID, fn func(txCtx context.Context) error) error
@@ -311,6 +313,29 @@ func (r *ScheduleRepository) HasOverlappingSession(ctx context.Context, classID 
 		return false, err
 	}
 	return count > 0, nil
+}
+
+// HasOverlappingWeeklyOccurrence: cùng phạm vi lớp/giảng viên với HasOverlappingSession, nhưng xét lịch lặp tuần còn hiệu lực
+// (chưa xoá, đang bật, không phải lịch đã "Xác nhận lịch" — mọi buổi của nó đã có trong class_sessions) có buổi rơi vào
+// ngày này mà buổi đó chưa được sinh. Ngày đã có buổi của lịch đó (kể cả buổi đã huỷ hay đã dời) thì không còn buổi ma:
+// buổi thật đã được HasOverlappingSession xét.
+func (r *ScheduleRepository) HasOverlappingWeeklyOccurrence(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error) {
+	day := date.Format("2006-01-02")
+	var count int64
+	err := r.conn(ctx).
+		Table("class_schedules AS s").
+		Where("s.deleted_at IS NULL AND s.is_active AND NOT s.materialized").
+		// Chỉ lớp đang hoạt động và ngày nằm trong khoảng học của lớp: lịch của lớp nháp/lưu trữ/đã kết thúc không còn buổi ma.
+		Where(`EXISTS (SELECT 1 FROM classes c WHERE c.id = s.class_id AND c.deleted_at IS NULL AND c.status = 'active'
+			AND (c.start_date IS NULL OR c.start_date <= ?::date) AND (c.end_date IS NULL OR c.end_date >= ?::date))`, day, day).
+		Where("s.day_of_week = ? AND s.effective_from <= ?::date AND (s.effective_until IS NULL OR s.effective_until >= ?::date)", int(date.Weekday()), day, day).
+		Where("s.start_time < ?::time AND s.end_time > ?::time", string(end), string(start)).
+		Where("NOT EXISTS (SELECT 1 FROM class_sessions cs WHERE cs.schedule_id = s.id AND cs.date = ?::date AND cs.deleted_at IS NULL)", day).
+		Where(`(s.class_id = ? OR s.class_id IN (
+			SELECT tc2.class_id FROM teacher_classes tc2
+			WHERE tc2.teacher_id IN (SELECT tc1.teacher_id FROM teacher_classes tc1 WHERE tc1.class_id = ?)))`, classID, classID).
+		Count(&count).Error
+	return count > 0, err
 }
 
 // ============================================================================

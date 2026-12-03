@@ -183,6 +183,22 @@ func (s *ScheduleService) ensureSessionSlotFree(ctx context.Context, classID uui
 	return nil
 }
 
+// ensureOneOffSlotFree: như ensureSessionSlotFree, thêm buổi lặp tuần chưa sinh (buổi "ma" thời khoá biểu vẫn vẽ). Dùng
+// cho buổi lẻ/buổi bù và dời buổi; sinh buổi từ chính lịch lặp thì không xét (buổi ma đó là chính nó).
+func (s *ScheduleService) ensureOneOffSlotFree(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay, excludeID *uuid.UUID) error {
+	if err := s.ensureSessionSlotFree(ctx, classID, date, start, end, excludeID); err != nil {
+		return err
+	}
+	overlap, err := s.repo.HasOverlappingWeeklyOccurrence(ctx, classID, date, start, end)
+	if err != nil {
+		return err
+	}
+	if overlap {
+		return ErrSessionOverlap
+	}
+	return nil
+}
+
 const (
 	// sessionDayUTCOffsetHours: múi giờ của "ngày buổi học". Cột class_sessions.date là kiểu date
 	// (không múi giờ), còn giờ bắt đầu/kết thúc thì chưa thống nhất kiểu cột (rà soát S5, câu hỏi 9)
@@ -509,7 +525,7 @@ func (s *ScheduleService) CreateSession(ctx context.Context, classID, actorID uu
 
 	// Kiểm giờ trống + gán số buổi + tạo nằm chung một khoá của lớp với sinh hàng loạt và tạo từ lịch lặp.
 	err = s.repo.CreateSessionSerialized(ctx, session, func(txCtx context.Context) error {
-		return s.ensureSessionSlotFree(txCtx, classID, date, startTime, endTime, nil)
+		return s.ensureOneOffSlotFree(txCtx, classID, date, startTime, endTime, nil)
 	})
 	if err != nil {
 		return nil, err
@@ -651,7 +667,7 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 	// lực) cũng phải kiểm dù không đổi ngày/giờ: trong lúc huỷ có thể đã có buổi khác vào chỗ đó.
 	reactivated := wasCancelled && session.Status != model.SessionCancelled
 	if (req.Date != nil || req.StartTime != nil || req.EndTime != nil || reactivated) && session.Status != model.SessionCancelled {
-		if err := s.ensureSessionSlotFree(ctx, session.ClassID, session.Date, session.StartTime, session.EndTime, &session.ID); err != nil {
+		if err := s.ensureOneOffSlotFree(ctx, session.ClassID, session.Date, session.StartTime, session.EndTime, &session.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -1387,6 +1403,7 @@ func (s *ScheduleService) GetMyTimetableWithSessions(ctx context.Context, userID
 			StartTime:           sess.StartTime.String(),
 			EndTime:             sess.EndTime.String(),
 			Topic:               sess.Topic,
+			Notes:               sess.Notes,
 			Status:              string(effectiveSessionStatus(&sess, now)),
 			SubstituteTeacherID: sess.SubstituteTeacherID,
 		})
