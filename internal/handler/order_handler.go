@@ -123,10 +123,11 @@ func (h *OrderHandler) CreateOrder(c *fiber.Ctx) error {
 			})
 		}
 		// Chọn lớp: lớp đã đầy / không còn mở -> 409 CLASS_FULL / 400 CLASS_NOT_OPEN kèm course_id, class_id để web chỉ đúng mục;
-		// khoá học theo lớp chưa có lớp mở còn chỗ -> 409 COURSE_NO_OPEN_CLASS kèm course_id (cùng mã với giỏ hàng, ghi danh miễn phí).
+		// khoá học theo lớp chưa có lớp mở còn chỗ -> 409 COURSE_NO_OPEN_CLASS kèm course_id (cùng mã với giỏ hàng, ghi danh miễn phí);
+		// đã học khoá này -> 409 ERR_ALREADY_ENROLLED kèm course_id (trước đây rơi vào 400 ERR_CREATE_ORDER chung).
 		var known *apperr.KnownError
 		if errors.As(err, &known) && (known.Code == service.ClassFullCode || known.Code == service.ClassNotOpenCode ||
-			known.Code == service.CourseNoOpenClassCode) {
+			known.Code == service.CourseNoOpenClassCode || known.Code == service.ChildAlreadyEnrolledCode) {
 			return c.Status(known.Status).JSON(knownErrorBody(known))
 		}
 		// QA2 F-02: voucher "đơn hàng đầu tiên" mà user đã có đơn — cùng mã lỗi với GET /vouchers/code/:code.

@@ -29,7 +29,8 @@ type createOrderOptions struct {
 }
 
 const (
-	// ChildAlreadyEnrolledCode: con đã học khoá này (409). Lỗi mang ErrAlreadyEnrolled (errors.Is).
+	// ChildAlreadyEnrolledCode: người học (con, hoặc chính học viên tự mua) đã học khoá này (409). Lỗi mang
+	// ErrAlreadyEnrolled (errors.Is). Cùng mã với giỏ hàng (cart_service AddToCart).
 	ChildAlreadyEnrolledCode = "ERR_ALREADY_ENROLLED"
 	// ChildOrderOpenCode: con đang có đơn chưa thanh toán chứa khoá này (409); phụ huynh trả đơn đó ở tab Học phí.
 	ChildOrderOpenCode = "ERR_CHILD_ORDER_OPEN"
@@ -64,9 +65,14 @@ func (s *OrderService) CancelOrderAsPurchaser(ctx context.Context, parentID, chi
 	return s.cancelLoadedOrder(ctx, order, orderID, reason)
 }
 
-// childEnrolledError: 409 ERR_ALREADY_ENROLLED kèm course_id, đồng thời errors.Is(err, ErrAlreadyEnrolled).
-func childEnrolledError(courseID uuid.UUID) error {
-	known := apperr.ConflictCode(ChildAlreadyEnrolledCode, "Con đã học khoá học này rồi.")
+// enrolledError: 409 ERR_ALREADY_ENROLLED kèm course_id, đồng thời errors.Is(err, ErrAlreadyEnrolled). Câu thông báo
+// theo người đặt: phụ huynh mua cho con thấy "Con đã học...", học viên tự mua thấy "Bạn đã học...".
+func enrolledError(courseID uuid.UUID, forChild bool) error {
+	msg := "Bạn đã học khoá học này rồi."
+	if forChild {
+		msg = "Con đã học khoá học này rồi."
+	}
+	known := apperr.ConflictCode(ChildAlreadyEnrolledCode, msg)
 	known.Fields = map[string]any{"course_id": courseID}
 	return fmt.Errorf("%w%w", known, ErrAlreadyEnrolled)
 }
@@ -90,17 +96,19 @@ func (s *OrderService) CreateOrderForChild(ctx context.Context, parentID, childI
 	return s.createOrder(ctx, childID, req, createOrderOptions{buyerID: parentID, forChild: true, clashes: clashes})
 }
 
-// rejectEnrolledCourses: người học đã có ghi danh còn hiệu lực (chưa xoá, chưa hết hạn) ở một trong các khoá.
-func rejectEnrolledCourses(db *gorm.DB, userID uuid.UUID, courseIDs []uuid.UUID) error {
+// rejectEnrolledCourses: người học đã có ghi danh còn hiệu lực (chưa xoá, chưa hết hạn) ở một trong các khoá. Áp dụng
+// cho MỌI đơn (phụ huynh mua cho con lẫn học viên tự mua qua buy_now/giỏ/"Tạo đơn mới"): trước đây chỉ nhánh phụ huynh
+// gọi, học viên tạo được đơn cho khoá đã học, trả tiền rồi fulfillment bỏ qua khoá đó mà đơn vẫn completed.
+func rejectEnrolledCourses(db *gorm.DB, userID uuid.UUID, courseIDs []uuid.UUID, forChild bool) error {
 	var enrolled []uuid.UUID
 	err := db.Model(&model.Enrollment{}).
 		Where("user_id = ? AND course_id IN ? AND (expires_at IS NULL OR expires_at > ?)", userID, courseIDs, time.Now()).
 		Order("course_id").Limit(1).Pluck("course_id", &enrolled).Error
 	if err != nil {
-		return fmt.Errorf("check child enrollment: %w", err)
+		return fmt.Errorf("check enrollment: %w", err)
 	}
 	if len(enrolled) > 0 {
-		return childEnrolledError(enrolled[0])
+		return enrolledError(enrolled[0], forChild)
 	}
 	return nil
 }
@@ -109,7 +117,7 @@ func rejectEnrolledCourses(db *gorm.DB, userID uuid.UUID, courseIDs []uuid.UUID)
 // tạo đơn), nên phụ huynh và con không cùng lúc tạo hai đơn cho một khoá. Đơn đã cấp mã đang đối chiếu dùng đúng lỗi
 // ERR_PAYMENT_VERIFYING như khi con tự mua; đơn mở còn lại trả ERR_CHILD_ORDER_OPEN.
 func rejectChildOpenOrders(txDB *gorm.DB, userID uuid.UUID, courseIDs []uuid.UUID) error {
-	if err := rejectEnrolledCourses(txDB, userID, courseIDs); err != nil {
+	if err := rejectEnrolledCourses(txDB, userID, courseIDs, true); err != nil {
 		return err
 	}
 	now := time.Now()

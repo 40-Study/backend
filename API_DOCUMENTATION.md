@@ -2322,6 +2322,22 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
 - `POST /api/auth/refresh-token` sau khi được duyệt giáo viên (`role_changed: true`): phiên đang ở vai `STUDENT` hoặc
   `TEACHER_APPLICANT` được chuyển sang `active_role: "TEACHER"`. Phiên ở ngữ cảnh tổ chức chỉ giữ vai nếu người dùng còn
   giữ vai đó, không thì refresh bị từ chối (đăng nhập lại).
+### Sửa lỗi đơn hàng và đối soát chuyển khoản (04/12/2026)
+
+- `POST /api/orders` (mọi `source`: `buy_now`, `cart`, kể cả "Tạo đơn mới" từ đơn hết hạn): **đổi hành vi**, học viên đã
+  học một khoá trong đơn (ghi danh chưa xoá, chưa hết hạn) thì trả `409 ERR_ALREADY_ENROLLED` kèm `course_id`, message
+  "Bạn đã học khoá học này rồi.", không tạo đơn và không trả lại đơn mở cũ của khoá đó. Trước đây chỉ phụ huynh mua cho con
+  bị chặn; học viên tạo được đơn, trả tiền xong không được ghi danh thêm gì. Kiểm lại trong transaction tạo đơn nên ghi danh
+  xảy ra giữa chừng cũng bị chặn. Ghi danh đã hết hạn thì vẫn mua lại được; trả tiền xong ghi danh được gia hạn (bỏ
+  `expires_at`, giữ tiến độ cũ). Mã lỗi giống thêm vào giỏ và
+  `POST /api/parent/children/:id/orders` (câu thông báo của phụ huynh vẫn là "Con đã học khoá học này rồi.").
+- Mã nội dung chuyển khoản (`payment_code` của đơn hàng `PAY...`, mua xu `COIN...`, hoá đơn phí sàn `PFEE...`) nay viết
+  **HOA** toàn bộ, ví dụ `PAY26120401234035740BBE`. Đối soát ngân hàng so mã không phân biệt hoa thường và bỏ khoảng trắng
+  trong nội dung chuyển khoản, nên đơn đang mở mang mã chữ thường cũ vẫn khớp khi khách gõ HOA. Trước đây khách gõ HOA thì
+  đơn đã trả tiền vẫn hết hạn "chưa thanh toán".
+- Số tiền giao dịch service đối soát trả về backend đã bỏ dấu phân cách nghìn (`"1,500,000"` hay kiểu Việt Nam
+  `"1.500.000"` thành `"1500000"`). Trước đây
+  số tiền có dấu phẩy bị đọc thành 0 và đơn trả đủ bị coi là lệch tiền.
 
 ---
 

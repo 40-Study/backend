@@ -367,12 +367,6 @@ func (s *OrderService) createOrder(ctx context.Context, userID uuid.UUID, req dt
 	if len(courseIDs) == 0 {
 		return nil, errors.New("no courses selected")
 	}
-	// Phụ huynh mua cho con: con đã học khoá này thì không tạo đơn (kiểm lại trong transaction sau khoá advisory).
-	if opts.forChild {
-		if err := rejectEnrolledCourses(s.orderRepo.TxDB().WithContext(ctx), userID, courseIDs); err != nil {
-			return nil, err
-		}
-	}
 
 	// Get course details and calculate pricing
 	courses, err := s.getCoursesByIDs(ctx, courseIDs)
@@ -397,6 +391,12 @@ func (s *OrderService) createOrder(ctx context.Context, userID uuid.UUID, req dt
 		if err := ensureCoursePartnerActive(ctx, courses[i].ID); err != nil {
 			return nil, err
 		}
+	}
+	// Người học (con khi phụ huynh mua, hoặc chính học viên) đã học khoá này thì không tạo đơn, báo 409 sớm trước khi
+	// chọn lớp/tính tiền/giữ voucher. Đặt SAU cổng trạng thái khoá để khoá nháp/ngừng bán vẫn trả 404/409 như cũ. Kiểm
+	// lại trong transaction sau khoá advisory để chặn ghi danh xảy ra giữa chừng.
+	if err := rejectEnrolledCourses(s.orderRepo.TxDB().WithContext(ctx), userID, courseIDs, opts.forChild); err != nil {
+		return nil, err
 	}
 
 	// Chọn lớp (tuỳ chọn): kiểm TRƯỚC khi tính tiền/giữ voucher để lớp đầy/đóng báo lỗi 409/400 sớm, không tạo đơn.
@@ -566,6 +566,11 @@ func (s *OrderService) createOrder(ctx context.Context, userID uuid.UUID, req dt
 				return err
 			}
 		} else {
+			// Học viên tự mua: kiểm lại đã học SAU khoá advisory (giống nhánh phụ huynh), kể cả khi sắp trả lại đơn mở cũ
+			// — đơn đó giờ chỉ là trả tiền cho khoá đã học.
+			if err := rejectEnrolledCourses(txDB, userID, courseIDs, false); err != nil {
+				return err
+			}
 			reuseID, repriced, err = findReusableOpenOrder(txDB, userID, courseIDs, req.CouponCode, totalAmount, discountAmount)
 			if err != nil {
 				return err
