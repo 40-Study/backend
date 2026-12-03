@@ -15,6 +15,11 @@ package service
 //   - Trung bình = Σ(điểm/max × 10 × weight) / Σ weight trên các thành phần học viên có điểm (weight > 0).
 //   - grade_type chỉ là nhãn, không ảnh hưởng trọng số: hai cột cùng loại "midterm" vẫn mỗi cột một trọng số riêng.
 //   - Học viên đang học mà không có thành phần nào tính được: status "incomplete", không xếp hạng.
+//   - Chỉ học viên ĐANG học (student_classes active) có dòng tổng kết và hạng. Người đã rời lớp mà còn điểm: không
+//     tạo/cập nhật dòng, không chiếm hạng; dòng cũ (nếu có) giữ nguyên dữ liệu, chỉ bỏ rank, và không bị chốt.
+//   - letter_grade/gpa giảng viên sửa tay (cờ *_overridden) được giữ khi tính lại/chốt. Hạng và status vẫn theo
+//     trung bình TÍNH từ điểm: điểm chữ/GPA sửa tay là kết luận của giảng viên, không phải số để so giữa học viên
+//     (GPA thang 4 gom nhiều mức trung bình về cùng một số, xếp theo đó sẽ hoà hàng loạt).
 //
 // Tính và chốt đều chạy trong transaction khoá lớp (inGradeWriteTx); chốt TÍNH LẠI rồi đóng dấu trong cùng
 // transaction nên không chốt số cũ, và học viên vào lớp sau lần tính trước cũng có dòng.
@@ -141,12 +146,25 @@ func (s *GradeService) recalculateFinalGrades(ctx context.Context, r repository.
 	for _, c := range columns {
 		liveCols[c.ID] = c
 	}
-	studentGrades := make(map[uuid.UUID][]model.Grade)
+	existing, err := r.GetFinalGradesByClassID(ctx, classID)
+	if err != nil {
+		return nil, 0, err
+	}
+	existingByStudent := make(map[uuid.UUID]*model.FinalGrade, len(existing))
+	for i := range existing {
+		existingByStudent[existing[i].StudentID] = &existing[i]
+	}
+	studentGrades := make(map[uuid.UUID][]model.Grade, len(members))
+	memberByID := make(map[uuid.UUID]model.User, len(members))
 	for _, m := range members {
 		studentGrades[m.ID] = nil // học viên chưa có điểm vẫn có dòng tổng kết (incomplete)
+		memberByID[m.ID] = m
 	}
 	for _, g := range grades {
-		studentGrades[g.StudentID] = append(studentGrades[g.StudentID], g)
+		// Điểm của người đã rời lớp không vào tổng kết: trước đây họ vẫn có dòng và chiếm hạng, đẩy hạng người khác.
+		if _, isMember := studentGrades[g.StudentID]; isMember {
+			studentGrades[g.StudentID] = append(studentGrades[g.StudentID], g)
+		}
 	}
 
 	type studentAvg struct {
@@ -183,12 +201,29 @@ func (s *GradeService) recalculateFinalGrades(ctx context.Context, r repository.
 				fg.Status = "passed"
 			}
 		}
+		// Giữ giá trị giảng viên sửa tay; trước đây chốt (tính lại rồi upsert) ghi đè mất.
+		if prev := existingByStudent[sa.studentID]; prev != nil {
+			if prev.LetterGradeOverridden {
+				fg.LetterGrade = prev.LetterGrade
+			}
+			if prev.GPAOverridden {
+				fg.GPA = prev.GPA
+			}
+		}
 		if err := r.UpsertFinalGrade(ctx, fg); err != nil {
 			return nil, 0, err
 		}
-		if loaded, _ := r.GetFinalGradeByStudentAndClass(ctx, sa.studentID, classID); loaded != nil {
+		loaded, err := r.GetFinalGradeByStudentAndClass(ctx, sa.studentID, classID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if loaded != nil {
+			loaded.Student = memberByID[sa.studentID] // để student_name có giá trị như GET /final-grades
 			results = append(results, *s.mapFinalGradeToDTO(loaded))
 		}
+	}
+	if err := r.ClearFinalGradeRanksOfDepartedStudents(ctx, classID); err != nil {
+		return nil, 0, err
 	}
 	return results, graded, nil
 }
