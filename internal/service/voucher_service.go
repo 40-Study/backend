@@ -1088,6 +1088,7 @@ func (vs *VoucherService) GetUserSavedVouchers(ctx context.Context, userID uuid.
 	if _, err := vs.ur.FindUserByID(ctx, userID); err != nil {
 		return nil, 0, err
 	}
+	limit, offset = utils.ClampPageSize(limit, 20, 100), max(offset, 0)
 	saved, total, err := vs.vr.GetUserVouchers(ctx, userID, limit, offset)
 	if err != nil {
 		return nil, 0, err
