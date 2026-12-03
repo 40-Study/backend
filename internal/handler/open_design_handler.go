@@ -89,6 +89,8 @@ func (h *OpenDesignHandler) Generate(c *fiber.Ctx) error {
 		switch {
 		case errors.Is(err, service.ErrDesignInput):
 			status = 400
+		case errors.Is(err, service.ErrDesignLessonNotFound):
+			status = 404
 		case errors.Is(err, service.ErrDesignNotConfigured):
 			status = 503
 		case errors.Is(err, service.ErrDesignBusy):

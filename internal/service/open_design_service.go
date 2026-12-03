@@ -45,7 +45,8 @@ type DesignRequest struct {
 	Documents []TeachingDocument `json:"documents"`
 	Current   *TeachingArtifact  `json:"current,omitempty"`
 	// LessonID (tuỳ chọn): bài giảng giáo viên đang chọn làm bối cảnh cho agent.
-	LessonID string `json:"lesson_id,omitempty"`
+	LessonID  string   `json:"lesson_id,omitempty"`
+	LessonIDs []string `json:"lesson_ids,omitempty"`
 }
 type DesignResult struct {
 	Message  string            `json:"message"`
@@ -186,6 +187,9 @@ For output=quiz return {"kind":"quiz","title":"...","questions":[{"question":"..
 
 // validateDesignInput: giới hạn chung cho mọi lượt tạo (one-shot và agent).
 func validateDesignInput(input DesignRequest) error {
+	if _, err := designContextLessonIDs(input); err != nil {
+		return err
+	}
 	if !boundedText(input.Prompt, 1, 6000) || (input.Output != "slides" && input.Output != "quiz") || input.Count < 1 || input.Count > 30 || (input.Output == "slides" && input.Count > 20) || len(input.Documents) > 3 {
 		return ErrDesignInput
 	}

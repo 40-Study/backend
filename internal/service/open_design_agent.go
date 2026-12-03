@@ -328,17 +328,16 @@ func (s *OpenDesignService) RunAgent(ctx context.Context, user string, input Des
 	if err := validateDesignInput(input); err != nil {
 		return nil, err
 	}
-	if input.LessonID != "" {
-		if _, err := uuid.Parse(input.LessonID); err != nil {
-			return nil, ErrDesignInput
-		}
-	}
 	teacher, _ := uuid.Parse(user)
 	ctx, release, err := s.beginRun(ctx, user, input.RequestID, designAgentTimeout)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	input, err = withDesignLessonContexts(ctx, input, workspace, teacher)
+	if err != nil {
+		return nil, err
+	}
 
 	tracker := newDesignTracker(input.RequestID, emit)
 	// AI harness (StudioAgent) khi cờ "studio" bật; không ra artifact hợp lệ thì chạy vòng Go bên dưới như cũ.
@@ -407,6 +406,9 @@ func (r *designAgentRun) loop(ctx context.Context) error {
 	}
 	if r.input.LessonID != "" && r.workspace != nil {
 		payload["selected_lesson_id"] = r.input.LessonID
+	}
+	if ids, _ := designContextLessonIDs(r.input); len(ids) > 0 {
+		payload["selected_lesson_ids"] = ids
 	}
 	user, _ := json.Marshal(payload)
 	messages := []map[string]interface{}{{"role": "system", "content": designAgentSystem(r.input, r.workspace != nil)}}
