@@ -148,14 +148,20 @@ func (s *AIPlatformToolService) toolChildRecentLearning(ctx context.Context, act
 	since := s.today().AddDate(0, 0, -days)
 	out := map[string]interface{}{"child_id": childID, "days": days, "since": since.Format(aiToolDateLayout),
 		"study_sessions": aiEvaluationRows(list, since, !link.CanViewGrades, !link.CanViewAttendance)}
+	grantHint := false
 	// Cờ cho máy đọc; câu tiếng Việt trong "ghi_chu" là lời để AI dùng khi giải thích với phụ huynh.
 	if !link.CanViewGrades {
 		out["scores_hidden"] = true
 		aiAddNote(out, aiNoteNoGrades+" nên không có điểm và xếp loại của các buổi học.")
+		grantHint = true
 	}
 	if !link.CanViewAttendance {
 		out["live_sessions_hidden"] = true
 		aiAddNote(out, aiNoteNoAttendance+" nên không có buổi học trực tuyến và không biết con có mặt hay vắng ở từng buổi lớp.")
+		grantHint = true
+	}
+	if grantHint {
+		aiAddNote(out, aiNoteHowToGrant)
 	}
 	if sessions, ok := s.childClassSessions(ctx, childID, since, link.CanViewAttendance); ok {
 		out["class_sessions"] = sessions
@@ -276,12 +282,16 @@ func (s *AIPlatformToolService) toolChildAssignments(ctx context.Context, actor 
 	counts := map[string]int{"total": out.Stats.TotalAssignments, "not_started": out.Stats.NotStarted, "overdue": out.Stats.Overdue,
 		"submitted": out.Stats.InProgress, "completed": out.Stats.Completed}
 	result := map[string]interface{}{"child_id": childID, "status": want, "counts": counts}
-	aiAssignmentsByStatus(result, items, want)
+	labels := aiAssignmentStatusLabels
+	if !showScores {
+		labels = aiAssignmentStatusLabelsScoresHidden
+	}
+	aiAssignmentsByStatus(result, items, want, labels)
 	if !showScores {
 		counts["submitted"] += counts["completed"]
 		delete(counts, "completed")
 		result["scores_hidden"] = true
-		aiAddNote(result, aiNoteNoGrades+" nên không có điểm số hay kết quả chấm của các bài tập.")
+		aiAddNote(result, aiNoteNoGrades+" nên không có điểm số hay kết quả chấm của các bài tập; bài đã nộp có thể đã được chấm nhưng điểm đang được ẩn. "+aiNoteHowToGrant)
 	}
 	return result, nil
 }

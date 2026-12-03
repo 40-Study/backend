@@ -171,6 +171,8 @@ func (s *AIPlatformToolService) markClassSessions(ctx context.Context, studentID
 const (
 	aiNoteNoGrades     = "Phụ huynh chưa được con cấp quyền xem điểm số"
 	aiNoteNoAttendance = "Phụ huynh chưa được con cấp quyền xem chuyên cần"
+	// Quyền xem do chính học sinh bật cho từng phụ huynh (không phải giảng viên hay nhà trường).
+	aiNoteHowToGrant = "Quyền này do chính con bật cho phụ huynh trong mục Cài đặt › Gia đình trên tài khoản của con, không phải do giảng viên hay nhà trường cấp."
 )
 
 // aiAddNote thêm một câu tiếng Việt vào "ghi_chu" của kết quả: lời để AI dùng, thay cho tên cờ nội bộ.

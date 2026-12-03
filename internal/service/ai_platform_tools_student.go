@@ -208,19 +208,25 @@ func (s *AIPlatformToolService) toolMyAssignments(ctx context.Context, actor AIA
 		items = append(items, row)
 	}
 	out := map[string]interface{}{"status": want, "counts": counts, "total": list.Total}
-	aiAssignmentsByStatus(out, items, want)
+	aiAssignmentsByStatus(out, items, want, aiAssignmentStatusLabels)
 	return out, nil
 }
 
 var aiAssignmentStatusLabels = map[string]string{"pending": "chưa nộp", "submitted": "đã nộp, chưa có điểm", "graded": "đã có điểm"}
 
+// aiAssignmentStatusLabelsScoresHidden: nhãn cho phụ huynh không có quyền xem điểm. Bài đã nộp có thể đã được chấm,
+// nên không được nói "chưa có điểm" / "đang chờ chấm": chỉ nói điểm đang được ẩn.
+var aiAssignmentStatusLabelsScoresHidden = map[string]string{
+	"pending": "chưa nộp", "submitted": "đã nộp (điểm số và kết quả chấm đang được ẩn với phụ huynh)",
+}
+
 // aiAssignmentsByStatus đặt các bài đúng trạng thái đang lọc vào "assignments" (đủ chi tiết) và các bài CÒN LẠI vào
 // "other_assignments" (rút gọn), để một bài đã nộp thử mà chưa xong không biến mất khỏi câu trả lời khi lọc "pending".
-func aiAssignmentsByStatus(out map[string]interface{}, rows []map[string]interface{}, want string) {
+func aiAssignmentsByStatus(out map[string]interface{}, rows []map[string]interface{}, want string, labels map[string]string) {
 	matching, others := []map[string]interface{}{}, []map[string]interface{}{}
 	for _, row := range rows {
 		status, _ := row["status"].(string)
-		row["status_label"] = aiAssignmentStatusLabels[status]
+		row["status_label"] = labels[status]
 		if want == "all" || want == status {
 			matching = append(matching, row)
 			continue
@@ -236,7 +242,7 @@ func aiAssignmentsByStatus(out map[string]interface{}, rows []map[string]interfa
 	out["assignments"] = aiCapRows(matching, 30)
 	if len(others) > 0 {
 		out["other_assignments"] = aiCapRows(others, 20)
-		out["ghi_chu"] = "Danh sách chính chỉ gồm bài " + aiAssignmentStatusLabels[want] + "; các bài ở trạng thái khác được liệt kê riêng."
+		out["ghi_chu"] = "Danh sách chính chỉ gồm bài " + labels[want] + "; các bài ở trạng thái khác được liệt kê riêng."
 	}
 }
 
