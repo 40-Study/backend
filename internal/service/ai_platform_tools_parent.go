@@ -21,7 +21,8 @@ func aiChildName(u *model.User) string {
 }
 
 func aiChildPermissions(rel *model.ParentStudentRelation) map[string]bool {
-	return map[string]bool{"progress": rel.CanViewProgress, "grades": rel.CanViewGrades, "attendance": rel.CanViewAttendance}
+	return map[string]bool{"progress": rel.CanViewProgress, "grades": rel.CanViewGrades, "attendance": rel.CanViewAttendance,
+		"payments": rel.CanMakePayments}
 }
 
 // toolListChildren: các con đang liên kết (active) của phụ huynh, kèm quyền xem từng mục.

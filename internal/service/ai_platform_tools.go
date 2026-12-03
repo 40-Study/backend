@@ -73,6 +73,9 @@ type AIPlatformToolDeps struct {
 	ClassSelection  *ClassSelectionService
 	TeacherProfile  *PublicTeacherProfileService
 	TeacherReach    TeacherReachChecker
+	// Orders/Tuition: đơn của học sinh (get_my_tuition) và đơn của con qua ParentTuitionService (get_child_tuition).
+	Orders  OrderServiceInterface
+	Tuition aiToolTuition
 	// Livestream kiểm người gọi có là thành viên của buổi học trực tuyến đang mở trên trang chat; nil = bỏ qua trang đó.
 	Livestream *LivestreamService
 	// Embedder trả client embedding hiện hành (nil khi harness tắt); gọi mỗi lần tìm để theo đúng cấu hình đang chạy.
@@ -117,6 +120,9 @@ var aiPlatformTools = map[string]aiToolSpec{
 	"get_lesson_content":        {roles: []string{"STUDENT", "TEACHER", "ADMIN"}, run: (*AIPlatformToolService).toolLessonContent},
 	"get_teacher_profile":       {run: (*AIPlatformToolService).toolTeacherProfile},
 	"get_my_classes":            {roles: []string{"TEACHER"}, run: (*AIPlatformToolService).toolMyClasses},
+	"get_my_course_stats":       {roles: []string{"TEACHER", "ADMIN"}, run: (*AIPlatformToolService).toolMyCourseStats},
+	"get_child_tuition":         {roles: []string{"PARENT"}, run: (*AIPlatformToolService).toolChildTuition},
+	"get_my_tuition":            {roles: []string{"STUDENT"}, run: (*AIPlatformToolService).toolMyTuition},
 	"get_class_insights":        {roles: []string{"TEACHER"}, run: (*AIPlatformToolService).toolClassInsights},
 }
 

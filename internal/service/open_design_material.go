@@ -58,11 +58,20 @@ type DesignTeachingMaterial interface {
 // addStudioTeachingMaterial bổ sung buổi live đã dạy và tình hình lớp vào payload workspace gửi StudioAgent.
 // Lỗi đọc một nguồn không chặn lượt soạn: nguồn đó chỉ vắng mặt và agent không thấy công cụ tương ứng.
 func addStudioTeachingMaterial(ctx context.Context, workspace DesignWorkspace, teacher uuid.UUID, out map[string]interface{}) {
-	material, ok := workspace.(DesignTeachingMaterial)
-	if !ok || teacher == uuid.Nil || out == nil {
+	if teacher == uuid.Nil || out == nil {
 		return
 	}
 	courseIDs := designLoadedCourseIDs(out)
+	// Số liệu ghi danh / doanh thu khoá học (open_design_course_stats.go) nằm ngoài giao diện học liệu nên xử lý riêng.
+	if source, ok := workspace.(DesignCourseStatsSource); ok {
+		if stats, err := source.CourseStats(ctx, teacher, courseIDs); err == nil && stats != nil && len(stats.Courses) > 0 {
+			out["course_stats"] = stats
+		}
+	}
+	material, ok := workspace.(DesignTeachingMaterial)
+	if !ok {
+		return
+	}
 	if sessions, err := material.LiveSessions(ctx, teacher, courseIDs); err == nil && len(sessions) > 0 {
 		out["live_sessions"] = sessions
 	}
