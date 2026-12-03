@@ -71,40 +71,62 @@ func (f *arUserRoles) FindByUserID(_ context.Context, userID uuid.UUID, status s
 	return out, nil
 }
 
-// arUserOrgRoles/arOrgRoles: một org role đang active trong đúng một tổ chức.
+// arUserOrgRoles/arOrgRoles: org role ACTIVE theo (user, tổ chức); mỗi org role có tên và quyền riêng.
+type arOrgKey struct{ userID, orgID uuid.UUID }
+
 type arUserOrgRoles struct {
 	repository.UserOrganizationRoleRepositoryInterface
-	userID, orgID, roleID uuid.UUID
+	held map[arOrgKey][]uuid.UUID
+}
+
+func (f *arUserOrgRoles) grant(userID, orgID, roleID uuid.UUID) {
+	if f.held == nil {
+		f.held = map[arOrgKey][]uuid.UUID{}
+	}
+	k := arOrgKey{userID, orgID}
+	f.held[k] = append(f.held[k], roleID)
 }
 
 func (f *arUserOrgRoles) FindByUserAndOrganization(_ context.Context, userID, orgID uuid.UUID, _ string) ([]model.UserOrganizationRole, error) {
-	if userID == f.userID && orgID == f.orgID {
-		return []model.UserOrganizationRole{{UserID: userID, OrganizationID: orgID, RoleID: f.roleID, Status: model.UserOrgRoleStatusActive}}, nil
+	var out []model.UserOrganizationRole
+	for _, roleID := range f.held[arOrgKey{userID, orgID}] {
+		out = append(out, model.UserOrganizationRole{UserID: userID, OrganizationID: orgID, RoleID: roleID, Status: model.UserOrgRoleStatusActive})
 	}
-	return nil, nil
+	return out, nil
+}
+
+type arOrgRole struct {
+	name  string
+	perms []string
 }
 
 type arOrgRoles struct {
 	repository.RoleRepositoryInterface
-	roleID uuid.UUID
-	perms  []string
+	roles map[uuid.UUID]arOrgRole
+}
+
+func (f *arOrgRoles) add(name string, perms ...string) uuid.UUID {
+	if f.roles == nil {
+		f.roles = map[uuid.UUID]arOrgRole{}
+	}
+	id := uuid.New()
+	f.roles[id] = arOrgRole{name: name, perms: perms}
+	return id
 }
 
 func (f *arOrgRoles) GetRoleByID(_ context.Context, id uuid.UUID) (*model.Role, error) {
-	if id != f.roleID {
+	r, ok := f.roles[id]
+	if !ok {
 		return nil, nil
 	}
-	r := &model.Role{Name: "Quản lý trung tâm", Status: model.RoleStatusActive}
-	r.ID = id
-	return r, nil
+	out := &model.Role{Name: r.name, Status: model.RoleStatusActive}
+	out.ID = id
+	return out, nil
 }
 
 func (f *arOrgRoles) GetPermissionsByRoleID(_ context.Context, id uuid.UUID) ([]model.Permission, error) {
-	if id != f.roleID {
-		return nil, nil
-	}
-	out := make([]model.Permission, 0, len(f.perms))
-	for _, p := range f.perms {
+	var out []model.Permission
+	for _, p := range f.roles[id].perms {
 		out = append(out, model.Permission{Name: p})
 	}
 	return out, nil
@@ -264,17 +286,17 @@ func TestActiveRolePermission_OrgRolesStillApply(t *testing.T) {
 	owner, admin := uuid.New(), uuid.New()
 	users.held[owner] = []uuid.UUID{roles["STUDENT"].id, roles["TEACHER"].id}
 	users.held[admin] = []uuid.UUID{roles["SYSTEM_ADMIN"].id, roles["STUDENT"].id}
-	orgID, otherOrg, orgRoleID := uuid.New(), uuid.New(), uuid.New()
-	pc := NewPermissionChecker(users, &arSystemRoles{byName: roles},
-		&arUserOrgRoles{userID: owner, orgID: orgID, roleID: orgRoleID},
-		&arOrgRoles{roleID: orgRoleID, perms: []string{"ORG_MEMBERS_MANAGE"}})
+	orgID, otherOrg := uuid.New(), uuid.New()
+	orgRoles, userOrgRoles := &arOrgRoles{}, &arUserOrgRoles{}
+	userOrgRoles.grant(owner, orgID, orgRoles.add("Quản lý trung tâm", "ORG_MEMBERS_MANAGE"))
+	pc := NewPermissionChecker(users, &arSystemRoles{byName: roles}, userOrgRoles, orgRoles)
 
 	gate := pc.RequirePermissions("ORG_MEMBERS_MANAGE")
 	if got := gateStatus(t, gate, owner, "Quản lý trung tâm", &orgID, "/x"); got != fiber.StatusOK {
 		t.Fatalf("org role trong active_org_id: status = %d, want 200", got)
 	}
 	if got := gateStatus(t, pc.RequirePermissions("COURSES_CREATE"), owner, "Quản lý trung tâm", &orgID, "/x"); got != fiber.StatusForbidden {
-		t.Fatalf("đang ở org role mà vẫn mang COURSES_CREATE của system role TEACHER: status = %d", got)
+		t.Fatalf("org role TUỲ CHỈNH không được kéo theo COURSES_CREATE của system role TEACHER: status = %d", got)
 	}
 
 	orgGate := pc.RequireOrgPermission("id", "ORG_MEMBERS_MANAGE")
@@ -302,5 +324,66 @@ func TestActiveRolePermission_OrgRolesStillApply(t *testing.T) {
 	}
 	if got := mount(owner, "Quản lý trung tâm", &orgID, otherOrg); got != fiber.StatusForbidden {
 		t.Fatalf("quyền org của tổ chức A không áp lên tổ chức B: status = %d, want 403", got)
+	}
+}
+
+// Chủ tổ chức / giảng viên tổ chức (04/12/2026): đã là chủ tổ chức thì dùng được mọi quyền system role mình đang giữ
+// (vd TEACHER) mà không phải đổi vai; ORG_TEACHER mang quyền system TEACHER nếu đang giữ TEACHER. ORG_STUDENT, org role
+// tuỳ chỉnh và vai học viên vẫn bị chặn như lỗi gốc; claim không còn được giữ trong DB cũng bị chặn.
+func TestActiveRolePermission_OrgOwnerAndOrgTeacher(t *testing.T) {
+	roles := loadSeedRoles(t)
+	users := &arUserRoles{held: map[uuid.UUID][]uuid.UUID{}}
+	orgRoles, userOrgRoles := &arOrgRoles{}, &arUserOrgRoles{}
+	pc := NewPermissionChecker(users, &arSystemRoles{byName: roles}, userOrgRoles, orgRoles)
+	orgA, orgB := uuid.New(), uuid.New()
+	ownerRole := orgRoles.add("ORG_OWNER", "ORG_MEMBERS_MANAGE", "ORG_ROLES_MANAGE")
+	teacherRole := orgRoles.add("ORG_TEACHER")
+	studentRole := orgRoles.add("ORG_STUDENT")
+	customRole := orgRoles.add("Giáo viên part-time")
+	user := func(system []string, org uuid.UUID, orgRoleIDs ...uuid.UUID) uuid.UUID {
+		id := uuid.New()
+		for _, n := range system {
+			users.held[id] = append(users.held[id], roles[n].id)
+		}
+		for _, r := range orgRoleIDs {
+			userOrgRoles.grant(id, org, r)
+		}
+		return id
+	}
+	owner := user([]string{"STUDENT", "TEACHER"}, orgA, ownerRole)
+	systemOwner := user([]string{"ORG_OWNER", "TEACHER"}, orgA)
+	orgTeacher := user([]string{"STUDENT", "TEACHER"}, orgA, teacherRole)
+	orgTeacherNoSys := user([]string{"STUDENT"}, orgA, teacherRole)
+	orgStudent := user([]string{"STUDENT", "TEACHER"}, orgA, studentRole)
+	custom := user([]string{"TEACHER"}, orgA, customRole)
+	dual := user([]string{"STUDENT", "TEACHER"}, orgA)
+
+	cases := []struct {
+		name   string
+		userID uuid.UUID
+		role   string
+		org    *uuid.UUID
+		perms  []string
+		want   int
+	}{
+		{"ChuToChuc_OrgRole_QuaQuyenGiaoVien", owner, "ORG_OWNER", &orgA, []string{"COURSES_CREATE", "LESSONS_MANAGE", "CONTESTS_MANAGE_OWN", "ORG_MEMBERS_MANAGE"}, fiber.StatusOK},
+		{"ChuToChuc_SystemRole_QuaQuyenGiaoVien", systemOwner, "ORG_OWNER", nil, []string{"COURSES_CREATE", "LESSONS_MANAGE", "CONTESTS_MANAGE_OWN"}, fiber.StatusOK},
+		{"ClaimORG_OWNER_O_ToChucKhongSoHuu_BiChan", owner, "ORG_OWNER", &orgB, []string{"COURSES_CREATE"}, fiber.StatusForbidden},
+		{"ClaimORG_OWNER_KhongCoToChuc_BiChan", owner, "ORG_OWNER", nil, []string{"COURSES_CREATE"}, fiber.StatusForbidden},
+		{"OrgTeacher_GiuTEACHER_QuaCOURSES_CREATE", orgTeacher, "ORG_TEACHER", &orgA, []string{"COURSES_CREATE", "LESSONS_MANAGE"}, fiber.StatusOK},
+		{"OrgTeacher_KhongGiuTEACHER_BiChan", orgTeacherNoSys, "ORG_TEACHER", &orgA, []string{"COURSES_CREATE"}, fiber.StatusForbidden},
+		{"OrgTeacher_SaiToChuc_BiChan", orgTeacher, "ORG_TEACHER", &orgB, []string{"COURSES_CREATE"}, fiber.StatusForbidden},
+		{"OrgStudent_GiuTEACHER_BiChan", orgStudent, "ORG_STUDENT", &orgA, []string{"COURSES_CREATE", "CONTESTS_MANAGE_OWN"}, fiber.StatusForbidden},
+		{"OrgRoleTuyChinh_GiuTEACHER_BiChan", custom, "Giáo viên part-time", &orgA, []string{"COURSES_CREATE"}, fiber.StatusForbidden},
+		{"DualRole_ActiveStudent_VanBiChan", dual, "STUDENT", &orgA, []string{"COURSES_CREATE", "LESSONS_MANAGE", "CONTESTS_MANAGE_OWN"}, fiber.StatusForbidden},
+	}
+	for _, tc := range cases {
+		for _, perm := range tc.perms {
+			t.Run(tc.name+"/"+perm, func(t *testing.T) {
+				if got := gateStatus(t, pc.RequirePermissions(perm), tc.userID, tc.role, tc.org, "/x"); got != tc.want {
+					t.Fatalf("status = %d, want %d", got, tc.want)
+				}
+			})
+		}
 	}
 }

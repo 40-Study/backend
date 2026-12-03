@@ -138,3 +138,75 @@ func TestAssignmentAnswerKey_GradingStillUsesFullKey_Postgres(t *testing.T) {
 		t.Fatalf("bản trong DB bị thay đổi: %s", stored.StarterCode)
 	}
 }
+
+// Chủ/quản trị tổ chức của lớp thuộc tổ chức thấy đáp án (họ chấm bài lớp tổ chức mình) ở mọi đường đã gỡ: danh sách
+// theo lớp, theo phiên và CanSeeAnswerKey (handler GetByID/sandbox dùng). Học viên lớp tổ chức, chủ tổ chức khác và chủ
+// đã bị gỡ vai vẫn bị gỡ. Quyền sửa bài không mở thêm: CanManage của chủ tổ chức vẫn false.
+func TestAssignmentAnswerKey_OrgOwnerSeesKey_Postgres(t *testing.T) {
+	e := newGradeOrgEnv(t)
+	ctx := context.Background()
+	class := e.classInOrgA(t)
+	session := model.LivestreamSession{Title: "s", HostID: e.coTeacher.ID, ClassID: class.ID, RoomName: "room-" + uuid.NewString()[:8]}
+	mustCreate(t, e.db, &session)
+	byClass := model.Assignment{ClassID: &class.ID, Type: "homework", Title: "mc-org-class", Description: "d", Language: []string{"json"}, StarterCode: mcStarterPG, IsPublished: true}
+	bySession := model.Assignment{SessionID: &session.ID, Type: "live_coding", Title: "mc-org-session", Description: "d", Language: []string{"json"}, StarterCode: mcStarterPG, IsPublished: true}
+	mustCreate(t, e.db, &byClass)
+	mustCreate(t, e.db, &bySession)
+
+	classRepo := repository.NewClassRepository(e.db)
+	svc := NewAssignmentService(repository.NewAssignmentRepository(e.db), repository.NewTestCaseRepository(e.db),
+		repository.NewSubmissionRepository(e.db), classRepo, memberGate{members: map[uuid.UUID]bool{e.student.ID: true, e.ownerA.ID: true}})
+	svc.SetOrgAccess(NewClassOrgAccess(classRepo, repository.NewCourseRepository(e.db), e.checker))
+
+	for _, c := range []struct {
+		name  string
+		actor model.User
+		see   bool
+	}{
+		{"chủ tổ chức A", e.ownerA, true},
+		{"chủ tổ chức B", e.ownerB, false},
+		{"chủ A đã bị gỡ vai", e.revokedOwnerA, false},
+		{"học viên lớp tổ chức", e.student, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, a := range []model.Assignment{byClass, bySession} {
+				got, err := svc.CanSeeAnswerKey(ctx, a.ID, c.actor.ID, false)
+				if err != nil || got != c.see {
+					t.Fatalf("CanSeeAnswerKey(%s)=%v err=%v, muốn %v", a.Title, got, err, c.see)
+				}
+			}
+		})
+	}
+	if manage, err := svc.CanManage(ctx, byClass.ID, e.ownerA.ID, false); err != nil || manage {
+		t.Fatalf("chủ tổ chức không được nâng quyền sửa bài: CanManage=%v err=%v", manage, err)
+	}
+
+	list, err := svc.GetByClass(ctx, e.ownerA.ID, false, class.ID, 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := starterOf(t, list, "mc-org-class"); got != mcStarterPG {
+		t.Fatalf("GetByClass/chủ tổ chức phải thấy đáp án, nhận %s", got)
+	}
+	if list, err = svc.GetByClass(ctx, e.student.ID, false, class.ID, 1, 20); err != nil {
+		t.Fatal(err)
+	}
+	if got := starterOf(t, list, "mc-org-class"); strings.Contains(got, "correctIndex") {
+		t.Fatalf("GetByClass/học viên lộ đáp án: %s", got)
+	}
+	// GetBySession: chủ tổ chức (ở đây cũng là thành viên phiên, để vào được danh sách) thấy đáp án; học viên thì không.
+	sess, err := svc.GetBySession(ctx, e.ownerA.ID, false, session.ID, 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := starterOf(t, sess, "mc-org-session"); got != mcStarterPG {
+		t.Fatalf("GetBySession/chủ tổ chức phải thấy đáp án, nhận %s", got)
+	}
+	sess, err = svc.GetBySession(ctx, e.student.ID, false, session.ID, 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := starterOf(t, sess, "mc-org-session"); strings.Contains(got, "correctIndex") {
+		t.Fatalf("GetBySession/học viên lộ đáp án: %s", got)
+	}
+}

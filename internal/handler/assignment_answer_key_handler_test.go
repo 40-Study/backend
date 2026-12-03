@@ -71,6 +71,16 @@ func TestAssignmentAnswerKey_GetByIDAndSandbox(t *testing.T) {
 				t.Fatalf("học viên nhận starter_code %q, muốn có đề nhưng không có correctIndex", got)
 			}
 		})
+		t.Run(path[len("/assignments/"+id):]+"/chủ tổ chức của lớp", func(t *testing.T) {
+			svc := &mcAssignmentSvc{s3AssignmentSvc{canView: true, orgManage: true}}
+			status, body := s3Do(t, mcAssignmentApp(svc), "GET", path)
+			if status != fiber.StatusOK {
+				t.Fatalf("status=%d, muốn 200", status)
+			}
+			if got := starter([]byte(body)); got != mcStarterHandler {
+				t.Fatalf("chủ tổ chức phải nhận bản đầy đủ, nhận %q", got)
+			}
+		})
 		t.Run(path[len("/assignments/"+id):]+"/chủ bài", func(t *testing.T) {
 			svc := &mcAssignmentSvc{s3AssignmentSvc{canManage: true}}
 			status, body := s3Do(t, mcAssignmentApp(svc), "GET", path)

@@ -42,6 +42,11 @@ func TestRedactAnswerKey_FormatsAndPassThrough(t *testing.T) {
 		{"định dạng cũ một câu", `{"answers":["a","b"],"correctIndex":1}`, true},
 		{"có questions nhưng thiếu type", `{"questions":[{"question":"q","answers":["a"],"correctIndex":0}]}`, true},
 		{"phương án dạng object có is_correct", `{"type":"multiple_choice","questions":[{"question":"q","answers":[{"text":"a","is_correct":true}]}]}`, true},
+		// Grader đọc JSON không phân biệt hoa thường: mọi biến thể tên khoá đều phải bị gỡ.
+		{"Questions/CorrectIndex hoa", `{"Questions":[{"question":"q","answers":["a","b"],"CorrectIndex":1}]}`, true},
+		{"TYPE và CORRECTINDEX", `{"TYPE":"Multiple_Choice","questions":[{"question":"q","answers":["a"],"CORRECTINDEX":0}]}`, true},
+		{"định dạng cũ CorrectIndex", `{"Answers":["a","b"],"CorrectIndex":1}`, true},
+		{"chữ ſ gập thành s như encoding/json", "{\"queſtionſ\":[{\"question\":\"q\",\"answers\":[\"a\"],\"correctIndex\":0}]}", true},
 		{"mã nguồn mẫu", "def solve():\n    pass\n", false},
 		{"JSON không phải trắc nghiệm", `{"files":{"main.py":"print(1)"},"answer":"x"}`, false},
 		{"mảng JSON", `[1,2,3]`, false},
