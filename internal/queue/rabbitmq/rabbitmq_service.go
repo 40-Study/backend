@@ -53,6 +53,11 @@ type RabbitMQService struct {
 
 	isClosing bool
 
+	// Topology (exchange/queue/bind) và consumer đã đăng ký, phát lại trên mỗi connection mới: queue/consumer gắn với
+	// connection cũ chết cùng nó, nếu không đăng ký lại thì sau reconnect không ai nhận message. Xem
+	// rabbitmq_topology_registry.go.
+	registry topologyRegistry
+
 	// Chờ giữa các lần reconnect thất bại: bắt đầu reconnectBaseDelay, nhân đôi tới reconnectMaxDelay.
 	reconnectBaseDelay time.Duration
 	reconnectMaxDelay  time.Duration
@@ -207,6 +212,7 @@ func (r *RabbitMQService) handleReconnect(notifyClose chan *amqp.Error) {
 			return
 		}
 		log.Println("[RabbitMQ] Reconnected successfully")
+		r.restoreAfterReconnect()
 	}
 }
 
@@ -285,6 +291,13 @@ func (r *RabbitMQService) SetupQueue(
 	queue string,
 	routingKey string,
 ) error {
+	return r.registry.rememberTopology("queue|"+exchange+"|"+queue+"|"+routingKey, func() error {
+		return r.declareQueue(exchange, queue, routingKey)
+	})
+}
+
+// declareQueue khai báo exchange + queue + bind trên connection hiện tại (gọi lần đầu và khi phát lại sau reconnect).
+func (r *RabbitMQService) declareQueue(exchange, queue, routingKey string) error {
 
 	// Channel riêng, đóng khi xong: xem openChannel.
 	ch, err := r.openChannel()
@@ -385,6 +398,18 @@ func (r *RabbitMQService) ConsumeMessages(
 	queue string,
 	handler func(context.Context, []byte) error,
 ) error {
+	spec := consumerSpec{ctx: ctx, queue: queue, handler: handler}
+	if err := r.startConsumer(spec); err != nil {
+		return err
+	}
+	r.registry.rememberConsumer(spec)
+	return nil
+}
+
+// startConsumer mở channel + Consume cho spec trên connection hiện tại. Khi connection chết, msgs đóng và goroutine
+// thoát; restoreAfterReconnect gọi lại hàm này trên connection mới.
+func (r *RabbitMQService) startConsumer(spec consumerSpec) error {
+	ctx, queue, handler := spec.ctx, spec.queue, spec.handler
 
 	// Mỗi consumer một channel riêng (xem openChannel); Qos cũng vì thế áp dụng đúng cho riêng consumer này.
 	ch, err := r.openChannel()

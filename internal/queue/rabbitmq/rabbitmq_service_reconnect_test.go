@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"study.com/v1/internal/testutil/pgtest"
 )
@@ -152,4 +153,84 @@ func TestRabbitMQService_BrokerForcedCloseReconnectsRepeatedlyWithoutPanic(t *te
 	}
 	assertStable(t, svc, conn)
 	assertPublishWorks(t, svc)
+}
+
+// Sau khi broker cắt kết nối và service kết nối lại, consumer đã đăng ký trước đó phải tiếp tục nhận message: channel
+// consumer chết cùng connection cũ, nên service phải khai báo lại topology và mở lại consumer trên connection mới.
+// Trước đây consumer chỉ thoát vòng lặp và không ai nhận message nữa dù API không sập.
+func TestRabbitMQService_ConsumerKeepsReceivingAfterBrokerForcedReconnect(t *testing.T) {
+	mgmtURL := os.Getenv("RABBITMQ_MGMT_URL")
+	if mgmtURL == "" {
+		t.Skip("RABBITMQ_MGMT_URL chưa đặt: bỏ qua ca broker cắt kết nối")
+	}
+	svc := newReconnectTestService(t)
+
+	suffix := uuid.NewString()[:8]
+	exchange, queue, key := "test.reconnect."+suffix, "test.reconnect."+suffix+".q", "test.reconnect."+suffix+".k"
+	if err := svc.SetupQueue(exchange, queue, key); err != nil {
+		t.Fatalf("SetupQueue: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanup, err := amqp.Dial(buildAMQPURL(testRabbitConfig()))
+		if err != nil {
+			return
+		}
+		defer cleanup.Close()
+		if ch, err := cleanup.Channel(); err == nil {
+			_, _ = ch.QueueDelete(queue, false, false, false)
+			_ = ch.ExchangeDelete(exchange, false, false)
+		}
+	})
+
+	received := make(chan string, 16)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := svc.ConsumeMessages(ctx, queue, func(_ context.Context, body []byte) error {
+		var msg map[string]string
+		_ = json.Unmarshal(body, &msg)
+		received <- msg["round"]
+		return nil
+	}); err != nil {
+		t.Fatalf("ConsumeMessages: %v", err)
+	}
+
+	publishAndExpect := func(round string) {
+		t.Helper()
+		// Publish có thể rơi vào khoảnh khắc channel chung vừa đổi: thử lại tới khi gửi được.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			pctx, pcancel := context.WithTimeout(context.Background(), 3*time.Second)
+			err := svc.PublishMessage(pctx, exchange, key, map[string]string{"round": round})
+			pcancel()
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("round %s: publish lỗi: %v", round, err)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		select {
+		case got := <-received:
+			if got != round {
+				t.Fatalf("round %s: consumer nhận %q", round, got)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("round %s: consumer không nhận message sau 15s (consumer không được đăng ký lại sau reconnect)", round)
+		}
+	}
+
+	publishAndExpect("before")
+	conn := currentConn(svc)
+	for i := 1; i <= 2; i++ {
+		deadline := time.Now().Add(10 * time.Second)
+		for closeAllBrokerConnections(t, mgmtURL) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("lần %d: management API không thấy connection nào để cắt", i)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		conn = waitForNewConn(t, svc, conn)
+		publishAndExpect(fmt.Sprintf("after-%d", i))
+	}
 }
