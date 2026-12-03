@@ -46,7 +46,7 @@ func TestCreateClass_CreatorBecomesPrimaryTeacherAndSeesItInMyClasses(t *testing
 			t.Errorf("%s: role = %q, muốn primary", c.name, role)
 		}
 
-		mine, err := e.svc.GetMyClasses(ctx, c.user.ID)
+		mine, err := e.svc.GetMyClasses(ctx, c.user.ID, false)
 		if err != nil {
 			t.Fatal(err)
 		}

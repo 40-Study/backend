@@ -66,6 +66,11 @@ type ClassRepositoryInterface interface {
 	GetStudents(ctx context.Context, classID uuid.UUID, page, pageSize int) ([]model.StudentClass, int64, error)
 	GetStudentCount(ctx context.Context, classID uuid.UUID) (int64, error)
 	GetClassesByTeacher(ctx context.Context, teacherID uuid.UUID) ([]model.Class, error)
+
+	// Danh sách lớp của tôi (class_repository_my_classes.go): dữ kiện quyền theo lô, lớp dạy thay, đọc nhiều lớp.
+	ClassAccessFactsForUser(ctx context.Context, userID uuid.UUID, classIDs []uuid.UUID) (map[uuid.UUID]ClassAccessFacts, error)
+	ListSubstituteOnlySessionsSince(ctx context.Context, userID uuid.UUID, from time.Time) ([]model.ClassSession, error)
+	GetByIDs(ctx context.Context, ids []uuid.UUID) ([]model.Class, error)
 }
 
 type ClassRepository struct {

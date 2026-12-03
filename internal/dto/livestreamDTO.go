@@ -12,6 +12,9 @@ type CreateLivestreamDTO struct {
 	Title           string `json:"title" validate:"required,min=3,max=255"`
 	Description     string `json:"description"`
 	ClassID         string `json:"class_id" validate:"required,uuid"`
+	// ClassSessionID: buổi học của lớp mà buổi live này là phòng của nó (một buổi, một phòng). Vắng mà giờ live trùng một
+	// buổi sắp/đang diễn ra của lớp thì cũng gắn vào buổi đó.
+	ClassSessionID string `json:"class_session_id" validate:"omitempty,uuid"`
 	CourseID        string `json:"course_id" validate:"omitempty,uuid"`
 	LessonContentID string `json:"lesson_content_id" validate:"omitempty,uuid"`
 	MaxViewers      int64  `json:"max_viewers"`

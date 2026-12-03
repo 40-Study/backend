@@ -3,9 +3,12 @@ package app
 import (
 	"context"
 	"log"
+	"os"
+	"strings"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/redis/go-redis/v9"
+	"github.com/spf13/viper"
 	"gorm.io/gorm"
 	"study.com/v1/internal/cache"
 	"study.com/v1/internal/config"
@@ -52,7 +55,10 @@ func InitResources() (*Resources, error) {
 		return nil, err
 	}
 
-	if err := database.MigrateAtStartup(db, cfg.MigrateLockTimeout()); err != nil {
+	// SKIP_DB_MIGRATE=true: DB dùng chung đã có schema (do người phụ trách migrate) — API khởi động thẳng, không AutoMigrate.
+	if skipMigrateAtStartup() {
+		log.Printf("SKIP_DB_MIGRATE=true: bỏ qua AutoMigrate lúc khởi động")
+	} else if err := database.MigrateAtStartup(db, cfg.MigrateLockTimeout()); err != nil {
 		log.Fatalf("Failed to run migrations: %v", err)
 		return nil, err
 	}
@@ -113,4 +119,13 @@ func (r *Resources) Close() error {
 		r.Queue.Stop()
 	}
 	return nil
+}
+
+// skipMigrateAtStartup đọc SKIP_DB_MIGRATE từ biến môi trường hoặc .env (viper).
+func skipMigrateAtStartup() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("SKIP_DB_MIGRATE")))
+	if v == "" {
+		v = strings.ToLower(strings.TrimSpace(viper.GetString("SKIP_DB_MIGRATE")))
+	}
+	return v == "1" || v == "true" || v == "yes"
 }

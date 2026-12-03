@@ -28,6 +28,10 @@ func TestRespondForbiddenOrError_LivekitNotConfiguredIs503(t *testing.T) {
 	if res.StatusCode != fiber.StatusServiceUnavailable || body["code"] != "ERR_LIVE_UNAVAILABLE" {
 		t.Fatalf("got %d %s", res.StatusCode, raw)
 	}
+	// Khác reason với "không gọi được" để web nói đúng việc cần làm.
+	if body["reason"] != "LIVEKIT_NOT_CONFIGURED" {
+		t.Errorf("reason = %v, muốn LIVEKIT_NOT_CONFIGURED", body["reason"])
+	}
 	msg, _ := body["message"].(string)
 	if !strings.Contains(msg, "trực tuyến") || strings.Contains(strings.ToLower(msg), "api key") {
 		t.Errorf("thông báo phải là tiếng Việt và không lộ chi tiết cấu hình: %q", msg)

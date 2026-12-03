@@ -32,14 +32,15 @@ func joinConflict(code, message, legacy string) *apperr.KnownError {
 		WithFields(map[string]any{"error": legacy})
 }
 
-// Khung vào sớm trước giờ hẹn của phiên chưa live.
+// Khung vào sớm trước giờ hẹn của phiên chưa live: mọi vai trò cùng mốc T - 15 phút, trùng lúc phòng tự mở
+// (model.LivestreamRoomOpenBefore). Trước đó không ai bắt đầu/vào được và chưa có phòng.
 const (
-	hostEarlyJoin        = 30 * time.Minute
-	participantEarlyJoin = 15 * time.Minute
+	hostEarlyJoin        = model.LivestreamRoomOpenBefore
+	participantEarlyJoin = model.LivestreamRoomOpenBefore
 )
 
 // checkJoinable: phiên đã kết thúc/đã huỷ thì không ai vào được (không cấp token LiveKit); phiên chưa live chỉ vào
-// sớm được trong khung giờ cho phép (host 30 phút, người khác 15 phút trước giờ hẹn, cùng lúc phòng tự mở).
+// sớm được từ 15 phút trước giờ hẹn (mọi vai trò, cùng lúc phòng tự mở).
 func checkJoinable(session *model.LivestreamSession, isHost bool, now time.Time) error {
 	switch session.Status {
 	case model.LivestreamStatusLive:
@@ -54,7 +55,7 @@ func checkJoinable(session *model.LivestreamSession, isHost bool, now time.Time)
 		if isHost {
 			early = hostEarlyJoin
 		}
-		if now.After(session.ScheduledAt.Add(-early)) {
+		if !now.Before(session.ScheduledAt.Add(-early)) {
 			return nil
 		}
 	}

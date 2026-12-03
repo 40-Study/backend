@@ -20,31 +20,54 @@ const (
 // ScheduledEndAt). Dùng để biết một buổi "đã qua giờ".
 const LivestreamDefaultDuration = time.Hour
 
-// LivestreamMissedSQL: điều kiện SQL (cột trần của livestream_sessions) cho buổi ĐÃ QUA: còn "scheduled" mà
-// giờ kết thúc dự kiến đã trôi qua. SSOT SQL của EffectiveStatus — bộ lọc status ở repository dùng cùng định nghĩa
-// nên danh sách lọc và trạng thái trả ra không lệch nhau.
-var LivestreamMissedSQL = fmt.Sprintf(
-	"(status = 'scheduled' AND scheduled_at IS NOT NULL AND COALESCE(scheduled_end_at, scheduled_at + interval '%d seconds') < NOW())",
-	int(LivestreamDefaultDuration.Seconds()))
+// Khung phòng của buổi có lịch (T = scheduled_at, E = scheduled_end_at hoặc T + LivestreamDefaultDuration): phòng mở từ
+// T - LivestreamRoomOpenBefore và đóng hẳn ở E + LivestreamRoomCloseAfter. Mọi mốc tính lại từ lịch đang lưu mỗi lần đọc
+// (dời lịch là theo ngay).
+const (
+	LivestreamRoomOpenBefore = 15 * time.Minute
+	LivestreamRoomCloseAfter = 15 * time.Minute
+)
 
-// IsOverdue: buổi còn "scheduled" mà đã qua giờ kết thúc dự kiến (không có thì scheduled_at +
-// LivestreamDefaultDuration) — chưa từng bắt đầu và sẽ không tự bắt đầu nữa. Buổi không có lịch, đang live, đã kết
-// thúc hay đã huỷ thì không. Cùng định nghĩa với LivestreamMissedSQL.
-func (s LivestreamSession) IsOverdue(now time.Time) bool {
-	if s.Status != LivestreamStatusScheduled || s.ScheduledAt == nil {
-		return false
+// LivestreamCloseAtSQL: mốc đóng phòng E + 15 phút theo cột trần của livestream_sessions (alias l).
+var LivestreamCloseAtSQL = fmt.Sprintf(
+	"(COALESCE(l.scheduled_end_at, l.scheduled_at + interval '%d seconds') + interval '%d seconds')",
+	int(LivestreamDefaultDuration.Seconds()), int(LivestreamRoomCloseAfter.Seconds()))
+
+// LivestreamMissedSQL: điều kiện SQL (cột trần của livestream_sessions) cho buổi ĐÃ QUA: còn "scheduled" mà đã tới mốc
+// đóng phòng E + 15 phút. SSOT SQL của EffectiveStatus — bộ lọc status ở repository dùng cùng định nghĩa nên danh sách
+// lọc và trạng thái trả ra không lệch nhau.
+var LivestreamMissedSQL = fmt.Sprintf(
+	"(status = 'scheduled' AND scheduled_at IS NOT NULL AND COALESCE(scheduled_end_at, scheduled_at + interval '%d seconds') + interval '%d seconds' <= NOW())",
+	int(LivestreamDefaultDuration.Seconds()), int(LivestreamRoomCloseAfter.Seconds()))
+
+// RoomWindow: [mở phòng, đóng phòng) của buổi có lịch; ok=false khi buổi không có scheduled_at (phiên mở tay, không có
+// vòng đời tự động).
+func (s LivestreamSession) RoomWindow() (openAt, closeAt time.Time, ok bool) {
+	if s.ScheduledAt == nil {
+		return time.Time{}, time.Time{}, false
 	}
 	end := s.ScheduledAt.Add(LivestreamDefaultDuration)
 	if s.ScheduledEndAt != nil {
 		end = *s.ScheduledEndAt
 	}
-	return end.Before(now)
+	return s.ScheduledAt.Add(-LivestreamRoomOpenBefore), end.Add(LivestreamRoomCloseAfter), true
 }
 
-// EffectiveStatus: trạng thái hiển thị tại thời điểm now cho người xem KHÔNG phải chủ buổi (QA2 F-06). Buổi quá giờ
-// (IsOverdue) hiển thị là LivestreamStatusEnded thay vì "sắp diễn ra" mãi. Tính khi đọc (như Contest.Phase), KHÔNG ghi
-// ngược vào cột status: buổi vẫn Start được nếu GV dời lịch hoặc bấm bắt đầu muộn — vì vậy CHỦ buổi được giữ ở
-// "scheduled" (xem LivestreamService.responseFor). Các trạng thái khác giữ nguyên.
+// RoomClosed: true khi buổi có lịch đã tới mốc đóng phòng E + 15 phút.
+func (s LivestreamSession) RoomClosed(now time.Time) bool {
+	_, closeAt, ok := s.RoomWindow()
+	return ok && !now.Before(closeAt)
+}
+
+// IsOverdue: buổi còn "scheduled" mà đã tới mốc đóng phòng (E + 15 phút) — chưa từng bắt đầu và không bao giờ bắt đầu
+// được nữa (Start/Join bị chặn, job vòng đời chốt "ended"). Cùng định nghĩa với LivestreamMissedSQL.
+func (s LivestreamSession) IsOverdue(now time.Time) bool {
+	return s.Status == LivestreamStatusScheduled && s.RoomClosed(now)
+}
+
+// EffectiveStatus: trạng thái hiển thị tại thời điểm now (QA2 F-06). Buổi quá giờ (IsOverdue) hiển thị là
+// LivestreamStatusEnded cho MỌI người xem, kể cả chủ buổi: sau E + 15 phút buổi không bắt đầu được nữa nên "scheduled"
+// là trạng thái cũ (job vòng đời sẽ ghi "ended" ở lượt quét kế tiếp). Các trạng thái khác giữ nguyên.
 func (s LivestreamSession) EffectiveStatus(now time.Time) LivestreamSessionStatus {
 	if s.IsOverdue(now) {
 		return LivestreamStatusEnded
@@ -79,6 +102,9 @@ type LivestreamSession struct {
 	// lặng, lịch luôn vẽ 1 giờ mặc định. Cả hai nullable: buổi cũ không có thì web vẫn vẽ mặc định.
 	ScheduledEndAt *time.Time `gorm:"type:timestamptz" json:"scheduled_end_at,omitempty"`
 	Location       *string    `gorm:"type:varchar(255)" json:"location,omitempty"`
+	// RoomClosedAt: lần gần nhất job vòng đời xoá phòng LiveKit của buổi đã kết thúc/huỷ (dọn phòng chạy lại độc lập với
+	// việc chốt "ended" trong DB cho tới khi thành công và qua mốc đóng phòng).
+	RoomClosedAt *time.Time `gorm:"type:timestamptz" json:"-"`
 
 	MaxViewers int64 `gorm:"default:1000" json:"max_viewers"`
 	IsRecorded bool  `gorm:"default:true" json:"is_recorded"`

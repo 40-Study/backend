@@ -38,9 +38,9 @@ func newMissedSessionFixture(t *testing.T) *missedSessionFixture {
 	specs := map[string]model.LivestreamSession{
 		// Đã qua giờ kết thúc dự kiến, chưa từng bắt đầu -> "đã qua" (ca báo cáo: 2 ngày trước).
 		"missed-with-end": {ScheduledAt: at(-50 * time.Hour), ScheduledEndAt: at(-49 * time.Hour)},
-		// Không có giờ kết thúc: lịch vẽ mặc định 1 giờ, qua 1 giờ là đã qua.
+		// Không có giờ kết thúc: mặc định 1 giờ, qua 1 giờ 15 phút là đã qua.
 		"missed-no-end": {ScheduledAt: at(-3 * time.Hour)},
-		// Đang trong khung giờ (chưa tới giờ kết thúc) nhưng chưa bấm bắt đầu: vẫn "scheduled" để GV còn vào được.
+		// Đang trong khung phòng (chưa tới kết thúc + 15 phút) nhưng chưa bấm bắt đầu: vẫn "scheduled" để GV còn vào được.
 		"in-window": {ScheduledAt: at(-10 * time.Minute), ScheduledEndAt: at(50 * time.Minute)},
 		// Chưa tới giờ.
 		"upcoming": {ScheduledAt: at(24 * time.Hour), ScheduledEndAt: at(25 * time.Hour)},
@@ -139,7 +139,7 @@ func TestLivestreamGetAll_StatusFilterAgreesWithDerivedStatus(t *testing.T) {
 	}
 }
 
-// Quy tắc "đã qua" ở Go (trạng thái trả ra) và ở SQL (bộ lọc) là cùng một định nghĩa: kiểm ở mép giờ kết thúc.
+// Quy tắc "đã qua" ở Go (trạng thái trả ra) và ở SQL (bộ lọc) là cùng một định nghĩa: kiểm ở mép đóng phòng (kết thúc + 15 phút).
 func TestLivestreamEffectiveStatus_Boundary(t *testing.T) {
 	now := time.Date(2026, 10, 13, 10, 0, 0, 0, time.UTC)
 	ptr := func(d time.Duration) *time.Time { v := now.Add(d); return &v }
@@ -148,10 +148,10 @@ func TestLivestreamEffectiveStatus_Boundary(t *testing.T) {
 		s    model.LivestreamSession
 		want model.LivestreamSessionStatus
 	}{
-		{"kết thúc đúng lúc này", model.LivestreamSession{Status: model.LivestreamStatusScheduled, ScheduledAt: ptr(-time.Hour), ScheduledEndAt: ptr(0)}, model.LivestreamStatusScheduled},
-		{"qua 1 giây", model.LivestreamSession{Status: model.LivestreamStatusScheduled, ScheduledAt: ptr(-time.Hour - time.Second), ScheduledEndAt: ptr(-time.Second)}, model.LivestreamStatusEnded},
-		{"không có giờ kết thúc, đúng 1 giờ", model.LivestreamSession{Status: model.LivestreamStatusScheduled, ScheduledAt: ptr(-time.Hour)}, model.LivestreamStatusScheduled},
-		{"không có giờ kết thúc, qua 1 giờ", model.LivestreamSession{Status: model.LivestreamStatusScheduled, ScheduledAt: ptr(-time.Hour - time.Second)}, model.LivestreamStatusEnded},
+		{"kết thúc + 14:59", model.LivestreamSession{Status: model.LivestreamStatusScheduled, ScheduledAt: ptr(-75*time.Minute + time.Second), ScheduledEndAt: ptr(-15*time.Minute + time.Second)}, model.LivestreamStatusScheduled},
+		{"đúng kết thúc + 15 phút", model.LivestreamSession{Status: model.LivestreamStatusScheduled, ScheduledAt: ptr(-75 * time.Minute), ScheduledEndAt: ptr(-15 * time.Minute)}, model.LivestreamStatusEnded},
+		{"không có giờ kết thúc, 1 giờ 14:59", model.LivestreamSession{Status: model.LivestreamStatusScheduled, ScheduledAt: ptr(-75*time.Minute + time.Second)}, model.LivestreamStatusScheduled},
+		{"không có giờ kết thúc, đúng 1 giờ 15 phút", model.LivestreamSession{Status: model.LivestreamStatusScheduled, ScheduledAt: ptr(-75 * time.Minute)}, model.LivestreamStatusEnded},
 		{"không có lịch", model.LivestreamSession{Status: model.LivestreamStatusScheduled}, model.LivestreamStatusScheduled},
 		{"live giữ nguyên", model.LivestreamSession{Status: model.LivestreamStatusLive, ScheduledAt: ptr(-72 * time.Hour)}, model.LivestreamStatusLive},
 		{"cancelled giữ nguyên", model.LivestreamSession{Status: model.LivestreamStatusCancelled, ScheduledAt: ptr(-72 * time.Hour)}, model.LivestreamStatusCancelled},
@@ -168,35 +168,30 @@ func missedSortedKeys(keys []string) string {
 	return strings.Join(keys, ",")
 }
 
-// Review L3: học viên thấy buổi đã qua giờ là "ended", nhưng CHỦ buổi vẫn Start được nên phải còn tìm thấy nó ở danh sách
-// "scheduled" của mình, kèm is_overdue=true để UI đánh dấu quá giờ. Web giảng viên (/teacher/schedule) gọi
-// GET /livestream?host_id=<mình> không lọc status nên không cần đổi gì.
-func TestLivestreamGetAll_HostStillFindsOverdueSessionAsScheduled(t *testing.T) {
+// Sau mốc đóng phòng (kết thúc + 15 phút) buổi không bắt đầu được nữa nên CHỦ buổi cũng thấy "ended" (kèm is_overdue=true
+// cho biết buổi chưa từng bắt đầu), như mọi người xem — không còn trạng thái "scheduled" cũ mời bấm "Mở buổi live".
+func TestLivestreamGetAll_HostSeesOverdueSessionAsEnded(t *testing.T) {
 	m := newMissedSessionFixture(t)
-
-	own := m.viewAs(m.host, false, "")
-	for _, k := range []string{"missed-with-end", "missed-no-end"} {
-		if own.status[k] != "scheduled" || !own.overdue[k] {
-			t.Errorf("chủ buổi, %s: status=%q is_overdue=%v, muốn scheduled + overdue", k, own.status[k], own.overdue[k])
+	for _, viewer := range []struct {
+		name    string
+		id      uuid.UUID
+		isAdmin bool
+	}{{"chủ buổi", m.host, false}, {"người xem khác", uuid.New(), true}} {
+		v := m.viewAs(viewer.id, viewer.isAdmin, "")
+		for _, k := range []string{"missed-with-end", "missed-no-end"} {
+			if v.status[k] != "ended" || !v.overdue[k] {
+				t.Errorf("%s, %s: status=%q is_overdue=%v, muốn ended + overdue", viewer.name, k, v.status[k], v.overdue[k])
+			}
 		}
-	}
-	for _, k := range []string{"in-window", "upcoming", "no-schedule", "real-ended", "real-live", "real-cancelled"} {
-		if own.overdue[k] {
-			t.Errorf("chủ buổi, %s: is_overdue = true, muốn false", k)
+		for _, k := range []string{"in-window", "upcoming", "no-schedule", "real-ended", "real-live", "real-cancelled"} {
+			if v.overdue[k] {
+				t.Errorf("%s, %s: is_overdue = true, muốn false", viewer.name, k)
+			}
 		}
-	}
-	if own.status["real-ended"] != "ended" {
-		t.Errorf("chủ buổi, buổi đã kết thúc thật: status = %q, muốn ended", own.status["real-ended"])
-	}
-
-	// Người khác (admin không phải chủ): vẫn "ended" nhưng is_overdue=true cho biết buổi chưa từng bắt đầu.
-	other := m.viewAs(uuid.New(), true, "")
-	if other.status["missed-with-end"] != "ended" || !other.overdue["missed-with-end"] {
-		t.Errorf("người xem khác: status=%q is_overdue=%v, muốn ended + overdue", other.status["missed-with-end"], other.overdue["missed-with-end"])
 	}
 }
 
-func TestLivestreamGetAll_StatusFilterKeepsHostOverdueInScheduled(t *testing.T) {
+func TestLivestreamGetAll_StatusFilterSameForHost(t *testing.T) {
 	m := newMissedSessionFixture(t)
 	keys := func(v missedView) string {
 		var ks []string
@@ -205,35 +200,35 @@ func TestLivestreamGetAll_StatusFilterKeepsHostOverdueInScheduled(t *testing.T) 
 		}
 		return missedSortedKeys(ks)
 	}
-	if got, want := keys(m.viewAs(m.host, false, "scheduled")),
-		missedSortedKeys([]string{"in-window", "upcoming", "no-schedule", "missed-with-end", "missed-no-end"}); got != want {
-		t.Errorf("chủ buổi, status=scheduled -> %s, muốn %s", got, want)
-	}
-	if got, want := keys(m.viewAs(m.host, false, "ended")), missedSortedKeys([]string{"real-ended"}); got != want {
-		t.Errorf("chủ buổi, status=ended -> %s, muốn %s (buổi quá giờ của chính mình không còn ở đây)", got, want)
-	}
-	// Người xem khác giữ nguyên hành vi F-06.
-	if got, want := keys(m.viewAs(uuid.New(), true, "scheduled")), missedSortedKeys([]string{"in-window", "upcoming", "no-schedule"}); got != want {
-		t.Errorf("người xem khác, status=scheduled -> %s, muốn %s", got, want)
+	for _, viewer := range []struct {
+		name    string
+		id      uuid.UUID
+		isAdmin bool
+	}{{"chủ buổi", m.host, false}, {"người xem khác", uuid.New(), true}} {
+		if got, want := keys(m.viewAs(viewer.id, viewer.isAdmin, "scheduled")), missedSortedKeys([]string{"in-window", "upcoming", "no-schedule"}); got != want {
+			t.Errorf("%s, status=scheduled -> %s, muốn %s", viewer.name, got, want)
+		}
+		if got, want := keys(m.viewAs(viewer.id, viewer.isAdmin, "ended")), missedSortedKeys([]string{"missed-with-end", "missed-no-end", "real-ended"}); got != want {
+			t.Errorf("%s, status=ended -> %s, muốn %s", viewer.name, got, want)
+		}
 	}
 }
 
-// GET /livestream/:id cũng theo người xem: chủ buổi thấy scheduled + overdue, người khác thấy ended + overdue.
-func TestLivestreamGetByID_StatusFollowsViewer(t *testing.T) {
+// GET /livestream/:id: chủ buổi và người khác cùng thấy ended + overdue sau mốc đóng phòng.
+func TestLivestreamGetByID_OverdueEndedForEveryone(t *testing.T) {
 	m := newMissedSessionFixture(t)
 	id := m.ids["missed-with-end"]
-	own, err := m.svc.GetByID(context.Background(), m.host, false, id)
-	if err != nil || own == nil {
-		t.Fatalf("GetByID chủ buổi: %v %v", own, err)
-	}
-	if own.Status != "scheduled" || !own.IsOverdue {
-		t.Errorf("chủ buổi: status=%q is_overdue=%v, muốn scheduled + overdue", own.Status, own.IsOverdue)
-	}
-	other, err := m.svc.GetByID(context.Background(), uuid.New(), true, id)
-	if err != nil || other == nil {
-		t.Fatalf("GetByID người khác: %v %v", other, err)
-	}
-	if other.Status != "ended" || !other.IsOverdue {
-		t.Errorf("người khác: status=%q is_overdue=%v, muốn ended + overdue", other.Status, other.IsOverdue)
+	for _, viewer := range []struct {
+		name    string
+		id      uuid.UUID
+		isAdmin bool
+	}{{"chủ buổi", m.host, false}, {"người khác", uuid.New(), true}} {
+		got, err := m.svc.GetByID(context.Background(), viewer.id, viewer.isAdmin, id)
+		if err != nil || got == nil {
+			t.Fatalf("GetByID %s: %v %v", viewer.name, got, err)
+		}
+		if got.Status != "ended" || !got.IsOverdue {
+			t.Errorf("%s: status=%q is_overdue=%v, muốn ended + overdue", viewer.name, got.Status, got.IsOverdue)
+		}
 	}
 }

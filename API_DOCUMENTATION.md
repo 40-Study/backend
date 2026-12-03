@@ -372,7 +372,7 @@ Xoá: bản ghi xoá trước, object MinIO xoá sau; lỗi xoá object chỉ gh
 |--------|------|---------|-------|
 | POST | `/api/classes` | CreateClass | Tạo class |
 | GET | `/api/classes` | GetAllClasses | Lấy classes (public) |
-| GET | `/api/classes/me` | GetMyClasses | Lấy classes của tôi |
+| GET | `/api/classes/me` | GetMyClasses | Lớp tôi được phân công + lớp có buổi tôi dạy thay chưa qua cửa sổ truy cập, mới tạo trước. Lớp dạy thay đang trong cửa sổ (cùng luật xem lớp của `GET /api/classes/:id`) là dòng đủ; cửa sổ chưa mở là dòng tối giản `{id, name, course_id, course_name, teacher_role:"substitute", can_manage:false, can_assign_teachers:false, access_opens_at}` (chi tiết lớp còn 404 tới `access_opens_at`). Mỗi dòng có `teacher_role` (`primary`/`assistant`/`substitute`), `can_manage`, `can_assign_teachers` (cùng luật với `GET /api/classes/:id`; người dạy thay không có quyền ghi) |
 | GET | `/api/classes/:id` | GetClassByID | Lấy class theo ID |
 | PUT | `/api/classes/:id` | UpdateClass | Cập nhật class |
 | DELETE | `/api/classes/:id` | DeleteClass | Xóa class |
@@ -788,6 +788,26 @@ Khi `MINIO_PUBLIC_ENDPOINT` được cấu hình, host trong `url` là endpoint 
 - `scheduled_at` - Giờ dự kiến bắt đầu
 - `started_at` - Giờ thực tế bắt đầu
 - `ended_at` - Giờ kết thúc
+
+**Khung phòng và vòng đời tự động (12/2026).** Buổi có `scheduled_at` (T) có khung phòng `[T - 15 phút, E + 15 phút)`, E =
+`scheduled_end_at` hoặc T + 1 giờ, tính lại từ lịch đang lưu mỗi lần:
+- `POST /:id/start` ngoài khung trả `409` (trước T-15: chưa tới giờ mở phòng; từ E+15: phòng đã đóng), mọi vai trò kể cả
+  host. `POST /:id/join` chỉ từ T-15 cho mọi vai trò (trước đây host 30 phút). Buổi lẻ (không gắn buổi học) từ E+15 trả
+  `409 SESSION_ENDED` dù job chưa chạy, và token cấp ra hết hạn đúng E+15 (token cũ không vào lại được sau khi đóng).
+- Job `one_off_livestream_lifecycle_sweep` (30 giây, chạy được nhiều instance) cho buổi lẻ: đóng trước — `scheduled`/`live`
+  tới E+15 thành `ended` (đóng cứng, dừng ghi hình, xoá phòng LiveKit, ngắt mọi người); dọn phòng LiveKit thất bại thì thử
+  lại (cột `room_closed_at`); rồi mở — `scheduled` trong khung được mở phòng (một `room_name` cố định), LiveKit lỗi thì lượt
+  sau thử lại. Buổi đã kết thúc/huỷ không bao giờ mở lại. Phiên gắn buổi học vẫn do job phòng buổi học quản.
+  Phiên mở tay không có `scheduled_at` đang `live` tự đóng sau `started_at` + 4 giờ
+  (`OneOffUnscheduledMaxDuration`); phiên chưa từng bắt đầu thì không tự đóng.
+- Sau E+15 `status` trả ra là `ended` (kèm `is_overdue=true` nếu chưa từng bắt đầu) cho MỌI người xem, kể cả chủ buổi
+  (trước đây chủ buổi vẫn thấy `scheduled`); bộ lọc `?status=` cùng định nghĩa.
+
+**`POST /api/livestream` nhận `class_session_id` (uuid, tuỳ chọn).** Có thì buổi live là phòng của buổi học đó: buổi phải
+thuộc `class_id` (`400` nếu không), chưa huỷ/kết thúc và chưa quá giờ kết thúc + 15 phút (`409`), không tồn tại `404`.
+Buổi đã có phòng thì trả lại phòng đó (không tạo phiên thứ hai); chưa có thì tạo phiên theo giờ của buổi và gắn vào buổi,
+job phòng buổi học mở phòng ở T-15 và gửi một thông báo "phòng đã mở". Không có `class_session_id` mà giờ live trùng một
+buổi sắp/đang diễn ra của lớp thì cũng gắn vào buổi đó như trên.
 
 **Bảo mật (issue #58, vá 2026-09-15):** danh tính người gọi cho MỌI endpoint ở trên lấy từ
 access token (`extractUserID`), không bao giờ từ body/URL. Các trường sau đã bị XÓA khỏi
@@ -1585,7 +1605,7 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 
 **Một giảng viên chính mỗi lớp**: `teacher_classes.role = 'primary'` tối đa một dòng mỗi lớp (service kiểm + unique index một phần `uq_teacher_classes_one_primary`; lúc migrate nếu dữ liệu cũ còn lớp có nhiều giảng viên chính thì bỏ qua index và ghi log, không sửa dòng nào). `POST /classes/:id/teachers` không nêu `role`: `primary` nếu lớp chưa có, ngược lại `assistant` (trước đây luôn `primary`). `role: primary` khi lớp đã có: `409 PRIMARY_TEACHER_EXISTS` (lớp cá nhân: `409 PERSONAL_CLASS_ASSISTANT_ONLY`; lớp cá nhân chỉ thêm trợ giảng). Đổi giảng viên chính: `PUT /api/classes/:id/teachers/:teacherId` `{ "role": "primary" }` hoán vai với giảng viên chính cũ trong một transaction (lớp cá nhân `409 PERSONAL_CLASS_ASSISTANT_ONLY`; hạ người chính duy nhất xuống `assistant`, hay gỡ người đó khi lớp còn giảng viên khác: `409 PRIMARY_TEACHER_REQUIRED`). Luồng đơn/duyệt phân công lớp tổ chức chưa có.
 
-**Cửa sổ truy cập của người dạy thay**: mọi quyền cấp qua việc dạy thay chỉ có hiệu lực từ 24 giờ trước giờ bắt đầu tới 48 giờ sau giờ kết thúc của buổi mình dạy (giờ Việt Nam; hằng số `substituteAccessLead`/`substituteAccessGrace`), buổi đã huỷ không cấp gì; ngoài cửa sổ họ như người ngoài (404 ở lớp, `403 ATTENDANCE_READ_FORBIDDEN` ở điểm danh). Trong cửa sổ họ mở được chi tiết buổi, đọc/ghi điểm danh buổi đó, `GET /classes/:id` của lớp ở chế độ chỉ đọc (`can_manage=false`) và phòng livestream gắn với buổi (vào bằng vai `teacher`). Với phiên live gắn với buổi của mình họ có quyền điều hành như host RIÊNG phiên đó: `POST /livestream/:id/start` (chỉ từ 30 phút trước giờ hẹn, sớm hơn `409`), kết thúc, mute/kick, khoá bảng, duyệt chia sẻ màn hình, kiểm duyệt chat, token phòng có quyền quản trị; không sửa/xoá phiên, không quản trị lớp, không đụng phiên khác của lớp. Họ không được thêm vào `teacher_classes`. Duyệt/từ chối đơn xin nghỉ và chỉ định người dạy thay từ đơn chưa có API (backlog).
+**Cửa sổ truy cập của người dạy thay**: mọi quyền cấp qua việc dạy thay chỉ có hiệu lực từ 24 giờ trước giờ bắt đầu tới 48 giờ sau giờ kết thúc của buổi mình dạy (giờ Việt Nam; hằng số `substituteAccessLead`/`substituteAccessGrace`), buổi đã huỷ không cấp gì; ngoài cửa sổ họ như người ngoài (404 ở lớp, `403 ATTENDANCE_READ_FORBIDDEN` ở điểm danh). Trong cửa sổ họ mở được chi tiết buổi, đọc/ghi điểm danh buổi đó, `GET /classes/:id` của lớp ở chế độ chỉ đọc (`can_manage=false`) và phòng livestream gắn với buổi (vào bằng vai `teacher`). Với phiên live gắn với buổi của mình họ có quyền điều hành như host RIÊNG phiên đó: `POST /livestream/:id/start` (chỉ từ 15 phút trước giờ hẹn, sớm hơn `409`), kết thúc, mute/kick, khoá bảng, duyệt chia sẻ màn hình, kiểm duyệt chat, token phòng có quyền quản trị; không sửa/xoá phiên, không quản trị lớp, không đụng phiên khác của lớp. Họ không được thêm vào `teacher_classes`. Duyệt/từ chối đơn xin nghỉ và chỉ định người dạy thay từ đơn chưa có API (backlog).
 
 **Trạng thái buổi cho phụ huynh**: lịch sắp tới và danh sách buổi của con dùng cùng trạng thái tính từ giờ như giảng viên (buổi hôm nay đã qua giờ kết thúc không còn nằm trong lịch sắp tới).
 
@@ -1598,7 +1618,7 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 
 ### QA5 contract notes (backend-qa5)
 
-- **C1** `GET /api/assignments?session_id=` và `GET /api/classes/:classId/assignments`: mỗi bài có `my_submission: null | { id, status, score, max_score, submitted_at }` (bài nộp mới nhất của người gọi). `status` = `graded` khi đã có điểm (`score`/`max_score` là số), `submitted` khi đã nộp mà chưa chấm (`score`/`max_score` null).
+- **C1** `GET /api/assignments?session_id=` và `GET /api/classes/:classId/assignments`: mỗi bài có `my_submission: null | { id, status, score, max_score, submitted_at }` (bài nộp mới nhất của người gọi). `status` = `graded` khi đã có điểm (`score`/`max_score` là số), `submitted` khi đã nộp mà chưa chấm (`score`/`max_score` null). Riêng `GET /api/classes/:classId/assignments` với người quản lý lớp: mỗi bài thêm `student_count` (học viên đang học), `submitted_count` (học viên đang học đã nộp), `needs_grading_count` (đã nộp mà chưa có điểm của bài trong sổ điểm lớp); học viên không nhận ba trường này. Ba số chỉ tính học viên ĐANG học lớp, nên có thể nhỏ hơn số dòng "Chưa chấm" ở màn chấm bài (màn đó liệt kê mọi người đã nộp, kể cả người đã nghỉ lớp hoặc tài khoản giảng viên nộp thử).
 - **C2** `POST /api/orders` → `409 ERR_PAYMENT_VERIFYING` kèm `retry_after_at` (RFC3339) khi chỉ có đơn đã huỷ chặn mua lại: hết chặn 30 phút sau lúc huỷ. Đơn `processing` đang đối chiếu không có `retry_after_at`.
 - **C3** `GET /api/parent/children/:id/attendance`: `stats` tính trên toàn bộ bản ghi của con; `records` vẫn phân trang (`total`, `page`, `page_size`).
 - `GET /api/parent/children/:id/schedule`: `upcoming_sessions` sắp theo ngày + giờ, tối đa 20. `GET /api/parent/children/:id/assignments`: `stats` thêm `pending_review` (bài nộp tốt nhất còn `pending`) và `needs_retry` (đã nộp chưa đạt); `pending_review + needs_retry = in_progress`.
@@ -1618,6 +1638,8 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
   - **Dời/huỷ buổi** (`PUT` / `DELETE` buổi học) khi buổi đã có phòng (chỉ khi đổi ngày/giờ/trạng thái; sửa ghi chú, chủ đề thì không đụng phòng, và chỉ ghi đúng các cột được sửa nên không xoá phòng đã gắn): dời mà giờ mới vẫn trong khung mở thì phòng dời theo; dời ra ngoài khung thì phòng cũ đóng (`ended`) + bỏ gắn, job tạo phòng mới lúc T-15 của giờ mới; huỷ buổi thì phòng đóng (`ended`), không gửi thêm thông báo nào; phòng đã đóng mà buổi vừa mở lại sau huỷ hoặc thật sự dời giờ (chưa hết giờ) thì bỏ gắn để job tạo phòng mới; buổi chốt `completed` hay sửa trạng thái khác giữ phòng đã đóng (còn trỏ tới bản ghi).
   - Phiên live tạo tay cũng tự mở lúc **T-15** (trước là T-5); học viên vào phòng chưa live từ **15 phút** trước giờ hẹn (trước là 10).
 - Mục **buổi cụ thể** của `GET /api/me/timetable?sessions_from=&sessions_to=` thêm `livestream_session_id` (phiên live gắn với buổi) và `livestream_status` (trạng thái hiệu lực của phiên: `scheduled` | `live` | `ended` | `cancelled`). Buổi chưa có phiên (hoặc phiên đã xoá) và mục lịch lặp: cả hai vắng.
+- Mục **buổi cụ thể** của thời khoá biểu còn có `notes` (ghi chú của buổi: mô tả, "Địa điểm: ..." giảng viên nhập khi thêm buổi lẻ/buổi bù); vắng khi không có và ở mục lịch lặp.
+- Tạo buổi lẻ/buổi bù (`POST /api/classes/:classId/sessions`) và dời buổi (`PUT .../sessions/:id`) còn trả `409` trùng giờ khi giao giờ với một buổi của lịch lặp tuần CHƯA sinh thành buổi (lịch đang bật, chưa "Xác nhận lịch", đúng thứ và trong hiệu lực, ngày đó chưa có buổi của lịch kể cả buổi đã huỷ), cùng phạm vi lớp/giảng viên như buổi đã sinh. Sinh buổi từ chính lịch lặp không bị ảnh hưởng.
 - **R4** `DELETE /api/classes/:id/sessions/:sessionId`: buổi đã tới giờ bắt đầu (`date` + `start_time`, giờ Việt Nam) trả `422 { "code": "ERR_SESSION_ALREADY_STARTED", "message": "Buổi học đã bắt đầu hoặc đã diễn ra nên không thể huỷ." }`, buổi không đổi trạng thái.
 
 ### QA6 contract notes (backend-qa6)
@@ -1674,6 +1696,8 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 - **C23** `POST /api/users/:user_id/system-roles` với vai gán theo tổ chức (hiện chỉ `ORG_OWNER`; chủ tổ chức thật được gán trong từng tổ chức): `400 { "code": "ERR_ROLE_NOT_ASSIGNABLE", "message": "Vai trò Chủ tổ chức được gán trong từng tổ chức, không gán được như vai trò hệ thống." }`; cả lô bị từ chối, không gán vai nào.
 - **C24** Mọi route cuộc thi có `:id` (`/api/contests/manage/:id`, `/participants`, `/api/contests/:id/join|start|submit|...`): id sai định dạng là `400 { "code": "ERR_INVALID_ID", "message": "Mã cuộc thi không hợp lệ." }` (trước: `INVALID_ID` + "Invalid contest ID"). **Lệch contract có chủ đích:** id không có vẫn là `404 CONTEST_NOT_FOUND` (không đổi sang `ERR_NOT_FOUND`) vì trang giảng viên và trang slug công khai của web map mã này; trang chi tiết admin đã coi mọi `404` là "không tìm thấy".
 - **T02** `GET /api/wallet/teacher/transactions`: `buyer_name` là họ tên người mua (`full_name`, bỏ khoảng trắng đầu/cuối), không có thì mới về tên đăng nhập.
+- **Lịch sử ví giảng viên (12/2026)** `GET /api/wallet/teacher/transactions?type=income|refund&status=<order status>&page&limit`: mỗi dòng là một **bút toán** theo từng order_item. `id` duy nhất, ổn định (`sale:<order_item_id>` / `refund:<order_item_id>`); `entry_type` `sale|refund`; `direction` `in|out|none`; `platform_fee` (phần phí đã chốt của đơn, chia theo giá bán, cùng công thức `total_earnings`), `net_amount` = `amount` − `platform_fee`, `balance_effect` = `net_amount` có dấu theo `direction`; `occurred_at` (lúc thanh toán, hoặc lúc hoàn với dòng refund). Mặc định chỉ đơn `completed` và `refunded`: đơn hoàn có hai dòng (thu nhập + hoàn tiền) triệt tiêu nhau, nên tổng `balance_effect` = `total_earnings` của `GET /api/wallet/teacher/me`. `type=income` (không kèm `status`) giữ nghĩa cũ: dòng sale của đơn `completed`; `type=refund` chỉ dòng refund (giá trị khác = cả hai). `status` lọc một trạng thái đơn bất kỳ (vd `pending`: dòng `direction: none`, `net_amount: 0`, `balance_effect: 0`); sai trạng thái trả `400 ERR_INVALID_STATUS`. Trường cũ giữ nguyên: `amount` (giá bán gộp), `type` (`income`/`expense`), `status`, `created_at` (lúc tạo đơn).
+- **Sửa cuộc thi từng phần (12/2026)** `PUT /api/contests/:id`: body được ghép lên giá trị đang lưu. Không gửi key = giữ nguyên (mọi trường, kể cả `is_public`, `max_participants`, `prizes`, `problems`); `null` = xoá trường tuỳ chọn (`description`, `banner_url`, `course_id`, `certificate_min_percentage`); `""` (hoặc chỉ khoảng trắng) ở `description`/`banner_url` = xoá (lưu NULL); `prizes`/`problems`: không gửi hoặc `null` = giữ, `[]` = xoá hết, mảng = thay. Kết quả ghép được kiểm như khi tạo. `POST /api/contests` với `is_public: false` tạo cuộc thi riêng tư (trước đây default `true` của cột ghi đè `false`).
 - **A01** `POST /api/vouchers` với `is_active: false` tạo voucher **tắt** (trước đây GORM thay `false` bằng default `true` của cột nên voucher thành "Đang chạy"); cùng lỗi với `accept_all_payment_methods: false`, nay cũng giữ đúng.
 - **Tên tổ chức** `POST /api/organizations`, `PUT /api/organizations/:id`: tên trùng tổ chức khác không phân biệt hoa/thường trả `409 { "code": "ERR_ORG_NAME_EXISTS", "message": "Tên tổ chức đã tồn tại. Vui lòng chọn tên khác." }` (trước: `400` kèm "organization with this name already exists"). Đổi hoa/thường tên của chính tổ chức đó được. Không có index theo `lower(name)`: kiểm ở service (hai request đồng thời khác hoa/thường vẫn có thể cùng lọt).
 - **PG-07** Lỗi validate `full_name` (bắt buộc / tối thiểu / tối đa) của `POST /api/auth/register/request` và mọi DTO có trường này: `message` tiếng Việt ("Họ và tên tối đa 255 ký tự."); trường khác giữ câu cũ.
@@ -1712,8 +1736,10 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 ### Livestream chưa cấu hình LiveKit (Q3-13)
 
 `POST /api/livestream/:id/start` và `POST /api/livestream/:id/join` khi thiếu `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`,
-`LIVEKIT_NODE_IP` hoặc `LIVEKIT_NODE_PORT` trả `503` với `{ "code": "ERR_LIVE_UNAVAILABLE", "message": "Dịch vụ học trực tuyến hiện chưa sẵn sàng. ..." }`
-(không còn `500` "missing API key"). Khởi động API ghi log `[LIVEKIT] CHƯA CẤU HÌNH, thiếu: ...`.
+`LIVEKIT_NODE_IP` hoặc `LIVEKIT_NODE_PORT` trả `503` với `{ "code": "ERR_LIVE_UNAVAILABLE", "reason": "LIVEKIT_NOT_CONFIGURED", "message": "Dịch vụ học trực tuyến hiện chưa sẵn sàng. ..." }`
+(không còn `500` "missing API key"). Khởi động API ghi log `[LIVEKIT] CHƯA CẤU HÌNH, thiếu: ...`. Đã cấu hình đủ thì lúc khởi động
+API thử kết nối TCP tới `LIVEKIT_NODE_IP:LIVEKIT_NODE_PORT` (chạy nền, không chặn khởi động) và ghi
+`[LIVEKIT] CẢNH BÁO: không kết nối được LiveKit tại <host:port> ...` khi không tới được.
 
 `POST /api/livestream/:id/start` khi LiveKit đã cấu hình nhưng tạo phòng lỗi (trước: `500`; buổi luôn giữ `scheduled`):
 
@@ -1721,6 +1747,9 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
   LiveKit chưa chạy): `503` `{ "code": "ERR_LIVE_UNAVAILABLE", "reason": "LIVEKIT_UNREACHABLE", "message": ... }`.
 - LiveKit trả lời nhưng từ chối (sai khoá/secret, request không hợp lệ) hoặc request bị huỷ: `502`
   `{ "code": "ERR_LIVE_ROOM_FAILED", "reason": "LIVEKIT_REQUEST_FAILED", "message": ... }`.
+
+Mọi lần tạo phòng lỗi đều ghi log phía server `[LIVEKIT] mở phòng <room> thất bại: ...` kèm lỗi gốc và địa chỉ quản trị
+LiveKit (chỉ host:port, không bao giờ có khoá/secret).
 
 Dev cục bộ: xem `docs/livekit-local-development.md`.
 
@@ -2337,6 +2366,18 @@ LessonProgress (update hoặc tạo mới)
 | GET | `/api/me/grades` | Điểm của tôi |
 | POST | `/api/classes/:id/grades/calculate-final` | Tính điểm tổng kết |
 | POST | `/api/classes/:id/grades/export` | Xuất bảng điểm |
+
+**Sổ điểm theo cột (hợp đồng hiện tại):**
+
+- Điểm gắn cột qua `column_id` (FK `grade_columns`). POST `/classes/:id/grades`, POST `/classes/:id/grades/bulk`, PUT `/grades/:id` nhận `column_id`; điểm gắn cột lấy tên/loại/`max_score`/`weight` theo cột. Thiếu `column_id` (client cũ): nối theo `title` + `grade_type` vào đúng một cột còn sống (nhiều cột trùng: 400 `GRADE_COLUMN_AMBIGUOUS`; không cột nào: điểm rời, `column_id: null`).
+- Một điểm còn sống mỗi (học viên, cột), unique index `uq_grades_student_column`. POST đơn lẻ trùng: 409 `GRADE_ALREADY_IN_COLUMN` (dùng PUT). POST bulk: ghi đè điểm đang có của cột (upsert): `score`, `max_score`/`weight`/`title`/`grade_type` (theo cột), `graded_at` và **`graded_by` = người gửi lô** (điểm được ghi lại là của người lưu sau cùng, kể cả khi giá trị không đổi); `feedback` không gửi thì giữ cũ; id dòng điểm giữ nguyên. Hai dòng cùng (học viên, cột) trong một lô: 409.
+- PUT `/grades/:id` của điểm gắn cột kiểm theo `max_score` HIỆN TẠI của cột; `max_score`/`weight` gửi kèm bị bỏ qua.
+- Cột: `weight` là PHÂN SỐ trong (0, 1] (0.3 = 30%); ngoài khoảng (vd gửi 30 thay vì 0.3): 400 `GRADE_COLUMN_WEIGHT_INVALID` với câu tiếng Việt. Đổi `max_score` của cột đã có điểm: 409 `GRADE_COLUMN_HAS_GRADES` trừ khi gửi `"force": true`; điểm đã nhập GIỮ NGUYÊN số (8/10 thành 8/20), không quy đổi; không bao giờ hạ dưới điểm đã nhập (400 `GRADE_COLUMN_MAX_BELOW_SCORES`). Xoá cột còn điểm: 409 `GRADE_COLUMN_HAS_GRADES`.
+- GET `/classes/:id/grades`: `is_finalized`; mỗi học viên đang học một dòng (`grades: []` khi chưa có điểm, `membership_status: "active"`), sau đó người đã nghỉ/hoàn thành/bị gỡ còn điểm (`membership_status` = trạng thái `student_classes` hoặc `"removed"`).
+- Điểm tổng kết (thang 10): mỗi cột một điểm (mới nhất theo `graded_at`), chuẩn hoá theo max của cột, nhân `weight` của cột. Điểm rời (không `column_id`) có `title` + `grade_type` khớp đúng một cột còn sống được tính là điểm của cột đó (thang = `max_score` của chính nó).
+- Nhóm "khác" (lớp CÓ cột): mọi điểm rời không khớp cột nào (vd điểm bài tập chấm từ màn chấm bài của web, điểm cũ của cột đã xoá) gộp thành MỘT thành phần. Giá trị = trung bình ĐỀU các điểm đó (mỗi cặp `grade_type` + `title` lấy điểm mới nhất, chuẩn hoá thang 10; `weight` lưu trên dòng điểm bị bỏ qua). Trọng số = `max(0, 1 − Σ weight các cột còn sống)`; Σ weight cột ≥ 1 thì nhóm "khác" KHÔNG được tính. Ví dụ: cột 0.3/0.7 điểm 9/9 + ba bài 2/10 → 9; hạ cột thứ hai xuống 0.5 → nhóm "khác" nặng 0.2 → (9·0.3 + 9·0.5 + 2·0.2) / 1.0 = 7.6.
+- Lớp KHÔNG có cột: trung bình đều mọi điểm (mỗi `grade_type` + `title` lấy điểm mới nhất). Trung bình chung = Σ(điểm·weight)/Σ weight trên các thành phần học viên có điểm. `grade_type` chỉ là nhãn. Học viên không có thành phần nào: `incomplete`, không xếp hạng.
+- Chốt (`POST /classes/:id/final-grades/finalize`): tính lại rồi đóng dấu trong cùng transaction khoá lớp; lớp chưa ai có điểm: 409 `NO_GRADES_TO_FINALIZE`. Sau khi chốt, mọi thao tác ghi điểm/cột/tổng kết (kể cả tính lại, chốt lại): 409 `GRADES_FINALIZED`. Không có đường mở khoá.
 
 ---
 

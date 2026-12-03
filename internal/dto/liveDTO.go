@@ -1,5 +1,7 @@
 package dto
 
+import "time"
+
 // CreateRoomDTO - payload to create a new LiveKit room
 type CreateRoomDTO struct {
 	RoomName        string `json:"room_name" validate:"required"`
@@ -16,6 +18,9 @@ type JoinTokenDTO struct {
 	CanSubscribe   *bool  `json:"can_subscribe"`
 	CanPublishData *bool  `json:"can_publish_data"`
 	IsHost         bool   `json:"is_host"` // grants room admin permissions
+	// ValidFor: thời hạn token; 0 = mặc định 4 giờ. Buổi có lịch truyền thời gian còn tới mốc đóng phòng để token cũ
+	// không dùng được (không tạo lại được phòng) sau khi buổi đã đóng.
+	ValidFor time.Duration `json:"-"`
 }
 
 // UpdateParticipantDTO - payload to update participant permissions/metadata
