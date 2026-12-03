@@ -5,6 +5,7 @@ package service
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -145,5 +146,70 @@ func TestLessonReminder_LiveLeTheoCaiDatLivestream_Postgres(t *testing.T) {
 	}
 	if n := count(muted); n != 0 {
 		t.Errorf("đã tắt nhắc livestream mà vẫn nhận %d", n)
+	}
+}
+
+// Câu SQL của bộ quét qua GORM + pgx thật: tập mốc truyền dạng pq.Int64Array vào CAST(@offsets AS int[]), tham số có
+// tên @from/@to/@now dùng nhiều lần, và DISTINCT unnest(remind_before_minutes) đọc vào []int32. Lỗi binding ở đây chỉ
+// lộ ra trên Postgres thật nên tách test riêng.
+func TestLessonReminder_SQLBindingMocNhac_Postgres(t *testing.T) {
+	f := newS2Fixture(t)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := f.user("bind-a"), f.user("bind-b")
+	// configuredReminderOffsets: mặc định 15 + mốc của dòng ĐANG BẬT loại class/livestream, bỏ mốc ngoài 1..1440,
+	// bỏ loại assignment/quiz và dòng đã tắt.
+	for _, rs := range []model.ReminderSetting{
+		{UserID: a.ID, EventType: "class", RemindBeforeMinutes: pq.Int32Array{60, 15, 0, 5000}, Channels: pq.StringArray{"in_app"}, IsEnabled: true},
+		{UserID: a.ID, EventType: "livestream", RemindBeforeMinutes: pq.Int32Array{30}, Channels: pq.StringArray{"in_app"}, IsEnabled: true},
+		{UserID: a.ID, EventType: "quiz", RemindBeforeMinutes: pq.Int32Array{45}, Channels: pq.StringArray{"in_app"}, IsEnabled: true},
+		{UserID: b.ID, EventType: "class", RemindBeforeMinutes: pq.Int32Array{120}, Channels: pq.StringArray{"in_app"}},
+	} {
+		must(f.db.Create(&rs).Error)
+	}
+	must(f.db.Model(&model.ReminderSetting{}).Where("user_id = ? AND event_type = 'class'", b.ID).Update("is_enabled", false).Error)
+	svc := NewLessonReminderService(f.db, nil)
+	offsets, err := svc.configuredReminderOffsets(ctx)
+	must(err)
+	if want := []int{15, 30, 60}; !reflect.DeepEqual(offsets, want) {
+		t.Fatalf("configuredReminderOffsets = %v, muốn %v", offsets, want)
+	}
+
+	class := model.Class{Name: "Binding", Status: "active"}
+	must(f.db.Create(&class).Error)
+	start := time.Date(2026, 10, 15, 3, 0, 0, 0, time.UTC) // 10:00 giờ Việt Nam
+	sessionID := uuid.New()
+	must(f.db.Exec(`INSERT INTO class_sessions (id,class_id,session_number,date,start_time,end_time,status)
+  VALUES (?, ?, 1, '2026-10-15', '10:00', '11:00', 'scheduled')`, sessionID, class.ID).Error)
+	found := func(now time.Time, offsets []int) bool {
+		t.Helper()
+		list, err := svc.dueOccurrences(ctx, now, offsets)
+		must(err)
+		for _, o := range list {
+			if o.ID == sessionID {
+				if !o.StartsAt.Equal(start) {
+					t.Fatalf("starts_at = %v, muốn %v", o.StartsAt, start)
+				}
+				return true
+			}
+		}
+		return false
+	}
+	if !found(start.Add(-60*time.Minute), []int{15, 60}) {
+		t.Error("T−60 với mốc [15 60] phải trả buổi học")
+	}
+	if found(start.Add(-60*time.Minute), []int{15}) {
+		t.Error("T−60 mà không ai cấu hình 60 thì không được trả buổi học")
+	}
+	if found(start.Add(-40*time.Minute), []int{15, 60}) {
+		t.Error("giữa hai mốc thì không được trả buổi học")
+	}
+	if !found(start.Add(time.Minute), []int{15}) {
+		t.Error("vừa tới giờ bắt đầu phải trả buổi học (nhắc Đến giờ vào học)")
 	}
 }
