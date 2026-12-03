@@ -11,6 +11,7 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -24,6 +25,10 @@ type OpenDesignWorkspace struct {
 	db      *gorm.DB
 	quiz    *QuizService
 	content *LessonContentService
+	// Tuỳ chọn, gắn qua WithLessonSources (open_design_lesson_sources.go).
+	exercises *ExerciseService
+	subtitles designSubtitleStore
+	tables    sync.Map // tên bảng -> có tồn tại không (schema chỉ đổi lúc khởi động)
 }
 
 func NewOpenDesignWorkspace(db *gorm.DB, quiz *QuizService, content *LessonContentService) *OpenDesignWorkspace {
@@ -129,6 +134,7 @@ func (w *OpenDesignWorkspace) Lesson(ctx context.Context, teacher, lessonID uuid
 		return nil, err
 	}
 	budget := designToolOutputLimit
+	lessonTranscriptUsed := false // lời thoại lưu theo bài giảng chỉ gắn vào video đầu tiên
 	for _, c := range contents {
 		item := DesignLessonContentBrief{Type: c.Type}
 		if c.Title != nil {
@@ -139,6 +145,11 @@ func (w *OpenDesignWorkspace) Lesson(ctx context.Context, teacher, lessonID uuid
 			item.Text = clip(designPlainText(*c.ArticleBody), max(budget, 0))
 		case c.Type == model.LessonContentTypeQuiz && c.QuizID != nil:
 			item.Text = w.quizDigest(ctx, *c.QuizID)
+		case c.Type == model.LessonContentTypeVideo:
+			item.Text = w.videoTranscript(ctx, lesson.ID, c, max(budget, 0), !lessonTranscriptUsed)
+			lessonTranscriptUsed = true
+		case c.Type == model.LessonContentTypeExercise && c.ExerciseID != nil:
+			item.Text = w.exerciseDigest(ctx, *c.ExerciseID, max(budget, 0))
 		}
 		budget -= len([]rune(item.Text))
 		brief.Contents = append(brief.Contents, item)
@@ -173,10 +184,12 @@ type DesignSaveResult struct {
 	CourseTitle string `json:"course_title"`
 	ContentID   string `json:"content_id"`
 	QuizID      string `json:"quiz_id,omitempty"`
+	ExerciseID  string `json:"exercise_id,omitempty"`
 }
 
-// Save ghi bản nháp vào bài giảng: quiz -> Quiz + câu hỏi + nội dung bài loại quiz; slides -> nội dung bài loại
-// article (HTML đơn giản, render qua sanitize-html phía web).
+// Save ghi bản nháp vào bài giảng: quiz -> Quiz + câu hỏi + nội dung bài loại quiz; slides / dàn ý / bài đọc ->
+// nội dung bài loại article (HTML đơn giản, render qua sanitize-html phía web); bài tập lập trình -> bài tập + test
+// + nội dung bài loại exercise. Chỉ handler Save gọi hàm này, sau khi giáo viên bấm xác nhận lưu.
 func (w *OpenDesignWorkspace) Save(ctx context.Context, teacher, lessonID uuid.UUID, artifact *TeachingArtifact) (*DesignSaveResult, error) {
 	if err := ValidateTeachingArtifact(artifact); err != nil {
 		return nil, err
@@ -217,7 +230,16 @@ func (w *OpenDesignWorkspace) Save(ctx context.Context, teacher, lessonID uuid.U
 		result.ContentID, result.QuizID = content.ID.String(), quiz.ID.String()
 		return result, nil
 	}
+	if artifact.Kind == "exercise" {
+		return w.saveExercise(ctx, teacher, lesson.ID, title, artifact.Exercise, result)
+	}
 	body := renderSlidesArticle(artifact)
+	switch artifact.Kind {
+	case "outline":
+		body = renderOutlineArticle(artifact.Outline)
+	case "reading":
+		body = renderReadingArticle(artifact.Reading)
+	}
 	content, err := w.content.CreateContent(ctx, lesson.ID, teacher, false, dto.CreateLessonContentDTO{Type: model.LessonContentTypeArticle, Title: &title, ArticleBody: &body})
 	if err != nil {
 		return nil, err

@@ -662,6 +662,7 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 		"current_artifact": input.Current,
 	}
 	if ws := studioWorkspacePayload(ctx, workspace, teacher, input.LessonID, input.Prompt, input.LessonIDs...); ws != nil {
+		addStudioTeachingMaterial(ctx, workspace, teacher, ws) // buổi live đã dạy + tình hình lớp (open_design_material.go)
 		payload["workspace"] = ws
 	}
 	var out harnessStudioResult
