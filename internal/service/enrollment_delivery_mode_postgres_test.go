@@ -31,7 +31,7 @@ func TestGetMyEnrollments_CarriesCourseDeliveryModeWithoutExtraQueries(t *testin
 	svc := NewEnrollmentService(enrollRepo, repository.NewCourseRepository(f.db), repository.NewLessonRepository(f.db), repository.NewVideoUploadRepository(f.db))
 
 	queries.Store(0)
-	res, err := svc.GetMyEnrollments(context.Background(), student.ID, 1, 20)
+	res, err := svc.GetMyEnrollments(context.Background(), student.ID, "", 1, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestGetMyEnrollments_CarriesCourseDeliveryModeWithoutExtraQueries(t *testin
 	enrollInCourse(t, f.db, student.ID, f.course(owner).ID)
 	enrollInCourse(t, f.db, student.ID, markCohort(t, f.db, f.course(owner)).ID)
 	queries.Store(0)
-	res, err = svc.GetMyEnrollments(context.Background(), student.ID, 1, 20)
+	res, err = svc.GetMyEnrollments(context.Background(), student.ID, "", 1, 20)
 	if err != nil || len(res.Enrollments) != 4 {
 		t.Fatalf("danh sách: %d ghi danh, err=%v", len(res.Enrollments), err)
 	}

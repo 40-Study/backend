@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"time"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"study.com/v1/internal/dto"
 	"study.com/v1/internal/service"
 )
 
@@ -107,7 +110,23 @@ func (h *ParentDashboardHandler) GetChildSchedule(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_INVALID_ID", "message": "ID học sinh không hợp lệ."})
 	}
 
-	schedule, err := h.svc.GetChildSchedule(c.Context(), parentID, childID)
+	q := dto.ChildScheduleQuery{Page: c.QueryInt("page", 1), PageSize: c.QueryInt("page_size", 0)}
+	for _, p := range []struct {
+		name string
+		dst  *time.Time
+	}{{"from", &q.From}, {"to", &q.To}} {
+		raw := c.Query(p.name)
+		if raw == "" {
+			continue
+		}
+		d, err := time.Parse("2006-01-02", raw)
+		if err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_VALIDATION", "message": "Ngày phải có dạng YYYY-MM-DD."})
+		}
+		*p.dst = d
+	}
+
+	schedule, err := h.svc.GetChildScheduleRange(c.Context(), parentID, childID, q)
 	if err != nil {
 		return RespondServiceError(c, err, internalErrorMessage)
 	}

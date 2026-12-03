@@ -100,12 +100,29 @@ type ChildUpcomingSessionDto struct {
 	StartTime     string    `json:"start_time"`
 	EndTime       string    `json:"end_time"`
 	Room          string    `json:"room,omitempty"`
+	// InstructorID/InstructorName: giảng viên dạy buổi này (giảng viên dạy thay nếu có, không thì giảng viên chính của lớp),
+	// để phụ huynh nhắn giáo viên mà không phải gọi thêm API chi tiết lớp. Vắng khi lớp chưa có giảng viên.
+	InstructorID   string `json:"instructor_id,omitempty"`
+	InstructorName string `json:"instructor_name,omitempty"`
+}
+
+// ChildScheduleQuery: tham số của GET /parent/children/:id/schedule. From/To là ngày (giờ VN), zero = không giới hạn;
+// Page/PageSize phân trang upcoming_sessions (mặc định 1 và 20, tối đa 100).
+type ChildScheduleQuery struct {
+	From     time.Time
+	To       time.Time
+	Page     int
+	PageSize int
 }
 
 // ChildScheduleResponseDto - Response cho lịch học
 type ChildScheduleResponseDto struct {
 	WeeklySchedule   []ChildScheduleItemDto    `json:"weekly_schedule"`
 	UpcomingSessions []ChildUpcomingSessionDto `json:"upcoming_sessions"`
+	// UpcomingTotal: tổng số buổi sắp tới khớp bộ lọc (mọi trang); Page/PageSize của upcoming_sessions.
+	UpcomingTotal int64 `json:"upcoming_total"`
+	Page          int   `json:"page"`
+	PageSize      int   `json:"page_size"`
 }
 
 // ChildAttendanceDto - Điểm danh
@@ -151,7 +168,7 @@ type ChildAssignmentDto struct {
 	BestVerdict     *string    `json:"best_verdict,omitempty"`
 	TestCasesPassed int        `json:"test_cases_passed"`
 	TotalTestCases  int        `json:"total_test_cases"`
-	BestScore       int        `json:"best_score"` // 0..100 of the best submission, late penalty applied
+	BestScore       *int       `json:"best_score,omitempty"` // 0..100 of the best submission, late penalty applied; chỉ có khi phụ huynh được xem điểm (can_view_grades)
 	SubmissionCount int        `json:"submission_count"`
 	LastSubmittedAt *time.Time `json:"last_submitted_at,omitempty"`
 }

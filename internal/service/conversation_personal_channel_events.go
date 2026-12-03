@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"time"
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
 	"study.com/v1/internal/socket"
 )
 
@@ -31,11 +33,13 @@ func (s *ConversationService) publishNewMessageToParticipants(ctx context.Contex
 		}
 	}
 	for _, p := range recipients {
+		s.recordNewMessageNotice(p, msg, preview)
 		s.notifier.SendToUser(p.UserID, socket.EventConversationNewMessage, socket.ConversationNewMessagePayload{
 			ConversationID:  msg.ConversationID,
 			MessageID:       msg.ID,
 			SenderID:        msg.SenderID,
 			SenderName:      msg.SenderName,
+			SenderFullName:  msg.SenderFullName,
 			Type:            msg.Type,
 			Preview:         preview,
 			AttachmentCount: len(msg.Attachments),
@@ -58,5 +62,37 @@ func (s *ConversationService) publishConversationCreated(conv *model.Conversatio
 			continue
 		}
 		s.notifier.SendToUser(p.UserID, socket.EventConversationCreated, payload)
+	}
+}
+
+// recordNewMessageNotice ghi thông báo new_message (gộp theo hội thoại) cho người nhận KHÔNG online và không tắt tiếng hội thoại.
+// Trước đây tin nhắn chỉ có sự kiện realtime nên người đang tắt app không thấy gì trong danh sách thông báo (Discord bug-report).
+// Người đang online đã nhận conversation_new_message nên không ghi thêm. Lỗi chỉ log: tin đã gửi xong.
+func (s *ConversationService) recordNewMessageNotice(p repository.ParticipantRecipient, msg dto.MessageResponse, preview string) {
+	if s.messageNotices == nil || p.IsMuted || (s.notifier != nil && s.notifier.IsUserOnline(p.UserID)) {
+		return
+	}
+	sender := msg.SenderName
+	if msg.SenderFullName != nil && *msg.SenderFullName != "" {
+		sender = *msg.SenderFullName
+	}
+	content := preview
+	if content == "" && len(msg.Attachments) > 0 {
+		content = "Đã gửi tệp đính kèm"
+	}
+	if content == "" {
+		content = "Bạn có tin nhắn mới"
+	}
+	data, err := json.Marshal(map[string]any{
+		"conversation_id": msg.ConversationID,
+		"message_id":      msg.ID,
+		"sender_id":       msg.SenderID,
+		"sender_name":     sender,
+	})
+	if err != nil {
+		return
+	}
+	if err := s.messageNotices.UpsertConversationMessageNotice(p.UserID, msg.ConversationID, "Tin nhắn mới từ "+sender, content, data); err != nil {
+		log.Printf("[conversation] không ghi được thông báo tin nhắn mới cho %s: %v", p.UserID, err)
 	}
 }

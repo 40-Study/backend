@@ -931,6 +931,9 @@ func (h *QuizHandler) SaveAnswer(c *fiber.Ctx) error {
 		if errors.Is(err, service.ErrQuizAttemptNotFound) {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "Attempt not found"})
 		}
+		if errors.Is(err, service.ErrQuizAttemptAlreadySubmitted) {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"code": "QUIZ_ATTEMPT_ALREADY_SUBMITTED", "message": "Bài làm đã nộp, không lưu thêm đáp án"})
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to save answer",
 			"error":   err.Error(),

@@ -2224,6 +2224,42 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
 
 ---
 
+### Sửa lỗi từ forum bug-report: phụ huynh, lời mời, tin nhắn, lịch (03/12/2026)
+
+- `GET /api/parent/children/:id/schedule`: mỗi phần tử `upcoming_sessions` thêm `instructor_id`, `instructor_name` (giảng
+  viên dạy buổi đó: giảng viên dạy thay của buổi nếu có, không thì giảng viên chính của lớp; vắng khi lớp chưa có giảng viên).
+  Query mới: `from`, `to` (`YYYY-MM-DD`, giờ Việt Nam; `from` sớm hơn hôm nay coi như hôm nay), `page`, `page_size`
+  (mặc định 20, tối đa 100). Response thêm `upcoming_total` (tổng buổi khớp bộ lọc), `page`, `page_size`. Không gửi tham số
+  thì như cũ: 20 buổi sắp tới gần nhất. Ngày sai định dạng: `400 ERR_VALIDATION`; `to` trước `from`: `400 ERR_INVALID_DATE_RANGE`.
+- `GET /api/me/timetable`, lịch của con (`/parent/children/:id/schedule`, `/timetable`) và kiểm trùng lịch học viên: **đổi hành
+  vi**, bỏ buổi và lịch của lớp đã lưu trữ (`status = archived`), khớp với chi tiết buổi vốn đã chặn lớp lưu trữ. Thời khoá
+  biểu có cache 15 phút nên có thể còn thấy lớp vừa lưu trữ trong lúc đó.
+- `GET /api/parent/children/:id/assignments`: `best_score` chỉ có khi phụ huynh có `can_view_grades` (như API chi tiết bài
+  tập); không có quyền thì vắng khoá này. `test_cases_passed`/`total_test_cases` giữ nguyên.
+- `GET /api/invitations/pending`: **đổi dạng phần tử** thành `{ id, student_user_id, relationship, status, message?, created_at,
+  expires_at, student: { id, user_name, full_name?, avatar_url? } }`. Không còn `token_hash`, `invitee_email` và các trường
+  nội bộ. Lời mời đã quá `expires_at` không còn trong danh sách.
+- `GET /api/invitations/sent`: không còn `token_hash`; lời mời `invited`/`pending` đã quá hạn trả `status: "expired"`.
+- `POST /api/invitations/:id/respond`, `POST /api/invitations/:id/revoke`: lỗi có status và `code` riêng thay vì luôn `400`
+  kèm câu lỗi thô: `404 ERR_NOT_FOUND`, `409 INVITATION_EXPIRED`, `409 INVITATION_NOT_ACTIVE` (đã phản hồi/thu hồi),
+  `403 INVITATION_NOT_FOR_YOU`, `403 INVITATION_NOT_OWNER` (thu hồi lời mời của người khác), `400 ERR_VALIDATION`. Lỗi không
+  xác định của mọi route `/invitations/*`: `500 ERR_INTERNAL`, không lộ chuỗi lỗi nội bộ.
+- `/api/notifications/*`: lỗi không xác định trả `500 ERR_INTERNAL`; body hỏng `400 ERR_INVALID_REQUEST`; id sai
+  `400 ERR_INVALID_ID`; không tìm thấy `404 ERR_NOT_FOUND`.
+- `GET /api/enrollments?status=`: nay được áp dụng. `active` = chưa học xong và chưa hết hạn truy cập; `completed` = đã học
+  xong. Không gửi thì trả mọi ghi danh như cũ; giá trị khác: `400 ERR_INVALID_STATUS`. Ghi danh đã hoàn tiền bị xoá mềm nên
+  không bao giờ có trong danh sách.
+- `POST /api/attempts/:attemptId/save-answer`: lượt đã nộp trả `409 QUIZ_ATTEMPT_ALREADY_SUBMITTED`, không ghi nháp.
+- Sự kiện WebSocket `conversation_new_message` (kênh `user:<id>`): thêm `sender_full_name` (họ tên người gửi, như
+  `sender_full_name` của gói `conversation_message`; vắng khi chưa có họ tên). `sender_name` vẫn là tên đăng nhập.
+- Thông báo mới `notification_type = new_message`: ghi cho thành viên hội thoại **không online** và không tắt tiếng hội thoại
+  khi có tin mới. Mỗi hội thoại chỉ một thông báo chưa đọc: tin sau cập nhật `title` ("Tin nhắn mới từ {tên}"), `content`
+  (trích tin), đưa lên đầu và tăng `data.message_count`. `reference_type = conversation`, `reference_id` = id hội thoại;
+  `data = { conversation_id, message_id, sender_id, sender_name, message_count }`. `POST /api/conversations/:id/read` đánh
+  dấu thông báo này đã đọc.
+- Điểm danh: giáo viên sửa trạng thái khỏi `absent`/`late` thì thông báo `child_absent`/`child_late` của buổi đó bị xoá khỏi
+  danh sách thông báo của phụ huynh; đổi giữa vắng và muộn thì thông báo cũ bị thay bằng thông báo mới.
+
 ## Phân tích tính năng còn thiếu
 
 ### 1. SCHEDULING & TIMETABLE (Lịch học)

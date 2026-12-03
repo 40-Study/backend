@@ -1262,7 +1262,7 @@ func (s *ScheduleService) myClassIDs(ctx context.Context, userID uuid.UUID, role
 	var classIDs []uuid.UUID
 	var err error
 	if role == "TEACHER" {
-		classIDs, err = s.repo.GetTeacherClassIDs(ctx, userID)
+		classIDs, err = s.repo.GetTeacherScheduleClassIDs(ctx, userID)
 	} else {
 		classIDs, err = s.repo.GetStudentClassIDs(ctx, userID)
 	}

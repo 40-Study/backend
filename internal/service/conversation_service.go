@@ -75,6 +75,19 @@ type ConversationService struct {
 	// attachments: tệp đính kèm tin nhắn (gắn khi gửi, presigned URL khi đọc), nối bằng SetMessageAttachments.
 	// nil = chưa bật: tin kèm attachments bị từ chối 503, file_url trả nguyên giá trị đã lưu.
 	attachments *MessageAttachmentService
+	// messageNotices: thông báo new_message cho người nhận offline, nối bằng SetMessageNoticeStore. nil = không ghi.
+	messageNotices MessageNoticeStore
+}
+
+// MessageNoticeStore: phần NotificationRepository ghi/đánh dấu thông báo tin nhắn mới (gộp theo hội thoại).
+type MessageNoticeStore interface {
+	UpsertConversationMessageNotice(userID, convID uuid.UUID, title, content string, data []byte) error
+	MarkConversationMessageNoticesRead(userID, convID uuid.UUID) error
+}
+
+// SetMessageNoticeStore bật thông báo new_message (setter để không đổi chữ ký NewConversationService).
+func (s *ConversationService) SetMessageNoticeStore(store MessageNoticeStore) {
+	s.messageNotices = store
 }
 
 // SetMessageAttachments bật gửi/đọc tệp đính kèm tin nhắn.
@@ -234,7 +247,15 @@ func (s *ConversationService) MarkAsRead(ctx context.Context, userID, convID uui
 		return nil
 	}
 
-	return s.participantRepo.MarkAsRead(ctx, convID, userID, lastMsg.ID)
+	if err := s.participantRepo.MarkAsRead(ctx, convID, userID, lastMsg.ID); err != nil {
+		return err
+	}
+	if s.messageNotices != nil {
+		if err := s.messageNotices.MarkConversationMessageNoticesRead(userID, convID); err != nil {
+			log.Printf("[conversation] không đánh dấu đã đọc thông báo tin nhắn của hội thoại %s: %v", convID, err)
+		}
+	}
+	return nil
 }
 
 func (s *ConversationService) MuteConversation(ctx context.Context, userID, convID uuid.UUID, muted bool) error {

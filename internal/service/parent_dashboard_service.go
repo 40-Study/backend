@@ -20,6 +20,7 @@ type ParentDashboardServiceInterface interface {
 	GetChildCourses(ctx context.Context, parentID, childID uuid.UUID, page, pageSize int) (*dto.ChildCoursesResponseDto, error)
 	GetChildGrades(ctx context.Context, parentID, childID uuid.UUID) (*dto.ChildGradesResponseDto, error)
 	GetChildSchedule(ctx context.Context, parentID, childID uuid.UUID) (*dto.ChildScheduleResponseDto, error)
+	GetChildScheduleRange(ctx context.Context, parentID, childID uuid.UUID, q dto.ChildScheduleQuery) (*dto.ChildScheduleResponseDto, error)
 	GetChildTimetable(ctx context.Context, parentID, childID uuid.UUID) (*dto.TimetableResponseDTO, error)
 	GetChildAttendance(ctx context.Context, parentID, childID uuid.UUID, page, pageSize int) (*dto.ChildAttendanceResponseDto, error)
 	// status rỗng = mọi bài; khác rỗng phải là một trạng thái của ChildAssignmentDto (sai -> 400).
@@ -278,103 +279,109 @@ func (s *ParentDashboardService) GetChildGrades(ctx context.Context, parentID, c
 	}, nil
 }
 
-// childUpcomingSessionsCap: số buổi sắp tới tối đa trả về (và tối đa lấy từ mỗi lớp) ở lịch của con.
-const childUpcomingSessionsCap = 20
+// childUpcomingSessionsCap: số buổi sắp tới mặc định mỗi trang ở lịch của con; childUpcomingSessionsMax: tối đa khi client xin.
+const (
+	childUpcomingSessionsCap = 20
+	childUpcomingSessionsMax = 100
+)
 
+// GetChildSchedule: lịch của con, trang đầu buổi sắp tới (giữ cho các nơi gọi cũ như công cụ AI).
 func (s *ParentDashboardService) GetChildSchedule(ctx context.Context, parentID, childID uuid.UUID) (*dto.ChildScheduleResponseDto, error) {
-	_, err := s.verifyParentChildRelation(ctx, parentID, childID)
-	if err != nil {
+	return s.GetChildScheduleRange(ctx, parentID, childID, dto.ChildScheduleQuery{})
+}
+
+// GetChildScheduleRange: lịch tuần + buổi sắp tới của con trong khoảng ngày, phân trang. Mỗi buổi kèm giảng viên dạy buổi đó.
+// Trước đây upcoming_sessions bị cắt cứng ở 20 buổi, không lọc ngày, không có instructor_id (Discord bug-report).
+func (s *ParentDashboardService) GetChildScheduleRange(ctx context.Context, parentID, childID uuid.UUID, q dto.ChildScheduleQuery) (*dto.ChildScheduleResponseDto, error) {
+	if !q.From.IsZero() && !q.To.IsZero() && q.To.Before(q.From) {
+		return nil, apperr.BadRequestCode("ERR_INVALID_DATE_RANGE", "Ngày kết thúc phải sau hoặc bằng ngày bắt đầu.")
+	}
+	if _, err := s.verifyParentChildRelation(ctx, parentID, childID); err != nil {
 		return nil, err
 	}
+	page := q.Page
+	if page < 1 {
+		page = 1
+	}
+	pageSize := utils.ClampPageSize(q.PageSize, childUpcomingSessionsCap, childUpcomingSessionsMax)
 
 	classIDs, err := s.scheduleRepo.GetStudentClassIDs(ctx, childID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get student classes: %w", err)
 	}
 
-	weeklySchedule := []dto.ChildScheduleItemDto{}
-	upcomingSessions := []dto.ChildUpcomingSessionDto{}
-
-	if len(classIDs) > 0 {
-		schedules, err := s.scheduleRepo.GetSchedulesByClassIDs(ctx, classIDs)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get schedules: %w", err)
-		}
-
-		for _, sch := range schedules {
-			if !sch.IsActive {
-				continue
-			}
-			className := sch.Class.Name
-			room := ""
-			if sch.Room != nil {
-				room = *sch.Room
-			}
-
-			weeklySchedule = append(weeklySchedule, dto.ChildScheduleItemDto{
-				ClassID:   sch.ClassID.String(),
-				ClassName: className,
-				DayOfWeek: sch.DayOfWeek,
-				StartTime: sch.StartTime.String(),
-				EndTime:   sch.EndTime.String(),
-				Room:      room,
-			})
-		}
-
-		for _, classID := range classIDs {
-			sessions, err := s.scheduleRepo.GetUpcomingSessions(ctx, classID, childUpcomingSessionsCap)
-			if err != nil {
-				continue
-			}
-			now := s.clock()
-			for _, sess := range sessions {
-				// Buổi hôm nay đã qua giờ kết thúc không còn là "sắp tới" (cột status vẫn là scheduled).
-				if effectiveSessionStatus(&sess, now) == model.SessionCompleted {
-					continue
-				}
-				className := sess.Class.Name
-				topic := ""
-				if sess.Topic != nil {
-					topic = *sess.Topic
-				}
-				// Get room from schedule if available
-				room := ""
-				if sess.Schedule != nil && sess.Schedule.Room != nil {
-					room = *sess.Schedule.Room
-				}
-
-				upcomingSessions = append(upcomingSessions, dto.ChildUpcomingSessionDto{
-					ID:            sess.ID.String(),
-					ClassID:       sess.ClassID.String(),
-					ClassName:     className,
-					SessionNumber: sess.SessionNumber,
-					Topic:         topic,
-					Date:          sess.Date,
-					StartTime:     sess.StartTime.String(),
-					EndTime:       sess.EndTime.String(),
-					Room:          room,
-				})
-			}
-		}
+	out := &dto.ChildScheduleResponseDto{
+		WeeklySchedule:   []dto.ChildScheduleItemDto{},
+		UpcomingSessions: []dto.ChildUpcomingSessionDto{},
+		Page:             page,
+		PageSize:         pageSize,
+	}
+	if len(classIDs) == 0 {
+		return out, nil
 	}
 
-	// QA5 Q5-PG-02: sắp theo ngày + giờ bắt đầu trên TOÀN BỘ các lớp, rồi cắt còn childUpcomingSessionsCap buổi
-	// (trước đây nối từng lớp, mỗi lớp 5 buổi, không thứ tự chung).
-	sort.SliceStable(upcomingSessions, func(i, j int) bool {
-		a, b := upcomingSessions[i], upcomingSessions[j]
-		if !a.Date.Equal(b.Date) {
-			return a.Date.Before(b.Date)
+	schedules, err := s.scheduleRepo.GetSchedulesByClassIDs(ctx, classIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get schedules: %w", err)
+	}
+	for _, sch := range schedules {
+		if !sch.IsActive {
+			continue
 		}
-		return a.StartTime < b.StartTime
+		room := ""
+		if sch.Room != nil {
+			room = *sch.Room
+		}
+		out.WeeklySchedule = append(out.WeeklySchedule, dto.ChildScheduleItemDto{
+			ClassID:   sch.ClassID.String(),
+			ClassName: sch.Class.Name,
+			DayOfWeek: sch.DayOfWeek,
+			StartTime: sch.StartTime.String(),
+			EndTime:   sch.EndTime.String(),
+			Room:      room,
+		})
+	}
+
+	// Lọc "đã kết thúc", sắp xếp và phân trang làm trong SQL trên mọi lớp (QA5 Q5-PG-02: thứ tự chung theo ngày + giờ).
+	sessions, total, err := s.scheduleRepo.ListUpcomingSessionsForClasses(ctx, classIDs, repository.UpcomingSessionsQuery{
+		Now: s.clock().In(sessionDayZone), From: q.From, To: q.To, Limit: pageSize, Offset: (page - 1) * pageSize,
 	})
-	if len(upcomingSessions) > childUpcomingSessionsCap {
-		upcomingSessions = upcomingSessions[:childUpcomingSessionsCap]
+	if err != nil {
+		return nil, fmt.Errorf("failed to get upcoming sessions: %w", err)
 	}
-
-	return &dto.ChildScheduleResponseDto{
-		WeeklySchedule:   weeklySchedule,
-		UpcomingSessions: upcomingSessions,
-	}, nil
+	teachers, err := s.scheduleRepo.ClassPrimaryTeachers(ctx, classIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get class teachers: %w", err)
+	}
+	out.UpcomingTotal = total
+	for _, sess := range sessions {
+		topic := ""
+		if sess.Topic != nil {
+			topic = *sess.Topic
+		}
+		room := ""
+		if sess.Schedule != nil && sess.Schedule.Room != nil {
+			room = *sess.Schedule.Room
+		}
+		item := dto.ChildUpcomingSessionDto{
+			ID:            sess.ID.String(),
+			ClassID:       sess.ClassID.String(),
+			ClassName:     sess.Class.Name,
+			SessionNumber: sess.SessionNumber,
+			Topic:         topic,
+			Date:          sess.Date,
+			StartTime:     sess.StartTime.String(),
+			EndTime:       sess.EndTime.String(),
+			Room:          room,
+		}
+		if sess.Substitute != nil && sess.Substitute.ID != uuid.Nil {
+			item.InstructorID, item.InstructorName = sess.Substitute.ID.String(), graderDisplayName(sess.Substitute)
+		} else if t, ok := teachers[sess.ClassID]; ok {
+			item.InstructorID, item.InstructorName = t.ID.String(), graderDisplayName(&t)
+		}
+		out.UpcomingSessions = append(out.UpcomingSessions, item)
+	}
+	return out, nil
 }
 
 func (s *ParentDashboardService) GetChildTimetable(ctx context.Context, parentID, childID uuid.UUID) (*dto.TimetableResponseDTO, error) {
@@ -591,7 +598,12 @@ func (s *ParentDashboardService) GetChildAssignments(ctx context.Context, parent
 
 	items := make([]dto.ChildAssignmentDto, 0, len(assignments))
 	for _, a := range assignments {
-		items = append(items, buildChildAssignmentDto(a, subsByAssignment[a.ID], now))
+		item := buildChildAssignmentDto(a, subsByAssignment[a.ID], now)
+		// Điểm chỉ dành cho phụ huynh có quyền xem điểm, như API chi tiết bài tập (fillSubmissionGrade).
+		if !relation.CanViewGrades {
+			item.BestScore = nil
+		}
+		items = append(items, item)
 	}
 
 	counts, err := s.submissionRepo.StudentClassAssignmentStats(ctx, childID, now)
@@ -658,7 +670,8 @@ func buildChildAssignmentDto(a model.Assignment, subs []model.Submission, now ti
 	item.BestVerdict = &verdict
 	item.TestCasesPassed = best.TestCasesPassed
 	item.TotalTestCases = best.TotalTestCases
-	item.BestScore = best.Score
+	score := best.Score
+	item.BestScore = &score
 	return item
 }
 

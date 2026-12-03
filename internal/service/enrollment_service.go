@@ -49,7 +49,7 @@ var lessonProgressStatusRank = map[string]int{
 type EnrollmentServiceInterface interface {
 	Enroll(ctx context.Context, userID, courseID uuid.UUID) (*dto.EnrollmentResponseDTO, error)
 	Unenroll(ctx context.Context, userID, courseID uuid.UUID) error
-	GetMyEnrollments(ctx context.Context, userID uuid.UUID, page, pageSize int) (*dto.EnrollmentListResponseDTO, error)
+	GetMyEnrollments(ctx context.Context, userID uuid.UUID, status string, page, pageSize int) (*dto.EnrollmentListResponseDTO, error)
 	GetEnrollmentDetail(ctx context.Context, id uuid.UUID, userID uuid.UUID) (*dto.EnrollmentDetailDTO, error)
 	// UpdateLessonProgress ghi tien do xem video cho mot bai hoc.
 	//
@@ -242,13 +242,18 @@ func (s *EnrollmentService) Unenroll(ctx context.Context, userID, courseID uuid.
 	return s.courseRepo.IncrementTotalStudents(ctx, courseID, -1)
 }
 
-func (s *EnrollmentService) GetMyEnrollments(ctx context.Context, userID uuid.UUID, page, pageSize int) (*dto.EnrollmentListResponseDTO, error) {
+// GetMyEnrollments: ghi danh của người dùng, mới nhất trước. status: "" (tất cả), "active" hoặc "completed"
+// (repository.EnrollmentListStatus*); giá trị khác trả 400 ERR_INVALID_STATUS thay vì lặng lẽ bỏ qua như trước.
+func (s *EnrollmentService) GetMyEnrollments(ctx context.Context, userID uuid.UUID, status string, page, pageSize int) (*dto.EnrollmentListResponseDTO, error) {
+	if status != "" && !repository.IsEnrollmentListStatus(status) {
+		return nil, apperr.BadRequestCode("ERR_INVALID_STATUS", "Trạng thái lọc không hợp lệ. Dùng active hoặc completed.")
+	}
 	if page < 1 {
 		page = 1
 	}
 	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
-	enrollments, total, err := s.enrollmentRepo.GetByUserID(ctx, userID, page, pageSize)
+	enrollments, total, err := s.enrollmentRepo.GetByUserIDWithStatus(ctx, userID, status, page, pageSize)
 	if err != nil {
 		return nil, err
 	}

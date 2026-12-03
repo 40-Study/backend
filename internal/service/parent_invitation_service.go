@@ -31,7 +31,7 @@ type ParentInvitationServiceInterface interface {
 	InviteParent(ctx context.Context, studentUserID uuid.UUID, req dto.InviteParentRequestDto) (*dto.InviteParentResponseDto, error)
 	ValidateInvitationToken(ctx context.Context, token string) (*model.ParentInvitation, error)
 	RespondToInvitation(ctx context.Context, invitationID uuid.UUID, parentUserID uuid.UUID, action string) error
-	GetPendingInvitations(ctx context.Context, studentUserID uuid.UUID) ([]model.ParentInvitation, error)
+	GetPendingInvitations(ctx context.Context, parentUserID uuid.UUID) ([]dto.PendingInvitationDto, error)
 	GetSentInvitations(ctx context.Context, studentUserID uuid.UUID) ([]model.ParentInvitation, error)
 	RevokeInvitation(ctx context.Context, invitationID uuid.UUID, studentID uuid.UUID) error
 	LinkInvitationToNewUser(ctx context.Context, email string, userID uuid.UUID) error
@@ -238,11 +238,11 @@ func (s *ParentInvitationService) RespondToInvitation(
 		return err
 	}
 	if invitation == nil {
-		return errors.New("lời mời không tồn tại")
+		return errInvitationNotFound
 	}
 	// check xem lời mời có đang ỏw trạng thái pending hoặc invited hay không
 	if invitation.Status != model.ParentInvitationStatusPending && invitation.Status != model.ParentInvitationStatusInvited {
-		return errors.New("lời mời đã được phản hồi hoặc không còn hiệu lực")
+		return errInvitationNotActive
 	}
 	// check xem lời mời có hết hạn hay không
 	if invitation.ExpiresAt.Before(time.Now()) {
@@ -253,7 +253,7 @@ func (s *ParentInvitationService) RespondToInvitation(
 			return err
 		}
 		invitation.RespondedAt = &now
-		return errors.New("lời mời đã hết hạn")
+		return errInvitationExpired
 	}
 	// Lời mời có dành cho người đang bấm không. Review PR #81 vòng 2, B-1: lời mời gửi tới email chưa
 	// có tài khoản (InviteeUserID nil) trước đây ai biết ID cũng chấp nhận được (ID lộ qua
@@ -280,7 +280,7 @@ func (s *ParentInvitationService) RespondToInvitation(
 
 	// case accept
 	if action != "accept" {
-		return errors.New("hành động không hợp lệ, chỉ chấp nhận 'accept' hoặc 'reject'")
+		return errInvitationInvalidAction
 	}
 	now := time.Now()
 	// Review PR #81 vòng 2, B-2: đọc-rồi-ghi dòng quan hệ chạy trong transaction giữ CÙNG khoá theo
@@ -312,8 +312,18 @@ func (s *ParentInvitationService) RespondToInvitation(
 	return nil
 }
 
-// errInvitationNotForYou — một lỗi chung cho mọi trường hợp người bấm không phải người được mời.
-var errInvitationNotForYou = errors.New("lời mời này không dành cho bạn")
+// Lỗi nghiệp vụ của /invitations/*: có HTTP status và code ổn định để client rẽ nhánh (trước đây là errors.New, handler trả
+// 400 kèm câu lỗi thô cho mọi trường hợp).
+var (
+	// errInvitationNotForYou — một lỗi chung cho mọi trường hợp người bấm không phải người được mời.
+	errInvitationNotForYou       = apperr.ForbiddenCode("INVITATION_NOT_FOR_YOU", "Lời mời này không dành cho bạn")
+	errInvitationNotFound        = apperr.NotFound("Lời mời không tồn tại")
+	errInvitationNotActive       = apperr.ConflictCode("INVITATION_NOT_ACTIVE", "Lời mời đã được phản hồi hoặc không còn hiệu lực")
+	errInvitationExpired         = apperr.ConflictCode("INVITATION_EXPIRED", "Lời mời đã hết hạn")
+	errInvitationInvalidAction   = apperr.BadRequestCode("ERR_VALIDATION", "Hành động không hợp lệ, chỉ chấp nhận accept hoặc reject")
+	errInvitationRevokeForbidden = apperr.ForbiddenCode("INVITATION_NOT_OWNER", "Bạn không có quyền thu hồi lời mời này")
+	errInvitationNotRevocable    = apperr.ConflictCode("INVITATION_NOT_ACTIVE", "Lời mời đã được phản hồi hoặc không còn hiệu lực, không thể thu hồi")
+)
 
 // isInvitee: lời mời gắn tài khoản thì so id; lời mời theo email thì người bấm phải có email đó
 // (chuẩn hoá hoa/thường, khoảng trắng) và đang giữ vai PARENT.
@@ -418,27 +428,49 @@ func (s *ParentInvitationService) publishInvitationEvent(ctx context.Context, in
 	}
 }
 
-// tìm lời mời đang chờ theo ID học sinh
-func (s *ParentInvitationService) GetPendingInvitations(ctx context.Context, studentUserID uuid.UUID) ([]model.ParentInvitation, error) {
-	user, err := s.userRepo.FindUserByID(ctx, studentUserID)
+// GetPendingInvitations: lời mời phụ huynh (người đăng nhập) còn phải phản hồi, chưa quá hạn, kèm học viên đã mời.
+func (s *ParentInvitationService) GetPendingInvitations(ctx context.Context, parentUserID uuid.UUID) ([]dto.PendingInvitationDto, error) {
+	invitations, err := s.invitationRepo.FindPendingByInviteeUserID(ctx, parentUserID)
 	if err != nil {
 		return nil, err
 	}
-	if user == nil {
-		return nil, errors.New("học sinh không tồn tại")
+	out := make([]dto.PendingInvitationDto, 0, len(invitations))
+	for _, inv := range invitations {
+		item := dto.PendingInvitationDto{
+			ID:            inv.ID,
+			StudentUserID: inv.StudentUserID,
+			Relationship:  inv.Relationship,
+			Status:        inv.Status,
+			Message:       inv.Message,
+			CreatedAt:     inv.CreatedAt,
+			ExpiresAt:     inv.ExpiresAt,
+		}
+		if inv.Student != nil {
+			item.Student = &dto.InvitationStudentDto{
+				ID:        inv.Student.ID,
+				UserName:  inv.Student.UserName,
+				FullName:  inv.Student.FullName,
+				AvatarURL: inv.Student.AvatarURL,
+			}
+		}
+		out = append(out, item)
 	}
-	invitations, err := s.invitationRepo.FindPendingByInviteeUserID(ctx, studentUserID)
-	if err != nil {
-		return nil, err
-	}
-	return invitations, nil
+	return out, nil
 }
 
-// tìm lời mời đã gửi theo ID học sinh
+// GetSentInvitations: lời mời học viên đã gửi. Lời mời còn invited/pending nhưng đã quá expires_at được trả là expired (DB
+// chỉ đổi trạng thái khi có người phản hồi), để client không hiện nó như đang chờ.
 func (s *ParentInvitationService) GetSentInvitations(ctx context.Context, studentUserID uuid.UUID) ([]model.ParentInvitation, error) {
 	invitations, err := s.invitationRepo.FindByStudentUserID(ctx, studentUserID)
 	if err != nil {
 		return nil, err
+	}
+	now := time.Now()
+	for i := range invitations {
+		inv := &invitations[i]
+		if (inv.Status == model.ParentInvitationStatusInvited || inv.Status == model.ParentInvitationStatusPending) && !inv.ExpiresAt.After(now) {
+			inv.Status = model.ParentInvitationStatusExpired
+		}
 	}
 	return invitations, nil
 }
@@ -449,15 +481,15 @@ func (s *ParentInvitationService) RevokeInvitation(ctx context.Context, invitati
 		return err
 	}
 	if invitation == nil {
-		return errors.New("lời mời không tồn tại")
+		return errInvitationNotFound
 	}
 	if invitation.StudentUserID != studentID {
-		return errors.New("bạn không có quyền thu hồi lời mời này")
+		return errInvitationRevokeForbidden
 	}
 
 	// pending hoặc invited mới được thu hồi
 	if invitation.Status != model.ParentInvitationStatusPending && invitation.Status != model.ParentInvitationStatusInvited {
-		return errors.New("lời mời đã được phản hồi hoặc không còn hiệu lực, không thể thu hồi")
+		return errInvitationNotRevocable
 	}
 	now := time.Now()
 	// update trạng thái lời mời thành revoked

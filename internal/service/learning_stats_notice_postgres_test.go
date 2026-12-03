@@ -102,7 +102,8 @@ func TestParentNotices_AbsentLateAchievement(t *testing.T) {
 	w.must(db.Model(&rel2).Update("can_view_attendance", false).Error)
 
 	notifier := NewParentActivityNotifier(repository.NewParentStudentRepository(db), repository.NewUserRepository(db),
-		NewNotificationService(repository.NewNotificationRepository(db), socket.NewNotifier(socket.NewHub())))
+		NewNotificationService(repository.NewNotificationRepository(db), socket.NewNotifier(socket.NewHub()))).
+		WithAttendanceNoticeStore(repository.NewNotificationRepository(db))
 	schedule := NewScheduleService(repository.NewScheduleRepository(db), repository.NewClassRepository(db), repository.NewCourseRepository(db), nil, nil).
 		WithParentNotifier(notifier)
 
@@ -141,13 +142,23 @@ func TestParentNotices_AbsentLateAchievement(t *testing.T) {
 	if _, err := schedule.UpdateAttendance(ctx, sess.ID, attID, dto.UpdateSessionAttendanceDTO{Status: &late, LateMinutes: &minutes}, w.teacher.ID, false); err != nil {
 		t.Fatal(err)
 	}
+	// Đổi vắng -> muộn: child_absent cũ bị gỡ, chỉ còn child_late của buổi này.
 	got = w.noticesOf(w.parent.ID)
-	if len(got) != 2 || got[1].NotificationType != model.NotificationTypeChildLate {
-		t.Fatalf("muốn thêm đúng 1 child_late, nhận %+v", got)
+	if len(got) != 1 || got[0].NotificationType != model.NotificationTypeChildLate {
+		t.Fatalf("muốn chỉ còn 1 child_late (child_absent cũ đã gỡ), nhận %+v", got)
 	}
-	w.must(json.Unmarshal(got[1].Data, &data))
+	w.must(json.Unmarshal(got[0].Data, &data))
 	if data["late_minutes"] != float64(15) {
 		t.Errorf("late_minutes: %v", data)
+	}
+
+	// Discord bug-report: sửa muộn -> có mặt thì phụ huynh không còn thông báo "Con đi học muộn" của buổi đó.
+	present := "present"
+	if _, err := schedule.UpdateAttendance(ctx, sess.ID, attID, dto.UpdateSessionAttendanceDTO{Status: &present}, w.teacher.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got = w.noticesOf(w.parent.ID); len(got) != 0 {
+		t.Fatalf("sửa thành có mặt: phụ huynh vẫn còn %+v", got)
 	}
 
 	// Huy hiệu: cả hai phụ huynh (đều có quyền xem tiến độ) nhận child_achievement.

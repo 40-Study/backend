@@ -433,6 +433,14 @@ func RunPostMigrations(db *gorm.DB) error {
 				"status", model.FriendshipStatuses),
 		},
 		{
+			// Discord bug-report (tin nhắn mới không tạo thông báo): mỗi (người nhận, hội thoại) chỉ một thông báo new_message
+			// CHƯA ĐỌC. Index một phần là đích ON CONFLICT của NotificationRepository.UpsertConversationMessageNotice, nên hai
+			// tin tới cùng lúc không tạo hai dòng.
+			name: "uq_notifications_new_message_unread",
+			sql: `CREATE UNIQUE INDEX IF NOT EXISTS uq_notifications_new_message_unread
+				ON notifications (user_id, reference_id) WHERE notification_type = 'new_message' AND is_read = false`,
+		},
+		{
 			// Mỗi CẶP học viên đúng một dòng, bất kể chiều gửi: chặn trùng hai chiều (A->B và B->A cùng lúc)
 			// ở tầng DB. GORM không khai báo được index biểu thức nên tạo ở đây.
 			name: "uq_friendships_pair (friends)",
