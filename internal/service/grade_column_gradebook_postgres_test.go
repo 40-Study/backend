@@ -291,8 +291,15 @@ func TestGradebook_ListsEveryActiveMemberWithEmptyGrades(t *testing.T) {
 			t.Fatalf("học viên có điểm: %+v", fg)
 		}
 	}
-	if len(fgs) != 3 {
-		t.Fatalf("số dòng tổng kết %d, muốn 3 (2 đang học + người đã nghỉ có điểm)", len(fgs))
+	// Bug 04/12/2026: người đã nghỉ (dù còn điểm) không có tổng kết/xếp hạng: sổ điểm vẫn hiện họ ở trên, còn tổng
+	// kết chỉ gồm học viên đang học.
+	for _, fg := range fgs {
+		if fg.StudentID == dropped.ID {
+			t.Fatalf("người đã nghỉ vẫn có dòng tổng kết: %+v", fg)
+		}
+	}
+	if len(fgs) != 2 {
+		t.Fatalf("số dòng tổng kết %d, muốn 2 (chỉ học viên đang học)", len(fgs))
 	}
 }
 
