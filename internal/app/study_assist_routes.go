@@ -85,6 +85,7 @@ func registerStudyAssistRoutes(app *fiber.App, res *Resources, repos *Repositori
 		}
 		return names
 	})
+	registerStudyInterventionRoutes(app, res, repos, services, permissions, access, assist)
 	router.SetupStudyAssistRoutes(app.Group("/api"), res.Config, res.Redis, h)
 	router.SetupStudyTranscriptIngestRoute(app.Group("/api"), handler.NewStudyTranscriptIngestHandler(assist))
 	router.SetupStudyAINotesRoutes(app.Group("/api"), res.Config, res.Redis, handler.NewStudyAINotesHandler(services.Livestream, permissions))

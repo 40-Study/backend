@@ -305,6 +305,12 @@ func Migrate(db *gorm.DB) error {
 		// ===== 33. Chi nhánh / phòng của tổ chức (GD1 B1d, không FK) =====
 		&model.OrgBranch{},
 		&model.OrgRoom{},
+
+		// ===== 34. Study assist analytics: attention bins, intervention quizzes, transcript/chapter archive =====
+		&model.SessionAttentionBin{},
+		&model.SessionQuizIntervention{},
+		&model.SessionTranscriptChunk{},
+		&model.SessionChapterSummary{},
 	); err != nil {
 		return err
 	}
