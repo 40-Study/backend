@@ -682,6 +682,10 @@ func (h *QuizHandler) StartQuiz(c *fiber.Ctx) error {
 		if resp, handled := respondQuizGateError(c, err); handled {
 			return resp
 		}
+		// Lỗi nghiệp vụ có mã (vd ERR_QUIZ_MAX_ATTEMPTS) trả đúng status/code để client xử lý theo mã, không so câu chữ.
+		if handled, sendErr := respondIfKnownError(c, err); handled {
+			return sendErr
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to start quiz",
 			"error":   err.Error(),

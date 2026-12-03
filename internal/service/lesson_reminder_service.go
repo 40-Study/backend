@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"study.com/v1/internal/model"
@@ -35,17 +37,131 @@ type reminderOccurrence struct {
 	Status        string
 }
 
+const (
+	// reminderGrace: nhắc chỉ phát trong 2 phút sau mốc (T−offset hoặc giờ bắt đầu). Worker chạy mỗi 30 giây nên đủ bù
+	// một lần lỡ nhịp, mà không bắn một loạt nhắc muộn khi worker sống lại sau thời gian dài.
+	reminderGrace = 2 * time.Minute
+	// reminderMaxOffsetMinutes: phút nhắc trước lớn nhất được xét (7 ngày). Cửa sổ quét = offset lớn nhất đang được cấu
+	// hình, nên phải có trần để một giá trị vô lý (PUT không giới hạn) không bắt mỗi lượt quét đọc lịch nhiều tháng.
+	reminderMaxOffsetMinutes = 7 * 24 * 60
+)
+
+// reminderPref: cấu hình nhắc HIỆU LỰC của một người cho một loại sự kiện.
+type reminderPref struct {
+	enabled bool
+	offsets map[int]bool // phút nhắc trước hợp lệ (1..reminderMaxOffsetMinutes)
+}
+
+// effectiveReminderPref quy dòng reminder_settings (nil = chưa lưu) về cấu hình hiệu lực. Chưa lưu thì dùng đúng mặc
+// định GET /reminders/settings trả về (bật, nhắc trước 15 phút) để màn cài đặt và bộ gửi luôn khớp nhau.
+func effectiveReminderPref(row *model.ReminderSetting) reminderPref {
+	if row == nil {
+		offsets := map[int]bool{}
+		for _, m := range defaultReminderBeforeMinutes {
+			offsets[int(m)] = true
+		}
+		return reminderPref{enabled: true, offsets: offsets}
+	}
+	if !row.IsEnabled {
+		return reminderPref{}
+	}
+	return reminderPref{enabled: true, offsets: validReminderOffsets(row.RemindBeforeMinutes)}
+}
+
+// validReminderOffsets bỏ phút <= 0 (giờ bắt đầu đã có nhắc "Đến giờ vào học" riêng) và phút vượt trần, gộp trùng.
+func validReminderOffsets(minutes []int32) map[int]bool {
+	offsets := map[int]bool{}
+	for _, m := range minutes {
+		if m > 0 && m <= reminderMaxOffsetMinutes {
+			offsets[int(m)] = true
+		}
+	}
+	return offsets
+}
+
+// reminderEventTypeOf: loại cấu hình (reminder_settings.event_type) áp cho một lịch. Buổi học và lịch tuần của lớp (kể
+// cả buổi có phòng live gắn kèm) là "class"; chỉ buổi live lẻ không gắn buổi học mới theo cấu hình "livestream".
+func reminderEventTypeOf(referenceType string) string {
+	if referenceType == "livestream" {
+		return "livestream"
+	}
+	return "class"
+}
+
+// dueReminderOffsets: trong các phút nhắc trước offsets, những phút có mốc T−phút vừa tới (trong reminderGrace) và
+// buổi chưa bắt đầu. Trả tăng dần để thứ tự gửi ổn định.
+func dueReminderOffsets(startsAt, now time.Time, offsets []int) []int {
+	var due []int
+	if !now.Before(startsAt) {
+		return nil
+	}
+	for _, m := range offsets {
+		threshold := startsAt.Add(-time.Duration(m) * time.Minute)
+		if !now.Before(threshold) && now.Sub(threshold) <= reminderGrace {
+			due = append(due, m)
+		}
+	}
+	sort.Ints(due)
+	return due
+}
+
+// reminderLeadText: "15 phút", "1 giờ", "1 giờ 30 phút", "1 ngày"... cho tiêu đề nhắc trước.
+func reminderLeadText(minutes int) string {
+	var parts []string
+	if d := minutes / (24 * 60); d > 0 {
+		parts = append(parts, fmt.Sprintf("%d ngày", d))
+	}
+	if h := minutes % (24 * 60) / 60; h > 0 {
+		parts = append(parts, fmt.Sprintf("%d giờ", h))
+	}
+	if m := minutes % 60; m > 0 || len(parts) == 0 {
+		parts = append(parts, fmt.Sprintf("%d phút", m))
+	}
+	return strings.Join(parts, " ")
+}
+
+// configuredReminderOffsets: mọi phút nhắc trước có thể đến hạn của ai đó (mặc định 15 + phút của mọi cấu hình
+// class/livestream đang bật), tăng dần. Bảng reminder_settings nhỏ (tối đa 4 dòng/người) nên đọc mỗi lượt quét là rẻ;
+// nhờ vậy cửa sổ quét co theo offset lớn nhất thật sự được dùng thay vì luôn quét 7 ngày.
+func (s *LessonReminderService) configuredReminderOffsets(ctx context.Context) ([]int, error) {
+	var configured []int32
+	if err := s.db.WithContext(ctx).Raw(`SELECT DISTINCT m FROM reminder_settings rs, unnest(rs.remind_before_minutes) m
+  WHERE rs.is_enabled AND rs.event_type IN ('class','livestream') AND m > 0 AND m <= ?`, reminderMaxOffsetMinutes).
+		Scan(&configured).Error; err != nil {
+		return nil, fmt.Errorf("read reminder offsets: %w", err)
+	}
+	set := validReminderOffsets(append(append([]int32(nil), defaultReminderBeforeMinutes...), configured...))
+	offsets := make([]int, 0, len(set))
+	for m := range set {
+		offsets = append(offsets, m)
+	}
+	sort.Ints(offsets)
+	return offsets, nil
+}
+
 // Phiên live gắn với một buổi học (tự tạo lúc T-15) được nhắc qua chính buổi đó (reference class_session), không
 // nhắc lần hai qua phiên: id nhắc tất định theo buổi nên tạo phiên giữa chừng không sinh nhắc trùng.
+//
+// Nhắc theo reminder_settings của TỪNG người nhận: loại "class" cho buổi học/lịch tuần, "livestream" cho buổi live lẻ.
+// Chưa lưu cấu hình thì nhắc trước 15 phút (mặc định GET trả về); đã tắt thì không nhận nhắc nào của loại đó (kể cả
+// "Đến giờ vào học"); đã lưu phút khác (vd [60] hoặc [15, 1440]) thì nhắc đúng các mốc đó. Trước đây Sweep bỏ qua
+// reminder_settings và luôn nhắc T−15 nên tắt nhắc hay đổi phút đều không có tác dụng.
 func (s *LessonReminderService) Sweep(ctx context.Context, now time.Time) error {
-	// Look forward 15 minutes and recover a short worker outage. All wall-clock schedules are VN time.
+	offsets, err := s.configuredReminderOffsets(ctx)
+	if err != nil {
+		return err
+	}
+	// Cửa sổ quét: từ 2 phút trước (bù worker lỡ nhịp) tới offset lớn nhất đang được cấu hình; điều kiện EXISTS cuối câu
+	// chỉ giữ lịch có mốc nhắc (giờ bắt đầu hoặc T−offset nào đó) vừa tới, nên lịch xa không kéo về Go mỗi 30 giây.
+	// Mọi giờ trong lịch là giờ Việt Nam.
+	from, to := now.Add(-reminderGrace), now.Add(time.Duration(offsets[len(offsets)-1])*time.Minute)
 	var occurrences []reminderOccurrence
-	err := s.db.WithContext(ctx).Raw(`
+	err = s.db.WithContext(ctx).Raw(`
  WITH occurrences AS (
   SELECT l.id, l.class_id, l.host_id, l.title, l.scheduled_at AS starts_at, 'livestream' AS reference_type, l.status
   FROM livestream_sessions l JOIN classes c ON c.id = l.class_id
   WHERE l.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
-   AND l.status IN ('scheduled','live') AND l.scheduled_at BETWEEN ? AND ?
+   AND l.status IN ('scheduled','live') AND l.scheduled_at BETWEEN @from AND @to
    AND NOT EXISTS (SELECT 1 FROM class_sessions lcs WHERE lcs.livestream_session_id = l.id AND lcs.deleted_at IS NULL)
   UNION ALL
   SELECT cs.id, cs.class_id, cs.substitute_teacher_id, coalesce(cs.topic, c.name),
@@ -53,46 +169,94 @@ func (s *LessonReminderService) Sweep(ctx context.Context, now time.Time) error 
   FROM class_sessions cs JOIN classes c ON c.id = cs.class_id
   WHERE cs.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
    AND cs.status IN ('scheduled','in_progress')
-   AND (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh' BETWEEN ? AND ?
+   AND (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh' BETWEEN @from AND @to
   UNION ALL
   SELECT sc.id, sc.class_id, NULL::uuid, c.name,
    (d.day::date + sc.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'class_schedule', 'scheduled'
   FROM class_schedules sc JOIN classes c ON c.id = sc.class_id
-  CROSS JOIN generate_series((?::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1,
-    (?::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 1, interval '1 day') d(day)
+  CROSS JOIN generate_series((CAST(@from AS timestamptz) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1,
+    (CAST(@to AS timestamptz) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 1, interval '1 day') d(day)
   WHERE sc.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active' AND sc.is_active
    AND extract(dow FROM d.day) = sc.day_of_week AND d.day::date >= sc.effective_from
    AND (sc.effective_until IS NULL OR d.day::date <= sc.effective_until)
    AND NOT EXISTS (SELECT 1 FROM class_sessions cs WHERE cs.schedule_id = sc.id
     AND cs.deleted_at IS NULL AND cs.date = d.day::date)
-   AND (d.day::date + sc.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh' BETWEEN ? AND ?
- ) SELECT * FROM occurrences`, now.Add(-2*time.Minute), now.Add(15*time.Minute),
-		now.Add(-2*time.Minute), now.Add(15*time.Minute), now, now,
-		now.Add(-2*time.Minute), now.Add(15*time.Minute)).Scan(&occurrences).Error
+   AND (d.day::date + sc.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh' BETWEEN @from AND @to
+ ) SELECT * FROM occurrences o
+ WHERE o.starts_at <= @now OR EXISTS (SELECT 1 FROM unnest(CAST(@offsets AS int[])) m
+  WHERE o.starts_at - make_interval(mins => m) BETWEEN @from AND @now)`,
+		map[string]interface{}{"from": from, "to": to, "now": now, "offsets": reminderOffsetsArray(offsets)}).Scan(&occurrences).Error
 	if err != nil {
 		return fmt.Errorf("read lesson reminders: %w", err)
 	}
 	for _, occurrence := range occurrences {
+		// Mốc nhắc của lịch: 0 = "Đến giờ vào học" (đã tới giờ bắt đầu), >0 = các phút nhắc trước vừa tới hạn của
+		// ai đó. Người nhận nào thật sự nhận mốc nào do deliver lọc theo cấu hình của chính họ.
+		var phases []int
+		if !now.Before(occurrence.StartsAt) {
+			phases = []int{0}
+		} else {
+			phases = dueReminderOffsets(occurrence.StartsAt, now, offsets)
+		}
+		if len(phases) == 0 {
+			continue
+		}
 		// Phí sàn: lớp của đối tác đang hết hạn không nhắc giờ học (lớp đang tạm khoá).
 		if classPartnerLocked(ctx, occurrence.ClassID) {
 			continue
 		}
-		phase := 0
-		if now.Before(occurrence.StartsAt) {
-			// Only emit the early notice near its threshold, never several late notices together.
-			if now.Sub(occurrence.StartsAt.Add(-15*time.Minute)) > 2*time.Minute {
-				continue
-			}
-			phase = 15
-		}
-		if err := s.deliver(ctx, occurrence, phase, now); err != nil {
+		if err := s.deliver(ctx, occurrence, phases, now); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *LessonReminderService) deliver(ctx context.Context, occurrence reminderOccurrence, mins int, now time.Time) error {
+// reminderOffsetsArray đổi phút nhắc sang int[] của Postgres.
+func reminderOffsetsArray(offsets []int) pq.Int64Array {
+	arr := make(pq.Int64Array, len(offsets))
+	for i, m := range offsets {
+		arr[i] = int64(m)
+	}
+	return arr
+}
+
+// recipientReminderPrefs đọc cấu hình của loại eventType cho cả danh sách người nhận bằng MỘT câu (không N+1).
+func (s *LessonReminderService) recipientReminderPrefs(ctx context.Context, recipients []uuid.UUID, eventType string) (map[uuid.UUID]reminderPref, error) {
+	prefs := make(map[uuid.UUID]reminderPref, len(recipients))
+	if len(recipients) == 0 {
+		return prefs, nil
+	}
+	var rows []model.ReminderSetting
+	if err := s.db.WithContext(ctx).Where("event_type = ? AND user_id IN ?", eventType, recipients).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("read reminder settings: %w", err)
+	}
+	saved := make(map[uuid.UUID]*model.ReminderSetting, len(rows))
+	for i := range rows {
+		saved[rows[i].UserID] = &rows[i]
+	}
+	for _, userID := range recipients {
+		prefs[userID] = effectiveReminderPref(saved[userID])
+	}
+	return prefs, nil
+}
+
+// wantedReminderPhases: trong các mốc đang đến hạn của lịch, những mốc người này muốn nhận. Mốc 0 (giờ bắt đầu) theo
+// công tắc bật/tắt của loại; mốc >0 phải nằm trong phút nhắc trước người đó đã chọn.
+func wantedReminderPhases(pref reminderPref, phases []int) []int {
+	if !pref.enabled {
+		return nil
+	}
+	var wanted []int
+	for _, phase := range phases {
+		if phase == 0 || pref.offsets[phase] {
+			wanted = append(wanted, phase)
+		}
+	}
+	return wanted
+}
+
+func (s *LessonReminderService) deliver(ctx context.Context, occurrence reminderOccurrence, phases []int, now time.Time) error {
 	var recipients []uuid.UUID
 	// Class membership is authoritative. Never notify other classes enrolled in the same course.
 	err := s.db.WithContext(ctx).Raw(`SELECT DISTINCT u.id FROM users u JOIN (
@@ -107,47 +271,38 @@ func (s *LessonReminderService) deliver(ctx context.Context, occurrence reminder
 	if err != nil {
 		return fmt.Errorf("read reminder recipients: %w", err)
 	}
-	when := occurrence.StartsAt.In(sessionDayZone).Format("15:04 · 02/01")
-	title := "Đến giờ vào học"
-	content := fmt.Sprintf("%s bắt đầu lúc %s. Hãy vào lớp đúng giờ.", occurrence.Title, when)
-	if mins > 0 {
-		title = "Lớp học bắt đầu sau 15 phút"
-		content = fmt.Sprintf("%s · %s. Chuẩn bị vào lớp nhé.", occurrence.Title, when)
+	prefs, err := s.recipientReminderPrefs(ctx, recipients, reminderEventTypeOf(occurrence.ReferenceType))
+	if err != nil {
+		return err
 	}
+	when := occurrence.StartsAt.In(sessionDayZone).Format("15:04 · 02/01")
+	// Khoá chống trùng gồm loại lịch (reference type), id lịch, giờ bắt đầu, người nhận và mốc phút: cùng người có
+	// nhiều mốc (15 và 60) thì mỗi mốc một thông báo, còn worker chạy song song/thử lại cùng mốc không tạo bản trùng.
 	baseKey := fmt.Sprintf("lesson-reminder:%s:%s:%d", occurrence.ReferenceType, occurrence.ID, occurrence.StartsAt.UnixNano())
 	for _, userID := range recipients {
+		wanted := wantedReminderPhases(prefs[userID], phases)
+		if len(wanted) == 0 {
+			continue
+		}
 		// QA4-N10: phụ huynh nhận MỘT nhắc nhở cho MỖI con trong lớp, ghi tên con (2 con cùng lớp thì vẫn phân
 		// biệt được), mở màn chi tiết của con; không nhận quyền vào phòng.
 		children, err := s.parentChildrenInClass(ctx, userID, occurrence.ClassID)
 		if err != nil {
 			return err
 		}
-		for _, child := range children {
-			childContent := childReminderContent(child.Name, occurrence.Title, when, mins)
-			key := fmt.Sprintf("%s:%s:%d:child:%s", baseKey, userID, mins, child.ID)
-			if err := s.save(ctx, key, userID, title, childContent, "child_schedule", child.ID, now); err != nil {
-				return err
-			}
-		}
 		if len(children) > 0 {
+			for _, mins := range wanted {
+				title := reminderTitle(mins)
+				for _, child := range children {
+					childContent := childReminderContent(child.Name, occurrence.Title, when, mins)
+					key := fmt.Sprintf("%s:%s:%d:child:%s", baseKey, userID, mins, child.ID)
+					if err := s.save(ctx, key, userID, title, childContent, "child_schedule", child.ID, now); err != nil {
+						return err
+					}
+				}
+			}
 			continue
 		}
-		// Người đã THẬT SỰ nhận "Phòng học đã mở" của buổi (ClassSessionLiveRoomService) không nhận thêm nhắc "bắt đầu
-		// sau 15 phút"; phòng chưa mở được (LiveKit lỗi, lớp không có giảng viên...) thì vẫn nhắc như cũ. Phụ huynh (nhánh
-		// trên) không nhận thông báo phòng nên luôn được nhắc.
-		if mins > 0 && occurrence.ReferenceType == "class_session" {
-			var opened int64
-			if err := s.db.WithContext(ctx).Raw(`SELECT count(*) FROM live_room_opened_receipts r
-  JOIN class_sessions cs ON cs.livestream_session_id = r.livestream_session_id
-  WHERE cs.id = ? AND r.user_id = ?`, occurrence.ID, userID).Scan(&opened).Error; err != nil {
-				return err
-			}
-			if opened > 0 {
-				continue
-			}
-		}
-		referenceType := occurrence.ReferenceType
-		recipientContent := content
 		var isTeacher int64
 		if err := s.db.WithContext(ctx).Model(&model.TeacherClass{}).Where("class_id = ? AND teacher_id = ?", occurrence.ClassID, userID).Count(&isTeacher).Error; err != nil {
 			return err
@@ -155,25 +310,63 @@ func (s *LessonReminderService) deliver(ctx context.Context, occurrence reminder
 		if occurrence.HostID != nil && *occurrence.HostID == userID {
 			isTeacher = 1 // người dạy thay của buổi nhận nhắc như giảng viên
 		}
-		if isTeacher > 0 {
-			// QA5 Q5-T07: giảng viên nhận câu theo giọng người dạy, không phải "vào lớp đúng giờ" của học viên.
-			recipientContent = teacherReminderContent(occurrence.Title, when, mins)
-		}
-		if referenceType != "livestream" || mins > 0 || occurrence.Status != "live" {
-			referenceType = "student_schedule"
-			if isTeacher > 0 {
-				referenceType = "teacher_schedule"
+		roomOpened := -1 // -1: chưa đọc receipt "Phòng học đã mở"
+		for _, mins := range wanted {
+			// Người đã THẬT SỰ nhận "Phòng học đã mở" của buổi (ClassSessionLiveRoomService) không nhận thêm nhắc "bắt đầu
+			// sau N phút"; phòng chưa mở được (LiveKit lỗi, lớp không có giảng viên...) thì vẫn nhắc như cũ. Phụ huynh (nhánh
+			// trên) không nhận thông báo phòng nên luôn được nhắc.
+			if mins > 0 && occurrence.ReferenceType == "class_session" {
+				if roomOpened < 0 {
+					var opened int64
+					if err := s.db.WithContext(ctx).Raw(`SELECT count(*) FROM live_room_opened_receipts r
+  JOIN class_sessions cs ON cs.livestream_session_id = r.livestream_session_id
+  WHERE cs.id = ? AND r.user_id = ?`, occurrence.ID, userID).Scan(&opened).Error; err != nil {
+						return err
+					}
+					roomOpened = int(opened)
+				}
+				if roomOpened > 0 {
+					continue
+				}
 			}
-		}
-		key := fmt.Sprintf("%s:%s:%d", baseKey, userID, mins)
-		if err := s.save(ctx, key, userID, title, recipientContent, referenceType, occurrence.ID, now); err != nil {
-			return err
+			content := studentReminderContent(occurrence.Title, when, mins)
+			if isTeacher > 0 {
+				// QA5 Q5-T07: giảng viên nhận câu theo giọng người dạy, không phải "vào lớp đúng giờ" của học viên.
+				content = teacherReminderContent(occurrence.Title, when, mins)
+			}
+			referenceType := occurrence.ReferenceType
+			if referenceType != "livestream" || mins > 0 || occurrence.Status != "live" {
+				referenceType = "student_schedule"
+				if isTeacher > 0 {
+					referenceType = "teacher_schedule"
+				}
+			}
+			key := fmt.Sprintf("%s:%s:%d", baseKey, userID, mins)
+			if err := s.save(ctx, key, userID, reminderTitle(mins), content, referenceType, occurrence.ID, now); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// childReminderContent là câu nhắc gửi phụ huynh cho một người con (mins > 0: nhắc trước 15 phút).
+// reminderTitle: tiêu đề nhắc (mins > 0: nhắc trước mins phút, 0: đến giờ bắt đầu).
+func reminderTitle(mins int) string {
+	if mins > 0 {
+		return "Lớp học bắt đầu sau " + reminderLeadText(mins)
+	}
+	return "Đến giờ vào học"
+}
+
+// studentReminderContent: câu nhắc học viên (mins > 0: nhắc trước).
+func studentReminderContent(title, when string, mins int) string {
+	if mins > 0 {
+		return fmt.Sprintf("%s · %s. Chuẩn bị vào lớp nhé.", title, when)
+	}
+	return fmt.Sprintf("%s bắt đầu lúc %s. Hãy vào lớp đúng giờ.", title, when)
+}
+
+// childReminderContent là câu nhắc gửi phụ huynh cho một người con (mins > 0: nhắc trước).
 func childReminderContent(childName, title, when string, mins int) string {
 	subject := childReminderSubject(title)
 	if mins > 0 {
@@ -191,7 +384,7 @@ func childReminderSubject(title string) string {
 	return "buổi " + title
 }
 
-// teacherReminderContent: câu nhắc dành cho giảng viên của lớp (mins>0: báo trước 15 phút).
+// teacherReminderContent: câu nhắc dành cho giảng viên của lớp (mins>0: báo trước).
 func teacherReminderContent(title, when string, mins int) string {
 	if mins > 0 {
 		return fmt.Sprintf("%s · %s. Buổi dạy sắp bắt đầu, hãy chuẩn bị bài giảng.", title, when)
