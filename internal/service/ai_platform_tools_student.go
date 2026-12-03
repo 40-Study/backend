@@ -103,10 +103,7 @@ func aiEvaluationRows(list *dto.SessionEvaluationListResponseDTO, since time.Tim
 			"duration_minutes": it.DurationSeconds / 60, "active_minutes": it.ActiveSeconds / 60,
 			"headline": aiClip(it.Headline, 200), "summary": aiClip(it.Summary, 500),
 		}
-		if hidden {
-			// Báo rõ để model không suy diễn điểm từ phần nhận xét.
-			row["scores_hidden"] = true
-		} else {
+		if !hidden {
 			row["overall_score"], row["performance_band"], row["risk_level"] = it.OverallScore, it.PerformanceBand, it.RiskLevel
 			for key, score := range map[string]*int{"focus_score": it.FocusScore, "engagement_score": it.EngagementScore, "comprehension_score": it.ComprehensionScore} {
 				if score != nil {
@@ -145,7 +142,9 @@ func (s *AIPlatformToolService) toolMyRecentLearning(ctx context.Context, actor 
 	out := map[string]interface{}{"days": days, "since": since.Format(aiToolDateLayout), "study_sessions": aiEvaluationRows(list, since, false, false)}
 	if s.d.Schedule != nil {
 		if tt, err := s.timetable(ctx, actor, since, today); err == nil {
-			out["class_sessions"], _ = aiTimetableView(tt)
+			sessions, _ := aiTimetableView(tt)
+			s.markClassSessions(ctx, actor.UserID, sessions, actor.Role != "TEACHER")
+			out["class_sessions"] = sessions
 		}
 	}
 	return out, nil
@@ -180,9 +179,6 @@ func (s *AIPlatformToolService) toolMyAssignments(ctx context.Context, actor AIA
 			}
 		}
 		counts[status]++
-		if want != "all" && want != status {
-			continue
-		}
 		row := map[string]interface{}{"assignment_id": a.ID, "title": a.Title, "type": a.Type, "difficulty": a.Difficulty, "status": status}
 		if name := aiStrPtr(a.ClassName); name != "" {
 			row["class_name"] = name
@@ -204,10 +200,37 @@ func (s *AIPlatformToolService) toolMyAssignments(ctx context.Context, actor AIA
 		}
 		items = append(items, row)
 	}
-	if len(items) > 30 {
-		items = items[:30]
+	out := map[string]interface{}{"status": want, "counts": counts, "total": list.Total}
+	aiAssignmentsByStatus(out, items, want)
+	return out, nil
+}
+
+var aiAssignmentStatusLabels = map[string]string{"pending": "chưa nộp", "submitted": "đã nộp, chưa có điểm", "graded": "đã có điểm"}
+
+// aiAssignmentsByStatus đặt các bài đúng trạng thái đang lọc vào "assignments" (đủ chi tiết) và các bài CÒN LẠI vào
+// "other_assignments" (rút gọn), để một bài đã nộp thử mà chưa xong không biến mất khỏi câu trả lời khi lọc "pending".
+func aiAssignmentsByStatus(out map[string]interface{}, rows []map[string]interface{}, want string) {
+	matching, others := []map[string]interface{}{}, []map[string]interface{}{}
+	for _, row := range rows {
+		status, _ := row["status"].(string)
+		row["status_label"] = aiAssignmentStatusLabels[status]
+		if want == "all" || want == status {
+			matching = append(matching, row)
+			continue
+		}
+		brief := map[string]interface{}{}
+		for _, key := range []string{"assignment_id", "title", "status", "status_label", "class_name", "due", "overdue"} {
+			if v, ok := row[key]; ok {
+				brief[key] = v
+			}
+		}
+		others = append(others, brief)
 	}
-	return map[string]interface{}{"status": want, "assignments": items, "counts": counts, "total": list.Total}, nil
+	out["assignments"] = aiCapRows(matching, 30)
+	if len(others) > 0 {
+		out["other_assignments"] = aiCapRows(others, 20)
+		out["ghi_chu"] = "Danh sách chính chỉ gồm bài " + aiAssignmentStatusLabels[want] + "; các bài ở trạng thái khác được liệt kê riêng."
+	}
 }
 
 // aiGradeRow: một dòng điểm gọn; phần trăm tính sẵn để model không tự chia.

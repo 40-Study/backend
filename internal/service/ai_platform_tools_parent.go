@@ -146,13 +146,16 @@ func (s *AIPlatformToolService) toolChildRecentLearning(ctx context.Context, act
 	since := s.today().AddDate(0, 0, -days)
 	out := map[string]interface{}{"child_id": childID, "days": days, "since": since.Format(aiToolDateLayout),
 		"study_sessions": aiEvaluationRows(list, since, !link.CanViewGrades, !link.CanViewAttendance)}
+	// Cờ cho máy đọc; câu tiếng Việt trong "ghi_chu" là lời để AI dùng khi giải thích với phụ huynh.
 	if !link.CanViewGrades {
 		out["scores_hidden"] = true
+		aiAddNote(out, aiNoteNoGrades+" nên không có điểm và xếp loại của các buổi học.")
 	}
 	if !link.CanViewAttendance {
 		out["live_sessions_hidden"] = true
+		aiAddNote(out, aiNoteNoAttendance+" nên không có buổi học trực tuyến và không biết con có mặt hay vắng ở từng buổi lớp.")
 	}
-	if sessions, ok := s.childClassSessions(ctx, actor, childID, since, link.CanViewAttendance); ok {
+	if sessions, ok := s.childClassSessions(ctx, childID, since, link.CanViewAttendance); ok {
 		out["class_sessions"] = sessions
 		if !link.CanViewAttendance {
 			out["attendance_hidden"] = true
@@ -246,9 +249,6 @@ func (s *AIPlatformToolService) toolChildAssignments(ctx context.Context, actor 
 		if !showScores && status == "graded" {
 			status = "submitted" // "đã đạt" là kết quả chấm: ẩn cùng điểm
 		}
-		if want != "all" && want != status {
-			continue
-		}
 		row := map[string]interface{}{"assignment_id": a.ID, "title": a.Title, "type": a.Type, "difficulty": a.Difficulty,
 			"status": status, "submission_count": a.SubmissionCount}
 		if a.ClassName != "" {
@@ -273,11 +273,13 @@ func (s *AIPlatformToolService) toolChildAssignments(ctx context.Context, actor 
 	}
 	counts := map[string]int{"total": out.Stats.TotalAssignments, "not_started": out.Stats.NotStarted, "overdue": out.Stats.Overdue,
 		"submitted": out.Stats.InProgress, "completed": out.Stats.Completed}
-	result := map[string]interface{}{"child_id": childID, "status": want, "assignments": aiCapRows(items, 30), "counts": counts}
+	result := map[string]interface{}{"child_id": childID, "status": want, "counts": counts}
+	aiAssignmentsByStatus(result, items, want)
 	if !showScores {
 		counts["submitted"] += counts["completed"]
 		delete(counts, "completed")
 		result["scores_hidden"] = true
+		aiAddNote(result, aiNoteNoGrades+" nên không có điểm số hay kết quả chấm của các bài tập.")
 	}
 	return result, nil
 }

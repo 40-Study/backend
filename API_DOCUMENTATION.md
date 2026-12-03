@@ -1367,6 +1367,10 @@ Danh tính và vai trò chỉ lấy từ token; `args` (child_id, lesson_id...) 
   chính (`teacher_id`, `teacher_name`) của từng lớp. `get_child_recent_learning.class_sessions` là các buổi lớp đã diễn ra; trạng thái
   có mặt/vắng (`attendance`) chỉ kèm khi có `can_view_attendance`. `get_my_schedule.live_sessions` là buổi học trực tuyến của các lớp
   người gọi thuộc về (chưa gắn với buổi lớp nào trong `sessions`).
+- Buổi lớp trong `class_sessions` (của học viên và của con) ghi rõ `session_status` + `session_status_label` và `attended`
+  (`yes|no|unknown`) + `attendance_label` theo điểm danh thật; chưa điểm danh hoặc không được xem chuyên cần là `unknown`.
+  `get_my_assignments` / `get_child_assignments` đặt bài đúng trạng thái đang lọc ở `assignments`, bài ở trạng thái khác ở
+  `other_assignments` (rút gọn). Khi dữ liệu bị ẩn vì thiếu quyền, kết quả có `ghi_chu` (câu tiếng Việt để AI dùng).
 - `error.message` là câu tiếng Việt cố định theo mã lỗi; lời của lỗi nội bộ không được chuyển sang AI.
 - Kết quả đã rút gọn: không email, số điện thoại, ngân hàng, địa chỉ, URL tệp, test ẩn hay đáp án. Lời thoại video chỉ đọc từ
   tệp phụ đề `.vtt` trong bucket video (`MINIO_BUCKET_NAME`).

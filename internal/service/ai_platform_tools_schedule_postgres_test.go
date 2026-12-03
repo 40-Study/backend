@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -92,15 +93,17 @@ func TestAITools_ChildRecentLearning_IncludesClassSessions(t *testing.T) {
 	if len(rows) != 1 || rows[0]["date"] != "2026-11-24" || rows[0]["teacher_id"] != w.teacher.ID || rows[0]["course_title"] != course.Title {
 		t.Fatalf("phải có đúng buổi lớp trong 7 ngày kèm khoá và giảng viên, nhận %s", aiToolJSON(out))
 	}
-	if _, has := rows[0]["attendance"]; has || out["attendance_hidden"] != true {
-		t.Fatalf("thiếu can_view_attendance thì không được kèm trạng thái có mặt/vắng, nhận %s", aiToolJSON(out))
+	note, _ := out["ghi_chu"].(string)
+	if rows[0]["attended"] != "unknown" || rows[0]["session_status"] != "completed" || out["attendance_hidden"] != true ||
+		!strings.Contains(note, "chưa được con cấp quyền xem chuyên cần") || strings.Contains(note, "hidden") || strings.Contains(note, "_") {
+		t.Fatalf("thiếu can_view_attendance: không nêu có mặt/vắng, có ghi chú tiếng Việt không chứa tên trường, nhận %s", aiToolJSON(out))
 	}
-	w.wantNoLeak(out, "absent")
+	w.wantNoLeak(out, "absent", "Vắng")
 
 	w.must(w.db.Model(&model.ParentStudentRelation{}).Where("parent_user_id = ?", w.parent.ID).Update("can_view_attendance", true).Error)
 	out = w.wantOK(w.call("PARENT", w.parent, "get_child_recent_learning", args))
 	rows = out["class_sessions"].([]map[string]interface{})
-	if len(rows) != 1 || rows[0]["attendance"] != "absent" || out["attendance_hidden"] != nil {
+	if len(rows) != 1 || rows[0]["attended"] != "no" || rows[0]["attendance_label"] != "Vắng" || out["attendance_hidden"] != nil {
 		t.Fatalf("có can_view_attendance phải thấy con vắng buổi đó, nhận %s", aiToolJSON(out))
 	}
 
@@ -147,5 +150,80 @@ func TestAITools_MySchedule_IncludesLiveSessionsOfOwnClasses(t *testing.T) {
 	}
 	if got := titles("STUDENT", w.other); len(got) != 0 {
 		t.Fatalf("người ngoài lớp không được thấy buổi live của lớp khác, nhận %v", got)
+	}
+}
+
+// Buổi lớp trong "buổi học gần đây" ghi rõ buổi đã diễn ra chưa và học viên có tham gia không theo điểm danh thật:
+// buổi mới lên lịch và buổi chưa điểm danh không bao giờ được coi là "đã tham gia".
+func TestAITools_MyRecentLearning_StatesSessionStatusAndAttendanceExplicitly(t *testing.T) {
+	w := newAIToolWorld(t)
+	w.must(w.db.AutoMigrate(&model.SessionEvaluation{}))
+	class := w.class("Lớp Toán 8A", "active", nil)
+	attended := w.session(class, 1, ictDay(11, 23), model.AttendancePresent)
+	missed := w.session(class, 2, ictDay(11, 24), model.AttendanceAbsent)
+	unmarked := w.session(class, 3, ictDay(11, 22), "")
+	cancelled := model.ClassSession{ClassID: class.ID, SessionNumber: 4, Date: ictDay(11, 25), StartTime: "19:00", EndTime: "20:30", Status: model.SessionCancelled}
+	w.must(w.db.Create(&cancelled).Error)
+
+	out := w.wantOK(w.call("STUDENT", w.child, "get_my_recent_learning", nil))
+	byID := map[uuid.UUID]map[string]interface{}{}
+	for _, row := range out["class_sessions"].([]map[string]interface{}) {
+		if _, old := row["status"]; old {
+			t.Fatalf("trạng thái buổi phải nằm ở session_status, không ở status chung chung: %s", aiToolJSON(row))
+		}
+		byID[row["session_id"].(uuid.UUID)] = row
+	}
+	if byID[cancelled.ID] != nil || len(byID) != 3 {
+		t.Fatalf("buổi đã huỷ không nằm trong các buổi đã học, nhận %s", aiToolJSON(out["class_sessions"]))
+	}
+	want := []struct {
+		name            string
+		id              uuid.UUID
+		status, attends string
+	}{
+		{"đã diễn ra, có mặt", attended.ID, "completed", "yes"},
+		{"đã diễn ra, vắng", missed.ID, "completed", "no"},
+		{"đã diễn ra, chưa điểm danh", unmarked.ID, "completed", "unknown"},
+	}
+	for _, tc := range want {
+		row := byID[tc.id]
+		if row == nil || row["session_status"] != tc.status || row["attended"] != tc.attends || row["session_status_label"] == "" || row["attendance_label"] == "" {
+			t.Fatalf("%s: muốn session_status=%s attended=%s, nhận %s", tc.name, tc.status, tc.attends, aiToolJSON(row))
+		}
+	}
+	// Buổi mới lên lịch (chưa tới giờ) và buổi không được xem chuyên cần: nhãn rõ ràng, không bao giờ là "đã tham gia".
+	rows := []map[string]interface{}{{"session_id": attended.ID, "status": "scheduled"}, {"session_id": missed.ID, "status": "completed"}}
+	w.tools.markClassSessions(w.ctx, w.child.ID, rows, false)
+	if rows[0]["session_status_label"] != "Chưa diễn ra (mới lên lịch)" || rows[0]["attended"] != "unknown" || rows[1]["attended"] != "unknown" {
+		t.Fatalf("không được xem chuyên cần thì mọi buổi là unknown, buổi mới lên lịch có nhãn chưa diễn ra, nhận %s", aiToolJSON(rows))
+	}
+}
+
+// Lọc bài tập theo trạng thái không làm bài ở trạng thái khác biến mất: bài đã nộp thử vẫn được liệt kê riêng.
+func TestAITools_MyAssignments_OtherStatusesStayVisible(t *testing.T) {
+	w := newAIToolWorld(t)
+	class := w.class("Lớp SQL", "active", nil)
+	due := parentChildNow.Add(48 * time.Hour)
+	w.assignment(class, "Bài chưa làm", &due, true)
+	tried := w.assignment(class, "Top 5 sản phẩm bán chạy", &due, true)
+	w.submit(tried, model.VerdictWrongAnswer, parentChildNow.Add(-time.Hour))
+	w.assignment(class, "Bài chưa công bố", &due, false)
+
+	out := w.wantOK(w.call("STUDENT", w.child, "get_my_assignments", map[string]interface{}{"status": "pending"}))
+	rows, others := out["assignments"].([]map[string]interface{}), out["other_assignments"].([]map[string]interface{})
+	if len(rows) != 1 || rows[0]["title"] != "Bài chưa làm" || len(others) != 1 || others[0]["title"] != tried.Title ||
+		others[0]["status"] != "submitted" || others[0]["due"] == nil || out["ghi_chu"] == nil {
+		t.Fatalf("lọc pending: bài đã nộp thử phải nằm ở other_assignments kèm hạn nộp, nhận %s", aiToolJSON(out))
+	}
+	w.wantNoLeak(out, "Bài chưa công bố", "STARTER_SECRET", "CHILD_CODE_SECRET")
+
+	all := w.wantOK(w.call("STUDENT", w.child, "get_my_assignments", map[string]interface{}{"status": "all"}))
+	if len(all["assignments"].([]map[string]interface{})) != 2 || all["other_assignments"] != nil {
+		t.Fatalf("status=all phải liệt kê cả hai bài trong danh sách chính, nhận %s", aiToolJSON(all))
+	}
+	// Học viên khác không thấy bài của lớp mình không học.
+	stranger := w.wantOK(w.call("STUDENT", w.other, "get_my_assignments", map[string]interface{}{"status": "all"}))
+	if len(stranger["assignments"].([]map[string]interface{})) != 0 {
+		t.Fatalf("người ngoài lớp không được thấy bài tập của lớp, nhận %s", aiToolJSON(stranger))
 	}
 }

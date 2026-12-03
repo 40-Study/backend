@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -179,6 +180,15 @@ func TestAITools_ChildRecentLearning_HidesScoresAndLivePresenceByLinkFlags(t *te
 	if len(rows) != 1 || rows[0]["kind"] != model.SessionEvalSourceVideo || out["scores_hidden"] != true || out["live_sessions_hidden"] != true {
 		t.Fatalf("thiếu cả hai quyền: chỉ được thấy buổi video và cờ ẩn, nhận %s", aiToolJSON(out))
 	}
+	// Lời giải thích cho phụ huynh là câu tiếng Việt trong ghi_chu, không chứa tên trường nội bộ.
+	note, _ := out["ghi_chu"].(string)
+	if !strings.Contains(note, "chưa được con cấp quyền xem điểm số") || !strings.Contains(note, "chưa được con cấp quyền xem chuyên cần") ||
+		strings.Contains(note, "hidden") || strings.Contains(note, "_") {
+		t.Fatalf("ghi_chu phải là câu tiếng Việt cho cả hai quyền còn thiếu, nhận %q", note)
+	}
+	if _, has := rows[0]["scores_hidden"]; has {
+		t.Fatalf("từng buổi học không mang cờ nội bộ: %s", aiToolJSON(rows[0]))
+	}
 	w.wantNoLeak(out, "Buổi trực tuyến tối thứ ba", "excellent", "needs_attention")
 	for _, key := range scoreKeys {
 		if _, has := rows[0][key]; has {
@@ -211,7 +221,7 @@ func TestAITools_ChildRecentLearning_HidesScoresAndLivePresenceByLinkFlags(t *te
 
 	// Đủ hai quyền: thấy hết.
 	setFlags(true, true)
-	if _, rows = sessions(); len(rows) != 2 {
-		t.Fatalf("đủ quyền phải thấy cả hai buổi, nhận %s", aiToolJSON(rows))
+	if out, rows = sessions(); len(rows) != 2 || out["ghi_chu"] != nil {
+		t.Fatalf("đủ quyền phải thấy cả hai buổi và không có ghi chú thiếu quyền, nhận %s", aiToolJSON(out))
 	}
 }

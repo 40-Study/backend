@@ -96,9 +96,9 @@ func (s *AIPlatformToolService) childClasses(ctx context.Context, childID uuid.U
 	return aiCapRows(out, 30)
 }
 
-// childClassSessions: các buổi lớp của con từ `since` tới hôm nay, lấy từ đúng thời khoá biểu học viên. Trạng thái có
-// mặt/vắng của con chỉ được gắn khi liên kết có can_view_attendance (ParentDashboardService kiểm lại quyền đó).
-func (s *AIPlatformToolService) childClassSessions(ctx context.Context, actor AIActor, childID uuid.UUID, since time.Time, withAttendance bool) ([]map[string]interface{}, bool) {
+// childClassSessions: các buổi lớp của con từ `since` tới hôm nay, lấy từ đúng thời khoá biểu học viên. Con có mặt hay
+// vắng chỉ được nêu khi liên kết có can_view_attendance (người gọi đã đọc cờ đó từ liên kết đang hoạt động).
+func (s *AIPlatformToolService) childClassSessions(ctx context.Context, childID uuid.UUID, since time.Time, withAttendance bool) ([]map[string]interface{}, bool) {
 	if s.d.Schedule == nil {
 		return nil, false
 	}
@@ -112,20 +112,70 @@ func (s *AIPlatformToolService) childClassSessions(ctx context.Context, actor AI
 		classIDs = append(classIDs, row["class_id"].(uuid.UUID).String())
 	}
 	classes := s.classInfo(ctx, classIDs)
-	attendance := map[string]string{}
-	if withAttendance {
-		if out, err := s.d.ParentDashboard.GetChildAttendance(ctx, actor.UserID, childID, 1, 50); err == nil {
-			for _, r := range out.Records {
-				attendance[r.ClassID+"|"+r.Date.Format(aiToolDateLayout)] = r.Status
+	for _, row := range sessions {
+		classes[row["class_id"].(uuid.UUID).String()].addTo(row)
+	}
+	s.markClassSessions(ctx, childID, sessions, withAttendance)
+	return sessions, true
+}
+
+var aiSessionStatusLabels = map[string]string{
+	"scheduled": "Chưa diễn ra (mới lên lịch)", "in_progress": "Đang diễn ra", "completed": "Đã qua giờ học", "cancelled": "Đã huỷ",
+}
+
+// markClassSessions ghi rõ trên từng buổi lớp: trạng thái của buổi (session_status + nhãn; thời khoá biểu coi buổi đã
+// qua giờ là "completed" dù chưa ai điểm danh, nên trạng thái này KHÔNG nói lên việc học viên có học hay không) và học viên có tham gia
+// không (attended: yes | no | unknown + nhãn), theo điểm danh THẬT của học viên đó. Không có dòng điểm danh, hoặc
+// người gọi không được xem chuyên cần, thì là unknown: model không được suy ra "đã tham gia" từ việc buổi có trên lịch.
+func (s *AIPlatformToolService) markClassSessions(ctx context.Context, studentID uuid.UUID, sessions []map[string]interface{}, withAttendance bool) {
+	ids := make([]uuid.UUID, 0, len(sessions))
+	for _, row := range sessions {
+		if id, ok := row["session_id"].(uuid.UUID); ok {
+			ids = append(ids, id)
+		}
+	}
+	attendance := map[uuid.UUID]string{}
+	if withAttendance && s.d.DB != nil && len(ids) > 0 {
+		var rows []struct {
+			SessionID uuid.UUID
+			Status    string
+		}
+		if err := s.d.DB.WithContext(ctx).Raw(`SELECT session_id, status FROM session_attendances WHERE student_id = ? AND session_id IN ?`,
+			studentID, ids).Scan(&rows).Error; err == nil {
+			for _, r := range rows {
+				attendance[r.SessionID] = r.Status
 			}
 		}
 	}
 	for _, row := range sessions {
-		classID := row["class_id"].(uuid.UUID).String()
-		classes[classID].addTo(row)
-		if status, ok := attendance[classID+"|"+row["date"].(string)]; ok {
-			row["attendance"] = status
+		status, _ := row["status"].(string)
+		delete(row, "status")
+		row["session_status"], row["session_status_label"] = status, aiOr(aiSessionStatusLabels[status], "Chưa rõ")
+		id, _ := row["session_id"].(uuid.UUID)
+		switch attendance[id] {
+		case "present":
+			row["attended"], row["attendance_label"] = "yes", "Đã tham gia"
+		case "late":
+			row["attended"], row["attendance_label"] = "yes", "Đã tham gia (đến muộn)"
+		case "absent":
+			row["attended"], row["attendance_label"] = "no", "Vắng"
+		case "excused":
+			row["attended"], row["attendance_label"] = "no", "Vắng có phép"
+		default:
+			row["attended"], row["attendance_label"] = "unknown", "Chưa có thông tin điểm danh"
 		}
 	}
-	return sessions, true
+}
+
+const (
+	aiNoteNoGrades     = "Phụ huynh chưa được con cấp quyền xem điểm số"
+	aiNoteNoAttendance = "Phụ huynh chưa được con cấp quyền xem chuyên cần"
+)
+
+// aiAddNote thêm một câu tiếng Việt vào "ghi_chu" của kết quả: lời để AI dùng, thay cho tên cờ nội bộ.
+func aiAddNote(out map[string]interface{}, note string) {
+	if prev, _ := out["ghi_chu"].(string); prev != "" {
+		note = prev + " " + note
+	}
+	out["ghi_chu"] = note
 }
