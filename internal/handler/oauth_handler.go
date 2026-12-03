@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"errors"
+	"log"
 	"net/url"
 	"strings"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/service"
+	"study.com/v1/internal/utils"
 )
 
 func isSecureRequestOAuth(c *fiber.Ctx) bool {
@@ -50,6 +53,8 @@ func NewOAuthHandler(oauthService service.OAuthServiceInterface, cfg *config.Con
 // RedirectToProvider xử lý GET /auth/oauth/:provider
 // Tạo URL redirect tới provider (GitHub/Google/Facebook) rồi 302 redirect browser
 // Frontend gọi bằng cách: window.location.href = "/api/auth/oauth/github?device_id=...&device_name=...&os=..."
+// App mobile thêm redirect_uri (deep link trong allowlist) + code_challenge + code_challenge_method=S256 — xem
+// service/oauth_mobile.go.
 func (h *OAuthHandler) RedirectToProvider(c *fiber.Ctx) error {
 	providerName := c.Params("provider") // "github", "google", "facebook"
 
@@ -59,10 +64,34 @@ func (h *OAuthHandler) RedirectToProvider(c *fiber.Ctx) error {
 		DeviceName: c.Query("device_name"),
 		OS:         c.Query("os"),
 	}
+	opts := dto.OAuthStartOptions{
+		RedirectURI:         c.Query("redirect_uri"),
+		CodeChallenge:       c.Query("code_challenge"),
+		CodeChallengeMethod: c.Query("code_challenge_method"),
+		Mode:                c.Query("mode"),
+	}
+
+	// redirect_uri lạ: trả lỗi tại chỗ, TUYỆT ĐỐI không redirect về nó (open redirect, RFC 9700 §4.1). Kiểm trước mọi
+	// lỗi khác để không có nhánh nào lỡ redirect về URI chưa qua allowlist.
+	if opts.RedirectURI != "" && !h.oauthService.IsAllowedMobileRedirectURI(opts.RedirectURI) {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"code":    "ERR_OAUTH_INVALID_REDIRECT_URI",
+			"message": "redirect_uri không nằm trong danh sách được phép",
+		})
+	}
 
 	// Gọi service tạo auth URL (bao gồm tạo state + lưu Redis)
-	authURL, err := h.oauthService.GetAuthURL(c.Context(), providerName, deviceInfo)
+	authURL, err := h.oauthService.GetAuthURL(c.Context(), providerName, deviceInfo, opts)
 	if err != nil {
+		if errors.Is(err, service.ErrOAuthInvalidRedirectURI) {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"code":    "ERR_OAUTH_INVALID_REDIRECT_URI",
+				"message": "redirect_uri không nằm trong danh sách được phép",
+			})
+		}
+		if opts.RedirectURI != "" {
+			return h.redirectMobileError(c, opts.RedirectURI, err)
+		}
 		// Nếu provider không hỗ trợ hoặc lỗi khác → redirect về frontend với error
 		return c.Redirect(h.cfg.FrontendURL+"/login?error="+url.QueryEscape(err.Error()), fiber.StatusTemporaryRedirect)
 	}
@@ -79,14 +108,47 @@ func (h *OAuthHandler) ProviderCallback(c *fiber.Ctx) error {
 	code := c.Query("code")
 	state := c.Query("state")
 
-	// Nếu thiếu code hoặc state → redirect về frontend với error
-	if code == "" || state == "" {
+	// Thiếu state: không biết lượt này của app hay web → về trang đăng nhập web như trước.
+	if state == "" {
 		errorMsg := c.Query("error_description", c.Query("error", "missing code or state"))
 		return c.Redirect(h.cfg.FrontendURL+"/login?error="+url.QueryEscape(errorMsg), fiber.StatusTemporaryRedirect)
 	}
 
-	// Gọi service xử lý callback: verify state, exchange code, tìm/tạo user, login
-	result, err := h.oauthService.HandleCallback(c.Context(), providerName, code, state)
+	// Lấy + xoá state (một lần, nguyên tử) TRƯỚC mọi nhánh khác để biết phải trả kết quả/lỗi về app hay web.
+	// redirect_uri trong state đã qua allowlist lúc bắt đầu và nằm phía server, client không sửa được.
+	st, stateErr := h.oauthService.ConsumeState(c.Context(), providerName, state)
+
+	// Thiếu code: người dùng từ chối/huỷ ở trang provider, hoặc provider báo lỗi.
+	if code == "" {
+		if st.IsMobile() {
+			errCode := service.OAuthErrProvider
+			if c.Query("error") == "access_denied" {
+				errCode = service.OAuthErrAccessDenied
+			}
+			return h.redirectMobile(c, st.RedirectURI, url.Values{"error": {errCode}})
+		}
+		errorMsg := c.Query("error_description", c.Query("error", "missing code or state"))
+		return c.Redirect(h.cfg.FrontendURL+"/login?error="+url.QueryEscape(errorMsg), fiber.StatusTemporaryRedirect)
+	}
+
+	if stateErr != nil {
+		if st.IsMobile() {
+			return h.redirectMobileError(c, st.RedirectURI, stateErr)
+		}
+		return c.Redirect(h.cfg.FrontendURL+"/login?error="+url.QueryEscape(stateErr.Error()), fiber.StatusTemporaryRedirect)
+	}
+
+	// Luồng app: chỉ trả MÃ MỘT LẦN qua deep link, không bao giờ đặt token vào URL/cookie.
+	if st.IsMobile() {
+		appCode, err := h.oauthService.HandleMobileCallback(c.Context(), st, code)
+		if err != nil {
+			return h.redirectMobileError(c, st.RedirectURI, err)
+		}
+		return h.redirectMobile(c, st.RedirectURI, url.Values{"code": {appCode}})
+	}
+
+	// Gọi service xử lý callback: exchange code, tìm/tạo user, login
+	result, err := h.oauthService.HandleCallback(c.Context(), st, code)
 	if err != nil {
 		return c.Redirect(h.cfg.FrontendURL+"/login?error="+url.QueryEscape(err.Error()), fiber.StatusTemporaryRedirect)
 	}
@@ -119,7 +181,9 @@ func (h *OAuthHandler) ProviderCallback(c *fiber.Ctx) error {
 			SameSite: sameSite,
 		})
 
-		// Redirect về frontend với access_token — FE lưu vào store
+		// Redirect về frontend với access_token — FE lưu vào store.
+		// Rủi ro đã biết (04/12/2026): token nằm trong URL (lịch sử trình duyệt, log proxy, Referer). Chưa chuyển web
+		// sang đổi mã như app vì cần sửa cả web; cookie HttpOnly ở trên đã đủ cho web nên nên bỏ token khỏi URL sau.
 		return c.Redirect(
 			h.cfg.FrontendURL+"/oauth/callback?status=success&access_token="+url.QueryEscape(result.AccessToken),
 			fiber.StatusTemporaryRedirect,
@@ -144,6 +208,73 @@ func (h *OAuthHandler) ProviderCallback(c *fiber.Ctx) error {
 
 	// Fallback — không nên xảy ra, nếu có lỗi thì redirect về frontend với error
 	return c.Redirect(h.cfg.FrontendURL+"/login?error=unexpected_oauth_result", fiber.StatusTemporaryRedirect)
+}
+
+// ExchangeMobileCode xử lý POST /auth/oauth/exchange: app mobile đổi mã một lần (nhận qua deep link) + code_verifier
+// lấy phản hồi đăng nhập, CÙNG dạng POST /auth/login ({message, data: LoginResponseDto}). Không đặt cookie: app dùng
+// token trong body.
+func (h *OAuthHandler) ExchangeMobileCode(c *fiber.Ctx) error {
+	var req dto.OAuthExchangeRequestDto
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"code":    "ERR_INVALID_REQUEST",
+			"message": "Invalid request body",
+		})
+	}
+	if errs := utils.ValidateStruct(req); len(errs) > 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"code":    "ERR_VALIDATION",
+			"message": "Validation failed",
+			"errors":  errs,
+		})
+	}
+
+	response, err := h.oauthService.ExchangeMobileCode(c.Context(), req)
+	if err != nil {
+		return RespondServiceError(c, err, internalErrorMessage)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"message": "Login successful",
+		"data":    response,
+	})
+}
+
+// redirectMobileError: lỗi luồng app về deep link chỉ mang MÃ lỗi cố định, không mang câu lỗi thô của service.
+func (h *OAuthHandler) redirectMobileError(c *fiber.Ctx, redirectURI string, err error) error {
+	errCode := service.OAuthErrorCode(err)
+	if errCode == service.OAuthErrServer {
+		log.Printf("[ERROR] OAuth mobile %s %s: %v", c.Method(), c.Path(), err)
+	}
+	return h.redirectMobile(c, redirectURI, url.Values{"error": {errCode}})
+}
+
+// redirectMobile ghép tham số vào redirect_uri. Phòng thủ chiều sâu: kiểm lại allowlist ngay trước khi redirect, kể cả
+// khi redirect_uri lấy từ state phía server.
+func (h *OAuthHandler) redirectMobile(c *fiber.Ctx, redirectURI string, params url.Values) error {
+	if !h.oauthService.IsAllowedMobileRedirectURI(redirectURI) {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"code":    "ERR_OAUTH_INVALID_REDIRECT_URI",
+			"message": "redirect_uri không nằm trong danh sách được phép",
+		})
+	}
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"code":    "ERR_OAUTH_INVALID_REDIRECT_URI",
+			"message": "redirect_uri không nằm trong danh sách được phép",
+		})
+	}
+	q := u.Query()
+	for k, vs := range params {
+		for _, v := range vs {
+			q.Set(k, v)
+		}
+	}
+	u.RawQuery = q.Encode()
+	// Không cho trang trung gian/trình duyệt lưu URL chứa mã một lần.
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	c.Set("Referrer-Policy", "no-referrer")
+	return c.Redirect(u.String(), fiber.StatusTemporaryRedirect)
 }
 
 // ListLinkedAccounts xử lý GET /auth/linked-accounts

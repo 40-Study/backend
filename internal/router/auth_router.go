@@ -49,6 +49,10 @@ func SetupAuthRoutes(api fiber.Router, cfg *config.Config, authHandler *handler.
 	// GET /auth/oauth/facebook/callback → Facebook redirect về đây
 	auth.Get("/oauth/:provider", oauthHandler.RedirectToProvider)
 	auth.Get("/oauth/:provider/callback", oauthHandler.ProviderCallback)
+	// App mobile đổi mã một lần (nhận qua deep link) + code_verifier lấy phiên đăng nhập. Mã 256 bit, dùng một lần,
+	// sống 60 giây nên không dò được; giới hạn riêng 10/phút/IP chỉ chặn lạm dụng (mỗi lượt đăng nhập gọi đúng 1 lần),
+	// không dùng chung bucket 5/phút của /login để không tự nghẽn đăng nhập thật.
+	auth.Post("/oauth/exchange", middleware.WideAuthRateLimiter(redis, "rate:oauth-exchange", 10, trustedProxies), oauthHandler.ExchangeMobileCode)
 
 	// Public routes with rate limiting
 	auth.Post("/register/request", otpRateLimiter, authHandler.RequestRegister)

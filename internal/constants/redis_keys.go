@@ -12,19 +12,23 @@ const (
 	PrefixSession      = "auth:session"
 	PrefixRefresh      = "auth:refresh"
 	PrefixPendingLogin = "pending_login"
-	PrefixUserCache    = "user_cache"
-	PrefixLoginAttempts = "login_attempts"
-	PrefixLoginLocked   = "login_locked"
-	PrefixRegisterOTP   = "register:otp"
-	PrefixPasswordReset = "password_reset:otp"
+	// PrefixOAuthState: state của một lượt OAuth (provider, thiết bị, redirect_uri/PKCE của app mobile), dùng một lần.
+	PrefixOAuthState = "oauth:state"
+	// PrefixOAuthMobileCode: mã một lần app mobile đổi lấy phiên đăng nhập; key là SHA-256 của mã, không lưu mã thô.
+	PrefixOAuthMobileCode = "oauth:mobile_code"
+	PrefixUserCache       = "user_cache"
+	PrefixLoginAttempts   = "login_attempts"
+	PrefixLoginLocked     = "login_locked"
+	PrefixRegisterOTP     = "register:otp"
+	PrefixPasswordReset   = "password_reset:otp"
 	// PrefixAccountDeleteOTP: OTP xác nhận xoá tài khoản cho tài khoản không có mật khẩu (OAuth). Key ...:fails đếm lần sai.
 	PrefixAccountDeleteOTP = "account_delete:otp"
 	// PrefixAccountLocked (Phase 1 quản lý người dùng): marker riêng cho lý do "tài khoản bị
 	// admin khoá" — user_version cũng bump khi đổi mật khẩu/đăng xuất nơi khác, nên
 	// AuthMiddleware không thể suy ra lý do CHỈ từ user_version lệch. Set/Del cùng lúc với
 	// is_active trong UserAdminService, không TTL (tồn tại tới khi mở khoá).
-	PrefixAccountLocked = "auth:account_locked"
-    PrefixParentInviteRateLimit = "parent_invite:rate" // key lưu số lần gửi lời mời phụ huynh trong 24 giờ của mỗi học sinh, format: parent_invite:rate:{studentID}
+	PrefixAccountLocked         = "auth:account_locked"
+	PrefixParentInviteRateLimit = "parent_invite:rate" // key lưu số lần gửi lời mời phụ huynh trong 24 giờ của mỗi học sinh, format: parent_invite:rate:{studentID}
 
 	// Schedule & Timetable
 	PrefixScheduleCache  = "schedules:class"
@@ -49,7 +53,15 @@ const (
 )
 
 func KeyParentInviteRateLimit(studentID uuid.UUID) string {
-    return fmt.Sprintf("%s:%s", PrefixParentInviteRateLimit, studentID)
+	return fmt.Sprintf("%s:%s", PrefixParentInviteRateLimit, studentID)
+}
+
+func KeyOAuthState(state string) string {
+	return fmt.Sprintf("%s:%s", PrefixOAuthState, state)
+}
+
+func KeyOAuthMobileCode(codeHash string) string {
+	return fmt.Sprintf("%s:%s", PrefixOAuthMobileCode, codeHash)
 }
 
 func KeyUserVersion(userID string) string {
@@ -109,4 +121,3 @@ const PrefixRoleChanged = "auth:role_changed_version"
 func KeyRoleChanged(userID string) string {
 	return fmt.Sprintf("%s:%s", PrefixRoleChanged, userID)
 }
-
