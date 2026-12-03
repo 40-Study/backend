@@ -10,6 +10,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // Lỗi uỷ quyền của assignment (S3). Handler ánh xạ: ErrAssignmentNotFound -> 404 (người gọi không
@@ -312,6 +313,8 @@ func (s *AssignmentService) GetBySession(ctx context.Context, actorID uuid.UUID,
 		}
 	}
 
+	// Metadata phải báo đúng page/page_size mà ApplyPagination dùng, không phải số client gửi.
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	assignments, total, err := s.repo.GetBySession(ctx, sessionID, page, pageSize, !canManage)
 	if err != nil {
 		return nil, err
@@ -346,6 +349,7 @@ func (s *AssignmentService) GetByClass(ctx context.Context, actorID uuid.UUID, i
 		return nil, ErrClassNotFound
 	}
 
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	assignments, total, err := s.repo.GetByClass(ctx, classID, page, pageSize, audience != ClassAudienceManager)
 	if err != nil {
 		return nil, err
@@ -383,17 +387,9 @@ func (s *AssignmentService) fillClassAssignmentCounts(ctx context.Context, class
 }
 
 func (s *AssignmentService) GetMine(ctx context.Context, actorID uuid.UUID, page, pageSize int) (*dto.AssignmentListDTO, error) {
-	if page < 1 {
-		page = 1
-	}
-	// QA7 review L1: page_size > 100 bị kẹp về 100 (không rơi về 20): client xin 200 mà nhận 20 thì vòng duyệt
+	// page_size > 100 bị kẹp về 100 (không rơi về 20): client xin 200 mà nhận 20 thì vòng duyệt
 	// "items.length < PAGE_SIZE" của web dừng sau trang 1. Thiếu/<1 mới về mặc định 20.
-	if pageSize < 1 {
-		pageSize = 20
-	}
-	if pageSize > 100 {
-		pageSize = 100
-	}
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	// Phí sàn: bỏ bài của lớp / phiên thuộc đối tác đang hết hạn (học viên không làm được tới khi đối tác gia hạn). Lọc
 	// trong truy vấn để total và các trang khớp nhau.
 	var locked []uuid.UUID

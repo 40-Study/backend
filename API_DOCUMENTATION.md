@@ -1103,7 +1103,11 @@ dòng thật, các lần `GET` sau trả `id` của nó.
 `GET /api/absence-requests?page_size=100` trả tối đa 50 dòng với `page_size: 50`, không còn âm thầm trả 20. Client đọc
 `page_size`/`total` trong phản hồi để biết có cần gọi trang tiếp. Metadata `page`/`page_size` (hoặc `limit`) trong phản hồi là
 giá trị **đã kẹp, thật sự dùng cho truy vấn**, không phải giá trị client gửi (vd `GET /api/livestream?page_size=500` báo
-`page_size: 100`; nhóm, hội thoại/tin nhắn, chat và người tham gia livestream cũng vậy).
+`page_size: 100`; nhóm, hội thoại/tin nhắn, chat và người tham gia livestream cũng vậy). Áp dụng thêm cho (tối đa 100,
+mặc định 20): danh sách lớp (`GET /api/classes`, lớp của tổ chức), giảng viên/học viên của lớp, bài tập theo lớp/phiên
+(`GET /api/classes/:classId/assignments`, `GET /api/assignments?session_id=`), giao dịch ví học viên/giảng viên và yêu cầu
+rút tiền (`limit`, kéo theo `total_pages`), voucher công khai và voucher đã lưu (`GET /api/vouchers/public`,
+`GET /api/vouchers/me`: `limit` đã kẹp, `offset` âm về 0).
 
 **Đăng nhập (2026-12-03).** Object `user` trong mọi phản hồi đăng nhập (`/auth/login`, OAuth, `/auth/select-role`,
 `/auth/switch-role`, chọn/đổi hồ sơ và tổ chức, nhánh `needs_role_registration`) có cùng các field như `GET /auth/me`,

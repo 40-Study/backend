@@ -321,12 +321,8 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 // khác chỉ thấy lớp xem được (cùng định nghĩa với ensureClassView/orgManagesClass: giảng viên, người tạo, chủ khoá,
 // học viên đang học, hoặc lớp thuộc tổ chức họ quản trị).
 func (s *ClassService) GetAllClasses(ctx context.Context, actorUserID uuid.UUID, isAdmin bool, page, pageSize int, keyword string, status string) (*dto.ClassListResponseDTO, error) {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	// Kẹp (không reset) page_size quá trần về 100 và trả đúng giá trị đã kẹp trong metadata.
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 
 	var classes []model.Class
 	var total int64
@@ -380,12 +376,8 @@ func (s *ClassService) managedOrgIDs(ctx context.Context, actorUserID uuid.UUID)
 }
 
 func (s *ClassService) GetOrganizationClasses(ctx context.Context, orgID uuid.UUID, page, pageSize int, keyword, classStatus string) (*dto.ClassListResponseDTO, error) {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	// Kẹp (không reset) page_size quá trần về 100 và trả đúng giá trị đã kẹp trong metadata.
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	classes, total, err := s.classRepo.GetByOrganization(ctx, orgID, page, pageSize, keyword, classStatus)
 	if err != nil {
 		return nil, err
@@ -797,12 +789,8 @@ func (s *ClassService) GetTeachersByClass(ctx context.Context, classID, actorUse
 		return nil, errors.New("class not found")
 	}
 
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	// Kẹp (không reset) page_size quá trần về 100 và trả đúng giá trị đã kẹp trong metadata.
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 
 	teachers, total, err := s.classRepo.GetTeachers(ctx, classID, page, pageSize)
 	if err != nil {
@@ -950,12 +938,8 @@ func (s *ClassService) GetStudentsByClass(ctx context.Context, classID, actorUse
 		return nil, errors.New("class not found")
 	}
 
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	// Kẹp (không reset) page_size quá trần về 100 và trả đúng giá trị đã kẹp trong metadata.
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 
 	students, total, err := s.classRepo.GetStudents(ctx, classID, page, pageSize)
 	if err != nil {

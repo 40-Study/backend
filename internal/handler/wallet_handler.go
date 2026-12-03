@@ -10,6 +10,7 @@ import (
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
 	"study.com/v1/internal/service"
+	"study.com/v1/internal/utils"
 )
 
 // WalletHandler handles /api/wallet routes
@@ -187,13 +188,8 @@ func parseUserID(c *fiber.Ctx) (uuid.UUID, error) {
 }
 
 func parsePagination(c *fiber.Ctx) (int, int) {
+	// limit quá trần 100 bị KẸP về 100 (không reset về 20) để metadata limit/total_pages khớp số dòng thật.
 	page, _ := strconv.Atoi(c.Query("page", "1"))
 	limit, _ := strconv.Atoi(c.Query("limit", "20"))
-	if page < 1 {
-		page = 1
-	}
-	if limit < 1 || limit > 100 {
-		limit = 20
-	}
-	return page, limit
+	return utils.NormalizePagination(page, limit)
 }

@@ -367,8 +367,7 @@ func (h *VoucherHandler) GetUserSavedVouchers(c *fiber.Ctx) error {
 		})
 	}
 
-	limit, _ := strconv.Atoi(c.Query("limit", "20"))
-	offset, _ := strconv.Atoi(c.Query("offset", "0"))
+	limit, offset := parseVoucherListWindow(c)
 
 	vouchers, total, err := h.voucherService.GetUserSavedVouchers(c.Context(), userID, limit, offset)
 	if err != nil {
@@ -385,8 +384,7 @@ func (h *VoucherHandler) GetUserSavedVouchers(c *fiber.Ctx) error {
 
 // GetPublicVouchers - GET /api/v1/vouchers/public
 func (h *VoucherHandler) GetPublicVouchers(c *fiber.Ctx) error {
-	limit, _ := strconv.Atoi(c.Query("limit", "20"))
-	offset, _ := strconv.Atoi(c.Query("offset", "0"))
+	limit, offset := parseVoucherListWindow(c)
 
 	vouchers, total, err := h.voucherService.GetPublicVouchers(c.Context(), limit, offset)
 	if err != nil {
@@ -414,4 +412,12 @@ func (h *VoucherHandler) GetVoucherStats(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(stats)
+}
+
+// parseVoucherListWindow chuẩn hoá limit/offset của danh sách voucher người dùng: limit thiếu/< 1 về 20, quá 100 bị
+// KẸP về 100; offset âm về 0. Handler trả lại đúng giá trị này để client phân trang theo số dòng thật.
+func parseVoucherListWindow(c *fiber.Ctx) (int, int) {
+	limit, _ := strconv.Atoi(c.Query("limit", "20"))
+	offset, _ := strconv.Atoi(c.Query("offset", "0"))
+	return utils.ClampPageSize(limit, 20, 100), max(offset, 0)
 }
