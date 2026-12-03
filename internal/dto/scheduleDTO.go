@@ -199,10 +199,12 @@ type SessionAttendanceResponseDTO struct {
 // ============================================================================
 
 type UpdateReminderSettingDTO struct {
-	EventType           string  `json:"event_type" validate:"required,oneof=livestream assignment class quiz"`
-	RemindBeforeMinutes []int32 `json:"remind_before_minutes" validate:"required"`
+	EventType string `json:"event_type" validate:"required,oneof=livestream assignment class quiz"`
+	// Ít nhất một mốc, mỗi mốc 1..1440 phút (tối đa 1 ngày): khớp reminderMaxOffsetMinutes của bộ gửi nhắc
+	// (LessonReminderService). Trước đây nhận cả [] hay số âm, lưu được mà không bao giờ nhắc.
+	RemindBeforeMinutes []int32  `json:"remind_before_minutes" validate:"required,min=1,dive,min=1,max=1440"`
 	Channels            []string `json:"channels" validate:"required"`
-	IsEnabled           *bool   `json:"is_enabled"`
+	IsEnabled           *bool    `json:"is_enabled"`
 }
 
 // ReminderSettingResponseDTO: ID vắng khi loại nhắc chưa được lưu (GET trả cấu hình mặc định).

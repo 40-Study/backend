@@ -41,6 +41,17 @@ func (f *auditRouteUserRoles) FindByUserID(_ context.Context, id uuid.UUID, _ st
 type auditRouteRoles struct {
 	repository.SystemRoleRepositoryInterface
 	perms map[uuid.UUID][]string
+	names map[string]uuid.UUID // active_role -> id vai (PermissionChecker chỉ tính vai đang chọn)
+}
+
+func (f *auditRouteRoles) GetSystemRoleByName(_ context.Context, name string) (*model.SystemRole, error) {
+	id, ok := f.names[name]
+	if !ok {
+		return nil, nil
+	}
+	r := &model.SystemRole{Name: name}
+	r.ID = id
+	return r, nil
 }
 
 func (f *auditRouteRoles) GetPermissionsBySystemRoleID(_ context.Context, id uuid.UUID) ([]model.Permission, error) {
@@ -76,13 +87,15 @@ func TestAuditRoutes_PermissionGateAndResponses(t *testing.T) {
 	admin, student := uuid.New(), uuid.New()
 	pc := middleware.NewPermissionChecker(
 		&auditRouteUserRoles{roleByUser: map[uuid.UUID]uuid.UUID{admin: adminRole, student: studentRole}},
-		&auditRouteRoles{perms: map[uuid.UUID][]string{adminRole: {"SYSTEM_SETTINGS_MANAGE"}, studentRole: {"COURSE_VIEW", "PAYMENTS_MANAGE"}}},
+		&auditRouteRoles{perms: map[uuid.UUID][]string{adminRole: {"SYSTEM_SETTINGS_MANAGE"}, studentRole: {"COURSE_VIEW", "PAYMENTS_MANAGE"}},
+			names: map[string]uuid.UUID{"SYSTEM_ADMIN": adminRole, "STUDENT": studentRole}},
 		nil, nil)
+	roleOf := map[uuid.UUID]string{admin: "SYSTEM_ADMIN", student: "STUDENT"}
 	token := func(id uuid.UUID) string {
 		if err := rdb.Set(context.Background(), constants.KeyUserVersion(id.String()), int64(1), 0).Err(); err != nil {
 			t.Fatal(err)
 		}
-		s, _, err := utils.GenerateTokens(cfg, id, uuid.New(), "ADMIN", nil, 1)
+		s, _, err := utils.GenerateTokens(cfg, id, uuid.New(), roleOf[id], nil, 1)
 		if err != nil {
 			t.Fatal(err)
 		}

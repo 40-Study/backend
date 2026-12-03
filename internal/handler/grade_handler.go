@@ -61,6 +61,8 @@ func gradebookErrorCode(err error) (string, int) {
 		return service.NoGradesToFinalizeCode, fiber.StatusConflict
 	case errors.Is(err, service.ErrGradeColumnWeightOutOfRange):
 		return service.GradeColumnWeightInvalidCode, fiber.StatusBadRequest
+	case errors.Is(err, service.ErrFinalGradeOverrideInvalid):
+		return service.FinalGradeOverrideInvalidCode, fiber.StatusBadRequest
 	}
 	return "", 0
 }

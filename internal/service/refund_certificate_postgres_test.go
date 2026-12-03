@@ -99,7 +99,11 @@ func TestRefundOrder_RevokesCourseCertificate(t *testing.T) {
 func TestRefundOrder_KeepsCertificateWhileAnotherCompletedOrderRemains(t *testing.T) {
 	rc := newRefundCertFixture(t)
 	ctx := context.Background()
-	rc.completeOrderFor(rc.course) // đơn hoàn tất thứ hai cho cùng khoá
+	// Đơn hoàn tất thứ hai cho cùng khoá (dữ liệu cũ / mua lại sau khi hết hạn). Tạo đơn nay chặn khoá đang học
+	// (ERR_ALREADY_ENROLLED), nên cho ghi danh tạm hết hạn lúc tạo đơn rồi trả lại như cũ.
+	rc.exec("UPDATE enrollments SET expires_at = now() - interval '1 hour' WHERE user_id = ? AND course_id = ?", rc.student, rc.course)
+	rc.completeOrderFor(rc.course)
+	rc.exec("UPDATE enrollments SET expires_at = NULL WHERE user_id = ? AND course_id = ?", rc.student, rc.course)
 
 	rc.refund(rc.order)
 

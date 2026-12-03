@@ -181,8 +181,11 @@ func (p *FacebookProvider) GetUserInfo(accessToken string) (*OAuthUserInfo, erro
 	return &OAuthUserInfo{
 		ProviderUserID: fbUser.ID,
 		Email:          email,
-		Name:           name,
-		AvatarURL:      avatar,
-		Username:       username,
+		// Graph API không có cờ xác thực email; theo tài liệu trường "email" của User chỉ được trả khi tài khoản có
+		// địa chỉ email chính HỢP LỆ (đã xác nhận), không có thì vắng hẳn. Vì vậy coi email có mặt là đã xác thực.
+		EmailVerified: email != nil,
+		Name:          name,
+		AvatarURL:     avatar,
+		Username:      username,
 	}, nil
 }

@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/config"
+	"study.com/v1/internal/constants"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -35,13 +35,26 @@ type OAuthService struct {
 
 	// userNameGen thay bộ sinh user_name (chỉ test dùng để ép va chạm); nil = utils.NewSafeUserName.
 	userNameGen func(fullName *string) (string, error)
+
+	// loginFn thay authService.LoginWithOAuth (chỉ test dùng, để kiểm luồng đổi mã mà không cần Postgres); nil = mặc định.
+	loginFn func(ctx context.Context, user *model.User, deviceInfo dto.DeviceInfoDTO) (*dto.LoginResponseDto, error)
 }
 
 type OAuthServiceInterface interface {
-	// GetAuthURL tạo URL redirect tới provider (GitHub/Google/Facebook) + lưu state vào Redis
-	GetAuthURL(ctx context.Context, providerName string, deviceInfo *dto.DeviceInfoDTO) (string, error)
-	// HandleCallback xử lý callback từ provider sau khi user authorize
-	HandleCallback(ctx context.Context, providerName, code, state string) (*dto.LoginResponseDto, error)
+	// GetAuthURL tạo URL redirect tới provider (GitHub/Google/Facebook) + lưu state vào Redis.
+	// opts.RedirectURI khác rỗng = luồng app mobile (bắt buộc nằm trong allowlist + PKCE S256).
+	GetAuthURL(ctx context.Context, providerName string, deviceInfo *dto.DeviceInfoDTO, opts dto.OAuthStartOptions) (string, error)
+	// ConsumeState lấy và xoá NGUYÊN TỬ state (dùng một lần). Khi state tồn tại nhưng sai provider vẫn trả state kèm
+	// lỗi để handler biết lượt này thuộc app mobile hay web mà báo lỗi đúng nơi.
+	ConsumeState(ctx context.Context, providerName, state string) (*dto.OAuthState, error)
+	// HandleCallback (luồng web) đổi code với provider, tìm/tạo user rồi đăng nhập.
+	HandleCallback(ctx context.Context, st *dto.OAuthState, code string) (*dto.LoginResponseDto, error)
+	// HandleMobileCallback (luồng app) đổi code với provider, tìm/tạo user rồi cấp mã một lần cho app (KHÔNG cấp token).
+	HandleMobileCallback(ctx context.Context, st *dto.OAuthState, code string) (string, error)
+	// ExchangeMobileCode đổi mã một lần + code_verifier lấy phản hồi đăng nhập (cùng dạng POST /auth/login).
+	ExchangeMobileCode(ctx context.Context, req dto.OAuthExchangeRequestDto) (*dto.LoginResponseDto, error)
+	// IsAllowedMobileRedirectURI: redirect_uri có nằm CHÍNH XÁC trong allowlist MOBILE_OAUTH_REDIRECT_URIS không.
+	IsAllowedMobileRedirectURI(uri string) bool
 	// ListLinkedAccounts trả về danh sách provider đã liên kết với user
 	ListLinkedAccounts(ctx context.Context, userID uuid.UUID) ([]dto.LinkedAccountDTO, error)
 	// DisconnectProvider ngắt liên kết một provider khỏi user
@@ -77,11 +90,32 @@ func (s *OAuthService) SetParentInvitationService(svc ParentInvitationServiceInt
 // GetAuthURL tạo URL redirect tới provider + lưu state vào Redis chống CSRF
 // providerName: "github", "google", "facebook"
 // Hoạt động cho mọi provider nhờ interface OAuthProvider
-func (s *OAuthService) GetAuthURL(ctx context.Context, providerName string, deviceInfo *dto.DeviceInfoDTO) (string, error) {
+func (s *OAuthService) GetAuthURL(ctx context.Context, providerName string, deviceInfo *dto.DeviceInfoDTO, opts dto.OAuthStartOptions) (string, error) {
 	// Tìm provider trong map
 	provider, ok := s.providers[providerName]
 	if !ok {
-		return "", fmt.Errorf("unsupported oauth provider: %s", providerName)
+		return "", newOAuthError(OAuthErrUnsupportedProvider, fmt.Sprintf("unsupported oauth provider: %s", providerName))
+	}
+
+	// mode=link: chưa có luồng liên kết gắn với user ĐÃ đăng nhập (route bắt đầu là điều hướng trình duyệt, không mang
+	// access token). Trước đây backend lặng lẽ bỏ qua và ĐĂNG NHẬP luôn — người dùng tưởng đang liên kết nhưng thực ra
+	// bị chuyển sang tài khoản khác. Nay từ chối rõ ràng.
+	if err := validateOAuthMode(opts.Mode); err != nil {
+		return "", err
+	}
+
+	stateData := dto.OAuthState{
+		Provider:   providerName,
+		DeviceID:   deviceInfo.DeviceID,
+		DeviceName: deviceInfo.DeviceName,
+		OS:         deviceInfo.OS,
+	}
+	if opts.RedirectURI != "" {
+		if err := s.validateMobileStart(deviceInfo, opts); err != nil {
+			return "", err
+		}
+		stateData.RedirectURI = opts.RedirectURI
+		stateData.CodeChallenge = opts.CodeChallenge
 	}
 
 	// state phải đủ dài và đủ ngẫu nhiên để tránh bị đoán trước dẫn đến tấn công CSRF
@@ -90,20 +124,14 @@ func (s *OAuthService) GetAuthURL(ctx context.Context, providerName string, devi
 		return "", errors.New("failed to generate oauth state")
 	}
 
-	// Lưu device info + tên provider vào Redis với TTL 10 phút
+	// Lưu device info + tên provider (+ redirect_uri/PKCE của app) vào Redis với TTL 10 phút
 	// để sau này khi callback về có thể kiểm tra tính hợp lệ của state
 	// và lấy thông tin thiết bị ra để tạo session
-	stateData := dto.OAuthState{
-		Provider:   providerName,
-		DeviceID:   deviceInfo.DeviceID,
-		DeviceName: deviceInfo.DeviceName,
-		OS:         deviceInfo.OS,
-	}
 	stateBytes, err := json.Marshal(stateData)
 	if err != nil {
 		return "", fmt.Errorf("marshal state data: %w", err)
 	}
-	if err := s.redisClient.Set(ctx, "oauth:state:"+state, stateBytes, 10*time.Minute).Err(); err != nil {
+	if err := s.redisClient.Set(ctx, constants.KeyOAuthState(state), stateBytes, oauthStateTTL).Err(); err != nil {
 		return "", fmt.Errorf("save oauth state: %w", err)
 	}
 
@@ -112,35 +140,19 @@ func (s *OAuthService) GetAuthURL(ctx context.Context, providerName string, devi
 	return authURL, nil
 }
 
-// HandleCallback xử lý callback từ provider sau khi user authorize
-// Nhận code và state, verify state, đổi code lấy token, lấy user info
-// Tìm/tạo user trong hệ thống rồi login
-//
-// Flow:
-// 1. Verify state từ Redis (chống CSRF, one-time use)
-// 2. Trao đổi code lấy access token từ provider
-// 3. Lấy thông tin user từ provider API
-// 4. Tìm user trong hệ thống:
-//   - Case A: Đã link provider trước đó → login trực tiếp
-//   - Case B: Chưa link nhưng email trùng user đã verified → tạo link + login
-//   - Case C: User mới hoàn toàn → tạo User + UserSystemRole + UserOAuthProvider
-func (s *OAuthService) HandleCallback(ctx context.Context, providerName, code, state string) (*dto.LoginResponseDto, error) {
-	if state == "" || code == "" {
-		return nil, errors.New("missing code or state")
+// ConsumeState lấy state từ Redis và xoá trong CÙNG một lệnh GETDEL (chống CSRF + replay). Bản cũ GET rồi DEL riêng
+// nên hai callback song song cùng một state đều qua được kiểm tra.
+func (s *OAuthService) ConsumeState(ctx context.Context, providerName, state string) (*dto.OAuthState, error) {
+	if state == "" {
+		return nil, newOAuthError(OAuthErrInvalidState, "missing code or state")
 	}
-
-	// ===== 1. Verify state — chống CSRF =====
-	// Lấy state data từ Redis và xóa ngay sau đó để tránh bị sử dụng lại (replay attack)
-	stateKey := "oauth:state:" + state
-	stateData, err := s.redisClient.Get(ctx, stateKey).Result()
+	stateData, err := s.redisClient.GetDel(ctx, constants.KeyOAuthState(state)).Result()
 	if err == redis.Nil {
-		return nil, errors.New("invalid or expired OAuth state, please try again")
+		return nil, newOAuthError(OAuthErrInvalidState, "invalid or expired OAuth state, please try again")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get oauth state: %w", err)
 	}
-	// Xóa state khỏi Redis ngay để tránh replay attack
-	s.redisClient.Del(ctx, stateKey)
 
 	var oauthState dto.OAuthState
 	if err := json.Unmarshal([]byte(stateData), &oauthState); err != nil {
@@ -148,22 +160,50 @@ func (s *OAuthService) HandleCallback(ctx context.Context, providerName, code, s
 	}
 
 	// Verify provider trong state khớp với provider từ URL callback
-	// Tránh trường hợp attacker dùng state của GitHub cho callback của Google
+	// Tránh trường hợp attacker dùng state của GitHub cho callback của Google.
+	// Vẫn trả state để handler báo lỗi về đúng nơi (app hay web); state đã bị xoá nên không dùng lại được.
 	if oauthState.Provider != providerName {
-		return nil, fmt.Errorf("state provider mismatch: expected %s, got %s", oauthState.Provider, providerName)
+		return &oauthState, newOAuthError(OAuthErrInvalidState,
+			fmt.Sprintf("state provider mismatch: expected %s, got %s", oauthState.Provider, providerName))
 	}
+	return &oauthState, nil
+}
+
+// HandleCallback (luồng web) xử lý callback từ provider sau khi user authorize; state đã được ConsumeState kiểm.
+//
+// Flow:
+// 1. Trao đổi code lấy access token từ provider
+// 2. Lấy thông tin user từ provider API
+// 3. Tìm user trong hệ thống:
+//   - Case A: Đã link provider trước đó → login trực tiếp
+//   - Case B: Chưa link nhưng email trùng user đã verified → tạo link + login
+//   - Case C: User mới hoàn toàn → tạo User + UserSystemRole + UserOAuthProvider
+func (s *OAuthService) HandleCallback(ctx context.Context, st *dto.OAuthState, code string) (*dto.LoginResponseDto, error) {
+	user, deviceInfo, err := s.resolveCallbackUser(ctx, st, code)
+	if err != nil {
+		return nil, err
+	}
+	return s.login(ctx, user, deviceInfo)
+}
+
+// resolveCallbackUser: phần chung của callback web và app — đổi code với provider, lấy thông tin user, tìm/tạo user.
+func (s *OAuthService) resolveCallbackUser(ctx context.Context, st *dto.OAuthState, code string) (*model.User, dto.DeviceInfoDTO, error) {
+	if st == nil || code == "" {
+		return nil, dto.DeviceInfoDTO{}, newOAuthError(OAuthErrInvalidState, "missing code or state")
+	}
+	providerName := st.Provider
 
 	// Tìm provider trong map
 	provider, ok := s.providers[providerName]
 	if !ok {
-		return nil, fmt.Errorf("unsupported oauth provider: %s", providerName)
+		return nil, dto.DeviceInfoDTO{}, newOAuthError(OAuthErrUnsupportedProvider, fmt.Sprintf("unsupported oauth provider: %s", providerName))
 	}
 
 	// Lấy thông tin thiết bị từ state data đã lưu lúc bắt đầu flow
 	deviceInfo := dto.DeviceInfoDTO{
-		DeviceID:   oauthState.DeviceID,
-		DeviceName: oauthState.DeviceName,
-		OS:         oauthState.OS,
+		DeviceID:   st.DeviceID,
+		DeviceName: st.DeviceName,
+		OS:         st.OS,
 	}
 	// Fallback nếu device info trống (ví dụ: browser không gửi)
 	if deviceInfo.DeviceID == "" {
@@ -176,31 +216,40 @@ func (s *OAuthService) HandleCallback(ctx context.Context, providerName, code, s
 		deviceInfo.OS = "Unknown"
 	}
 
-	// ===== 2. Trao đổi code lấy access token từ provider =====
+	// ===== Trao đổi code lấy access token từ provider =====
 	accessToken, err := provider.ExchangeCode(code)
 	if err != nil {
-		return nil, fmt.Errorf("exchange code with %s: %w", providerName, err)
+		return nil, deviceInfo, wrapOAuthError(OAuthErrProvider, fmt.Errorf("exchange code with %s: %w", providerName, err))
 	}
 
-	// ===== 3. Lấy thông tin user từ provider API =====
+	// ===== Lấy thông tin user từ provider API =====
 	// Mỗi provider trả về struct riêng, nhưng đều chuẩn hóa thành OAuthUserInfo
 	userInfo, err := provider.GetUserInfo(accessToken)
 	if err != nil {
-		return nil, fmt.Errorf("get user info from %s: %w", providerName, err)
+		return nil, deviceInfo, wrapOAuthError(OAuthErrProvider, fmt.Errorf("get user info from %s: %w", providerName, err))
 	}
 
-	// ===== 4. Tìm user trong hệ thống =====
-	return s.findOrCreateUser(ctx, providerName, userInfo, deviceInfo)
+	// ===== Tìm user trong hệ thống =====
+	user, err := s.findOrCreateUser(ctx, providerName, userInfo)
+	return user, deviceInfo, err
+}
+
+// login gọi AuthService.LoginWithOAuth (hoặc loginFn trong test).
+func (s *OAuthService) login(ctx context.Context, user *model.User, deviceInfo dto.DeviceInfoDTO) (*dto.LoginResponseDto, error) {
+	if s.loginFn != nil {
+		return s.loginFn(ctx, user, deviceInfo)
+	}
+	return s.authService.LoginWithOAuth(ctx, user, deviceInfo)
 }
 
 // findOrCreateUser xử lý logic chung cho mọi provider:
-// tìm user đã link, link email trùng, hoặc tạo user mới
+// tìm user đã link, link email trùng, hoặc tạo user mới. Chỉ trả user; đăng nhập do bên gọi quyết định
+// (web đăng nhập ngay, app mobile hoãn tới lúc đổi mã).
 func (s *OAuthService) findOrCreateUser(
 	ctx context.Context,
 	providerName string,
 	userInfo *oauth.OAuthUserInfo,
-	deviceInfo dto.DeviceInfoDTO,
-) (*dto.LoginResponseDto, error) {
+) (*model.User, error) {
 	// Kiểm tra xem đã có user nào liên kết với provider account này chưa (qua bảng user_oauth_providers)
 	existingOAuth, err := s.oauthRepo.FindByProviderAndProviderUserID(ctx, providerName, userInfo.ProviderUserID)
 	if err != nil {
@@ -216,12 +265,18 @@ func (s *OAuthService) findOrCreateUser(
 		if user == nil {
 			return nil, errors.New("linked user not found")
 		}
-		return s.authService.LoginWithOAuth(ctx, user, deviceInfo)
+		return user, nil
 	}
 
 	// Case B: Chưa link provider — kiểm tra xem có user nào trùng email không
 	// Nếu đã có user với email này rồi thì sẽ liên kết tài khoản provider với user đó
 	if userInfo.Email != nil && *userInfo.Email != "" {
+		// Email chưa được provider xác thực: KHÔNG tự liên kết vào tài khoản có sẵn (chiếm tài khoản) và cũng không
+		// tạo tài khoản mới đánh dấu IsVerified (giữ chỗ email của người khác). Không đăng nhập.
+		if !userInfo.EmailVerified {
+			return nil, newOAuthError(OAuthErrEmailUnverified, fmt.Sprintf("your %s email is not verified", providerName))
+		}
+
 		existingUser, err := s.userRepo.FindUserByEmail(ctx, *userInfo.Email)
 		if err != nil {
 			return nil, fmt.Errorf("find user by email: %w", err)
@@ -231,7 +286,7 @@ func (s *OAuthService) findOrCreateUser(
 			// Chỉ auto-link nếu account đã verified — tránh trường hợp
 			// attacker đăng ký email trước rồi dùng OAuth để chiếm account
 			if !existingUser.IsVerified {
-				return nil, errors.New("an account with this email exists but is not verified, please login with password first")
+				return nil, newOAuthError(OAuthErrAccountNotVerified, "an account with this email exists but is not verified, please login with password first")
 			}
 
 			// Tạo bảng user_oauth_providers để lưu thông tin liên kết
@@ -246,13 +301,13 @@ func (s *OAuthService) findOrCreateUser(
 				return nil, fmt.Errorf("link %s to existing user: %w", providerName, err)
 			}
 
-			return s.authService.LoginWithOAuth(ctx, existingUser, deviceInfo)
+			return existingUser, nil
 		}
 	}
 
 	// Case C: User mới hoàn toàn — tạo account với đầy đủ các bảng liên quan
 	if userInfo.Email == nil || *userInfo.Email == "" {
-		return nil, fmt.Errorf("your %s account does not have a verified email", providerName)
+		return nil, newOAuthError(OAuthErrEmailRequired, fmt.Sprintf("your %s account does not have a verified email", providerName))
 	}
 
 	newUser, err := s.createOAuthUser(ctx, providerName, userInfo)
@@ -260,7 +315,7 @@ func (s *OAuthService) findOrCreateUser(
 		return nil, fmt.Errorf("create oauth user: %w", err)
 	}
 
-	return s.authService.LoginWithOAuth(ctx, newUser, deviceInfo)
+	return newUser, nil
 }
 
 // createOAuthUser tạo user mới và tất cả các bảng liên quan khi đăng ký qua OAuth:

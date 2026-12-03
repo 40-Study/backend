@@ -456,6 +456,27 @@ func RunPostMigrations(db *gorm.DB) error {
 			sql: buildCheckConstraintSQL("lesson_contents", "chk_lesson_contents_type",
 				"type", model.LessonContentTypes),
 		},
+		{
+			// Chốt điểm giữ chỉnh sửa tay (04/12/2026): cờ sửa tay letter_grade/gpa trên final_grades. AutoMigrate đã thêm
+			// từ model.FinalGrade; khối này là lớp phòng thủ tường minh, idempotent. Dòng cũ mặc định false: không biết
+			// dòng nào từng được sửa tay (trước đây không lưu dấu), nên coi như giá trị tính.
+			name: "add letter_grade_overridden/gpa_overridden columns to final_grades",
+			sql: `
+				DO $$
+				BEGIN
+					IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+					               WHERE table_schema = current_schema() AND table_name='final_grades'
+					                 AND column_name='letter_grade_overridden') THEN
+						ALTER TABLE final_grades ADD COLUMN letter_grade_overridden BOOLEAN NOT NULL DEFAULT false;
+					END IF;
+					IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+					               WHERE table_schema = current_schema() AND table_name='final_grades'
+					                 AND column_name='gpa_overridden') THEN
+						ALTER TABLE final_grades ADD COLUMN gpa_overridden BOOLEAN NOT NULL DEFAULT false;
+					END IF;
+				END $$;
+			`,
+		},
 	}
 	statements = append(statements, contestPostMigrations()...)
 	// Lane BE-LIVE-GAME (C3): ghi hình live + đổi xu lấy voucher, xem migrations_live_game.go.

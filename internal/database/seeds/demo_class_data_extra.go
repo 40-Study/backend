@@ -37,10 +37,10 @@ func flutterClassSpec() classSpec {
 		Assignments: []assignmentSpec{
 			{
 				Title:       "Định dạng giá tiền VNĐ",
-				Description: "Viết hàm formatVnd(int amount) trả về chuỗi có dấu chấm phân cách hàng nghìn và hậu tố ' ₫', ví dụ 1500000 -> '1.500.000 ₫'.",
+				Description: demoFormatVndDescription,
 				Type:        "homework", Difficulty: model.DifficultyEasy, LiveIndex: 0, DueOffsetDays: -5, Published: true,
-				StarterCode: "String formatVnd(int amount) {\n  // TODO\n}\n",
-				Solution:    "String formatVnd(int amount) {\n  final s = amount.toString().replaceAllMapped(RegExp(r'\\B(?=(\\d{3})+(?!\\d))'), (m) => '.');\n  return '$s ₫';\n}\n",
+				StarterCode: demoFormatVndStarter,
+				Solution:    demoFormatVndSolution,
 				TestCases:   [][2]string{{"1500000", "1.500.000 ₫"}, {"0", "0 ₫"}, {"999", "999 ₫"}},
 				Results: []submissionSpec{
 					{StudentEmail: "student1@demo.com", Verdict: model.VerdictAccepted, Passed: 3, DaysBeforeDue: 1, Score: 9.5, Feedback: "Regex gọn, xử lý đúng số 0. Rất tốt."},
@@ -48,20 +48,20 @@ func flutterClassSpec() classSpec {
 			},
 			{
 				Title:       "Màn hình danh sách khoá học",
-				Description: "Dựng màn hình ListView hiển thị khoá học (ảnh, tên, giá) từ dữ liệu JSON mẫu, bấm vào mở trang chi tiết.",
+				Description: demoCourseListScreenDescription,
 				// Hạn ngày mai 23:59: luôn trong 48 giờ tới, để mục "sắp hạn" của học viên và phụ huynh có bài (QA4 N-13).
 				Type: "homework", Difficulty: model.DifficultyMedium, LiveIndex: 0, DueOffsetDays: 1, Published: true,
 				StarterCode: "class CourseListScreen extends StatelessWidget {\n  // TODO\n}\n",
 				Solution:    "class CourseListScreen extends StatelessWidget {\n  const CourseListScreen({super.key});\n  @override\n  Widget build(BuildContext context) => const Placeholder();\n}\n",
-				TestCases:   [][2]string{{"3 khoá", "hiển thị 3 item"}, {"0 khoá", "hiển thị trạng thái trống"}, {"tap item 1", "mở trang chi tiết"}},
+				// Bài giao diện chấm thủ công: không có test case (mô tả hành vi không chạy được trên máy chấm stdin/stdout).
 			},
 			{
 				Title:       "Giỏ hàng với Provider",
-				Description: "Thêm tính năng giỏ hàng: thêm/xoá khoá học, hiển thị tổng tiền trên AppBar, dùng ChangeNotifierProvider.",
+				Description: demoCartProviderDescription,
 				Type:        "homework", Difficulty: model.DifficultyMedium, LiveIndex: 1, DueOffsetDays: 12, Published: false,
 				StarterCode: "class CartModel extends ChangeNotifier {\n  // TODO\n}\n",
 				Solution:    "class CartModel extends ChangeNotifier {}\n",
-				TestCases:   [][2]string{{"add 1", "tổng 1 item"}, {"add 1 remove 1", "giỏ trống"}, {"add 2", "tổng tiền đúng"}},
+				// Bài giao diện chấm thủ công: không có test case.
 			},
 		},
 	}
@@ -99,11 +99,16 @@ func pythonClassSpec() classSpec {
 		Assignments: []assignmentSpec{
 			{
 				Title:       "Điểm trung bình theo lớp",
-				Description: "Cho DataFrame gồm cột lop, diem. Viết hàm diem_tb(df) trả về Series điểm trung bình mỗi lớp, làm tròn 2 chữ số, bỏ qua giá trị thiếu.",
+				Description: demoClassAvgDescription,
 				Type:        "homework", Difficulty: model.DifficultyEasy, LiveIndex: 0, DueOffsetDays: -3, Published: true,
-				StarterCode: "import pandas as pd\n\ndef diem_tb(df: pd.DataFrame) -> pd.Series:\n    pass\n",
-				Solution:    "import pandas as pd\n\ndef diem_tb(df: pd.DataFrame) -> pd.Series:\n    return df.dropna(subset=['diem']).groupby('lop')['diem'].mean().round(2)\n",
-				TestCases:   [][2]string{{"10A1: 8, 9", "10A1 8.5"}, {"10A2: 7, NaN", "10A2 7.0"}, {"rỗng", "Series rỗng"}},
+				StarterCode: demoClassAvgStarter,
+				Solution:    demoClassAvgSolution,
+				// Giữ 3 test để số test đã chấm của bài nộp demo (3/3 và 1/3) vẫn khớp.
+				TestCases: [][2]string{
+					{"10A1: 8, 9", "10A1 8.50"},
+					{"10A2: 7, NaN\n10A1: 8, 9", "10A1 8.50\n10A2 7.00"},
+					{"10A3: NaN, NaN\n10A2: 6.5, 7, 9\n10A1: 10", "10A1 10.00\n10A2 7.50"},
+				},
 				Results: []submissionSpec{
 					{StudentEmail: "student1@demo.com", Verdict: model.VerdictAccepted, Passed: 3, DaysBeforeDue: 1, Score: 10, Feedback: "Chính xác, nhớ dropna trước groupby. Có thể dùng .agg để tính nhiều chỉ số cùng lúc."},
 					{StudentEmail: "student2@demo.com", Verdict: model.VerdictWrongAnswer, Passed: 1, DaysBeforeDue: -1, Score: 5, Feedback: "Nộp muộn 1 ngày và chưa xử lý NaN nên trung bình bị sai. Xem lại bài 4 nhé."},
@@ -111,22 +116,37 @@ func pythonClassSpec() classSpec {
 			},
 			{
 				Title:       "Top 5 sản phẩm bán chạy",
-				Description: "Từ file doanh_thu.csv, tìm 5 sản phẩm có tổng doanh thu cao nhất trong quý 3 và vẽ biểu đồ cột ngang.",
+				Description: demoTop5Description,
 				Type:        "homework", Difficulty: model.DifficultyMedium, LiveIndex: 0, DueOffsetDays: 4, Published: true,
-				StarterCode: "import pandas as pd\n\ndef top5(df: pd.DataFrame) -> pd.DataFrame:\n    pass\n",
-				Solution:    "import pandas as pd\n\ndef top5(df: pd.DataFrame) -> pd.DataFrame:\n    q3 = df[df['thang'].between(7, 9)]\n    return q3.groupby('san_pham')['doanh_thu'].sum().nlargest(5).reset_index()\n",
-				TestCases:   [][2]string{{"6 sản phẩm", "5 dòng"}, {"3 sản phẩm", "3 dòng"}, {"không có quý 3", "rỗng"}},
+				StarterCode: demoTop5Starter,
+				Solution:    demoTop5Solution,
+				TestCases: [][2]string{
+					{"thang,san_pham,doanh_thu\n7,Bút bi,120000\n7,Vở kẻ ngang,300000\n8,Balo,900000\n8,Bút bi,200000\n9,Máy tính Casio,650000\n9,Thước kẻ,50000\n9,Hộp bút,180000\n6,Balo,5000000",
+						"Balo,900000\nMáy tính Casio,650000\nBút bi,320000\nVở kẻ ngang,300000\nHộp bút,180000"},
+					{"thang,san_pham,doanh_thu\n7,Sổ tay,150000\n8,Bút chì,150000\n9,Sổ tay,50000\n9,Bút bi,150000\n10,Bút chì,999000",
+						"Sổ tay,200000\nBút bi,150000\nBút chì,150000"},
+					{"thang,san_pham,doanh_thu\n1,Balo,100000\n12,Bút bi,20000", "EMPTY"},
+					{"thang,san_pham,doanh_thu\n7,Tai nghe,400000\n8,Chuột không dây,260000\n8,Bàn phím,400000\n9,Tai nghe,100000\n9,Lót chuột,90000\n7,Cáp sạc,250000\n8,Sạc dự phòng,250000\n9,Giá đỡ laptop,300000\n3,Bàn phím,1000000",
+						"Tai nghe,500000\nBàn phím,400000\nGiá đỡ laptop,300000\nChuột không dây,260000\nCáp sạc,250000"},
+				},
 				Results: []submissionSpec{
 					{StudentEmail: "student2@demo.com", Verdict: model.VerdictPending, Passed: 0, DaysBeforeDue: 3},
 				},
 			},
 			{
 				Title:       "Dự án nhỏ: Báo cáo doanh thu theo tháng",
-				Description: "Làm notebook phân tích doanh thu 12 tháng: làm sạch dữ liệu, bảng tổng hợp theo tháng/khu vực và 3 biểu đồ có nhận xét.",
+				Description: demoMonthlyReportDescription,
 				Type:        "project", Difficulty: model.DifficultyHard, LiveIndex: 1, DueOffsetDays: 15, Published: false,
-				StarterCode: "# Notebook báo cáo doanh thu\n",
-				Solution:    "# Notebook báo cáo doanh thu\n",
-				TestCases:   [][2]string{{"notebook chạy hết", "không lỗi"}, {"có bảng tổng hợp", "đúng 12 tháng"}, {"có biểu đồ", "3 biểu đồ"}},
+				StarterCode: demoMonthlyReportStarter,
+				Solution:    demoMonthlyReportSolution,
+				TestCases: [][2]string{
+					{"thang,khu_vuc,doanh_thu\n1,Mien Bac,100\n1,Mien Bac,100\n2,Mien Nam,250\n3,Mien Trung,\n12,Mien Nam,400",
+						"1,100\n2,250\n3,0\n4,0\n5,0\n6,0\n7,0\n8,0\n9,0\n10,0\n11,0\n12,400\nMien Bac,100\nMien Nam,650\ncao_nhat,12"},
+					{"thang,khu_vuc,doanh_thu\n3,Mien Trung,500\n7,Mien Bac,300\n7,Mien Nam,200",
+						"1,0\n2,0\n3,500\n4,0\n5,0\n6,0\n7,500\n8,0\n9,0\n10,0\n11,0\n12,0\nMien Bac,300\nMien Nam,200\nMien Trung,500\ncao_nhat,3"},
+					{"thang,khu_vuc,doanh_thu\n5, Mien Bac ,1000\n5,Mien Bac,1000\n5,Mien Bac,\n6,Mien Nam,700\n6,Mien Nam,300\n6,Mien Nam,700\n\n11,Mien Trung,999",
+						"1,0\n2,0\n3,0\n4,0\n5,1000\n6,1000\n7,0\n8,0\n9,0\n10,0\n11,999\n12,0\nMien Bac,1000\nMien Nam,1000\nMien Trung,999\ncao_nhat,5"},
+				},
 			},
 		},
 		ExtraGrades: []extraGradeSpec{

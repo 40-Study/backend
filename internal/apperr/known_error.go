@@ -53,10 +53,16 @@ func BadRequest(message string) *KnownError {
 	return &KnownError{Status: http.StatusBadRequest, Message: message}
 }
 
-// WithFields gắn khoá phụ vào body lỗi (xem KnownError.Fields) và trả lại chính e để chuỗi gọi.
+// WithFields trả BẢN SAO của e có gắn khoá phụ vào body lỗi (xem KnownError.Fields). Không sửa e: gọi trên một lỗi
+// dùng chung (biến cấp package) không được làm lỗi đó mang Fields của request khác. Danh tính errors.Is đi theo bản sao,
+// nên lỗi sentinel phải được khai báo bằng chính kết quả của WithFields.
 func (e *KnownError) WithFields(fields map[string]any) *KnownError {
-	e.Fields = fields
-	return e
+	cp := *e
+	cp.Fields = make(map[string]any, len(fields))
+	for k, v := range fields {
+		cp.Fields[k] = v
+	}
+	return &cp
 }
 
 // ConflictCode: như Conflict (HTTP 409) nhưng kèm mã lỗi ổn định cho client.

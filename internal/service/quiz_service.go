@@ -13,6 +13,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
 	"github.com/shopspring/decimal"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -126,6 +127,12 @@ func (s *QuizService) SetParentLinkChecker(c AttemptParentLinkChecker) {
 
 // QuizAttemptModeOfficial: quiz_attempts.mode mặc định — tính vào max_attempts và chốt hoàn thành bài khi đỗ.
 const QuizAttemptModeOfficial = "official"
+
+// ErrQuizMaxAttempts: đã dùng hết số lần làm chính thức (quizzes.max_attempts) khi POST /quizzes/:id/start. Trước đây là
+// errors.New("max attempts reached") trần nên mobile phải so câu chữ; nay có mã ổn định ERR_QUIZ_MAX_ATTEMPTS. Giữ HTTP 400
+// như cũ (handler vẫn trả 400 cho lỗi này) và giữ khoá "error" với câu cũ để client đời trước so chữ vẫn chạy.
+var ErrQuizMaxAttempts = apperr.BadRequestCode("ERR_QUIZ_MAX_ATTEMPTS", "Bạn đã dùng hết số lần làm bài kiểm tra này.").
+	WithFields(map[string]any{"error": "max attempts reached"})
 
 // ErrQuizAttemptNotFound gộp "bài làm không tồn tại" và "người gọi không được xem" thành MỘT lỗi
 // để handler trả 404 cho cả hai — không cho dò được sự tồn tại của bài làm người khác (S2).
@@ -1216,7 +1223,7 @@ func (s *QuizService) StartQuiz(ctx context.Context, quizID, userID uuid.UUID, i
 	if quiz.MaxAttempts != nil && mode == QuizAttemptModeOfficial {
 		count, _ := s.repo.CountAttemptsByUserAndQuiz(ctx, userID, quizID)
 		if count >= int64(*quiz.MaxAttempts) {
-			return nil, errors.New("max attempts reached")
+			return nil, ErrQuizMaxAttempts
 		}
 	}
 

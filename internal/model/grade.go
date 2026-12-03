@@ -104,6 +104,12 @@ type FinalGrade struct {
 	CreatedAt       time.Time        `gorm:"autoCreateTime" json:"created_at"`
 	UpdatedAt       time.Time        `gorm:"autoUpdateTime" json:"updated_at"`
 
+	// Cờ "giảng viên đã sửa tay" (PUT /final-grades/:id). Tính lại / chốt vẫn cập nhật weighted_average, status,
+	// rank nhưng GIỮ letter_grade/gpa đã sửa tay; trước đây chốt ghi đè mất chỉnh sửa của giảng viên. Gửi null
+	// (hoặc "") ở PUT để bỏ sửa tay và quay về giá trị tính từ điểm.
+	LetterGradeOverridden bool `gorm:"not null;default:false" json:"letter_grade_overridden"`
+	GPAOverridden         bool `gorm:"column:gpa_overridden;not null;default:false" json:"gpa_overridden"`
+
 	// Relationships
 	Student   User  `gorm:"foreignKey:StudentID;constraint:OnDelete:CASCADE" json:"-"`
 	Class     Class `gorm:"foreignKey:ClassID;constraint:OnDelete:CASCADE" json:"-"`

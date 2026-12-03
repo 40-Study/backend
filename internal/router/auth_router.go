@@ -47,8 +47,14 @@ func SetupAuthRoutes(api fiber.Router, cfg *config.Config, authHandler *handler.
 	// GET /auth/oauth/google/callback  → Google redirect về đây
 	// GET /auth/oauth/facebook        → redirect tới Facebook
 	// GET /auth/oauth/facebook/callback → Facebook redirect về đây
-	auth.Get("/oauth/:provider", oauthHandler.RedirectToProvider)
+	// Bắt đầu luồng ghi một key state 10 phút vào Redis mỗi lần gọi: giới hạn 30/phút/IP chặn lạm dụng làm đầy Redis
+	// mà vẫn đủ rộng cho nhiều máy chung IP (NAT trường học) bấm đăng nhập cùng lúc.
+	auth.Get("/oauth/:provider", middleware.WideAuthRateLimiter(redis, "rate:oauth-start", 30, trustedProxies), oauthHandler.RedirectToProvider)
 	auth.Get("/oauth/:provider/callback", oauthHandler.ProviderCallback)
+	// App mobile đổi mã một lần (nhận qua deep link) + code_verifier lấy phiên đăng nhập. Mã 256 bit, dùng một lần,
+	// sống 60 giây nên không dò được; giới hạn riêng 30/phút/IP chỉ chặn lạm dụng (mỗi lượt đăng nhập gọi đúng 1 lần) và
+	// chịu được nhiều máy chung IP (NAT trường học); không dùng chung bucket 5/phút của /login để không tự nghẽn.
+	auth.Post("/oauth/exchange", middleware.WideAuthRateLimiter(redis, "rate:oauth-exchange", 30, trustedProxies), oauthHandler.ExchangeMobileCode)
 
 	// Public routes with rate limiting
 	auth.Post("/register/request", otpRateLimiter, authHandler.RequestRegister)

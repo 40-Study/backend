@@ -95,6 +95,10 @@ func newS6ExposureEnv(t *testing.T) *s6ExposureEnv {
 	must(db.Create(&sys).Error)
 	must(db.Create(&model.SystemRolePermission{SystemRoleID: sys.ID, PermissionID: perm.ID}).Error)
 	must(db.Create(&model.UserSystemRole{UserID: admin.ID, SystemRoleID: sys.ID, Status: model.UserSystemRoleStatusActive}).Error)
+	// Quyền chỉ tính theo vai đang chọn (active_role), nên token của admin phải mang vai SYSTEM_ADMIN.
+	adminTok, _, err := utils.GenerateTokens(cfg, admin.ID, uuid.New(), "SYSTEM_ADMIN", nil, 1)
+	must(err)
+	e.tok["admin"] = adminTok
 
 	pc := middleware.NewPermissionChecker(repository.NewUserSystemRoleRepository(db), repository.NewSystemRoleRepository(db),
 		repository.NewUserOrganizationRoleRepository(db), repository.NewRoleRepository(db))

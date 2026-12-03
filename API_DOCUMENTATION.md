@@ -78,6 +78,7 @@ Mọi phản hồi lỗi (status >= 400) là JSON `{ "code", "message" }` (middl
 |--------|------|---------|-------|
 | GET | `/api/auth/oauth/:provider` | RedirectToProvider | Redirect tới OAuth provider |
 | GET | `/api/auth/oauth/:provider/callback` | ProviderCallback | Callback từ OAuth |
+| POST | `/api/auth/oauth/exchange` | ExchangeMobileCode | App mobile đổi mã một lần + PKCE lấy phiên (xem mục 04/12/2026) |
 | GET | `/api/auth/linked-accounts` | ListLinkedAccounts | Lấy linked accounts |
 | DELETE | `/api/auth/linked-accounts/:provider` | DisconnectProvider | Hủy liên kết OAuth |
 
@@ -1088,12 +1089,12 @@ hồi và lần `GET` sau đều là `true`, cả khi tạo mới lẫn khi tắ
 **Nhắc lịch `GET /api/reminders/settings` (2026-12-03).** Luôn trả đủ 4 loại theo thứ tự `class`, `livestream`, `assignment`,
 `quiz`. Loại đã lưu trả dòng trong DB (có `id`); loại chưa lưu trả cấu hình mặc định **không có `id`**:
 `{ "event_type", "remind_before_minutes": [15], "channels": ["in_app"], "is_enabled": true }` (bật giống mặc định khi `PUT`
-tạo mới mà không gửi `is_enabled`). Mặc định này mô tả đúng cái hệ thống đang gửi: `LessonReminderService.Sweep` nhắc
-**cố định** trước 15 phút và lúc bắt đầu cho buổi học, lịch lớp và livestream, qua thông báo trong app (bản ghi hộp thông
-báo + sự kiện WebSocket `notification`; chưa có push thiết bị FCM/APNs).
+tạo mới mà không gửi `is_enabled`). Mặc định này là cái bộ gửi dùng cho người chưa lưu cấu hình: nhắc trước 15 phút và lúc
+bắt đầu qua thông báo trong app (bản ghi hộp thông báo + sự kiện WebSocket `notification`; chưa có push thiết bị FCM/APNs).
 
-**Giới hạn hiện tại:** cài đặt nhắc lịch chỉ được **lưu**; bộ gửi (`Sweep`) **chưa đọc** `reminder_settings`, nên đổi
-phút nhắc, kênh hay `is_enabled` chưa đổi việc nhắc thật. Loại `assignment` và `quiz` **chưa có bộ gửi nhắc** nào.
+**Giới hạn hiện tại:** từ 04/12/2026 bộ gửi đọc `is_enabled` và `remind_before_minutes` của loại `class` và `livestream`
+(xem mục "Nhắc lịch theo cài đặt" bên dưới). `channels` vẫn chỉ được lưu, mọi nhắc đều là thông báo trong app. Loại
+`assignment` và `quiz` **chưa có bộ gửi nhắc** nào.
 Kênh `channels` nhận chuỗi tự do (vd `in_app`, `push`, `email`), chưa kiểm theo danh sách. Trước đây user chưa lưu gì nhận `[]`. GET không ghi dòng nào. Dòng mặc định
 **không có field `id`** (chưa có bản ghi); client coi `id` là tuỳ chọn và dùng `event_type` làm khoá. `PUT` một loại sẽ tạo
 dòng thật, các lần `GET` sau trả `id` của nó.
@@ -2362,6 +2363,164 @@ Thông báo (`notification_type` mới, `reference_type = "teacher_leave_request
 `data = { request_id, session_id, class_id }`): `teacher_leave_approved` / `teacher_leave_rejected` cho người xin nghỉ (kèm
 ghi chú/lý do), `substitute_assigned` cho người dạy thay khi đơn được duyệt có người dạy thay. CHECK
 `chk_notifications_notification_type` được đồng bộ lúc khởi động như các loại trước.
+### Đăng nhập Google/Facebook từ app mobile: deep link + mã một lần + PKCE (04/12/2026)
+
+Trước đây callback OAuth luôn redirect về web (`FRONTEND_URL/oauth/callback?access_token=...`), app không nhận được phiên
+đăng nhập. Nay app có luồng riêng theo OAuth 2.0 cho app native (RFC 8252) + PKCE (RFC 7636). **Luồng web không đổi.**
+
+**Cấu hình backend:** `MOBILE_OAUTH_REDIRECT_URIS` (cách nhau bằng dấu phẩy, so khớp chính xác). Mặc định
+`com.duong.fortystudy://oauth/callback`.
+
+**App bắt buộc đăng ký scheme `com.duong.fortystudy`** (hiện app mobile **chưa** đăng ký scheme nào nên deep link không mở
+được app): Android `intent-filter` với `<data android:scheme="com.duong.fortystudy" android:host="oauth" />`, iOS
+`CFBundleURLTypes` → `CFBundleURLSchemes = com.duong.fortystudy`, hoặc `callbackUrlScheme: "com.duong.fortystudy"` nếu dùng
+`flutter_web_auth_2`.
+
+**Rủi ro custom scheme:** app khác trên máy có thể đăng ký trùng scheme và nhận deep link. PKCE làm mã bị chặn trở nên vô dụng,
+nhưng khi phát hành nên chuyển sang **Android App Links / iOS Universal Links** (redirect_uri `https://` trên tên miền của
+mình, có `assetlinks.json` / `apple-app-site-association`) rồi đặt URI đó vào `MOBILE_OAUTH_REDIRECT_URIS` (RFC 8252 §7.2).
+
+**Các bước cho app:**
+
+1. Tạo `code_verifier`: chuỗi ngẫu nhiên 43-128 ký tự `[A-Za-z0-9-._~]` (ví dụ 32 byte ngẫu nhiên mã hoá base64url không
+   padding). Giữ trong bộ nhớ, không ghi log, không lưu đĩa. Tính
+   `code_challenge = base64url_không_padding(SHA-256(code_verifier))` (43 ký tự).
+2. Mở **trình duyệt hệ thống** (Custom Tabs / `ASWebAuthenticationSession`, không dùng WebView nhúng) tới:
+   `GET /api/auth/oauth/{google|facebook|github}?redirect_uri=<URL-encode của com.duong.fortystudy://oauth/callback>&code_challenge=<challenge>&code_challenge_method=S256&device_id=<UUID>&device_name=<tên máy>&os=<hệ điều hành>`
+   - `device_id` (UUID, tối đa như `/auth/login`), `device_name` (≤ 100 ký tự), `os` (≤ 50 ký tự) không bắt buộc nhưng nên gửi
+     để quản lý phiên theo thiết bị.
+   - `redirect_uri` không nằm trong allowlist: `400 { code: "ERR_OAUTH_INVALID_REDIRECT_URI" }` (hiện trong trình duyệt,
+     backend **không** redirect về URI lạ).
+   - `code_challenge_method` chỉ nhận `S256`; thiếu/sai PKCE: redirect về app với `?error=invalid_request`.
+3. Người dùng đăng nhập ở Google/Facebook; backend xử lý callback rồi redirect về:
+   - Thành công: `com.duong.fortystudy://oauth/callback?code=<mã một lần>`. **Không có token trong URL.**
+   - Lỗi: `com.duong.fortystudy://oauth/callback?error=<mã>`; chỉ có mã, không có câu lỗi. Các mã:
+     `access_denied` (người dùng huỷ), `invalid_request`, `link_unsupported`, `unsupported_provider`, `invalid_state`
+     (lượt đăng nhập hết hạn 10 phút hoặc đã dùng), `provider_error`, `account_not_verified` (email đã có tài khoản chưa xác
+     thực: đăng nhập bằng mật khẩu trước), `email_required` (tài khoản mạng xã hội không có email), `email_unverified`
+     (Google/GitHub chưa xác thực email đó), `account_disabled`, `server_error`.
+   - State hỏng/giả mạo nên backend không xác định được lượt của app: trình duyệt về trang `/login?error=...` của web như cũ;
+     app coi việc phiên trình duyệt bị đóng mà không nhận deep link là huỷ.
+4. Ngay khi nhận `code` (sống **60 giây**, dùng **một lần**), gọi:
+   `POST /api/auth/oauth/exchange` body `{ "code": "<mã>", "code_verifier": "<verifier bước 1>", "redirect_uri": "com.duong.fortystudy://oauth/callback" }`
+   - Thành công: `200 { message: "Login successful", data: <LoginResponseDto> }`, **cùng dạng `POST /api/auth/login`**, app xử
+     lý như đăng nhập mật khẩu: một vai trò → `completed=true` + `access_token`/`refresh_token`/`user`/`active_role`; nhiều vai
+     trò → `session_token` + `roles` rồi gọi `POST /api/auth/select-role`; người dùng mới chưa có vai trò →
+     `needs_role_registration=true` + `session_token` (luồng chọn vai trò như web `/login/role`). Không đặt cookie.
+   - `400 ERR_OAUTH_INVALID_GRANT`: mã sai/hết hạn/đã dùng, sai `code_verifier` hoặc sai `redirect_uri` (cùng một mã lỗi). Mã
+     bị huỷ ngay lần đổi đầu tiên kể cả khi sai verifier: bắt đầu lại từ bước 1.
+   - Phản hồi thành công có `Cache-Control: no-store`, `Pragma: no-cache`.
+   - `400 ERR_VALIDATION` (thiếu trường, `code_verifier` < 43 ký tự), `401 ACCOUNT_LOCKED`, `429` (quá 30 lần/phút/IP),
+     `500 ERR_INTERNAL`.
+
+**Liên kết tài khoản (`mode=link`):** backend chưa có luồng liên kết gắn với người dùng đã đăng nhập (route bắt đầu là điều
+hướng trình duyệt, không mang access token). Trước đây `?mode=link` bị bỏ qua và người dùng bị **đăng nhập** bằng tài khoản
+mạng xã hội; nay bị từ chối: app nhận `?error=link_unsupported`, web về `/login?error=oauth account linking is not supported`.
+Liên kết hiện chỉ xảy ra tự động khi đăng nhập bằng Google/Facebook có email trùng tài khoản đã xác thực. `mode` khác
+`login`/`link` trả `invalid_request`.
+
+**Tự liên kết theo email (đổi hành vi, cả web lẫn app):** đăng nhập mạng xã hội chỉ tự liên kết vào tài khoản có sẵn cùng
+email, hoặc tạo tài khoản mới, khi provider **đã xác thực** email đó (Google `verified_email`; GitHub email nằm trong
+`/user/emails` với `verified=true`; Facebook chỉ trả email đã xác nhận nên coi là đã xác thực). Chưa xác thực thì không đăng
+nhập: app nhận `?error=email_unverified`, web về `/login?error=your <provider> email is not verified`. Tài khoản đã liên kết
+từ trước vẫn đăng nhập bình thường.
+
+**Giới hạn tần suất:** `GET /api/auth/oauth/:provider` 30 lần/phút/IP (mỗi lần ghi một state 10 phút vào Redis), áp dụng cả
+web; `POST /api/auth/oauth/exchange` 30 lần/phút/IP. Vượt: `429`.
+
+**Ghi chú bảo mật:** redirect_uri và code_challenge lưu trong state phía server (Redis, dùng một lần bằng `GETDEL`, 10 phút),
+provider chỉ thấy chuỗi state ngẫu nhiên. Mã một lần 32 byte ngẫu nhiên, Redis chỉ lưu SHA-256 của mã; phiên/token chỉ được
+tạo khi đổi mã đúng verifier. Luồng web vẫn đặt `access_token` trong URL `/oauth/callback` (rủi ro đã biết: lịch sử trình
+duyệt, log, Referer; web đã có cookie HttpOnly nên nên bỏ tham số này trong lần sửa web sau).
+### Nhắc lịch theo cài đặt, mã lỗi hết lượt làm quiz (04/12/2026)
+
+- **Nhắc lịch theo `PUT /api/reminders/settings`.** Trước đây bộ gửi bỏ qua cài đặt và luôn nhắc trước 15 phút. Nay mỗi
+  người nhận được nhắc theo cài đặt **của chính họ**: loại `class` cho buổi học và lịch tuần của lớp (kể cả buổi có phòng live
+  gắn kèm), loại `livestream` cho buổi live lẻ không gắn buổi học.
+  - Chưa lưu cấu hình: như mặc định `GET` trả về (bật, nhắc trước 15 phút).
+  - `is_enabled: false`: không nhận nhắc nào của loại đó, kể cả "Đến giờ vào học" lúc bắt đầu.
+  - `remind_before_minutes`: nhắc đúng các mốc đã chọn, mỗi mốc một thông báo (vd `[15, 1440]` nhắc trước 1 ngày và trước
+    15 phút). Tiêu đề: "Lớp học bắt đầu sau 15 phút" / "... sau 1 giờ" / "... sau 1 ngày". Lúc bắt đầu vẫn có "Đến giờ
+    vào học" nếu loại đang bật.
+  - `PUT` nay kiểm `remind_before_minutes`: ít nhất 1 mốc, mỗi mốc từ `1` đến `1440` (1 ngày), sai thì `400 Validation
+    failed`. Mobile hiện chỉ gửi 10/15/30/60. Dòng đã lưu từ trước có mốc ngoài khoảng này thì mốc đó bị bỏ qua; dòng
+    đang bật mà không còn mốc hợp lệ nào (vd `[]`) được nhắc theo mặc định 15 phút.
+  - Bộ gửi giữ tập mốc đang dùng trong bộ nhớ tối đa 1 phút, nên mốc mới lưu có hiệu lực trong khoảng 1 phút (vẫn kịp
+    trong 2 phút ân hạn của mốc).
+  - Phụ huynh nhận theo cài đặt của chính phụ huynh. Người đã nhận "Phòng học đã mở" của buổi không nhận thêm nhắc trước giờ
+    của buổi đó (như cũ).
+  - Mỗi (lịch, người nhận, mốc) chỉ một thông báo. Đổi mốc sau khi mốc cũ đã gửi thì mốc mới vẫn được gửi khi tới hạn. Mốc
+    chỉ phát trong 2 phút sau khi tới hạn: đổi cài đặt sau thời điểm đó thì không nhắc bù.
+  - `channels` chưa có tác dụng (mọi nhắc là thông báo trong app). Loại `assignment` và `quiz` **chưa có bộ gửi nhắc**
+    (hạn nộp bài tập phụ thuộc gia hạn riêng từng học viên và trạng thái đã nộp), cài đặt của hai loại này chỉ được lưu.
+- `POST /api/quizzes/:id/start` khi đã dùng hết số lần làm chính thức (`max_attempts`): vẫn `400`, nay có
+  `code: "ERR_QUIZ_MAX_ATTEMPTS"` và `message` tiếng Việt ("Bạn đã dùng hết số lần làm bài kiểm tra này."). Khoá `error`
+  vẫn là `"max attempts reached"` cho client cũ, nhưng client nên xử lý theo `code`. Lượt `practice` không bị giới hạn.
+### Chốt điểm tổng kết giữ chỉnh sửa tay, bỏ người đã rời lớp (04/12/2026)
+
+- `PUT /api/classes/:classId/final-grades/:id`: gửi `letter_grade` / `gpa` có giá trị là **sửa tay**; tính lại
+  (`POST .../final-grades/calculate`) và chốt (`POST .../final-grades/finalize`) giữ nguyên giá trị đó (trước đây chốt ghi đè mất). Gửi `null` hoặc
+  `""` là **bỏ sửa tay**: giá trị quay về số tính từ `weighted_average` (học viên `incomplete` thì để trống). Vắng mặt: giữ
+  nguyên. **Đổi hành vi**: trước đây `null` bị bỏ qua như vắng mặt. `notes` không đổi (null/vắng = giữ nguyên). Kiểm tra mới:
+  `letter_grade` tối đa 5 ký tự sau khi bỏ khoảng trắng hai đầu (chỉ toàn khoảng trắng = `""`, tức bỏ sửa tay), `gpa`
+  trong [0, 4]; sai: `400 FINAL_GRADE_OVERRIDE_INVALID`. PUT theo id dòng của học viên đã rời lớp vẫn được (đó là dữ liệu
+  giảng viên nhập), dù dòng này không còn trong danh sách GET.
+- Phản hồi điểm tổng kết (`GET .../final-grades`, `POST .../final-grades/calculate`, PUT) thêm `letter_grade_overridden`, `gpa_overridden`
+  (`true` = giá trị đang hiện là sửa tay). Dòng có từ trước bản này mặc định `false` (không biết dòng nào từng sửa tay).
+- `weighted_average`, `status` và `rank` luôn theo điểm tính, không theo điểm chữ/GPA sửa tay: GPA thang 4 gom nhiều mức
+  trung bình về cùng một số, xếp theo đó sẽ hoà hàng loạt và lệch với trung bình đang hiện.
+- Chỉ học viên đang học lớp (`student_classes` active) có dòng tổng kết và hạng. Người đã nghỉ/bị gỡ mà còn điểm: không
+  được tạo dòng, không chiếm hạng nên không đẩy hạng người khác. Dòng cũ của họ **không bị xoá** (giữ điểm, điểm chữ, GPA,
+  ghi chú giảng viên đã nhập), chỉ bỏ `rank`, không bị đóng dấu khi chốt và không còn trong `GET .../final-grades` hay kết quả
+  `POST .../final-grades/calculate`. Học viên quay lại lớp thì dòng cũ được tính lại như bình thường (giữ giá trị sửa tay).
+- Sau khi chốt, tổng kết **đông cứng** (không tính lại được, 409 `GRADES_FINALIZED`): hạng là hạng tại thời điểm chốt.
+  Học viên rời lớp SAU khi chốt không còn trong `GET .../final-grades` nhưng dòng đã chốt của họ giữ nguyên `rank`, nên
+  hạng của người còn lại có thể có chỗ trống (vd 1, 3) — không đánh số lại để không đổi kết quả đã chốt.
+### Sửa lỗi phân quyền: lộ đáp án trắc nghiệm, quyền theo vai đang chọn (04/12/2026)
+
+- Bài tập trắc nghiệm (`starter_code` là JSON `{type:"multiple_choice", questions:[{question, answers, correctIndex}]}` hoặc
+  định dạng cũ `{answers, correctIndex}`; tên khoá so **không phân biệt hoa thường**, như lúc chấm): **đổi hành vi**, người
+  không được thấy đáp án nhận `starter_code` đã gỡ `correctIndex`/`correct_index`/`is_correct`/`answer`/`explanation`...;
+  `question`, `answers` giữ nguyên. Áp dụng cho `GET /api/assignments/:id`, `GET /api/assignments/:id/sandbox`,
+  `GET /api/assignments?session_id=`, `GET /api/classes/:classId/assignments`, `GET /api/me/assignments` (luôn gỡ). Được thấy
+  bản đầy đủ: chủ bài (host phiên, giảng viên lớp/khoá), admin, và chủ/quản trị tổ chức (org role có `ORG_MEMBERS_MANAGE`) của
+  lớp chứa bài. Chủ tổ chức chỉ được xem, không thêm quyền sửa bài. Chấm điểm dùng bản đầy đủ trong DB, không đổi. Đáp án vẫn
+  ẩn với học viên sau khi nộp (assignment chưa có cờ kiểu `show_correct_answers`); bài nộp vẫn trả điểm và số câu đúng.
+  `starter_code` không phải trắc nghiệm (mã nguồn mẫu, JSON khác) trả nguyên vẹn.
+- Cổng quyền (`RequirePermissions`, `RequireAnyPermission`, `RequireOrgPermission`, kiểm quyền trong handler như
+  `POST /api/courses`, tạo bài tập, `is_admin` của cuộc thi, quyền admin `SYSTEM_SETTINGS_MANAGE`): **đổi hành vi**, quyền
+  system role tính theo `active_role` trong token (cộng quyền org role theo `active_org_id` như cũ), không còn gộp mọi vai:
+  - `ORG_OWNER` (system role, hoặc org role chủ tổ chức của `active_org_id` mà người dùng còn giữ): quyền của **mọi** system
+    role đang giữ, như trước. Chủ tổ chức kiêm giảng viên vẫn tạo/sửa khoá học, bài học, cuộc thi mà không phải đổi vai.
+  - `ORG_TEACHER` (org role giảng viên mặc định của `active_org_id`): thêm quyền system role `TEACHER` nếu đang giữ.
+  - Org role tuỳ chỉnh (do chủ tổ chức tự đặt tên), `ORG_STUDENT`: không có quyền system role nào, chỉ quyền phạm vi tổ chức.
+  - Vai khác (`STUDENT`, `PARENT`, `TEACHER_APPLICANT`, `TEACHER`, `SYSTEM_ADMIN`...): chỉ quyền của chính vai đó. Tài khoản
+    giữ cả TEACHER và STUDENT đang ở vai STUDENT nhận `403` ở các route giáo viên; phải `switch-role` sang TEACHER.
+  - Token không có `active_role`: không có quyền system role nào. Vai đã bị thu hồi trong DB không còn quyền dù token còn
+    ghi tên vai.
+- `GET /api/auth/me/permissions`: trả quyền theo đúng luật trên (cùng tập cổng áp dụng). Client cần nạp lại sau mỗi lần đổi vai.
+- `POST /api/auth/switch-role`, `POST /api/auth/select-role`: **đổi hành vi**, vai hệ thống đã bị thu hồi (`status` khác
+  `active`) hoặc vai tổ chức đã bị gỡ / bị vô hiệu hoá không còn chọn được (lỗi như khi không có vai). Org role có tên trùng
+  **bất kỳ** system role nào (không phân biệt hoa thường, trừ `ORG_OWNER`) bị từ chối `400 ORG_ROLE_NAME_RESERVED`.
+- `POST /api/auth/refresh-token` sau khi được duyệt giáo viên (`role_changed: true`): phiên đang ở vai `STUDENT` hoặc
+  `TEACHER_APPLICANT` được chuyển sang `active_role: "TEACHER"`. Phiên ở ngữ cảnh tổ chức chỉ giữ vai nếu người dùng còn
+  giữ vai đó, không thì refresh bị từ chối (đăng nhập lại).
+### Sửa lỗi đơn hàng và đối soát chuyển khoản (04/12/2026)
+
+- `POST /api/orders` (mọi `source`: `buy_now`, `cart`, kể cả "Tạo đơn mới" từ đơn hết hạn): **đổi hành vi**, học viên đã
+  học một khoá trong đơn (ghi danh chưa xoá, chưa hết hạn) thì trả `409 ERR_ALREADY_ENROLLED` kèm `course_id`, message
+  "Bạn đã học khoá học này rồi.", không tạo đơn và không trả lại đơn mở cũ của khoá đó. Trước đây chỉ phụ huynh mua cho con
+  bị chặn; học viên tạo được đơn, trả tiền xong không được ghi danh thêm gì. Kiểm lại trong transaction tạo đơn nên ghi danh
+  xảy ra giữa chừng cũng bị chặn. Ghi danh đã hết hạn thì vẫn mua lại được; trả tiền xong ghi danh được gia hạn (bỏ
+  `expires_at`, giữ tiến độ cũ). Mã lỗi giống thêm vào giỏ và
+  `POST /api/parent/children/:id/orders` (câu thông báo của phụ huynh vẫn là "Con đã học khoá học này rồi.").
+- Mã nội dung chuyển khoản (`payment_code` của đơn hàng `PAY...`, mua xu `COIN...`, hoá đơn phí sàn `PFEE...`) nay viết
+  **HOA** toàn bộ, ví dụ `PAY26120401234035740BBE`. Đối soát ngân hàng so mã không phân biệt hoa thường và bỏ khoảng trắng
+  trong nội dung chuyển khoản, nên đơn đang mở mang mã chữ thường cũ vẫn khớp khi khách gõ HOA. Trước đây khách gõ HOA thì
+  đơn đã trả tiền vẫn hết hạn "chưa thanh toán".
+- Số tiền giao dịch service đối soát trả về backend đã bỏ dấu phân cách nghìn (`"1,500,000"` hay kiểu Việt Nam
+  `"1.500.000"` thành `"1500000"`). Trước đây
+  số tiền có dấu phẩy bị đọc thành 0 và đơn trả đủ bị coi là lệch tiền.
 
 ---
 

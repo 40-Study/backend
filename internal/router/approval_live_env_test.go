@@ -33,7 +33,12 @@ const approvalLiveSecret = "approval-live-test-secret"
 
 type apvSystemRoleRepo struct {
 	repository.SystemRoleRepositoryInterface
-	perms map[uuid.UUID][]string
+	perms  map[uuid.UUID][]string
+	byName map[string]*model.SystemRole // PermissionChecker tra vai theo active_role trong token
+}
+
+func (f *apvSystemRoleRepo) GetSystemRoleByName(_ context.Context, name string) (*model.SystemRole, error) {
+	return f.byName[name], nil
 }
 
 func (f *apvSystemRoleRepo) GetPermissionsBySystemRoleID(_ context.Context, id uuid.UUID) ([]model.Permission, error) {
@@ -254,7 +259,10 @@ func newApvEnv(t *testing.T) *apvEnv {
 		adminRole.ID:     {"COURSES_APPROVE_ALL", "ROLES_MANAGE_SYSTEM", "COURSES_CREATE", "COURSES_UPDATE_OWN"},
 		teacherRole.ID:   {"COURSES_CREATE", "COURSES_UPDATE_OWN", "COURSES_DELETE_OWN", "LESSONS_MANAGE"},
 		applicantRole.ID: {"APPLICATION_VIEW_STATUS", "TEACHER_PROFILE_UPDATE"},
-	}}
+	}, byName: map[string]*model.SystemRole{}}
+	for _, r := range []*model.SystemRole{adminRole, teacherRole, applicantRole, studentRole} {
+		srRepo.byName[r.Name] = r
+	}
 
 	e := &apvEnv{cfg: cfg, rdb: rdb, adminID: uuid.New(), teacherID: uuid.New(), otherTeacherID: uuid.New(),
 		applicantID: uuid.New(), studentID: uuid.New(), deviceID: uuid.New(), draftCourseID: uuid.New()}

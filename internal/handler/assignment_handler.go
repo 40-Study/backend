@@ -49,6 +49,17 @@ func (h *AssignmentHandler) canSeeHiddenTests(c *fiber.Ctx, assignmentID uuid.UU
 	return err == nil && allowed
 }
 
+// canSeeAnswerKey: chủ bài/admin hoặc chủ/quản trị tổ chức của lớp được thấy đáp án trắc nghiệm. Lỗi tra cứu coi như
+// không được thấy (thất bại đóng).
+func (h *AssignmentHandler) canSeeAnswerKey(c *fiber.Ctx, assignmentID uuid.UUID) bool {
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok {
+		return false
+	}
+	allowed, err := h.svc.CanSeeAnswerKey(c.Context(), assignmentID, userID, isAdminActor(c, h.permChecker, userID))
+	return err == nil && allowed
+}
+
 // requireAssignmentManager chặn thao tác GHI (sửa/xoá/publish/test case) với người không phải chủ
 // assignment/admin. Trả (true, nil) khi được phép; ngược lại đã ghi response và trả (false, err)
 // để caller return. Người không xem được assignment (chưa vào lớp/phiên, hoặc bản nháp của người
@@ -142,6 +153,11 @@ func (h *AssignmentHandler) GetByID(c *fiber.Ctx) error {
 	}
 	if assignment == nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "assignment not found"})
+	}
+	// Đáp án trắc nghiệm trong starter_code chỉ dành cho chủ bài/admin và chủ/quản trị tổ chức của lớp. Bản trong DB
+	// giữ nguyên để chấm điểm; chỉ bản trả về bị gỡ.
+	if !h.canSeeAnswerKey(c, id) {
+		assignment.StarterCode = service.RedactAnswerKey(assignment.StarterCode)
 	}
 
 	return c.JSON(fiber.Map{"data": assignment})
@@ -400,6 +416,10 @@ func (h *AssignmentHandler) GetSandbox(c *fiber.Ctx) error {
 	result, err := h.svc.GetSandbox(c.Context(), id, userID)
 	if err != nil {
 		return RespondServiceError(c, err, internalErrorMessage)
+	}
+	// Sandbox là màn làm bài của học viên: gỡ đáp án trắc nghiệm trừ khi người gọi là chủ bài/admin/chủ tổ chức.
+	if result != nil && !h.canSeeAnswerKey(c, id) {
+		result.Assignment.StarterCode = service.RedactAnswerKey(result.Assignment.StarterCode)
 	}
 
 	return c.JSON(result)

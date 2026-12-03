@@ -1438,9 +1438,10 @@ var reminderEventTypes = []string{"class", "livestream", "assignment", "quiz"}
 
 // Cấu hình mặc định cho loại chưa lưu phải mô tả đúng cái hệ thống THẬT SỰ gửi: bật (default của cột is_enabled,
 // cũng là giá trị PUT dùng khi tạo dòng mà không gửi is_enabled), nhắc trước 15 phút qua thông báo trong app
-// ("in_app": bản ghi hộp thông báo + sự kiện WebSocket). Đó là hành vi của LessonReminderService.Sweep (nhắc T−15 và
-// lúc bắt đầu cho buổi học/lịch lớp/livestream). Hệ thống chưa có kênh push thiết bị (FCM/APNs). Sweep chưa đọc
-// reminder_settings, và assignment/quiz chưa có bộ gửi nhắc (xem API_DOCUMENTATION.md).
+// ("in_app": bản ghi hộp thông báo + sự kiện WebSocket). LessonReminderService.Sweep dùng CHÍNH các giá trị này cho
+// người chưa lưu cấu hình (effectiveReminderPref), còn người đã lưu thì nhắc theo is_enabled + remind_before_minutes của
+// họ (loại class/livestream). Hệ thống chưa có kênh push thiết bị (FCM/APNs) nên channels chưa có tác dụng, và
+// assignment/quiz chưa có bộ gửi nhắc (xem API_DOCUMENTATION.md).
 var (
 	defaultReminderBeforeMinutes = []int32{15}
 	defaultReminderChannels      = []string{"in_app"}

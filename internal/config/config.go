@@ -160,6 +160,11 @@ type Config struct {
 
 	// Frontend URL for OAuth redirect
 	FrontendURL string `mapstructure:"FRONTEND_URL"`
+	// MobileOAuthRedirectURIs (04/12/2026): danh sách redirect_uri của app mobile (cách nhau bằng dấu phẩy) mà
+	// GET /auth/oauth/:provider chấp nhận. So khớp CHÍNH XÁC từng chuỗi, không so tiền tố/host: backend chỉ được
+	// redirect về địa chỉ đã đăng ký trước, không bao giờ về URI do client tự khai (chống open redirect,
+	// RFC 9700 §4.1). Rỗng = DefaultMobileOAuthRedirectURIs. Xem ResolvedMobileOAuthRedirectURIs.
+	MobileOAuthRedirectURIs string `mapstructure:"MOBILE_OAUTH_REDIRECT_URIS"`
 	// Q9-PG-01: Raw là chuỗi đọc từ env PARENT_INVITATION_DAILY_LIMIT; ParentInvitationDailyLimit là giá trị đã
 	// parse trong LoadConfig (thiếu/sai định dạng/âm -> DefaultParentInvitationDailyLimit, ghi log một lần; chỉ "0"
 	// đặt tường minh mới là "từ chối mọi lời mời").
@@ -550,6 +555,29 @@ func (c *Config) ResolvedTrustedProxies() []string {
 	raw := DefaultTrustedProxies
 	if c != nil && strings.TrimSpace(c.TrustedProxies) != "" {
 		raw = c.TrustedProxies
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// DefaultMobileOAuthRedirectURIs: deep link mặc định của app mobile khi MOBILE_OAUTH_REDIRECT_URIS rỗng. Scheme theo
+// kiểu tên miền đảo ngược của bundle id iOS (com.duong.fortystudy) như RFC 8252 §7.1 khuyến nghị: scheme ngắn kiểu
+// "40study" vừa không hợp lệ (scheme URI phải bắt đầu bằng chữ cái, RFC 3986 §3.1) vừa dễ bị app khác đăng ký trùng.
+const DefaultMobileOAuthRedirectURIs = "com.duong.fortystudy://oauth/callback"
+
+// ResolvedMobileOAuthRedirectURIs trả allowlist redirect_uri của app mobile đã tách/cắt khoảng trắng. An toàn gọi trên
+// con trỏ nil (trả mặc định) để test dựng service không cần Config đầy đủ.
+func (c *Config) ResolvedMobileOAuthRedirectURIs() []string {
+	raw := DefaultMobileOAuthRedirectURIs
+	if c != nil && strings.TrimSpace(c.MobileOAuthRedirectURIs) != "" {
+		raw = c.MobileOAuthRedirectURIs
 	}
 	parts := strings.Split(raw, ",")
 	out := make([]string, 0, len(parts))

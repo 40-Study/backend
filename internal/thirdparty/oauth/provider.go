@@ -8,7 +8,11 @@ type OAuthUserInfo struct {
 	Email          *string // email chính (có thể nil nếu user ẩn email)
 	Name           *string // tên hiển thị
 	AvatarURL      *string // ảnh đại diện
-	Username       string  // username (GitHub: login, FB: "fb_"+id; Google: để trống, service sinh từ tên, KHÔNG từ email)
+	// EmailVerified: provider đã xác thực Email thuộc về người dùng. Service CHỈ tự liên kết với tài khoản có sẵn
+	// (hoặc tạo tài khoản mới) theo email khi cờ này true — nếu không, ai đặt được email của nạn nhân vào tài khoản
+	// provider chưa xác thực là chiếm được tài khoản 40Study của nạn nhân.
+	EmailVerified bool
+	Username      string // username (GitHub: login, FB: "fb_"+id; Google: để trống, service sinh từ tên, KHÔNG từ email)
 }
 
 // OAuthProvider — interface chung cho tất cả OAuth provider
