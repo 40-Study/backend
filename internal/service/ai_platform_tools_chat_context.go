@@ -26,6 +26,11 @@ var aiChatAttachmentLabels = map[string]string{
 	"course": "khoá học", "lesson": "bài học", "video": "video", "session": "buổi học", "child": "học sinh", "class": "lớp học",
 }
 
+// aiChatAttachmentRefKeys: tên tham số tool ứng với id của từng loại đính kèm (video trỏ về bài học chứa nó).
+var aiChatAttachmentRefKeys = map[string]string{
+	"course": "course_id", "lesson": "lesson_id", "video": "lesson_id", "session": "session_id", "child": "child_id", "class": "class_id",
+}
+
 // aiChatPlatformContext: phần ngữ cảnh đã kiểm quyền, sẵn sàng đưa vào bundle và runtime_inputs của run.
 type aiChatPlatformContext struct {
 	Page        map[string]interface{}
@@ -72,8 +77,15 @@ func (s *AIPlatformToolService) ResolveChatContext(ctx context.Context, actor AI
 			dropped++
 			continue
 		}
-		out.Attachments = append(out.Attachments, map[string]interface{}{"kind": kind, "id": id.String(), "title": title})
-		parts = append(parts, fmt.Sprintf("Đính kèm %s: \"%s\".", aiChatAttachmentLabels[kind], title))
+		// Kèm đúng tên tham số + id mà tool nhận (lesson_id, course_id...), nếu không model chỉ có tiêu đề để gọi tool.
+		att := map[string]interface{}{"kind": kind, "id": id.String(), "title": title}
+		refKey, refID := aiChatAttachmentRefKeys[kind], id
+		if kind == "video" {
+			refID, _ = s.videoLesson(ctx, id)
+		}
+		att[refKey] = refID.String()
+		out.Attachments = append(out.Attachments, att)
+		parts = append(parts, fmt.Sprintf("Đính kèm %s: «%s» (%s).", aiChatAttachmentLabels[kind], title, aiChatPageRef(att)))
 	}
 	if dropped > 0 {
 		parts = append(parts, fmt.Sprintf("Có %d đính kèm đã bị bỏ qua vì không tồn tại hoặc người dùng không có quyền xem.", dropped))

@@ -15,7 +15,7 @@ import (
 
 // aiChatPageRef: phần "tên tham số: id" để model gọi tool đúng đối tượng của trang.
 func aiChatPageRef(entity map[string]interface{}) string {
-	for _, key := range []string{"lesson_id", "course_id", "child_id", "class_id"} {
+	for _, key := range []string{"lesson_id", "course_id", "child_id", "session_id", "class_id"} {
 		if v, ok := entity[key]; ok {
 			return fmt.Sprintf("%s: %v", key, v)
 		}
@@ -97,7 +97,7 @@ func (s *AIPlatformToolService) resolveLiveSessionPage(ctx context.Context, acto
 			return nil, false
 		}
 	}
-	out := map[string]interface{}{"id": session.RoomName, "session_id": session.ID.String(), "class_id": session.ClassID.String(),
+	out := map[string]interface{}{"id": session.RoomName, "live_session_id": session.ID.String(), "class_id": session.ClassID.String(),
 		"title": aiClip(session.Title, 160)}
 	return out, true
 }

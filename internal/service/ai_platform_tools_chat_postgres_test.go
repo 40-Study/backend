@@ -45,6 +45,25 @@ func TestAIChat_AttachmentsOfOthersAreDropped(t *testing.T) {
 	if len(child.Attachments) != 3 {
 		t.Fatalf("học viên giữ khoá, bài đã ghi danh và lớp đang học, nhận %s", aiToolJSON(child.Attachments))
 	}
+	// Mỗi đính kèm mang đúng tên tham số + id mà tool nhận, cả trong bundle lẫn dòng ngữ cảnh model đọc.
+	for _, want := range []string{"course_id: " + course.ID.String(), "lesson_id: " + paid.ID.String(), "class_id: " + class.ID.String()} {
+		if !strings.Contains(child.Line, want) {
+			t.Fatalf("dòng ngữ cảnh thiếu %q: %s", want, child.Line)
+		}
+	}
+	if child.Attachments[1]["lesson_id"] != paid.ID.String() || child.Attachments[0]["course_id"] != course.ID.String() {
+		t.Fatalf("đính kèm trong bundle phải có lesson_id/course_id, nhận %s", aiToolJSON(child.Attachments))
+	}
+	// Video đính kèm bằng id nội dung: tham chiếu là bài học chứa video (thứ get_lesson_content nhận).
+	videoTitle := "Video đệ quy"
+	video := model.LessonContent{LessonID: paid.ID, Type: "video", Title: &videoTitle, DisplayOrder: 3}
+	w.must(w.db.Create(&video).Error)
+	withVideo := w.tools.ResolveChatContext(w.ctx, AIActor{UserID: w.child.ID, Role: "STUDENT"},
+		dto.AIChatRequest{Message: "hỏi", Attachments: []dto.AIChatAttachment{att("video", video.ID)}})
+	if len(withVideo.Attachments) != 1 || withVideo.Attachments[0]["lesson_id"] != paid.ID.String() ||
+		!strings.Contains(withVideo.Line, "«Video đệ quy» (lesson_id: "+paid.ID.String()+")") {
+		t.Fatalf("video đính kèm phải trỏ về lesson_id của bài chứa nó, nhận %s | %s", aiToolJSON(withVideo.Attachments), withVideo.Line)
+	}
 	teacher := w.tools.ResolveChatContext(w.ctx, AIActor{UserID: w.teacher.ID, Role: "TEACHER"}, req)
 	if len(teacher.Attachments) != 4 {
 		t.Fatalf("giảng viên chủ khoá giữ khoá, bài, khoá nháp và lớp của mình, nhận %s", aiToolJSON(teacher.Attachments))

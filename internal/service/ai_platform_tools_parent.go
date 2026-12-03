@@ -69,6 +69,8 @@ func (s *AIPlatformToolService) toolChildOverview(ctx context.Context, actor AIA
 		"total_xp": o.TotalXP, "current_streak_days": o.CurrentStreak, "enrolled_courses": o.EnrolledCourses,
 		"completed_courses": o.CompletedCourses, "total_study_minutes": o.TotalStudyMinutes,
 		"permissions": map[string]bool{"progress": o.CanViewProgress, "grades": o.CanViewGrades, "attendance": o.CanViewAttendance},
+		// Lớp con đang học kèm khoá và giảng viên, để trả lời "giáo viên lớp X của con là ai" đúng người.
+		"classes": s.childClasses(ctx, childID),
 	}, nil
 }
 
@@ -83,6 +85,14 @@ func (s *AIPlatformToolService) toolChildSchedule(ctx context.Context, actor AIA
 	if err != nil {
 		return nil, err
 	}
+	classIDs := make([]string, 0, len(sched.UpcomingSessions)+len(sched.WeeklySchedule))
+	for _, u := range sched.UpcomingSessions {
+		classIDs = append(classIDs, u.ClassID)
+	}
+	for _, w := range sched.WeeklySchedule {
+		classIDs = append(classIDs, w.ClassID)
+	}
+	classes := s.classInfo(ctx, classIDs)
 	today := s.today()
 	until := today.AddDate(0, 0, ahead+1)
 	upcoming := []map[string]interface{}{}
@@ -95,19 +105,23 @@ func (s *AIPlatformToolService) toolChildSchedule(ctx context.Context, actor AIA
 		if u.Topic != "" {
 			row["topic"] = aiClip(u.Topic, 200)
 		}
+		classes[u.ClassID].addTo(row)
 		upcoming = append(upcoming, row)
 	}
 	weekly := make([]map[string]interface{}, 0, len(sched.WeeklySchedule))
 	for _, w := range sched.WeeklySchedule {
-		weekly = append(weekly, map[string]interface{}{"class_id": w.ClassID, "class_name": w.ClassName, "day_of_week": w.DayOfWeek,
-			"start_time": w.StartTime, "end_time": w.EndTime})
+		row := map[string]interface{}{"class_id": w.ClassID, "class_name": w.ClassName, "day_of_week": w.DayOfWeek,
+			"start_time": w.StartTime, "end_time": w.EndTime}
+		classes[w.ClassID].addTo(row)
+		weekly = append(weekly, row)
 	}
 	return map[string]interface{}{"child_id": childID, "today": today.Format(aiToolDateLayout), "days_ahead": ahead,
 		"upcoming_sessions": upcoming, "weekly_schedule": weekly}, nil
 }
 
-// toolChildRecentLearning: các buổi con vừa học kèm đánh giá. Cần can_view_progress (service kiểm). Thiếu
-// can_view_grades thì không có con số chấm điểm nào; thiếu can_view_attendance thì không có buổi học trực tuyến.
+// toolChildRecentLearning: các buổi con vừa học kèm đánh giá, và các buổi lớp đã diễn ra (như tool của học viên). Cần
+// can_view_progress (service kiểm). Thiếu can_view_grades thì không có con số chấm điểm nào; thiếu can_view_attendance
+// thì không có buổi học trực tuyến và buổi lớp không kèm trạng thái có mặt/vắng của con.
 func (s *AIPlatformToolService) toolChildRecentLearning(ctx context.Context, actor AIActor, args aiToolArgs) (interface{}, error) {
 	childID, err := s.childArg(args)
 	if err != nil {
@@ -137,6 +151,12 @@ func (s *AIPlatformToolService) toolChildRecentLearning(ctx context.Context, act
 	}
 	if !link.CanViewAttendance {
 		out["live_sessions_hidden"] = true
+	}
+	if sessions, ok := s.childClassSessions(ctx, actor, childID, since, link.CanViewAttendance); ok {
+		out["class_sessions"] = sessions
+		if !link.CanViewAttendance {
+			out["attendance_hidden"] = true
+		}
 	}
 	return out, nil
 }

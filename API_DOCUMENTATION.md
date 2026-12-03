@@ -1336,7 +1336,7 @@ Mọi route cần đăng nhập. AI chưa cấu hình / không kết nối đư�
   thì AI nhận tiêu đề và id của đối tượng, không hợp lệ thì `id` bị bỏ lặng lẽ (AI chỉ biết loại trang).
 - `attachments?: [{ kind, id }]`, tối đa 5 (nhiều hơn → 400 `ERR_VALIDATION`); `kind` ∈ `course|lesson|video|session|child|class`.
   Backend kiểm quyền từng đính kèm theo người đang đăng nhập (bài học phải mở học được, `child` phải là con đang liên kết,
-  `class`/`session` phải là lớp mình thuộc về...). Cái không hợp lệ bị bỏ, AI chỉ nhận tiêu đề của cái hợp lệ.
+  `class`/`session` phải là lớp mình thuộc về...). Cái không hợp lệ bị bỏ, AI chỉ nhận tiêu đề và id của cái hợp lệ.
 - Phản hồi có thêm `actions?: [{ kind, target_id, label, href?, text?, recipient_user_id? }]` (JSON `/ai/chat`, và event cuối
   `is_final: true` của SSE). `kind` ∈ `open_course|open_lesson|message_child|message_teacher`. Backend đã kiểm đích hợp lệ với
   người đang chat nhưng **không thực hiện gì**: `open_*` chỉ điều hướng tới `href`; `message_*` chỉ gửi `text` tới
@@ -1363,6 +1363,10 @@ Danh tính và vai trò chỉ lấy từ token; `args` (child_id, lesson_id...) 
 - `get_child_recent_learning`: thiếu `can_view_grades` thì không có điểm, xếp loại hay mức rủi ro nào (`scores_hidden: true`); thiếu
   `can_view_attendance` thì không có buổi học trực tuyến (`live_sessions_hidden: true`). `search_courses` với `for_child_id` chỉ
   đánh dấu `already_enrolled` khi liên kết có `can_view_progress`.
+- Lịch và tổng quan của con (`get_child_overview.classes`, `get_child_schedule`) kèm khoá (`course_id`, `course_title`) và giảng viên
+  chính (`teacher_id`, `teacher_name`) của từng lớp. `get_child_recent_learning.class_sessions` là các buổi lớp đã diễn ra; trạng thái
+  có mặt/vắng (`attendance`) chỉ kèm khi có `can_view_attendance`. `get_my_schedule.live_sessions` là buổi học trực tuyến của các lớp
+  người gọi thuộc về (chưa gắn với buổi lớp nào trong `sessions`).
 - `error.message` là câu tiếng Việt cố định theo mã lỗi; lời của lỗi nội bộ không được chuyển sang AI.
 - Kết quả đã rút gọn: không email, số điện thoại, ngân hàng, địa chỉ, URL tệp, test ẩn hay đáp án. Lời thoại video chỉ đọc từ
   tệp phụ đề `.vtt` trong bucket video (`MINIO_BUCKET_NAME`).

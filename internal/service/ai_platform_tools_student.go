@@ -79,7 +79,7 @@ func (s *AIPlatformToolService) toolMySchedule(ctx context.Context, actor AIActo
 	sessions, weekly := aiTimetableView(tt)
 	return map[string]interface{}{
 		"today": today.Format(aiToolDateLayout), "from": from.Format(aiToolDateLayout), "to": to.Format(aiToolDateLayout),
-		"sessions": sessions, "weekly_schedule": weekly,
+		"sessions": sessions, "weekly_schedule": weekly, "live_sessions": s.myLiveSessions(ctx, actor, tt, from, to.AddDate(0, 0, 1)),
 	}, nil
 }
 
