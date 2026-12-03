@@ -134,7 +134,8 @@ func (h *AssignmentHandler) GetByID(c *fiber.Ctx) error {
 
 	// S2: include_hidden chỉ có hiệu lực với chủ assignment/admin; người khác bị hạ về false
 	// (vẫn nhận bài, chỉ không có test case ẩn) thay vì báo lỗi để không lộ sự tồn tại của test ẩn.
-	includeHidden := c.QueryBool("include_hidden", false) && h.canSeeHiddenTests(c, id)
+	canManage := h.canSeeHiddenTests(c, id)
+	includeHidden := c.QueryBool("include_hidden", false) && canManage
 
 	assignment, err := h.svc.GetByID(c.Context(), id, includeHidden)
 	if err != nil {
@@ -142,6 +143,11 @@ func (h *AssignmentHandler) GetByID(c *fiber.Ctx) error {
 	}
 	if assignment == nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "assignment not found"})
+	}
+	// Đáp án trắc nghiệm trong starter_code chỉ dành cho chủ bài/admin (cùng luật test case ẩn). Bản trong DB
+	// giữ nguyên để chấm điểm; chỉ bản trả về bị gỡ.
+	if !canManage {
+		assignment.StarterCode = service.RedactAnswerKey(assignment.StarterCode)
 	}
 
 	return c.JSON(fiber.Map{"data": assignment})
@@ -400,6 +406,10 @@ func (h *AssignmentHandler) GetSandbox(c *fiber.Ctx) error {
 	result, err := h.svc.GetSandbox(c.Context(), id, userID)
 	if err != nil {
 		return RespondServiceError(c, err, internalErrorMessage)
+	}
+	// Sandbox là màn làm bài của học viên: gỡ đáp án trắc nghiệm trừ khi người gọi là chủ bài/admin.
+	if result != nil && !h.canSeeHiddenTests(c, id) {
+		result.Assignment.StarterCode = service.RedactAnswerKey(result.Assignment.StarterCode)
 	}
 
 	return c.JSON(result)

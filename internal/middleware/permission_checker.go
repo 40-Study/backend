@@ -68,25 +68,22 @@ func hasAllPermissions(granted []string, required []string) bool {
 }
 
 // resolvePermissions gộp permission từ:
-//  1. Mọi system role đang ACTIVE của user (không phụ thuộc active_org_id).
+//  1. CHỈ system role khớp active_role trong token (user phải đang giữ role đó ở trạng thái ACTIVE).
 //  2. Org role user đang giữ trong activeOrgID hiện tại (nếu JWT có active_org_id).
 //
+// Vì sao không gộp MỌI system role như trước: tài khoản vừa là TEACHER vừa là STUDENT đang chọn vai
+// STUDENT (active_role=STUDENT) vẫn qua được cổng COURSES_CREATE/CONTESTS_MANAGE_OWN... — vai đang chọn
+// mất ý nghĩa, phiên học viên mang quyền giáo viên (vi phạm tách vai / least privilege). Muốn dùng quyền
+// giáo viên thì phải switch-role để token mang active_role=TEACHER.
+//
+// active_role rỗng (token cũ/lỗi) hoặc là tên org role (role_type=organization) thì KHÔNG có quyền system
+// role nào — thất bại đóng, không quay lại gộp tất cả. Org role vẫn tính theo active_org_id như cũ.
+//
 // Role có permission "*" (SYSTEM_ADMIN) sẽ vượt qua mọi permission yêu cầu — xử lý ở hasAllPermissions.
-func (pc *PermissionChecker) resolvePermissions(ctx context.Context, userID uuid.UUID, activeOrgID *uuid.UUID) ([]string, error) {
-	var perms []string
-
-	systemRoles, err := pc.userSystemRoleRepo.FindByUserID(ctx, userID, model.UserSystemRoleStatusActive)
+func (pc *PermissionChecker) resolvePermissions(ctx context.Context, userID uuid.UUID, activeRole string, activeOrgID *uuid.UUID) ([]string, error) {
+	perms, err := pc.resolveActiveSystemRolePermissions(ctx, userID, activeRole)
 	if err != nil {
 		return nil, err
-	}
-	for _, usr := range systemRoles {
-		rolePerms, err := pc.systemRoleRepo.GetPermissionsBySystemRoleID(ctx, usr.SystemRoleID)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range rolePerms {
-			perms = append(perms, p.Name)
-		}
 	}
 
 	if activeOrgID != nil {
@@ -98,6 +95,42 @@ func (pc *PermissionChecker) resolvePermissions(ctx context.Context, userID uuid
 	}
 
 	return perms, nil
+}
+
+// resolveActiveSystemRolePermissions: permission của ĐÚNG system role tên activeRole, chỉ khi user đang giữ
+// role đó (user_system_roles ACTIVE). Tên vai lấy từ claim đã ký nên không giả được, nhưng vẫn phải đối chiếu
+// với DB: vai có thể đã bị thu hồi sau khi token được cấp.
+func (pc *PermissionChecker) resolveActiveSystemRolePermissions(ctx context.Context, userID uuid.UUID, activeRole string) ([]string, error) {
+	if activeRole == "" {
+		return nil, nil
+	}
+	role, err := pc.systemRoleRepo.GetSystemRoleByName(ctx, activeRole)
+	if err != nil {
+		return nil, err
+	}
+	if role == nil {
+		// active_role là org role (hoặc vai đã bị xoá): không có quyền system role nào.
+		return nil, nil
+	}
+	systemRoles, err := pc.userSystemRoleRepo.FindByUserID(ctx, userID, model.UserSystemRoleStatusActive)
+	if err != nil {
+		return nil, err
+	}
+	for _, usr := range systemRoles {
+		if usr.SystemRoleID != role.ID {
+			continue
+		}
+		rolePerms, err := pc.systemRoleRepo.GetPermissionsBySystemRoleID(ctx, usr.SystemRoleID)
+		if err != nil {
+			return nil, err
+		}
+		perms := make([]string, 0, len(rolePerms))
+		for _, p := range rolePerms {
+			perms = append(perms, p.Name)
+		}
+		return perms, nil
+	}
+	return nil, nil
 }
 
 // resolveOrgRolePermissions: quyền user có TRONG MỘT tổ chức, chỉ từ org role đang active. Tách khỏi
@@ -152,6 +185,10 @@ func (pc *PermissionChecker) HasOrgRolePermission(ctx context.Context, userID, o
 // IsSystemAdmin: user có quyền quản trị hệ thống (SYSTEM_SETTINGS_MANAGE, cùng permission isAdminActor ở
 // handler) qua system role. Org role không thể cộng quyền này (bộ lọc S6) nên bỏ qua active_org_id không
 // đổi kết quả.
+//
+// Lưu ý: hàm này KHÔNG theo active_role (gộp mọi system role) vì caller ở tầng service (chấm điểm lớp, giám sát
+// bảng trắng) không có token trong tay. Chỉ dùng cho quyết định "người này có phải admin nền tảng không"; cổng
+// theo request phải dùng HasPermission/RequirePermissions với active_role.
 func (pc *PermissionChecker) IsSystemAdmin(ctx context.Context, userID uuid.UUID) (bool, error) {
 	granted, err := pc.resolveSystemOnlyPermissions(ctx, userID)
 	if err != nil {
@@ -160,10 +197,8 @@ func (pc *PermissionChecker) IsSystemAdmin(ctx context.Context, userID uuid.UUID
 	return hasAllPermissions(granted, []string{"SYSTEM_SETTINGS_MANAGE"}), nil
 }
 
-// resolveSystemOnlyPermissions giống resolvePermissions nhưng CHỈ tính permission từ system
-// role — bỏ qua org role dù activeOrgID có giá trị. Dùng để phân biệt "được cấp permission ở
-// tầm hệ thống/toàn cục" (như SYSTEM_ADMIN) với "chỉ được cấp trong phạm vi 1 tổ chức cụ thể"
-// (như ORG_OWNER) — quan trọng cho RequireOrgPermission bên dưới.
+// resolveSystemOnlyPermissions gộp permission của MỌI system role ACTIVE (không theo active_role, bỏ qua org
+// role). Chỉ IsSystemAdmin dùng (caller không có token); cổng theo request dùng resolveActiveSystemRolePermissions.
 //
 // Lưu ý: seeder (seeds/seeder.go) mở rộng permission "*" trong data/roles.json thành TOÀN BỘ
 // permission cụ thể trong catalog rồi gán từng cái vào system_role_permissions — KHÔNG lưu một
@@ -190,9 +225,10 @@ func (pc *PermissionChecker) resolveSystemOnlyPermissions(ctx context.Context, u
 }
 
 // HasPermission cho phép service/handler kiểm tra ad-hoc (không qua middleware fiber) —
-// ví dụ để quyết định "override quyền owner" khi user có wildcard.
-func (pc *PermissionChecker) HasPermission(ctx context.Context, userID uuid.UUID, activeOrgID *uuid.UUID, permission string) (bool, error) {
-	granted, err := pc.resolvePermissions(ctx, userID, activeOrgID)
+// ví dụ để quyết định "override quyền owner" khi user có wildcard. activeRole/activeOrgID lấy từ token
+// (xem ActorScope); activeRole rỗng = không có quyền system role nào.
+func (pc *PermissionChecker) HasPermission(ctx context.Context, userID uuid.UUID, activeRole string, activeOrgID *uuid.UUID, permission string) (bool, error) {
+	granted, err := pc.resolvePermissions(ctx, userID, activeRole, activeOrgID)
 	if err != nil {
 		return false, err
 	}
@@ -202,6 +238,18 @@ func (pc *PermissionChecker) HasPermission(ctx context.Context, userID uuid.UUID
 func localsUUID(c *fiber.Ctx, key string) (uuid.UUID, bool) {
 	v, ok := c.Locals(key).(uuid.UUID)
 	return v, ok
+}
+
+// ActorScope đọc phạm vi quyền của người gọi từ Locals do AuthMiddleware gắn: active_role (vai đang chọn) và
+// active_org_id (tổ chức đang chọn, nil = độc lập). Mọi chỗ gọi HasPermission theo request dùng hàm này để không
+// ai quên truyền active_role.
+func ActorScope(c *fiber.Ctx) (string, *uuid.UUID) {
+	role, _ := c.Locals("active_role").(string)
+	var activeOrgID *uuid.UUID
+	if orgID, ok := localsUUID(c, "active_org_id"); ok {
+		activeOrgID = &orgID
+	}
+	return role, activeOrgID
 }
 
 // RequirePermissions chỉ cho qua khi user (từ Locals "user_id", do AuthMiddleware set) có
@@ -245,12 +293,9 @@ func (pc *PermissionChecker) gate(satisfied func(granted []string) (string, bool
 			})
 		}
 
-		var activeOrgID *uuid.UUID
-		if orgID, ok := localsUUID(c, "active_org_id"); ok {
-			activeOrgID = &orgID
-		}
+		activeRole, activeOrgID := ActorScope(c)
 
-		granted, err := pc.resolvePermissions(c.Context(), userID, activeOrgID)
+		granted, err := pc.resolvePermissions(c.Context(), userID, activeRole, activeOrgID)
 		if err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 				"success": false,
@@ -285,12 +330,9 @@ func (pc *PermissionChecker) RequireOrgPermission(paramName, orgPermission strin
 			})
 		}
 
-		var activeOrgID *uuid.UUID
-		if orgID, ok := localsUUID(c, "active_org_id"); ok {
-			activeOrgID = &orgID
-		}
+		activeRole, activeOrgID := ActorScope(c)
 
-		granted, err := pc.resolvePermissions(c.Context(), userID, activeOrgID)
+		granted, err := pc.resolvePermissions(c.Context(), userID, activeRole, activeOrgID)
 		if err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 				"success": false,
@@ -312,7 +354,8 @@ func (pc *PermissionChecker) RequireOrgPermission(paramName, orgPermission strin
 		// User được cấp orgPermission qua SYSTEM role (vd SYSTEM_ADMIN, vốn nắm mọi permission
 		// kể cả permission gốc org qua "*" được seeder mở rộng) -> không cần khớp active_org_id,
 		// vì họ không "mượn" quyền của 1 tổ chức cụ thể nào, họ có quyền trên MỌI tổ chức.
-		systemPerms, err := pc.resolveSystemOnlyPermissions(c.Context(), userID)
+		// Chỉ tính system role ĐANG CHỌN (active_role), cùng luật với resolvePermissions.
+		systemPerms, err := pc.resolveActiveSystemRolePermissions(c.Context(), userID, activeRole)
 		if err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 				"success": false,
@@ -345,9 +388,10 @@ func (pc *PermissionChecker) RequireOrgPermission(paramName, orgPermission strin
 }
 
 // GrantedPermissions tra tap permission THUC TE ma server dang ap dung cho user (dung resolvePermissions
-// nhu RequirePermissions), da khu trung va sap xep de client so sanh on dinh.
-func (pc *PermissionChecker) GrantedPermissions(ctx context.Context, userID uuid.UUID, activeOrgID *uuid.UUID) ([]string, error) {
-	granted, err := pc.resolvePermissions(ctx, userID, activeOrgID)
+// nhu RequirePermissions, tuc theo active_role + active_org_id cua token), da khu trung va sap xep de client
+// so sanh on dinh.
+func (pc *PermissionChecker) GrantedPermissions(ctx context.Context, userID uuid.UUID, activeRole string, activeOrgID *uuid.UUID) ([]string, error) {
+	granted, err := pc.resolvePermissions(ctx, userID, activeRole, activeOrgID)
 	if err != nil {
 		return nil, err
 	}
@@ -375,11 +419,8 @@ func (pc *PermissionChecker) MyPermissions(c *fiber.Ctx) error {
 	if !ok || userID == uuid.Nil {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"success": false, "message": "unauthorized"})
 	}
-	var activeOrgID *uuid.UUID
-	if orgID, ok := localsUUID(c, "active_org_id"); ok {
-		activeOrgID = &orgID
-	}
-	perms, err := pc.GrantedPermissions(c.Context(), userID, activeOrgID)
+	activeRole, activeOrgID := ActorScope(c)
+	perms, err := pc.GrantedPermissions(c.Context(), userID, activeRole, activeOrgID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "message": "failed to resolve permissions"})
 	}

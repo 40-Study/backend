@@ -2293,6 +2293,26 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
 
 ---
 
+### Sửa lỗi phân quyền: lộ đáp án trắc nghiệm, quyền theo vai đang chọn (04/12/2026)
+
+- Bài tập trắc nghiệm (`starter_code` là JSON `{type:"multiple_choice", questions:[{question, answers, correctIndex}]}` hoặc
+  định dạng cũ `{answers, correctIndex}`): **đổi hành vi**, người không quản lý được bài (học viên, thành viên phiên, quản
+  trị tổ chức chỉ xem) nhận `starter_code` đã gỡ `correctIndex`/`correct_index`/`is_correct`/`answer`/`explanation`...;
+  `question`, `answers` giữ nguyên. Áp dụng cho `GET /api/assignments/:id`, `GET /api/assignments/:id/sandbox`,
+  `GET /api/assignments?session_id=`, `GET /api/classes/:classId/assignments`, `GET /api/me/assignments`. Chủ bài (host phiên,
+  giảng viên lớp/khoá) và admin vẫn nhận bản đầy đủ. Chấm điểm dùng bản đầy đủ trong DB, không đổi. Đáp án vẫn ẩn sau khi
+  nộp (assignment chưa có cờ kiểu `show_correct_answers`); bài nộp vẫn trả điểm và số câu đúng. `starter_code` không phải
+  trắc nghiệm (mã nguồn mẫu, JSON khác) trả nguyên vẹn.
+- Cổng quyền (`RequirePermissions`, `RequireAnyPermission`, `RequireOrgPermission`, kiểm quyền trong handler như
+  `POST /api/courses`, tạo bài tập, `is_admin` của cuộc thi, quyền admin `SYSTEM_SETTINGS_MANAGE`): **đổi hành vi**, chỉ tính
+  quyền của system role trùng `active_role` trong token (cộng quyền org role theo `active_org_id` như cũ), không còn gộp
+  mọi system role. Tài khoản giữ cả TEACHER và STUDENT đang ở vai STUDENT nhận `403` ở các route giáo viên; phải
+  `switch-role` sang TEACHER. Token không có `active_role` hoặc `active_role` là org role thì không có quyền system role nào.
+- `GET /api/auth/me/permissions`: trả quyền của vai đang chọn (cùng tập cổng áp dụng), không còn hợp nhất mọi vai. Client
+  cần nạp lại danh sách này sau mỗi lần đổi vai.
+
+---
+
 ## Phân tích tính năng còn thiếu
 
 ### 1. SCHEDULING & TIMETABLE (Lịch học)

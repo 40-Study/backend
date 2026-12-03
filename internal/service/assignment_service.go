@@ -320,7 +320,7 @@ func (s *AssignmentService) GetBySession(ctx context.Context, actorID uuid.UUID,
 		return nil, err
 	}
 
-	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments)
+	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments, !canManage)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +354,8 @@ func (s *AssignmentService) GetByClass(ctx context.Context, actorID uuid.UUID, i
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments)
+	// Chỉ người quản lý lớp thấy đáp án trắc nghiệm; quản trị tổ chức/học viên nhận bản đã gỡ.
+	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments, audience != ClassAudienceManager)
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +409,8 @@ func (s *AssignmentService) GetMine(ctx context.Context, actorID uuid.UUID, page
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments)
+	// "Bài của tôi" là góc nhìn học viên: luôn gỡ đáp án trắc nghiệm.
+	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments, true)
 	if err != nil {
 		return nil, err
 	}
@@ -741,10 +743,15 @@ func (s *AssignmentService) GetTestCases(ctx context.Context, assignmentID uuid.
 
 // toResponseDTOsWithMySubmission (QA5 S5-02, contract C1) dựng danh sách DTO và gắn my_submission của actor cho từng
 // bài (một truy vấn cho cả trang). submissionRepo nil (test không dựng) = không bài nào có my_submission.
-func (s *AssignmentService) toResponseDTOsWithMySubmission(ctx context.Context, actorID uuid.UUID, assignments []model.Assignment) ([]dto.AssignmentResponseDTO, error) {
+// hideAnswerKey: người gọi không quản lý được bài -> gỡ đáp án trắc nghiệm khỏi starter_code (RedactAnswerKey).
+func (s *AssignmentService) toResponseDTOsWithMySubmission(ctx context.Context, actorID uuid.UUID, assignments []model.Assignment, hideAnswerKey bool) ([]dto.AssignmentResponseDTO, error) {
 	data := make([]dto.AssignmentResponseDTO, 0, len(assignments))
 	for _, a := range assignments {
-		data = append(data, s.toResponseDTO(a))
+		d := s.toResponseDTO(a)
+		if hideAnswerKey {
+			d.StarterCode = RedactAnswerKey(d.StarterCode)
+		}
+		data = append(data, d)
 	}
 	if s.submissionRepo == nil || len(data) == 0 {
 		return data, nil
