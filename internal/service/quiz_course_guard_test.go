@@ -84,7 +84,7 @@ func TestQuizCourseEditLock_PendingReviewBlocksQuizWrites(t *testing.T) {
 	f := newEditLockFixture(model.CourseStatusPendingReview)
 	for attach, q := range quizFixtures(f) {
 		svc := quizSvc(f, q)
-		if err := svc.EnsureQuizCourseEditable(ctx, q.ID); !errors.Is(err, ErrCourseLockedForReview) {
+		if err := svc.EnsureQuizCourseEditable(ctx, q.ID, true); !errors.Is(err, ErrCourseLockedForReview) {
 			t.Errorf("%s: sửa quiz khoá chờ duyệt err=%v, muốn ErrCourseLockedForReview", attach, err)
 		}
 		if err := svc.EnsureNewQuizCourseEditable(ctx, f.owner, false, q.LessonID, q.CourseID); !errors.Is(err, ErrCourseLockedForReview) {
@@ -94,7 +94,7 @@ func TestQuizCourseEditLock_PendingReviewBlocksQuizWrites(t *testing.T) {
 	for _, status := range []string{model.CourseStatusDraft, model.CourseStatusRejected, model.CourseStatusPublished} {
 		f := newEditLockFixture(status)
 		for attach, q := range quizFixtures(f) {
-			if err := quizSvc(f, q).EnsureQuizCourseEditable(ctx, q.ID); err != nil {
+			if err := quizSvc(f, q).EnsureQuizCourseEditable(ctx, q.ID, true); err != nil {
 				t.Errorf("%s/%s: quiz phải sửa được, err=%v", status, attach, err)
 			}
 		}
@@ -102,10 +102,10 @@ func TestQuizCourseEditLock_PendingReviewBlocksQuizWrites(t *testing.T) {
 	// Quiz buổi live (session_id) và quiz không tồn tại: không thuộc phạm vi khoá.
 	sid := uuid.New()
 	live := &model.Quiz{SessionID: &sid}
-	if err := quizSvc(f, live).EnsureQuizCourseEditable(ctx, uuid.New()); err != nil {
+	if err := quizSvc(f, live).EnsureQuizCourseEditable(ctx, uuid.New(), true); err != nil {
 		t.Errorf("quiz live: %v", err)
 	}
-	if err := quizSvc(f, nil).EnsureQuizCourseEditable(ctx, uuid.New()); err != nil {
+	if err := quizSvc(f, nil).EnsureQuizCourseEditable(ctx, uuid.New(), true); err != nil {
 		t.Errorf("quiz không tồn tại: %v", err)
 	}
 }
@@ -138,7 +138,7 @@ func TestQuizCourseGuard_LessonAndCourseMismatch(t *testing.T) {
 	// Quiz đã có (dữ liệu tạo trước bản vá): gắn bài A (chờ duyệt) + course_id B (nháp).
 	mixed := &model.Quiz{Title: "QA-quiz-lech", LessonID: &lid, CourseID: &b.ID}
 	mixed.ID = uuid.New()
-	if err := quizSvc(f, mixed).EnsureQuizCourseEditable(ctx, mixed.ID); !errors.Is(err, ErrCourseLockedForReview) {
+	if err := quizSvc(f, mixed).EnsureQuizCourseEditable(ctx, mixed.ID, true); !errors.Is(err, ErrCourseLockedForReview) {
 		t.Errorf("quiz gắn lệch: sửa err=%v, muốn ErrCourseLockedForReview (khoá A đang chờ duyệt)", err)
 	}
 
@@ -182,4 +182,37 @@ func TestQuizCourseGuard_CreateRequiresCourseOwner(t *testing.T) {
 // CountQuestionsByQuizIDs (QA T10): danh sách quiz giờ đếm câu hỏi qua repo; fake này không có câu hỏi nào.
 func (r *guardQuizRepo) CountQuestionsByQuizIDs(context.Context, []uuid.UUID) (map[uuid.UUID]int, error) {
 	return map[uuid.UUID]int{}, nil
+}
+
+// lockedTeacherGate: chỉ giảng viên trong danh sách bị khoá phí sàn.
+type lockedTeacherGate struct{ teacher uuid.UUID }
+
+func (g lockedTeacherGate) CourseLocked(context.Context, uuid.UUID) bool     { return false }
+func (g lockedTeacherGate) ClassLocked(context.Context, uuid.UUID) bool      { return false }
+func (g lockedTeacherGate) AssignmentLocked(context.Context, uuid.UUID) bool { return false }
+func (g lockedTeacherGate) SessionLocked(context.Context, uuid.UUID) bool    { return false }
+func (g lockedTeacherGate) TeacherLocked(_ context.Context, id uuid.UUID) bool {
+	return id == g.teacher
+}
+func (g lockedTeacherGate) LearnerCourseLocked(context.Context, uuid.UUID, uuid.UUID) bool {
+	return false
+}
+
+// Sửa quiz / câu hỏi ĐÃ CÓ của khoá mà giảng viên chủ khoá hết hạn phí sàn: người không phải admin bị chặn (kể cả
+// chính giảng viên đang ở vai khác), admin hệ thống vẫn sửa được.
+func TestQuizCourseEditLock_LockedInstructorBlocksExistingQuizEdits(t *testing.T) {
+	f := newEditLockFixture(model.CourseStatusPublished)
+	ctx := WithPartnerGate(context.Background(), lockedTeacherGate{teacher: f.owner})
+	for attach, q := range quizFixtures(f) {
+		svc := quizSvc(f, q)
+		if err := svc.EnsureQuizCourseEditable(ctx, q.ID, false); !errors.Is(err, ErrPartnerFeeExpiredManage) {
+			t.Errorf("%s: chủ khoá hết hạn sửa quiz err=%v, muốn ErrPartnerFeeExpiredManage", attach, err)
+		}
+		if err := svc.EnsureQuizCourseEditable(ctx, q.ID, true); err != nil {
+			t.Errorf("%s: admin sửa quiz bị chặn: %v", attach, err)
+		}
+		if err := svc.EnsureQuizCourseEditable(WithPartnerGate(context.Background(), lockedTeacherGate{}), q.ID, false); err != nil {
+			t.Errorf("%s: chủ khoá còn hạn sửa quiz bị chặn: %v", attach, err)
+		}
+	}
 }

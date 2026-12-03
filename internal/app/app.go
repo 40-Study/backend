@@ -76,11 +76,18 @@ func New() (*App, error) {
 	services := InitServices(resources, repos, notifier, permChecker)
 	// "Đang gõ" trong DM bị chặn không được phát cho phía bên kia (cùng quy tắc với khoá gửi tin).
 	wireDirectBlockRealtime(services, wsAuthorizer)
+	// Phí sàn theo kỳ: dựng trước task nền và route (job mở phòng live và middleware khoá cần nó) - xem platform_fee_routes.go.
+	platformFee := newPlatformFeeModule(resources, services)
 
 	// Register tasks sau khi có services để có thể inject livestream starter
 	// V3-6 (issue #58): Start() nay doi actorID (nguoi goi). Task auto-start chay nen khong co
 	// nguoi goi nen dung StartAsSystem — xem comment tai LivestreamService.StartAsSystem.
 	livestreamStarter := func(ctx context.Context, sessionID uuid.UUID) error {
+		// Phí sàn: lớp của đối tác đang hết hạn không được tự mở phòng.
+		if platformFee.LivestreamLocked(ctx, sessionID) {
+			log.Printf("[PLATFORM-FEE] bỏ qua tự mở phòng live %s: đối tác hết hạn phí sàn", sessionID)
+			return nil
+		}
 		_, err := services.Livestream.StartAsSystem(ctx, sessionID)
 		return err
 	}
@@ -169,6 +176,9 @@ func New() (*App, error) {
 	// enrollment_router.go, tranh hai noi troi default lang le khoi nhau.
 	allowedOrigins := resources.Config.ResolvedAllowedOrigins()
 	fiberApp.Use(cors.New(BuildCORSConfig(allowedOrigins)))
+	// Phí sàn: đối tác hết hạn bị chặn mọi API trừ nhóm phí sàn + đăng nhập/hồ sơ (middleware/platform_fee_lock.go).
+	// Phải đứng trước mọi route để áp cho cả route đăng ký sau này.
+	fiberApp.Use(platformFee.lockMiddleware(resources))
 
 	// Setup WebSocket route with auth middleware
 	auth := middleware.AuthMiddleware(resources.Config, resources.Redis)
@@ -315,6 +325,8 @@ func New() (*App, error) {
 	registerLessonAttachmentRoutes(fiberApp, resources, services, permChecker)
 	// Tệp đính kèm tin nhắn (POST /api/attachments/upload + gắn khi gửi tin) - xem message_attachment_routes.go.
 	registerMessageAttachmentRoutes(fiberApp, resources, services)
+	// Phí sàn theo kỳ: /platform-fee/*, /admin/platform-fee/* và job kỳ - xem platform_fee_routes.go.
+	registerPlatformFeeRoutes(fiberApp, resources, platformFee, permChecker, services.AuditLog)
 	// Điểm thưởng học tập (user_points, point_transactions, bảng xếp hạng tuần/tháng) - xem point_awards_wiring.go.
 	wirePointAwards(resources, services)
 	// PDF chứng chỉ trong bucket private, certificate_url là presigned URL (service/certificate_pdf_service.go).

@@ -19,6 +19,9 @@ func NewGradeHandler(service service.GradeServiceInterface) *GradeHandler {
 // gradeErrorStatus ánh xạ lỗi phân quyền (C-13) sang HTTP status phù hợp; trả 0 khi không
 // nhận diện được (để caller giữ nguyên xử lý 400/500 hiện có).
 func gradeErrorStatus(err error) int {
+	if service.IsPlatformFeeLockError(err) {
+		return fiber.StatusForbidden
+	}
 	switch err {
 	case service.ErrNotClassTeacher:
 		return fiber.StatusForbidden

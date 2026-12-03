@@ -68,9 +68,13 @@ var ErrCourseLockedForReview = errors.New("course is pending review, withdraw th
 
 // ensureCourseEditable — gọi SAU khi đã kiểm chủ sở hữu (người lạ nhận 403, không biết trạng
 // thái khoá của người khác), TRƯỚC mọi thao tác ghi trên khoá và nội dung của nó.
-func ensureCourseEditable(course *model.Course) error {
+func ensureCourseEditable(ctx context.Context, course *model.Course, isAdmin bool) error {
 	if course.Status == model.CourseStatusPendingReview {
 		return ErrCourseLockedForReview
+	}
+	// Phí sàn: giảng viên chủ khoá hết hạn không sửa được khoá dù đang ở vai nào (đổi vai không né được khoá).
+	if !isAdmin {
+		return ensureInstructorPartnerActive(ctx, course.InstructorID)
 	}
 	return nil
 }
@@ -142,6 +146,8 @@ type CourseService struct {
 	enrollmentRepo repository.EnrollmentRepositoryInterface
 	// intake: đếm học viên đang chờ khai giảng cho response của chủ khoá/admin (nil = không trả intake_subscriber_count).
 	intake IntakePendingCounter
+	// partnerGate: ẩn khoá của giảng viên hết hạn phí sàn với người chưa ghi danh. nil = không ẩn.
+	partnerGate PartnerGate
 }
 
 // IntakePendingCounter: số học viên đang chờ khai giảng của khoá (CourseIntakeService).
@@ -170,6 +176,10 @@ func NewCourseService(
 }
 
 func (s *CourseService) CreateCourse(ctx context.Context, req dto.CreateCourseDTO) (*dto.CourseResponseDTO, error) {
+	// Phí sàn: giảng viên hết hạn không tạo khoá mới (dù đang ở vai nào).
+	if err := ensureInstructorPartnerActive(ctx, req.InstructorID); err != nil {
+		return nil, err
+	}
 	// Q3-09: is_free bỏ trống nghĩa là khoá có phí (mặc định của model), nên giá phải > 0.
 	if err := validatePaidCoursePrice(req.IsFree != nil && *req.IsFree, req.Price); err != nil {
 		return nil, err
@@ -273,8 +283,10 @@ func (s *CourseService) GetAllCourses(ctx context.Context, params dto.CourseFilt
 		MinPrice:     params.MinPrice,
 		MaxPrice:     params.MaxPrice,
 		TagIDs:       params.TagIDs,
-		Page:         params.Page,
-		PageSize:     params.PageSize,
+		// Cửa hàng công khai: ẩn khoá của giảng viên đang hết hạn phí sàn.
+		HideLockedPartners: params.HideLockedPartners,
+		Page:               params.Page,
+		PageSize:           params.PageSize,
 	}
 
 	courses, total, err := s.courseRepo.GetAll(ctx, dbParams)
@@ -315,6 +327,11 @@ func (s *CourseService) GetCourseByID(ctx context.Context, id, userID uuid.UUID,
 	// liệu của (người dùng, khoá học), không đổi giữa các bài — lặp lại trong vòng lặp là N+1
 	// truy vấn trên chính endpoint này. Cùng cách SectionService.GetAllSections đang làm.
 	bypass := isAdmin || course.InstructorID == userID
+	// Phí sàn: route này trả cả nội dung bài (video) cho người đã ghi danh, nên khoá của giảng viên hết hạn chặn hẳn
+	// (PARTNER_FEE_EXPIRED) với mọi người trừ chủ khoá/admin.
+	if !bypass && s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, course.ID) {
+		return nil, ErrPartnerLocked
+	}
 	lockInput, err := gatherLessonLockInput(ctx, s.enrollmentRepo, userID, course.ID, course.Sequential, bypass)
 	if err != nil {
 		return nil, err
@@ -393,6 +410,11 @@ func (s *CourseService) GetCourseBySlug(ctx context.Context, slug string, viewer
 	if course.Status != model.CourseStatusPublished && !canViewCourse(course, viewerID, isAdmin, enrollment != nil) {
 		return nil, ErrCourseHidden
 	}
+	// Phí sàn: khoá của giảng viên đang hết hạn ẩn khỏi cửa hàng; học viên đã ghi danh vẫn thấy trang khoá (bài học bị
+	// chặn ở GetContentsByLessonID với mã PARTNER_FEE_EXPIRED để web báo tạm khoá).
+	if enrollment == nil && !isAdmin && course.InstructorID != viewerID && s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, course.ID) {
+		return nil, ErrCourseHidden
+	}
 
 	detail := &dto.CourseDetailDTO{
 		CourseResponseDTO: *s.toCourseResponseDTO(course),
@@ -448,7 +470,7 @@ func (s *CourseService) UpdateCourse(ctx context.Context, id, actorUserID uuid.U
 	if course.InstructorID != actorUserID && !isAdmin {
 		return nil, ErrNotCourseOwner
 	}
-	if err := ensureCourseEditable(course); err != nil {
+	if err := ensureCourseEditable(ctx, course, isAdmin); err != nil {
 		return nil, err
 	}
 
@@ -616,7 +638,7 @@ func (s *CourseService) DeleteCourse(ctx context.Context, id, actorUserID uuid.U
 	}
 	// Q5 (chủ dự án chốt 28/09): khoá đang chờ duyệt cũng không xoá được — giảng viên "Rút yêu
 	// cầu duyệt" trước, tránh admin mở hàng chờ ra một khoá đã biến mất.
-	if err := ensureCourseEditable(course); err != nil {
+	if err := ensureCourseEditable(ctx, course, isAdmin); err != nil {
 		return err
 	}
 	return s.courseRepo.Delete(ctx, id)
@@ -738,3 +760,6 @@ func (s *CourseService) toLessonResponseDTO(lesson *model.Lesson, contents []mod
 
 	return resp
 }
+
+// SetPartnerGate nối kiểm tra khoá phí sàn (ẩn khoá của đối tác hết hạn khỏi trang chi tiết công khai).
+func (s *CourseService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }

@@ -32,7 +32,12 @@ type ClassLessonContentService struct {
 	lessonRepo     repository.LessonRepositoryInterface
 	enrollmentRepo repository.EnrollmentRepositoryInterface
 	livestreamSvc  LivestreamServiceInterface
+	// partnerGate: chặn học viên xem lịch nội dung lớp của đối tác hết hạn phí sàn. nil = không chặn.
+	partnerGate PartnerGate
 }
+
+// SetPartnerGate nối kiểm tra khoá phí sàn (gọi một lần lúc khởi tạo).
+func (s *ClassLessonContentService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }
 
 func NewClassLessonContentService(
 	clcRepo repository.ClassLessonContentRepositoryInterface,
@@ -287,6 +292,9 @@ func (s *ClassLessonContentService) GetContentScheduleForClass(ctx context.Conte
 	// hoc sinh cua lop, hoac admin — truoc day bat ky user dang nhap nao cung xem duoc.
 	if err := ensureClassView(ctx, s.classRepo, s.courseRepo, userID, classID, isAdmin); err != nil {
 		return nil, err
+	}
+	if !isAdmin && s.partnerGate != nil && s.partnerGate.ClassLocked(ctx, classID) {
+		return nil, ErrPartnerLocked
 	}
 
 	if page < 1 {

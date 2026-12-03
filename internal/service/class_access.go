@@ -84,6 +84,9 @@ func ensureClassOwner(ctx context.Context, classRepo repository.ClassRepositoryI
 	if isAdmin {
 		return nil
 	}
+	if err := ensureClassPartnerActive(ctx, classID, ErrPartnerFeeExpiredManage); err != nil {
+		return err
+	}
 	owner, err := classOwner(ctx, courseRepo, userID, class)
 	if err != nil {
 		return err
@@ -127,6 +130,11 @@ func classTeacherOrInstructor(ctx context.Context, classRepo repository.ClassRep
 func ensureClassManage(ctx context.Context, classRepo repository.ClassRepositoryInterface, courseRepo repository.CourseRepositoryInterface, userID, classID uuid.UUID, isAdmin bool) error {
 	if isAdmin {
 		return nil
+	}
+	// Phí sàn: lớp của đối tác hết hạn khoá mọi thao tác quản lý, theo CHÍNH lớp đó (không theo vai / tổ chức trong
+	// token), nên đổi vai hoặc rời ngữ cảnh tổ chức không né được khoá. Mọi helper quyền ghi lớp đi qua đây.
+	if err := ensureClassPartnerActive(ctx, classID, ErrPartnerFeeExpiredManage); err != nil {
+		return err
 	}
 	class, err := classRepo.GetByID(ctx, classID)
 	if err != nil {
@@ -192,7 +200,12 @@ func classAccessAsAdmin(ctx context.Context, classRepo repository.ClassRepositor
 	if err != nil {
 		return false, fmt.Errorf("failed to load class: %w", err)
 	}
-	return orgManagesClass(ctx, classRepo, authz, userID, class)
+	managed, err := orgManagesClass(ctx, classRepo, authz, userID, class)
+	// Phí sàn: chủ trung tâm hết hạn không được nâng quyền trên lớp; caller rơi về ensureClass* và bị chặn ở đó.
+	if err == nil && managed && classPartnerLocked(ctx, classID) {
+		return false, nil
+	}
+	return managed, err
 }
 
 // ensureClassGrade: quyền CHẤM ĐIỂM / quản bảng điểm của lớp. Cờ admin hệ thống tự tra qua authz (service chấm
@@ -214,6 +227,10 @@ func ensureClassGrade(ctx context.Context, classRepo repository.ClassRepositoryI
 func ensureClassView(ctx context.Context, classRepo repository.ClassRepositoryInterface, courseRepo repository.CourseRepositoryInterface, userID, classID uuid.UUID, isAdmin bool) error {
 	if isAdmin {
 		return nil
+	}
+	// Phí sàn: lớp của đối tác hết hạn — học viên không xem được lớp (nội dung, buổi, bài tập, thông báo).
+	if err := ensureClassPartnerActive(ctx, classID, ErrPartnerLocked); err != nil {
+		return err
 	}
 	class, err := classRepo.GetByID(ctx, classID)
 	if err != nil {
@@ -338,6 +355,10 @@ func ensureAnyClassView(ctx context.Context, classRepo repository.ClassRepositor
 		return nil
 	}
 	for _, classID := range classIDs {
+		// Phí sàn: lớp của đối tác hết hạn không cho quyền xem qua lớp đó.
+		if classPartnerLocked(ctx, classID) {
+			continue
+		}
 		class, err := classRepo.GetByID(ctx, classID)
 		if err != nil {
 			return fmt.Errorf("failed to load class: %w", err)

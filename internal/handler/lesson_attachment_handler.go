@@ -26,6 +26,9 @@ func NewLessonAttachmentHandler(svc *service.LessonAttachmentService, permChecke
 // 403 khi thấy bài nhưng không phải chủ khoá, 409 khoá đang chờ duyệt; còn lại qua RespondServiceError
 // (KnownError giữ status/code, lỗi hạ tầng 500 không lộ err.Error()).
 func respondAttachmentError(c *fiber.Ctx, err error) error {
+	if handled, resp := respondPartnerLocked(c, err); handled {
+		return resp
+	}
 	switch {
 	case errors.Is(err, service.ErrLessonLocked):
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"message": "LESSON_LOCKED", "code": "LESSON_LOCKED"})

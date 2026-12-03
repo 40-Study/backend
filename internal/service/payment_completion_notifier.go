@@ -26,7 +26,8 @@ import (
 const (
 	PaymentKindOrder        = "order"
 	PaymentKindCoinPurchase = "coin_purchase"
-	// Hoá đơn phí sàn theo kỳ (chưa có) dùng cùng notifier với loại riêng của nó.
+	// PaymentKindPlatformFeeInvoice — hoá đơn phí sàn theo kỳ (= bank_transaction_usages.reference_type của nó).
+	PaymentKindPlatformFeeInvoice = "platform_fee_invoice"
 )
 
 // PaymentStatusEvent — payload của sự kiện socket payment_status.

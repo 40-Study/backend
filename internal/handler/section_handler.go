@@ -105,6 +105,9 @@ func (h *SectionHandler) GetAllSections(c *fiber.Ctx) error {
 	isAdmin := isAdminActor(c, h.permChecker, userID)
 	sections, err := h.service.GetAllSections(c.Context(), courseID, userID, isAdmin)
 	if err != nil {
+		if handled, resp := respondPartnerLocked(c, err); handled {
+			return resp
+		}
 		// D4 (QA vòng 2): khoá không tồn tại hoặc người xem không được thấy khoá chưa xuất bản
 		// -> 404 như nhau (trước đây mọi lỗi đều 500, còn khoá nháp thì trả giáo trình).
 		if errors.Is(err, service.ErrCourseHidden) {

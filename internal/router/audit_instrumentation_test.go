@@ -87,6 +87,9 @@ var auditRoutes = []auditRoute{
 	{"POST", "/api/admin/withdrawals/:id/reject", model.AuditActionWithdrawalReject, "withdrawal", "id"},
 	{"POST", "/api/admin/withdrawals/:id/mark-completed", model.AuditActionWithdrawalMarkCompleted, "withdrawal", "id"},
 	{"PUT", "/api/admin/settings/platform-fee", model.AuditActionSettingPlatformFeeUpdate, "setting", ""},
+	{"POST", "/api/admin/platform-fee/subscriptions", model.AuditActionPlatformFeeAssign, "platform_subscription", ""},
+	{"DELETE", "/api/admin/platform-fee/subscriptions/:id", model.AuditActionPlatformFeeUnassign, "platform_subscription", "id"},
+	{"POST", "/api/admin/platform-fee/payment-reviews/:id/resolve", model.AuditActionPlatformFeeReviewResolve, "platform_fee_payment_review", "id"},
 	{"POST", "/api/admin/notifications/broadcast", model.AuditActionNotificationBroadcast, "", ""},
 	// QA3-06
 	{"POST", "/api/organizations/", model.AuditActionOrganizationCreate, "organization", ""},
@@ -175,6 +178,7 @@ func newAuditEnv(t *testing.T) *auditEnv {
 	SetupWithdrawalRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupAdminBroadcastRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupReportModerationRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
+	SetupPlatformFeeRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 
 	stub := func(c *fiber.Ctx) error {
 		status, err := strconv.Atoi(c.Get(stubStatusHeader))

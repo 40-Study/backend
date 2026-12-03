@@ -119,11 +119,13 @@ func (h *CourseHandler) GetAllCourses(c *fiber.Ctx) error {
 	}
 
 	params := dto.CourseFilterParams{
-		Level:    c.Query("level"),
-		Status:   "published",
-		Keyword:  c.Query("keyword"),
-		Page:     c.QueryInt("page", 1),
-		PageSize: c.QueryInt("page_size", 20),
+		Level:   c.Query("level"),
+		Status:  "published",
+		Keyword: c.Query("keyword"),
+		// Phí sàn: khoá của giảng viên đang hết hạn không hiện ở cửa hàng.
+		HideLockedPartners: true,
+		Page:               c.QueryInt("page", 1),
+		PageSize:           c.QueryInt("page_size", 20),
 	}
 
 	if catID := c.Query("category_id"); catID != "" {

@@ -176,6 +176,11 @@ func (s *PaymentService) RunReconcileSweep(ctx context.Context) error {
 		log.Printf("[COIN-SWEEP] xong: đã kiểm=%d hoàn tất=%d lỗi=%d (ngân hàng=%d) ngắt=%t",
 			coin.Checked, coin.Completed, coin.Errors, coin.BankErrors, coin.BankDown)
 	}
+	if s.platformFeeSweep != nil && sweepCtx.Err() == nil {
+		pf := s.platformFeeSweep(sweepCtx, time.Now())
+		log.Printf("[PLATFORM-FEE-SWEEP] xong: đã kiểm=%d ghi nhận=%d huỷ quá hạn=%d lỗi=%d (ngân hàng=%d) ngắt=%t",
+			pf.Checked, pf.Paid, pf.Expired, pf.Errors, pf.BankErrors, pf.BankDown)
+	}
 	return err
 }
 

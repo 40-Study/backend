@@ -35,6 +35,9 @@ func NewSubmissionHandler(svc service.SubmissionServiceInterface, permChecker *m
 // ASSIGNMENT_DEADLINE_PASSED 409, ERR_LANGUAGE_UNSUPPORTED 422, ERR_LANGUAGE_NOT_ALLOWED 400, lỗi kiểm tra đầu vào 400)
 // -> trả đúng status/code/message, không bao giờ err.Error() (lỗi máy chấm chứa địa chỉ Judge0). Trả false với lỗi khác.
 func respondCodedSubmissionError(c *fiber.Ctx, err error) (bool, error) {
+	if handled, resp := respondPartnerLocked(c, err); handled {
+		return true, resp
+	}
 	var ce *service.ContestError
 	var ve *service.ContestValidationError
 	if !errors.As(err, &ce) && !errors.As(err, &ve) {

@@ -53,4 +53,6 @@ type MyClassDTO struct {
 	ClassName string    `json:"class_name"`
 	Status    string    `json:"status"`
 	IsEnded   bool      `json:"is_ended"`
+	// PartnerLocked: trung tâm của lớp đang hết hạn phí sàn — học viên vẫn là thành viên nhưng tạm không vào lớp được.
+	PartnerLocked bool `json:"partner_locked"`
 }

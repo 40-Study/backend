@@ -84,6 +84,8 @@ type QuizService struct {
 	enrollmentRepo repository.EnrollmentRepositoryInterface
 	// contestGate (contract "Cuộc thi" §3.2): ContestService của lane B1, nối qua SetContestGate.
 	contestGate ContestQuizGate
+	// partnerGate: chặn học viên khi đối tác (giảng viên/trung tâm) hết hạn phí sàn. nil = không chặn.
+	partnerGate PartnerGate
 	// parentLinks (S2): cho phụ huynh đã liên kết active xem bài làm của con. nil = không phụ huynh
 	// nào được xem (fail-closed) — nối qua SetParentLinkChecker.
 	parentLinks AttemptParentLinkChecker
@@ -487,6 +489,9 @@ func (s *QuizService) checkSessionQuizAccess(ctx context.Context, sessionID, use
 // canView=true (chủ khoá học/giảng viên/admin) bỏ qua hoàn toàn ở TẤT CẢ nhánh — giữ đúng hành
 // vi hiện có. Quiz không gắn lesson/course/session nào (standalone) chỉ người tạo/admin được đọc.
 func (s *QuizService) checkQuizAccess(ctx context.Context, quiz *model.Quiz, userID uuid.UUID, canView bool) error {
+	if !canView && s.quizPartnerLocked(ctx, quiz) {
+		return ErrPartnerLocked
+	}
 	// D4 (review PR #79): quiz của khoá chưa xuất bản ẩn với người ngoài — xem quiz_course_guard.go.
 	if !canView {
 		if err := s.ensureQuizCourseVisible(ctx, quiz, userID); err != nil {
@@ -1248,6 +1253,9 @@ func (s *QuizService) SubmitQuiz(ctx context.Context, quizID, userID uuid.UUID, 
 	if err := s.checkContestAccess(ctx, quizID, userID, isAdmin); err != nil {
 		return nil, err
 	}
+	if err := s.requirePartnerActive(ctx, quizID, isAdmin); err != nil {
+		return nil, err
+	}
 	if err := s.checkStandaloneQuizReader(ctx, quizID, userID, isAdmin); err != nil {
 		return nil, err
 	}
@@ -1718,6 +1726,9 @@ func (s *QuizService) SaveAnswer(ctx context.Context, attemptID, userID uuid.UUI
 	if err := s.checkStandaloneQuizReader(ctx, attempt.QuizID, userID, isAdmin); err != nil {
 		return err
 	}
+	if err := s.requirePartnerActive(ctx, attempt.QuizID, isAdmin); err != nil {
+		return err
+	}
 	// Save in-progress answer to Redis for auto-save
 	if s.redis == nil {
 		return nil
@@ -1873,4 +1884,42 @@ func (s *QuizService) mapAttemptToDTO(a *model.QuizAttempt) *dto.QuizAttemptResp
 		StartedAt:     a.StartedAt,
 		CompletedAt:   a.CompletedAt,
 	}
+}
+
+// SetPartnerGate nối kiểm tra khoá phí sàn (gọi một lần lúc khởi tạo).
+func (s *QuizService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }
+
+// quizPartnerLocked: quiz thuộc khoá (qua bài học hoặc gắn thẳng khoá) hoặc buổi live của lớp mà đối tác đang hết hạn
+// phí sàn. Lỗi tra cứu thì không chặn (cùng nguyên tắc fail-open của PlatformFeeLock).
+func (s *QuizService) quizPartnerLocked(ctx context.Context, quiz *model.Quiz) bool {
+	if s.partnerGate == nil {
+		return false
+	}
+	switch {
+	case quiz.LessonID != nil:
+		courseID, err := s.enrollmentRepo.GetCourseIDByLessonID(ctx, *quiz.LessonID)
+		return err == nil && courseID != uuid.Nil && s.partnerGate.CourseLocked(ctx, courseID)
+	case quiz.CourseID != nil:
+		return s.partnerGate.CourseLocked(ctx, *quiz.CourseID)
+	case quiz.SessionID != nil && s.livestreamRepo != nil:
+		session, err := s.livestreamRepo.GetByID(ctx, *quiz.SessionID)
+		return err == nil && session != nil && s.partnerGate.ClassLocked(ctx, session.ClassID)
+	}
+	return false
+}
+
+// requirePartnerActive: nộp bài / lưu đáp án của quiz thuộc đối tác đang hết hạn phí sàn -> ErrPartnerLocked (lượt làm
+// bắt đầu trước lúc khoá cũng không nộp được tới khi gia hạn). Admin không bị chặn.
+func (s *QuizService) requirePartnerActive(ctx context.Context, quizID uuid.UUID, isAdmin bool) error {
+	if isAdmin || s.partnerGate == nil {
+		return nil
+	}
+	quiz, err := s.repo.GetQuizByID(ctx, quizID)
+	if err != nil || quiz == nil {
+		return nil
+	}
+	if s.quizPartnerLocked(ctx, quiz) {
+		return ErrPartnerLocked
+	}
+	return nil
 }

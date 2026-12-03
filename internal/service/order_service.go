@@ -355,6 +355,9 @@ func (s *OrderService) createOrder(ctx context.Context, userID uuid.UUID, req dt
 		if isCourseNotForSale(courses[i].Status) {
 			return nil, ErrCourseNotForSale
 		}
+		if err := ensureCoursePartnerActive(ctx, courses[i].ID); err != nil {
+			return nil, err
+		}
 	}
 
 	// Chọn lớp (tuỳ chọn): kiểm TRƯỚC khi tính tiền/giữ voucher để lớp đầy/đóng báo lỗi 409/400 sớm, không tạo đơn.

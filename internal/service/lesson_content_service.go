@@ -35,7 +35,12 @@ type LessonContentService struct {
 	courseRepo         repository.CourseRepositoryInterface
 	enrollmentRepo     repository.EnrollmentRepositoryInterface
 	videoUploadService VideoUploadServiceInterface
+	// partnerGate: chặn học viên khi giảng viên chủ khoá hết hạn phí sàn (platform_fee_lock.go). nil = không chặn.
+	partnerGate PartnerGate
 }
+
+// SetPartnerGate nối kiểm tra khoá phí sàn (gọi một lần lúc khởi tạo).
+func (s *LessonContentService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }
 
 func NewLessonContentService(
 	lessonRepo repository.LessonRepositoryInterface,
@@ -194,6 +199,10 @@ func (s *LessonContentService) GetContentsByLessonID(ctx context.Context, lesson
 		return nil, ErrCourseHidden
 	}
 	bypass := isAdmin || course.InstructorID == userID
+	// Phí sàn: giảng viên chủ khoá hết hạn -> học viên không xem được bài (kể cả bài preview) tới khi gia hạn.
+	if !bypass && s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, courseID) {
+		return nil, ErrPartnerLocked
+	}
 	lockInput, err := gatherLessonLockInput(ctx, s.enrollmentRepo, userID, courseID, course.Sequential, bypass)
 	if err != nil {
 		return nil, err
@@ -248,6 +257,10 @@ func (s *LessonContentService) GetPreviewContentsByLessonID(ctx context.Context,
 		return nil, err
 	}
 	if course == nil || course.Status != model.CourseStatusPublished {
+		return nil, ErrCourseHidden
+	}
+	// Phí sàn: khoá của giảng viên hết hạn bị ẩn khỏi cửa hàng, nên bài xem thử cũng ẩn.
+	if s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, course.ID) {
 		return nil, ErrCourseHidden
 	}
 

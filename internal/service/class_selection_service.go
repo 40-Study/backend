@@ -67,6 +67,15 @@ func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewe
 	if err != nil {
 		return nil, err
 	}
+	// Phí sàn: lớp của trung tâm đang hết hạn không hiện để chọn / mua.
+	open := classes[:0]
+	for _, c := range classes {
+		if c.OrganizationID != nil && classPartnerLocked(ctx, c.ID) {
+			continue
+		}
+		open = append(open, c)
+	}
+	classes = open
 	out := make([]dto.OpenClassDTO, 0, len(classes))
 	if len(classes) == 0 {
 		return out, nil
@@ -183,6 +192,9 @@ func (s *ClassSelectionService) ResolveClassPick(ctx context.Context, courseID, 
 		return nil, notOpen("Lớp " + class.Name + " hiện không mở đăng ký")
 	case isClassEnded(class, s.now()):
 		return nil, notOpen("Lớp " + class.Name + " đã kết thúc")
+	case classPartnerLocked(ctx, class.ID):
+		// Phí sàn: lớp của đối tác đang hết hạn không nhận ghi danh / mua.
+		return nil, notOpen("Lớp " + class.Name + " tạm ngừng nhận đăng ký")
 	}
 	fields["class_name"] = class.Name
 	if class.MaxStudents != nil {
@@ -231,7 +243,8 @@ func (s *ClassSelectionService) MyClassInCourse(ctx context.Context, userID, cou
 		return nil, err
 	}
 	c := classes[0]
-	return &dto.MyClassDTO{ClassID: c.ID, ClassName: c.Name, Status: c.Status, IsEnded: isClassEnded(&c, s.now())}, nil
+	return &dto.MyClassDTO{ClassID: c.ID, ClassName: c.Name, Status: c.Status, IsEnded: isClassEnded(&c, s.now()),
+		PartnerLocked: c.OrganizationID != nil && classPartnerLocked(ctx, c.ID)}, nil
 }
 
 // ClassNameOf: tên lớp (nil khi class nil) dạng con trỏ cho DTO.

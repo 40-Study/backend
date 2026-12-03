@@ -50,7 +50,12 @@ type LessonService struct {
 	// uploads: kiểm chủ file phụ đề khi ghi subtitle_url (review S1 M1). Gắn qua WithUploadOwnership
 	// để không phải đổi chữ ký NewLessonService; nil chỉ trong test không ghi subtitle_url.
 	uploads uploadOwnership
+	// partnerGate: chặn học viên khi giảng viên chủ khoá hết hạn phí sàn. nil = không chặn.
+	partnerGate PartnerGate
 }
+
+// SetPartnerGate nối kiểm tra khoá phí sàn (gọi một lần lúc khởi tạo).
+func (s *LessonService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }
 
 // WithUploadOwnership gắn bộ kiểm chủ upload dùng khi ghi subtitle_url.
 func (s *LessonService) WithUploadOwnership(u uploadOwnership) *LessonService {
@@ -93,7 +98,7 @@ func (s *LessonService) checkSectionCourseOwnership(ctx context.Context, section
 	if course.InstructorID != actorUserID && !isAdmin {
 		return nil, ErrNotLessonCourseOwner
 	}
-	if err := ensureCourseEditable(course); err != nil {
+	if err := ensureCourseEditable(ctx, course, isAdmin); err != nil {
 		return nil, err
 	}
 	return section, nil
@@ -130,7 +135,7 @@ func requireLessonCourseOwnerOrAdmin(ctx context.Context, sectionRepo repository
 	}
 	// Q5: chặn ở ĐÂY là chặn luôn mọi thao tác ghi nội dung bài (LessonContentService dùng chung
 	// hàm này cho create/update/delete/reorder content), không phải sửa từng service.
-	return ensureCourseEditable(course)
+	return ensureCourseEditable(ctx, course, isAdmin)
 }
 
 func (s *LessonService) CreateLesson(ctx context.Context, sectionID, actorUserID uuid.UUID, req dto.CreateLessonDTO) (*dto.LessonResponseDTO, error) {
@@ -300,6 +305,9 @@ func (s *LessonService) resolveLessonByIDLock(ctx context.Context, lesson *model
 	}
 	sequential := course != nil && course.Sequential
 	bypass = isAdmin || (course != nil && course.InstructorID == userID)
+	if !bypass && s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, courseID) {
+		return false, false, nil, nil, ErrPartnerLocked
+	}
 	lockInput, err := gatherLessonLockInput(ctx, s.enrollmentRepo, userID, courseID, sequential, bypass)
 	if err != nil {
 		return false, false, nil, nil, err

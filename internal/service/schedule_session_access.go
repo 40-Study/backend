@@ -69,6 +69,11 @@ func (s *ScheduleService) classTeachingAccess(ctx context.Context, classID, acto
 	if isAdmin {
 		return sessionActorAccess{role: sessionRoleAdmin, canRead: true, canWrite: true}, nil
 	}
+	// Phí sàn: lớp của đối tác hết hạn -> giảng viên, trợ giảng, người dạy thay và quản lý trung tâm đều không đọc / ghi
+	// điểm danh, bất kể vai đang chọn trong token.
+	if classPartnerLocked(ctx, classID) {
+		return sessionActorAccess{}, ErrPartnerFeeExpiredManage
+	}
 	role, err := s.repo.GetTeacherClassRole(ctx, classID, actorID)
 	if err != nil {
 		return sessionActorAccess{}, fmt.Errorf("load teacher role: %w", err)

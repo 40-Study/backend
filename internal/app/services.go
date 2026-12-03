@@ -138,6 +138,8 @@ type Services struct {
 
 	// ===== Coin =====
 	Coin *service.CoinService
+	// PaymentCompletion: kênh báo thanh toán hoàn tất dùng chung (wirePaymentCompletion), module phí sàn dùng lại.
+	PaymentCompletion *service.PaymentCompletionNotifier
 
 	// ===== Group =====
 	Group *service.GroupService

@@ -232,6 +232,11 @@ func Migrate(db *gorm.DB) error {
 		// M-06 (audit 260909 vòng 2): bảng chống replay giao dịch ngân hàng, dùng chung cho
 		// order (payment_service.go) và coin purchase (coin_service.go).
 		&model.BankTransactionUsage{},
+		// Phí sàn theo kỳ (model/platform_fee.go): mức phí, đăng ký của đối tác, hoá đơn. Bảng mới, không chạm dữ liệu cũ.
+		&model.PlatformFeeTier{},
+		&model.PlatformSubscription{},
+		&model.PlatformFeeInvoice{},
+		&model.PlatformFeePaymentReview{},
 
 		// ===== 24. Groups (phụ thuộc User, Organization) =====
 		&model.Group{},

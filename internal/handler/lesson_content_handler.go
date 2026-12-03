@@ -3,6 +3,8 @@ package handler
 import (
 	"errors"
 
+	"study.com/v1/internal/apperr"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
@@ -23,7 +25,7 @@ func NewLessonContentHandler(service service.LessonContentServiceInterface, perm
 // lessonContentErrorStatus (H-05, review vòng 1): ánh xạ ErrNotLessonCourseOwner (dùng chung
 // với Lesson, xem lesson_handler.go) sang 403.
 func lessonContentErrorStatus(err error) int {
-	if err == service.ErrNotLessonCourseOwner {
+	if err == service.ErrNotLessonCourseOwner || service.IsPlatformFeeLockError(err) {
 		return fiber.StatusForbidden
 	}
 	return 0
@@ -107,7 +109,7 @@ func (h *LessonContentHandler) CreateContent(c *fiber.Ctx) error {
 			return nil
 		}
 		if status := lessonContentErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(fiber.Map{"message": "Forbidden", "error": err.Error()})
+			return c.Status(status).JSON(lessonContentForbiddenBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to create content", "error": err.Error(),
@@ -138,6 +140,9 @@ func (h *LessonContentHandler) GetContent(c *fiber.Ctx) error {
 	isAdmin := isAdminActor(c, h.permChecker, userID)
 	contents, err := h.service.GetContentsByLessonID(c.Context(), lessonID, userID, isAdmin)
 	if err != nil {
+		if handled, resp := respondPartnerLocked(c, err); handled {
+			return resp
+		}
 		if err == service.ErrLessonLocked {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 				"message": "LESSON_LOCKED",
@@ -206,7 +211,7 @@ func (h *LessonContentHandler) UpdateContent(c *fiber.Ctx) error {
 			return nil
 		}
 		if status := lessonContentErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(fiber.Map{"message": "Forbidden", "error": err.Error()})
+			return c.Status(status).JSON(lessonContentForbiddenBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to update content", "error": err.Error(),
@@ -255,7 +260,7 @@ func (h *LessonContentHandler) ReorderContents(c *fiber.Ctx) error {
 			return nil
 		}
 		if status := lessonContentErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(fiber.Map{"message": "Forbidden", "error": err.Error()})
+			return c.Status(status).JSON(lessonContentForbiddenBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to reorder contents", "error": err.Error(),
@@ -288,7 +293,7 @@ func (h *LessonContentHandler) DeleteContent(c *fiber.Ctx) error {
 			return nil
 		}
 		if status := lessonContentErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(fiber.Map{"message": "Forbidden", "error": err.Error()})
+			return c.Status(status).JSON(lessonContentForbiddenBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to delete content", "error": err.Error(),
@@ -298,4 +303,15 @@ func (h *LessonContentHandler) DeleteContent(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Content deleted successfully",
 	})
+}
+
+// lessonContentForbiddenBody: thân 403 của route nội dung bài; lỗi phí sàn kèm mã ổn định để web chuyển trang / báo đúng.
+func lessonContentForbiddenBody(err error) fiber.Map {
+	body := fiber.Map{"message": "Forbidden", "error": err.Error()}
+	var known *apperr.KnownError
+	if service.IsPlatformFeeLockError(err) && errors.As(err, &known) {
+		body["code"] = known.Code
+		body["message"] = known.Message
+	}
+	return body
 }

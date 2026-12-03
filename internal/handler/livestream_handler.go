@@ -54,6 +54,9 @@ const livestreamUnavailableMessage = "Dịch vụ học trực tuyến hiện ch
 // `if err != nil { 500 }`, nen khi them kiem quyen ma quen nhanh phan loai thi nguoi dung nhan 500
 // thay vi 403 (va test "user la -> 403" khong bao gio bat duoc loi hoi quy).
 func respondForbiddenOrError(c *fiber.Ctx, err error) error {
+	if handled, resp := respondPartnerLocked(c, err); handled {
+		return resp
+	}
 	if service.IsForbiddenErr(err) {
 		// D4 (issue #58 review vong 2): "message" mang MA LOI CO DINH (NOT_SESSION_MEMBER,
 		// WHITEBOARD_LOCKED, KICKED, NOT_SESSION_HOST, ...) de web ghim vao thay vi chuoi "Forbidden"
