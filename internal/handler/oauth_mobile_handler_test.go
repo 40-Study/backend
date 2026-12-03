@@ -41,7 +41,7 @@ func (hOAuthProvider) GetAuthURL(state string) string {
 func (hOAuthProvider) ExchangeCode(string) (string, error) { return "provider-token", nil }
 func (hOAuthProvider) GetUserInfo(string) (*oauth.OAuthUserInfo, error) {
 	email := "hs@40study.test"
-	return &oauth.OAuthUserInfo{ProviderUserID: "g-1", Email: &email}, nil
+	return &oauth.OAuthUserInfo{ProviderUserID: "g-1", Email: &email, EmailVerified: true}, nil
 }
 
 type hOAuthRepo struct {
@@ -65,6 +65,15 @@ func (r hUserRepo) FindUserByID(context.Context, uuid.UUID) (*model.User, error)
 type webLoginOAuthService struct {
 	*service.OAuthService
 	webCalls int
+	// exchangeResp khác nil: thay bước đổi mã (cần Postgres/JWT để đăng nhập thật) bằng kết quả cố định.
+	exchangeResp *dto.LoginResponseDto
+}
+
+func (s *webLoginOAuthService) ExchangeMobileCode(ctx context.Context, req dto.OAuthExchangeRequestDto) (*dto.LoginResponseDto, error) {
+	if s.exchangeResp != nil {
+		return s.exchangeResp, nil
+	}
+	return s.OAuthService.ExchangeMobileCode(ctx, req)
 }
 
 func (s *webLoginOAuthService) HandleCallback(context.Context, *dto.OAuthState, string) (*dto.LoginResponseDto, error) {
@@ -279,5 +288,28 @@ func TestOAuthHandler_Exchange_ThieuTruong_400Validation(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&body)
 	if resp.StatusCode != fiber.StatusBadRequest || body["code"] != "ERR_VALIDATION" {
 		t.Fatalf("status=%d body=%v, muốn 400 ERR_VALIDATION", resp.StatusCode, body)
+	}
+}
+
+// Review bảo mật 04/12/2026: phản hồi chứa token không được cache.
+func TestOAuthHandler_Exchange_ThanhCong_KhongChoCache(t *testing.T) {
+	f := newOAuthHandlerFixture(t)
+	f.svc.exchangeResp = &dto.LoginResponseDto{Completed: true, AccessToken: "at", RefreshToken: "rt"}
+	body := `{"code":"abc","code_verifier":"` + strings.Repeat("k", 43) + `","redirect_uri":"` + hMobileRedirect + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/oauth/exchange", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, _ := f.app.Test(req)
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Pragma") != "no-cache" {
+		t.Fatalf("Cache-Control=%q Pragma=%q, muốn no-store/no-cache", resp.Header.Get("Cache-Control"), resp.Header.Get("Pragma"))
+	}
+	var out struct {
+		Data dto.LoginResponseDto `json:"data"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if out.Data.AccessToken != "at" {
+		t.Fatalf("data=%+v, muốn cùng dạng /auth/login", out.Data)
 	}
 }

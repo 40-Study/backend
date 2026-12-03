@@ -30,8 +30,9 @@ import (
 const testMobileRedirect = "com.duong.fortystudy://oauth/callback"
 
 type oauthMobileFakeProvider struct {
-	email      string
-	exchangeOK bool
+	email           string
+	exchangeOK      bool
+	emailUnverified bool
 }
 
 func (p *oauthMobileFakeProvider) Name() string { return "google" }
@@ -46,7 +47,7 @@ func (p *oauthMobileFakeProvider) ExchangeCode(code string) (string, error) {
 }
 func (p *oauthMobileFakeProvider) GetUserInfo(string) (*oauth.OAuthUserInfo, error) {
 	email := p.email
-	return &oauth.OAuthUserInfo{ProviderUserID: "g-1", Email: &email}, nil
+	return &oauth.OAuthUserInfo{ProviderUserID: "g-1", Email: &email, EmailVerified: !p.emailUnverified}, nil
 }
 
 type oauthMobileFakeOAuthRepo struct {
@@ -79,7 +80,10 @@ func (r *oauthMobileFakeUserRepo) FindUserByEmail(_ context.Context, email strin
 	return nil, nil
 }
 
+type oauthMobileFixtureLinks = map[string]*model.UserOAuthProvider
+
 type oauthMobileFixture struct {
+	links    oauthMobileFixtureLinks
 	svc      *OAuthService
 	mr       *miniredis.Miniredis
 	user     *model.User
@@ -94,12 +98,12 @@ func newOAuthMobileFixture(t *testing.T) *oauthMobileFixture {
 	t.Cleanup(func() { _ = rdb.Close() })
 
 	user := &model.User{BaseModel: model.BaseModel{ID: uuid.New()}, Email: "hs@40study.test", IsVerified: true, IsActive: true}
-	f := &oauthMobileFixture{mr: mr, user: user, provider: &oauthMobileFakeProvider{email: user.Email, exchangeOK: true}}
+	f := &oauthMobileFixture{mr: mr, user: user, provider: &oauthMobileFakeProvider{email: user.Email, exchangeOK: true}, links: oauthMobileFixtureLinks{}}
 	f.svc = NewOAuthService(
 		&config.Config{MobileOAuthRedirectURIs: testMobileRedirect},
 		rdb,
 		&oauthMobileFakeUserRepo{users: map[uuid.UUID]*model.User{user.ID: user}},
-		&oauthMobileFakeOAuthRepo{links: map[string]*model.UserOAuthProvider{}},
+		&oauthMobileFakeOAuthRepo{links: f.links},
 		nil, nil, nil,
 		map[string]oauth.OAuthProvider{"google": f.provider},
 	)
@@ -397,5 +401,54 @@ func TestOAuthWeb_StateKhongMangThongTinApp(t *testing.T) {
 	}
 	if ttl := f.mr.TTL(constants.KeyOAuthState(stateFromAuthURL(t, authURL))); ttl != 10*time.Minute {
 		t.Fatalf("TTL state=%v, muốn 10 phút như cũ", ttl)
+	}
+}
+
+// Review bảo mật 04/12/2026: provider chưa xác thực email thì không được tự liên kết vào tài khoản có sẵn theo email
+// (chiếm tài khoản) và cũng không được tạo tài khoản mới; cả web lẫn app nhận mã cố định email_unverified.
+func TestOAuth_EmailChuaDuocProviderXacThuc_KhongTuLienKetKhongDangNhap(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		emailOfUs string // email người dùng lấy từ provider
+	}{
+		{"trùng email tài khoản đã có", "hs@40study.test"},
+		{"email mới (không tạo tài khoản)", "moi@40study.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOAuthMobileFixture(t)
+			f.provider.email = tc.emailOfUs
+			f.provider.emailUnverified = true
+			st := &dto.OAuthState{Provider: "google"}
+
+			// Web: không đăng nhập. userRepo giả không cài CreateUser — tạo user sẽ panic, nên test cũng bắt nhánh tạo mới.
+			if _, err := f.svc.HandleCallback(ctx, st, "provider-code"); OAuthErrorCode(err) != OAuthErrEmailUnverified {
+				t.Fatalf("web: err=%v, muốn email_unverified", err)
+			}
+			if f.logins != 0 || len(f.links) != 0 {
+				t.Fatalf("logins=%d links=%d, không được đăng nhập hay tạo liên kết", f.logins, len(f.links))
+			}
+
+			// App: không cấp mã.
+			_, challenge := pkcePair()
+			mst := &dto.OAuthState{Provider: "google", RedirectURI: testMobileRedirect, CodeChallenge: challenge}
+			if _, err := f.svc.HandleMobileCallback(ctx, mst, "provider-code"); OAuthErrorCode(err) != OAuthErrEmailUnverified {
+				t.Fatalf("app: err=%v, muốn email_unverified", err)
+			}
+			if keys := f.mr.Keys(); len(keys) != 0 || len(f.links) != 0 {
+				t.Fatalf("không được cấp mã/tạo liên kết, keys=%v links=%d", keys, len(f.links))
+			}
+		})
+	}
+}
+
+func TestOAuth_EmailDaXacThuc_VanTuLienKetTaiKhoanDaCo(t *testing.T) {
+	f := newOAuthMobileFixture(t)
+	resp, err := f.svc.HandleCallback(context.Background(), &dto.OAuthState{Provider: "google"}, "provider-code")
+	if err != nil || resp.AccessToken != "at-"+f.user.ID.String() {
+		t.Fatalf("resp=%+v err=%v", resp, err)
+	}
+	if l := f.links["google:g-1"]; l == nil || l.UserID != f.user.ID {
+		t.Fatalf("phải tạo liên kết với user có sẵn, links=%v", f.links)
 	}
 }
