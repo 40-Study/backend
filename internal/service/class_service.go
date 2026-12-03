@@ -42,7 +42,7 @@ type ClassServiceInterface interface {
 	EnrollStudentToClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, req dto.EnrollStudentDTO) (*dto.StudentClassResponseDTO, error)
 	RemoveStudentFromClass(ctx context.Context, classID, studentID, actorUserID uuid.UUID, isAdmin bool) error
 	GetStudentsByClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, page, pageSize int) (*dto.StudentClassListResponseDTO, error)
-	// GetMyClasses: lớp người gọi dạy (teacher_classes) và lớp có buổi người đó dạy thay chưa hết cửa sổ truy cập, mỗi
+	// GetMyClasses: lớp người gọi dạy (teacher_classes) và lớp có buổi người đó dạy thay đang trong cửa sổ truy cập, mỗi
 	// dòng kèm teacher_role và cờ quyền tính theo lô (xem class_my_classes.go).
 	GetMyClasses(ctx context.Context, teacherID uuid.UUID, isAdmin bool) ([]dto.ClassResponseDTO, error)
 }

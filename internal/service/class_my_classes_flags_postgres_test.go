@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -131,7 +132,7 @@ func substituteSession(t *testing.T, f *s2Fixture, classID, sub uuid.UUID, dayOf
 		Status: status, SubstituteTeacherID: &sub})
 }
 
-func TestGetMyClasses_IncludesSubstituteClassesWithoutWriteFlags_Postgres(t *testing.T) {
+func TestGetMyClasses_IncludesOpenWindowSubstituteClassesWithoutWriteFlags_Postgres(t *testing.T) {
 	f := newS2Fixture(t)
 	ctx := context.Background()
 	owner, sub := f.user("sub-owner"), f.user("sub-teacher")
@@ -141,11 +142,13 @@ func TestGetMyClasses_IncludesSubstituteClassesWithoutWriteFlags_Postgres(t *tes
 		mustCreate(t, f.db, &model.TeacherClass{TeacherID: owner.ID, ClassID: c.ID, Role: "primary"})
 		return c
 	}
-	openNow, upcoming, closed, cancelled, own := newClass("today"), newClass("next week"), newClass("last week"), newClass("cancelled"), newClass("own")
+	// Tạo lớp được gán TRƯỚC lớp dạy thay: danh sách gộp vẫn mới tạo trước, lớp dạy thay không bị dồn xuống cuối.
+	own := newClass("own")
+	openNow, upcoming, closed, cancelled := newClass("today"), newClass("in three days"), newClass("three days ago"), newClass("cancelled")
 	substituteSession(t, f, openNow.ID, sub.ID, 0, model.SessionScheduled)
-	substituteSession(t, f, openNow.ID, sub.ID, 1, model.SessionScheduled) // hai buổi cùng lớp: vẫn một dòng
-	substituteSession(t, f, upcoming.ID, sub.ID, 7, model.SessionScheduled)
-	substituteSession(t, f, closed.ID, sub.ID, -3, model.SessionCompleted) // ngày còn trong khoảng truy vấn, giờ đã qua cửa sổ
+	substituteSession(t, f, openNow.ID, sub.ID, 1, model.SessionScheduled)  // hai buổi cùng lớp: vẫn một dòng
+	substituteSession(t, f, upcoming.ID, sub.ID, 3, model.SessionScheduled) // cửa sổ chưa mở (mở 24h trước giờ học)
+	substituteSession(t, f, closed.ID, sub.ID, -3, model.SessionCompleted)  // cửa sổ đã đóng (48h sau giờ kết thúc)
 	substituteSession(t, f, cancelled.ID, sub.ID, 0, model.SessionCancelled)
 	// Lớp người đó đã được gán: giữ vai trong teacher_classes, không nhân đôi thành dòng dạy thay.
 	mustCreate(t, f.db, &model.TeacherClass{TeacherID: sub.ID, ClassID: own.ID, Role: "assistant"})
@@ -156,30 +159,70 @@ func TestGetMyClasses_IncludesSubstituteClassesWithoutWriteFlags_Postgres(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantRole := map[uuid.UUID]string{openNow.ID: "substitute", upcoming.ID: "substitute", own.ID: "assistant"}
-	if len(rows) != len(wantRole) {
-		t.Fatalf("có %d dòng, muốn %d (%v)", len(rows), len(wantRole), rows)
+	wantOrder := []uuid.UUID{openNow.ID, own.ID}
+	wantRole := map[uuid.UUID]string{openNow.ID: "substitute", own.ID: "assistant"}
+	if len(rows) != len(wantOrder) {
+		t.Fatalf("có %d dòng, muốn %d (%v)", len(rows), len(wantOrder), rows)
 	}
-	for id, role := range wantRole {
-		row := myClassRow(t, rows, id)
-		if row == nil {
-			t.Fatalf("thiếu lớp %s", id)
+	for i, id := range wantOrder {
+		row := rows[i]
+		if row.ID != id {
+			t.Errorf("dòng %d là %s, muốn %s (mới tạo trước)", i, row.Name, id)
+			continue
 		}
+		role := wantRole[id]
 		wantManage := role != "substitute"
 		if row.TeacherRole != role || row.CanManage != wantManage || row.CanAssignTeachers {
 			t.Errorf("lớp %s: role=%q manage=%v assign=%v, muốn %q %v false", row.Name, row.TeacherRole, row.CanManage, row.CanAssignTeachers, role, wantManage)
 		}
 	}
-	for _, c := range []model.Class{closed, cancelled} {
+	assertMyClassFlagsMatchDetail(t, ctx, svc, "người dạy thay", sub.ID, false, rows)
+
+	// Danh sách = những gì chi tiết cho xem: mọi dòng mở được GET /classes/:id (không có quyền ghi nhờ dạy thay), còn lớp
+	// dạy thay ngoài cửa sổ (chưa tới, đã qua, buổi huỷ) không có trong danh sách và chi tiết cũng 404.
+	for _, row := range rows {
+		detail, err := svc.GetClassByID(ctx, row.ID, sub.ID, false)
+		if err != nil || detail.CanManage != row.CanManage || detail.CanAssignTeachers != row.CanAssignTeachers {
+			t.Errorf("chi tiết lớp %s: %+v err=%v, muốn xem được và cờ khớp danh sách", row.Name, detail, err)
+		}
+	}
+	for _, c := range []model.Class{upcoming, closed, cancelled} {
 		if myClassRow(t, rows, c.ID) != nil {
 			t.Errorf("lớp %s không được có trong /classes/me", c.Name)
 		}
+		if _, err := svc.GetClassByID(ctx, c.ID, sub.ID, false); !errors.Is(err, ErrClassNotFound) {
+			t.Errorf("chi tiết lớp %s: err=%v, muốn ErrClassNotFound", c.Name, err)
+		}
 	}
-	assertMyClassFlagsMatchDetail(t, ctx, svc, "người dạy thay", sub.ID, false, rows)
+}
 
-	// Lớp đang trong cửa sổ dạy thay mở được trang chi tiết (chỉ đọc), khớp với dòng trong danh sách.
-	detail, err := svc.GetClassByID(ctx, openNow.ID, sub.ID, false)
-	if err != nil || detail.CanManage || detail.CanAssignTeachers {
-		t.Errorf("chi tiết lớp dạy thay: %+v err=%v, muốn xem được và không có quyền ghi", detail, err)
+// failingOrgAuthz: tra vai tổ chức luôn lỗi (DB/permission checker hỏng).
+type failingOrgAuthz struct{}
+
+func (failingOrgAuthz) IsSystemAdmin(context.Context, uuid.UUID) (bool, error) { return false, nil }
+func (failingOrgAuthz) HasOrgRolePermission(context.Context, uuid.UUID, uuid.UUID, string) (bool, error) {
+	return false, errors.New("org role lookup failed")
+}
+
+// Tra vai tổ chức lỗi: danh sách vẫn trả về, chỉ phần quyền nhờ vai tổ chức bị tắt (đóng khi lỗi), như chi tiết lớp.
+func TestGetMyClasses_OrgRoleLookupErrorTurnsOrgFlagsOff_Postgres(t *testing.T) {
+	f := newS2Fixture(t)
+	ctx := context.Background()
+	teacher := f.user("org-err-teacher")
+	org := model.Organization{Name: "QA org-err " + uuid.NewString()[:8]}
+	mustCreate(t, f.db, &org)
+	class := model.Class{Name: "QA org-err class", Status: "active", OrganizationID: &org.ID}
+	mustCreate(t, f.db, &class)
+	mustCreate(t, f.db, &model.TeacherClass{TeacherID: teacher.ID, ClassID: class.ID, Role: "assistant"})
+	svc := NewClassService(repository.NewClassRepository(f.db), repository.NewCourseRepository(f.db), nil, nil, nil).
+		WithAuthorizer(failingOrgAuthz{})
+	rows, err := svc.GetMyClasses(ctx, teacher.ID, false)
+	if err != nil {
+		t.Fatalf("lỗi tra vai tổ chức làm hỏng cả danh sách: %v", err)
 	}
+	if len(rows) != 1 || !rows[0].CanManage || rows[0].CanAssignTeachers {
+		t.Fatalf("dòng=%+v, muốn 1 lớp: can_manage (trợ giảng) bật, can_assign (chỉ nhờ vai tổ chức) tắt", rows)
+	}
+	// Cùng kết quả với hai hàm kiểm từng lớp mà chi tiết lớp dùng (lỗi -> không có quyền).
+	assertMyClassFlagsMatchDetail(t, ctx, svc, "tra vai tổ chức lỗi", teacher.ID, false, rows)
 }

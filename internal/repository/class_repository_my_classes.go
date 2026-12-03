@@ -44,13 +44,14 @@ WHERE c.id IN ? AND c.deleted_at IS NULL`, userID, userID, classIDs).Scan(&rows)
 	return out, nil
 }
 
-// ListSubstituteSessionsSince: các buổi CHƯA HUỶ, ngày >= from, của lớp chưa xoá mà userID dạy thay và userID KHÔNG thuộc
-// teacher_classes của lớp đó (lớp đã có trong /classes/me thì không cần thêm). Người gọi lọc tiếp theo giờ chính xác.
-func (r *ClassRepository) ListSubstituteSessionsSince(ctx context.Context, userID uuid.UUID, from time.Time) ([]model.ClassSession, error) {
+// ListSubstituteOnlySessions: các buổi CHƯA HUỶ, ngày trong [from, to], của lớp chưa xoá mà userID dạy thay và userID
+// KHÔNG thuộc teacher_classes của lớp đó (lớp đã có trong /classes/me thì không cần thêm). Người gọi lọc tiếp theo giờ
+// chính xác (cửa sổ truy cập); khoảng ngày chỉ để danh sách ngắn.
+func (r *ClassRepository) ListSubstituteOnlySessions(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]model.ClassSession, error) {
 	var sessions []model.ClassSession
 	err := r.db.WithContext(ctx).
 		Where("substitute_teacher_id = ? AND status <> ?", userID, model.SessionCancelled).
-		Where("date >= ?::date", from.Format(dateLayout)).
+		Where("date BETWEEN ?::date AND ?::date", from.Format(dateLayout), to.Format(dateLayout)).
 		Where("EXISTS (SELECT 1 FROM classes c WHERE c.id = class_sessions.class_id AND c.deleted_at IS NULL)").
 		Where("NOT EXISTS (SELECT 1 FROM teacher_classes tc WHERE tc.class_id = class_sessions.class_id AND tc.teacher_id = ?)", userID).
 		Find(&sessions).Error

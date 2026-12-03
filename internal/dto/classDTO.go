@@ -52,7 +52,7 @@ type ClassResponseDTO struct {
 	CanManage         bool `json:"can_manage,omitempty"`
 	CanAssignTeachers bool `json:"can_assign_teachers,omitempty"`
 	// TeacherRole: chỉ GET /classes/me. Vai của người gọi trong lớp: primary/assistant (teacher_classes) hoặc
-	// "substitute" (chỉ dạy thay một buổi; không có quyền quản lý lớp, xem cửa sổ truy cập ở substitute_access_window.go).
+	// "substitute" (chỉ dạy thay một buổi đang trong cửa sổ truy cập, xem substitute_access_window.go; không có quyền quản lý lớp).
 	TeacherRole string `json:"teacher_role,omitempty"`
 }
 
