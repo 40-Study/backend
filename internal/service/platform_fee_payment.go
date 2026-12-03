@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,7 +63,8 @@ func platformFeeInvoiceExpiry(inv *model.PlatformFeeInvoice) time.Time {
 func generatePlatformFeePaymentCode() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
-	return fmt.Sprintf("PFEE%s%s", time.Now().Format("060102150405"), hex.EncodeToString(b)[:8])
+	// Viết HOA toàn bộ như mã PAY của đơn hàng: người chuyển hay gõ HOA nội dung chuyển khoản (xem generatePaymentCode).
+	return strings.ToUpper(fmt.Sprintf("PFEE%s%s", time.Now().Format("060102150405"), hex.EncodeToString(b)[:8]))
 }
 
 // VerifyMyInvoice — đối tác bấm "Tôi đã chuyển khoản" / web hỏi trạng thái. Chưa thấy tiền thì trả hoá đơn như cũ

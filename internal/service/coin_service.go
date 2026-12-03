@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"study.com/v1/internal/apperr"
 	"time"
 
@@ -411,7 +412,8 @@ func (s *CoinService) verifyPendingPurchase(ctx context.Context, purchase *model
 func generateCoinPaymentCode() string {
 	randomBytes := make([]byte, 8)
 	_, _ = rand.Read(randomBytes)
-	return fmt.Sprintf("COIN%s%s", time.Now().Format("060102150405"), hex.EncodeToString(randomBytes)[:8])
+	// Viết HOA toàn bộ như mã PAY của đơn hàng: khách hay gõ HOA nội dung chuyển khoản (xem generatePaymentCode).
+	return strings.ToUpper(fmt.Sprintf("COIN%s%s", time.Now().Format("060102150405"), hex.EncodeToString(randomBytes)[:8]))
 }
 
 func (s *CoinService) ListPurchases(ctx context.Context, userID uuid.UUID, page, pageSize int) (*dto.CoinPurchaseListResponse, error) {
