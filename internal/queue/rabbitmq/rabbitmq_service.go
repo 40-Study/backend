@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -48,11 +49,21 @@ type RabbitMQService struct {
 
 	url string
 
-	mu sync.RWMutex // bảo vệ channel/connection khi reconnect
+	mu sync.RWMutex // bảo vệ channel/connection/isClosing khi reconnect
 
-	isClosing       bool
-	notifyConnClose chan *amqp.Error
+	isClosing bool
+
+	// Chờ giữa các lần reconnect thất bại: bắt đầu reconnectBaseDelay, nhân đôi tới reconnectMaxDelay.
+	reconnectBaseDelay time.Duration
+	reconnectMaxDelay  time.Duration
 }
+
+const (
+	defaultReconnectBaseDelay = time.Second
+	defaultReconnectMaxDelay  = 30 * time.Second
+)
+
+var errServiceClosing = errors.New("rabbitmq service is closing")
 
 //
 // =======================
@@ -60,7 +71,10 @@ type RabbitMQService struct {
 // =======================
 //
 
-func (r *RabbitMQService) connect() error {
+// connect mở connection + channel mới và trả channel báo đóng CỦA RIÊNG connection này. amqp091 đóng channel báo
+// đóng khi connection đóng, nên không được dùng lại cho connection sau: gắn channel đã đóng vào connection mới làm
+// thư viện close/send vào channel đã đóng ở lần đóng kế tiếp -> panic, sập cả API.
+func (r *RabbitMQService) connect() (chan *amqp.Error, error) {
 
 	var conn *amqp.Connection
 	var err error
@@ -77,27 +91,33 @@ func (r *RabbitMQService) connect() error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("failed to connect: %w", err)
+		return nil, fmt.Errorf("failed to connect: %w", err)
 	}
 
 	ch, err := conn.Channel()
 	if err != nil {
 		conn.Close()
-		return err
+		return nil, err
 	}
 
-	// lock khi gán vì có thể đang reconnect
+	// Đăng ký TRƯỚC khi công bố connection: buffer 1 để thư viện gửi lỗi đóng không bị chặn dù handleReconnect
+	// chưa kịp nhận.
+	notifyClose := conn.NotifyClose(make(chan *amqp.Error, 1))
+
 	r.mu.Lock()
+	if r.isClosing {
+		// Close() chạy trong lúc đang reconnect: không công bố connection mới, đóng nó luôn.
+		r.mu.Unlock()
+		conn.Close()
+		return nil, errServiceClosing
+	}
 	r.conn = conn
 	r.channel = ch
 	r.mu.Unlock()
 
-	// đăng ký listener khi connection chết
-	r.conn.NotifyClose(r.notifyConnClose)
-
 	log.Println("[RabbitMQ] Connected successfully")
 
-	return nil
+	return notifyClose, nil
 }
 
 func buildAMQPURL(cfg *config.Config) string {
@@ -126,40 +146,91 @@ func buildAMQPURL(cfg *config.Config) string {
 func NewRabbitMQService(cfg *config.Config) (*RabbitMQService, error) {
 
 	r := &RabbitMQService{
-		url:             buildAMQPURL(cfg),
-		notifyConnClose: make(chan *amqp.Error),
+		url:                buildAMQPURL(cfg),
+		reconnectBaseDelay: defaultReconnectBaseDelay,
+		reconnectMaxDelay:  defaultReconnectMaxDelay,
 	}
 
-	if err := r.connect(); err != nil {
+	notifyClose, err := r.connect()
+	if err != nil {
 		return nil, err
 	}
 
-	go r.handleReconnect()
+	r.watchConnection(notifyClose)
 
 	return r, nil
 }
 
-func (r *RabbitMQService) handleReconnect() {
-	for {
-		err := <-r.notifyConnClose
+func (r *RabbitMQService) closing() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.isClosing
+}
 
-		if r.isClosing {
+// watchConnection chạy handleReconnect trong goroutine có recover: lỗi MQ không được làm chết process API. Nếu
+// vòng reconnect panic, log rồi khởi động lại vòng mới (có backoff) để service vẫn tự hồi phục.
+func (r *RabbitMQService) watchConnection(notifyClose chan *amqp.Error) {
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("[RabbitMQ] recovered panic in reconnect loop: %v", p)
+				if !r.closing() {
+					r.watchConnection(r.reconnectWithBackoff())
+				}
+			}
+		}()
+		r.handleReconnect(notifyClose)
+	}()
+}
+
+// handleReconnect chờ connection hiện tại đóng rồi kết nối lại. Mỗi connection có channel báo đóng riêng (xem
+// connect). Channel bị đóng mà không có lỗi (ok == false: đóng êm, hoặc broker cắt sau khi đã gửi lỗi) cũng là mất
+// kết nối.
+func (r *RabbitMQService) handleReconnect(notifyClose chan *amqp.Error) {
+	for {
+		amqpErr, ok := <-notifyClose
+
+		if r.closing() {
 			log.Println("[RabbitMQ] Closed intentionally")
 			return
 		}
 
-		log.Printf("[RabbitMQ] Connection lost: %v", err)
+		if ok {
+			log.Printf("[RabbitMQ] Connection lost: %v", amqpErr)
+		} else {
+			log.Println("[RabbitMQ] Connection closed without error, reconnecting")
+		}
 
-		for {
-			time.Sleep(3 * time.Second)
+		notifyClose = r.reconnectWithBackoff()
+		if notifyClose == nil {
+			log.Println("[RabbitMQ] Closed intentionally")
+			return
+		}
+		log.Println("[RabbitMQ] Reconnected successfully")
+	}
+}
 
-			if err := r.connect(); err != nil {
-				log.Println("[RabbitMQ] Reconnect failed, retrying...")
-				continue
-			}
+// reconnectWithBackoff thử connect tới khi được, chờ tăng dần (base, 2x, 4x... tối đa max) giữa các lần để không
+// quay vòng dồn dập khi broker sập lâu. Trả nil khi service đang đóng.
+func (r *RabbitMQService) reconnectWithBackoff() chan *amqp.Error {
+	delay := r.reconnectBaseDelay
+	for {
+		if r.closing() {
+			return nil
+		}
+		time.Sleep(delay)
 
-			log.Println("[RabbitMQ] Reconnected successfully")
-			break
+		notifyClose, err := r.connect()
+		if err == nil {
+			return notifyClose
+		}
+		if errors.Is(err, errServiceClosing) {
+			return nil
+		}
+		log.Printf("[RabbitMQ] Reconnect failed, retrying in %s: %v", delay, err)
+		delay *= 2
+		if delay > r.reconnectMaxDelay {
+			delay = r.reconnectMaxDelay
 		}
 	}
 }
@@ -381,10 +452,10 @@ func (r *RabbitMQService) ConsumeMessages(
 
 func (r *RabbitMQService) Close() error {
 
-	r.isClosing = true
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	r.isClosing = true
 
 	if r.channel != nil {
 		r.channel.Close()
