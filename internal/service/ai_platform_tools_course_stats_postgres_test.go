@@ -181,3 +181,26 @@ func TestOpenDesignWorkspace_CourseStatsScope(t *testing.T) {
 		t.Fatalf("admin xem khoá đã gắn: %s", aiToolJSON(attached))
 	}
 }
+
+// Khoá cũ (ngoài 30 khoá mới cập nhật nhất) vẫn chọn được bằng id hoặc slug; khoá người khác vẫn không.
+func TestAITools_CourseStats_OldCourseBeyondListLimitStillResolves(t *testing.T) {
+	w := newAIToolWorld(t)
+	oldest := w.course(w.teacher, "Khoá cũ nhất", "published", 100000)
+	for i := 0; i < courseStatsLimit+2; i++ {
+		w.course(w.teacher, "Khoá mới "+uuid.NewString()[:6], "published", 100000)
+	}
+	foreign := w.course(w.user("t2", "TEACHER"), "Khoá người khác cũ", "published", 100000)
+	w.must(w.db.Model(&model.Course{}).Where("id = ?", oldest.ID).Update("updated_at", parentChildNow.AddDate(-1, 0, 0)).Error)
+
+	all := statCourses(t, w.wantOK(w.call("TEACHER", w.teacher, "get_my_course_stats", nil)))
+	if len(all) != courseStatsLimit || all["Khoá cũ nhất"] != nil {
+		t.Fatalf("danh sách không có ref bị cắt ở %d khoá mới nhất, nhận %d", courseStatsLimit, len(all))
+	}
+	for _, ref := range []string{oldest.Slug, oldest.ID.String(), strings.ToUpper(oldest.ID.String())} {
+		one := statCourses(t, w.wantOK(w.call("TEACHER", w.teacher, "get_my_course_stats", map[string]interface{}{"course": ref})))
+		if len(one) != 1 || one["Khoá cũ nhất"] == nil {
+			t.Fatalf("khoá cũ phải tìm ra bằng %q: %v", ref, one)
+		}
+	}
+	w.wantCode(w.call("TEACHER", w.teacher, "get_my_course_stats", map[string]interface{}{"course": foreign.Slug}), AIToolNotFound)
+}

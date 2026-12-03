@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -16,7 +17,10 @@ import (
 
 const (
 	tuitionUnpaidLimit = 20
-	tuitionPaidLimit   = 10
+	// tuitionFetchLimit: số đơn đọc mỗi trạng thái (tối đa của ClampPageSize) trước khi bỏ đơn quá hạn và cắt còn
+	// tuitionUnpaidLimit, để đơn pending đã hết hạn không chiếm chỗ của đơn còn phải đóng.
+	tuitionFetchLimit = 50
+	tuitionPaidLimit  = 10
 )
 
 // aiToolTuition: phần ParentTuitionService mà tool cần.
@@ -43,7 +47,7 @@ func (s *AIPlatformToolService) toolChildTuition(ctx context.Context, actor AIAc
 		return list.Orders, nil
 	}
 	// Gọi trước: kiểm liên kết + quyền thanh toán diễn ra ở đây, lỗi thì không trả gì thêm.
-	out, err := s.tuitionSummary(ctx, fetch, "/parent/children/"+childID.String()+"?tab=tuition",
+	out, err := s.tuitionSummary(ctx, fetch, childID, "/parent/children/"+childID.String()+"?tab=tuition",
 		"Vào trang chi tiết của con trong mục Phụ huynh, chọn tab Học phí để thanh toán.")
 	if err != nil {
 		return nil, err
@@ -70,14 +74,17 @@ func (s *AIPlatformToolService) toolMyTuition(ctx context.Context, actor AIActor
 		}
 		return rows, nil
 	}
-	return s.tuitionSummary(ctx, fetch, "/orders", "Vào mục Đơn hàng của tôi để thanh toán.")
+	return s.tuitionSummary(ctx, fetch, actor.UserID, "/orders", "Vào mục Đơn hàng của tôi để thanh toán.")
 }
 
-// tuitionSummary gom đơn chưa thanh toán (pending, processing) và các đơn đã thanh toán gần nhất.
-func (s *AIPlatformToolService) tuitionSummary(ctx context.Context, fetch tuitionFetch, payPath, payWhere string) (map[string]interface{}, error) {
+// tuitionSummary gom đơn chưa thanh toán (pending, processing) và các đơn đã thanh toán gần nhất. owner là học sinh chủ
+// đơn: quyền xem đã được kiểm bởi lần fetch đầu tiên (lỗi thì trả ngay), nên tổng nợ mới được cộng trên TOÀN BỘ đơn của
+// owner bằng SQL; danh sách đơn thì bị cắt ở tuitionUnpaidLimit mỗi trạng thái và có cờ truncated khi bị cắt.
+func (s *AIPlatformToolService) tuitionSummary(ctx context.Context, fetch tuitionFetch, owner uuid.UUID, payPath, payWhere string) (map[string]interface{}, error) {
 	unpaid := []dto.ParentChildOrderDTO{}
 	for _, status := range []string{"pending", "processing"} {
-		rows, err := fetch(ctx, status, tuitionUnpaidLimit)
+		kept := 0
+		rows, err := fetch(ctx, status, tuitionFetchLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -87,7 +94,9 @@ func (s *AIPlatformToolService) tuitionSummary(ctx context.Context, fetch tuitio
 			if status == "pending" && row.ExpiresAt != nil && s.now().After(*row.ExpiresAt) {
 				continue
 			}
-			unpaid = append(unpaid, row)
+			if kept++; kept <= tuitionUnpaidLimit {
+				unpaid = append(unpaid, row)
+			}
 		}
 	}
 	paid, err := fetch(ctx, "completed", tuitionPaidLimit)
@@ -95,9 +104,20 @@ func (s *AIPlatformToolService) tuitionSummary(ctx context.Context, fetch tuitio
 		return nil, err
 	}
 	outstanding, paidTotal := decimal.Zero, decimal.Zero
-	unpaidRows, paidRows := make([]map[string]interface{}, 0, len(unpaid)), make([]map[string]interface{}, 0, len(paid))
+	unpaidCount := int64(len(unpaid))
 	for i := range unpaid {
 		outstanding = outstanding.Add(unpaid[i].TotalAmount)
+	}
+	if s.d.DB != nil {
+		totals, err := s.unpaidTuitionTotals(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		unpaidCount, outstanding = totals.Count, totals.Total
+	}
+	truncated := unpaidCount > int64(len(unpaid))
+	unpaidRows, paidRows := make([]map[string]interface{}, 0, len(unpaid)), make([]map[string]interface{}, 0, len(paid))
+	for i := range unpaid {
 		unpaidRows = append(unpaidRows, aiTuitionRow(&unpaid[i]))
 	}
 	for i := range paid {
@@ -106,7 +126,8 @@ func (s *AIPlatformToolService) tuitionSummary(ctx context.Context, fetch tuitio
 	}
 	out := map[string]interface{}{
 		"currency":          "VND",
-		"unpaid_count":      len(unpaidRows),
+		"unpaid_count":      unpaidCount,
+		"unpaid_listed":     len(unpaidRows),
 		"unpaid_total":      outstanding.InexactFloat64(),
 		"unpaid_total_text": formatVND(outstanding),
 		"unpaid_orders":     unpaidRows,
@@ -116,7 +137,28 @@ func (s *AIPlatformToolService) tuitionSummary(ctx context.Context, fetch tuitio
 		"pay_where":         payWhere,
 		"ghi_chu":           "Học phí là các đơn mua khoá học/lớp. Đơn đang chờ chuyển khoản có hạn thanh toán (pay_before). Chỉ chỗ thanh toán bằng lời theo pay_where.",
 	}
+	if truncated {
+		out["truncated"] = true
+		out["ghi_chu"] = fmt.Sprintf("Có %d khoản chưa thanh toán nhưng danh sách chỉ hiện %d khoản gần nhất; tổng tiền unpaid_total đã tính trên tất cả. "+
+			"Hãy nói rõ danh sách chỉ là một phần. ", unpaidCount, len(unpaidRows)) + out["ghi_chu"].(string)
+	}
 	return out, nil
+}
+
+type tuitionTotals struct {
+	Count int64
+	Total decimal.Decimal
+}
+
+// unpaidTuitionTotals cộng mọi đơn còn phải đóng của owner, cùng luật với danh sách: pending còn trong hạn giữ đơn
+// (payment_code_expired_at, không có thì created_at + hạn mặc định) và processing (kể cả mã đã hết hạn, vì tiền có thể đã về).
+func (s *AIPlatformToolService) unpaidTuitionTotals(ctx context.Context, owner uuid.UUID) (tuitionTotals, error) {
+	var out tuitionTotals
+	err := s.d.DB.WithContext(ctx).Raw(`SELECT COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS total FROM orders
+ WHERE user_id = ? AND (status = 'processing'
+       OR (status = 'pending' AND COALESCE(payment_code_expired_at, created_at + make_interval(secs => ?)) > ?))`,
+		owner, pendingOrderDefaultTTL.Seconds(), s.now()).Scan(&out).Error
+	return out, err
 }
 
 var aiTuitionStatusLabel = map[string]string{

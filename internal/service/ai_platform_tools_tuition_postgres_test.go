@@ -47,7 +47,7 @@ func TestAITools_Tuition_ParentSeesOnlyLinkedChildAndNoSecrets(t *testing.T) {
 	out := w.wantOK(w.call("PARENT", w.parent, "get_child_tuition", args))
 	unpaid := out["unpaid_orders"].([]map[string]interface{})
 	paid := out["recent_paid"].([]map[string]interface{})
-	if out["unpaid_count"] != 2 || out["unpaid_total"] != 800000.0 || out["unpaid_total_text"] != "800.000đ" || len(unpaid) != 2 || len(paid) != 1 {
+	if out["unpaid_count"] != int64(2) || out["unpaid_total"] != 800000.0 || out["unpaid_total_text"] != "800.000đ" || len(unpaid) != 2 || len(paid) != 1 {
 		t.Fatalf("học phí con sai: %s", aiToolJSON(out))
 	}
 	if paid[0]["total_amount"] != 450000.0 || paid[0]["paid_date"] == nil {
@@ -114,16 +114,50 @@ func TestAITools_Tuition_StudentSeesOnlyOwnOrders(t *testing.T) {
 	w.tuitionOrder(w.other, course, 999000, "pending", &due)
 
 	out := w.wantOK(w.call("STUDENT", w.child, "get_my_tuition", nil))
-	if out["unpaid_count"] != 1 || out["unpaid_total"] != 250000.0 || len(out["recent_paid"].([]map[string]interface{})) != 1 || out["pay_path"] != "/orders" {
+	if out["unpaid_count"] != int64(1) || out["unpaid_total"] != 250000.0 || len(out["recent_paid"].([]map[string]interface{})) != 1 || out["pay_path"] != "/orders" {
 		t.Fatalf("học phí học sinh sai: %s", aiToolJSON(out))
 	}
 	w.wantNoLeak(out, tuitionSecret, "999000", w.other.Email, w.child.Email, "40study.test")
 	// Học sinh khác không có đơn nào của em này.
 	empty := w.wantOK(w.call("STUDENT", w.user("s3", "STUDENT"), "get_my_tuition", nil))
-	if empty["unpaid_count"] != 0 || len(empty["recent_paid"].([]map[string]interface{})) != 0 {
+	if empty["unpaid_count"] != int64(0) || len(empty["recent_paid"].([]map[string]interface{})) != 0 {
 		t.Fatalf("học sinh không có đơn phải nhận rỗng: %s", aiToolJSON(empty))
 	}
 	if strings.Contains(aiToolJSON(empty), "Hoá 11") {
 		t.Fatal("lộ đơn của người khác")
+	}
+}
+
+// Tổng nợ phải cộng trên TOÀN BỘ đơn chưa đóng, kể cả khi danh sách bị cắt; danh sách cắt thì có cờ truncated.
+func TestAITools_Tuition_UnpaidTotalCoversOrdersBeyondTheListCap(t *testing.T) {
+	w := newAIToolWorld(t)
+	w.link(false, false)
+	course := w.course(w.teacher, "Sinh 12", "published", 10000)
+	due := time.Now().Add(48 * time.Hour)
+	lapsed := parentChildNow.Add(-24 * time.Hour)
+	for i := 0; i < tuitionUnpaidLimit+5; i++ {
+		w.tuitionOrder(w.child, course, 10000, "pending", &due)
+	}
+	w.tuitionOrder(w.child, course, 70000, "processing", &due)
+	w.tuitionOrder(w.child, course, 999000, "pending", &lapsed) // quá hạn giữ đơn: không tính
+
+	check := func(out map[string]interface{}) {
+		t.Helper()
+		if out["unpaid_count"] != int64(tuitionUnpaidLimit+6) || out["unpaid_total"] != 320000.0 || out["unpaid_total_text"] != "320.000đ" ||
+			out["truncated"] != true || out["unpaid_listed"] != tuitionUnpaidLimit+1 {
+			t.Fatalf("tổng nợ phải gồm cả đơn ngoài danh sách và có cờ truncated: %s", aiToolJSON(out))
+		}
+		if note, _ := out["ghi_chu"].(string); !strings.Contains(note, "chỉ là một phần") {
+			t.Fatalf("ghi_chu phải nói danh sách chỉ là một phần: %q", note)
+		}
+		w.wantNoLeak(out, "999000")
+	}
+	check(w.wantOK(w.call("PARENT", w.parent, "get_child_tuition", map[string]interface{}{"child_id": w.child.ID.String()})))
+	check(w.wantOK(w.call("STUDENT", w.child, "get_my_tuition", nil)))
+
+	// Không bị cắt thì không có cờ.
+	small := w.wantOK(w.call("STUDENT", w.other, "get_my_tuition", nil))
+	if _, has := small["truncated"]; has || small["unpaid_count"] != int64(0) {
+		t.Fatalf("không có đơn thì không có truncated: %s", aiToolJSON(small))
 	}
 }

@@ -102,18 +102,21 @@ func courseStatsPeriodLabel(period string) string {
 	return "30 ngày gần nhất"
 }
 
-// TeacherCourses: khoá giảng viên sở hữu hoặc dạy ở lớp được phân công, mới cập nhật trước.
-func (r *TeacherCourseStatsReader) TeacherCourses(ctx context.Context, teacherID uuid.UUID) ([]courseStatsRow, error) {
+// TeacherCourses: khoá giảng viên sở hữu hoặc dạy ở lớp được phân công, mới cập nhật trước. ref (id hoặc slug, có thể
+// rỗng) được lọc ngay trong SQL trước LIMIT để khoá cũ vẫn tìm ra khi giảng viên có hơn courseStatsLimit khoá.
+func (r *TeacherCourseStatsReader) TeacherCourses(ctx context.Context, teacherID uuid.UUID, ref string) ([]courseStatsRow, error) {
+	ref = strings.TrimSpace(ref)
 	var rows []courseStatsRow
 	err := r.db.WithContext(ctx).Raw(`
 SELECT co.id, co.title, co.slug, co.status, co.instructor_id
   FROM courses co
  WHERE co.deleted_at IS NULL
+   AND (@ref = '' OR co.slug = @ref OR co.id::text = lower(@ref))
    AND (co.instructor_id = @teacher
         OR EXISTS (SELECT 1 FROM classes cl JOIN teacher_classes tc ON tc.class_id = cl.id
                     WHERE cl.course_id = co.id AND cl.deleted_at IS NULL AND tc.teacher_id = @teacher))
  ORDER BY co.updated_at DESC
- LIMIT @limit`, map[string]interface{}{"teacher": teacherID, "limit": courseStatsLimit}).Scan(&rows).Error
+ LIMIT @limit`, map[string]interface{}{"teacher": teacherID, "ref": ref, "limit": courseStatsLimit}).Scan(&rows).Error
 	return rows, err
 }
 

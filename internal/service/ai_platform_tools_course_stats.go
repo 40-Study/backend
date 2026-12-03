@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-
-	"github.com/google/uuid"
 )
 
 // toolMyCourseStats: ghi danh và doanh thu theo khoá của giảng viên. Phạm vi khoá do TeacherCourseStatsReader quyết
@@ -34,16 +32,13 @@ func (s *AIPlatformToolService) toolMyCourseStats(ctx context.Context, actor AIA
 		}
 		courses = []courseStatsRow{*c}
 	default:
-		mine, err := reader.TeacherCourses(ctx, actor.UserID)
+		mine, err := reader.TeacherCourses(ctx, actor.UserID, ref)
 		if err != nil {
 			return nil, err
 		}
 		courses = mine
-		if ref != "" {
-			courses = filterCourseStatsRef(mine, ref)
-			if len(courses) == 0 {
-				return nil, aiToolErr(AIToolNotFound, "Không tìm thấy khoá này trong các khoá bạn sở hữu hoặc được phân công dạy.")
-			}
+		if ref != "" && len(courses) == 0 {
+			return nil, aiToolErr(AIToolNotFound, "Không tìm thấy khoá này trong các khoá bạn sở hữu hoặc được phân công dạy.")
 		}
 	}
 	stats, err := reader.Build(ctx, actor.UserID, admin, courses, period, since)
@@ -51,15 +46,4 @@ func (s *AIPlatformToolService) toolMyCourseStats(ctx context.Context, actor AIA
 		return nil, err
 	}
 	return aiCompact(stats), nil
-}
-
-func filterCourseStatsRef(rows []courseStatsRow, ref string) []courseStatsRow {
-	id, idErr := uuid.Parse(ref)
-	out := []courseStatsRow{}
-	for _, c := range rows {
-		if (idErr == nil && c.ID == id) || c.Slug == ref {
-			out = append(out, c)
-		}
-	}
-	return out
 }

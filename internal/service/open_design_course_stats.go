@@ -27,7 +27,7 @@ func (w *OpenDesignWorkspace) CourseStats(ctx context.Context, teacher uuid.UUID
 	if w.admin {
 		courses, err = reader.CoursesByIDs(ctx, courseIDs)
 	} else {
-		courses, err = reader.TeacherCourses(ctx, teacher)
+		courses, err = reader.TeacherCourses(ctx, teacher, "")
 	}
 	if err != nil || len(courses) == 0 {
 		return nil, err
