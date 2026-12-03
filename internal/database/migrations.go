@@ -550,6 +550,11 @@ func RunPostMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// grades.column_id cho điểm cũ: nối theo (lớp, title, grade_type) một lần, xem grade_column_id_backfill.go.
+	if err := runGradeColumnIDBackfill(db); err != nil {
+		return err
+	}
+
 	logNotValidCheckConstraints(db)
 
 	log.Printf("Post-migrations applied: %d statement group(s)\n", len(statements))

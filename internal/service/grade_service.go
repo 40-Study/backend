@@ -2,11 +2,9 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -103,10 +101,9 @@ func (s *GradeService) requireStudentInClass(ctx context.Context, classID, stude
 	return nil
 }
 
-const (
-	gradeBookCachePrefix = "gradebook:class:"
-	gradeBookCacheTTL    = 10 * time.Minute
-)
+// gradeBookCachePrefix: khoá cache sổ điểm cũ. Sổ điểm không còn được cache (xem GetGradesByClass) nhưng vẫn xoá
+// khoá này khi ghi để bản cache còn sót trên Redis của bản trước không được phục vụ.
+const gradeBookCachePrefix = "gradebook:class:"
 
 func (s *GradeService) invalidateGradeCache(ctx context.Context, classID uuid.UUID) {
 	if s.redis != nil {
@@ -119,7 +116,7 @@ func (s *GradeService) invalidateGradeCache(ctx context.Context, classID uuid.UU
 // ============================================================================
 
 func (s *GradeService) CreateGradeColumn(ctx context.Context, classID, actorUserID uuid.UUID, req dto.CreateGradeColumnDTO) (*dto.GradeColumnResponseDTO, error) {
-	if err := s.requireClassGraderWritable(ctx, classID, actorUserID); err != nil {
+	if err := s.requireGradeWritable(ctx, classID, actorUserID); err != nil {
 		return nil, err
 	}
 	col := &model.GradeColumn{
@@ -165,7 +162,7 @@ func (s *GradeService) GetGradeColumns(ctx context.Context, classID, actorUserID
 }
 
 func (s *GradeService) UpdateGradeColumn(ctx context.Context, classID, id, actorUserID uuid.UUID, req dto.UpdateGradeColumnDTO) (*dto.GradeColumnResponseDTO, error) {
-	if err := s.requireClassGraderWritable(ctx, classID, actorUserID); err != nil {
+	if err := s.requireGradeWritable(ctx, classID, actorUserID); err != nil {
 		return nil, err
 	}
 	col, err := s.repo.GetGradeColumnByID(ctx, id)
@@ -187,6 +184,9 @@ func (s *GradeService) UpdateGradeColumn(ctx context.Context, classID, id, actor
 	}
 	if req.MaxScore != nil {
 		col.MaxScore = decimal.NewFromFloat(*req.MaxScore)
+		if err := s.requireColumnMaxCoversScores(ctx, col.ID, col.MaxScore); err != nil {
+			return nil, err
+		}
 	}
 	if req.DisplayOrder != nil {
 		col.DisplayOrder = *req.DisplayOrder
@@ -195,7 +195,8 @@ func (s *GradeService) UpdateGradeColumn(ctx context.Context, classID, id, actor
 		col.IsRequired = *req.IsRequired
 	}
 
-	if err := s.repo.UpdateGradeColumn(ctx, col); err != nil {
+	// Đồng bộ tên/loại/max/trọng số sang các điểm gắn cột (client cũ nối theo title + grade_type).
+	if err := s.repo.UpdateGradeColumnAndLinkedGrades(ctx, col); err != nil {
 		return nil, err
 	}
 
@@ -204,7 +205,7 @@ func (s *GradeService) UpdateGradeColumn(ctx context.Context, classID, id, actor
 }
 
 func (s *GradeService) DeleteGradeColumn(ctx context.Context, classID, id, actorUserID uuid.UUID) error {
-	if err := s.requireClassGraderWritable(ctx, classID, actorUserID); err != nil {
+	if err := s.requireGradeWritable(ctx, classID, actorUserID); err != nil {
 		return err
 	}
 	col, err := s.repo.GetGradeColumnByID(ctx, id)
@@ -223,7 +224,7 @@ func (s *GradeService) DeleteGradeColumn(ctx context.Context, classID, id, actor
 }
 
 func (s *GradeService) ReorderGradeColumns(ctx context.Context, classID, actorUserID uuid.UUID, req dto.ReorderGradeColumnsDTO) error {
-	if err := s.requireClassGraderWritable(ctx, classID, actorUserID); err != nil {
+	if err := s.requireGradeWritable(ctx, classID, actorUserID); err != nil {
 		return err
 	}
 	ids := make([]uuid.UUID, len(req.ColumnIDs))
@@ -247,7 +248,7 @@ func (s *GradeService) ReorderGradeColumns(ctx context.Context, classID, actorUs
 // ============================================================================
 
 func (s *GradeService) CreateGrade(ctx context.Context, classID, gradedBy uuid.UUID, req dto.CreateGradeDTO) (*dto.GradeResponseDTO, error) {
-	if err := s.requireClassGraderWritable(ctx, classID, gradedBy); err != nil {
+	if err := s.requireGradeWritable(ctx, classID, gradedBy); err != nil {
 		return nil, err
 	}
 
@@ -283,8 +284,12 @@ func (s *GradeService) buildGrade(ctx context.Context, classID, gradedBy uuid.UU
 	if req.Score == nil {
 		return nil, errors.New("score is required")
 	}
-	if err := validateScoreRange(decimal.NewFromFloat(*req.Score), decimal.NewFromFloat(req.MaxScore)); err != nil {
+	col, err := s.resolveColumnForNewGrade(ctx, classID, req.ColumnID, req.Title, req.GradeType)
+	if err != nil {
 		return nil, err
+	}
+	if col == nil && (req.Title == "" || req.GradeType == "") {
+		return nil, errors.New("title and grade_type are required when column_id is absent")
 	}
 
 	grade := &model.Grade{
@@ -301,6 +306,16 @@ func (s *GradeService) buildGrade(ctx context.Context, classID, gradedBy uuid.UU
 
 	if req.Weight > 0 {
 		grade.Weight = decimal.NewFromFloat(req.Weight)
+	}
+	if col != nil {
+		if err := s.requireNoGradeInColumn(ctx, studentID, col.ID, nil); err != nil {
+			return nil, err
+		}
+		applyColumnToGrade(grade, col)
+	}
+	// Kiểm theo max hiệu lực: max của cột khi điểm gắn cột, không thì max gửi kèm.
+	if err := validateScoreRange(grade.Score, grade.MaxScore); err != nil {
+		return nil, err
 	}
 	if req.Feedback != "" {
 		grade.Feedback = &req.Feedback
@@ -326,72 +341,45 @@ func (s *GradeService) GetGradesByClass(ctx context.Context, classID, actorUserI
 	if err := s.requireClassGrader(ctx, classID, actorUserID); err != nil {
 		return nil, err
 	}
-	// Check cache
-	if s.redis != nil {
-		cacheKey := gradeBookCachePrefix + classID.String()
-		cached, err := s.redis.Get(ctx, cacheKey).Result()
-		if err == nil {
-			var result dto.GradeBookDTO
-			if json.Unmarshal([]byte(cached), &result) == nil {
-				return &result, nil
-			}
-		}
-	}
-
+	// Không đọc cache Redis nữa: danh sách dòng giờ lấy theo thành viên lớp, mà ghi danh/nghỉ học không xoá cache
+	// sổ điểm, nên cache sẽ giấu học viên mới tới 10 phút. Ba truy vấn theo một lớp là rẻ.
 	columns, err := s.repo.GetGradeColumnsByClassID(ctx, classID)
 	if err != nil {
 		return nil, err
 	}
-
+	members, err := s.repo.GetActiveClassStudents(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
 	grades, err := s.repo.GetGradesByClassID(ctx, classID)
 	if err != nil {
 		return nil, err
 	}
+	finalized, err := s.repo.IsClassGradesFinalized(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
 
-	// Group grades by student
-	studentGrades := make(map[uuid.UUID][]model.Grade)
-	studentNames := make(map[uuid.UUID]string)
-	for _, g := range grades {
-		studentGrades[g.StudentID] = append(studentGrades[g.StudentID], g)
-		name := g.Student.UserName
-		if g.Student.FullName != nil {
-			name = *g.Student.FullName
+	// Mỗi học viên đang học một dòng (LEFT JOIN điểm): chưa có điểm thì grades = []. Điểm của người đã nghỉ
+	// lớp không hiện trong sổ điểm.
+	gradesByStudent := make(map[uuid.UUID][]dto.GradeResponseDTO, len(members))
+	for i := range grades {
+		gradesByStudent[grades[i].StudentID] = append(gradesByStudent[grades[i].StudentID], *s.mapGradeToDTO(&grades[i]))
+	}
+	rows := make([]dto.StudentGradeRowDTO, 0, len(members))
+	for i := range members {
+		gs := gradesByStudent[members[i].ID]
+		if gs == nil {
+			gs = []dto.GradeResponseDTO{}
 		}
-		studentNames[g.StudentID] = name
+		rows = append(rows, dto.StudentGradeRowDTO{StudentID: members[i].ID, StudentName: graderDisplayName(&members[i]), Grades: gs})
 	}
 
 	colDTOs := make([]dto.GradeColumnResponseDTO, len(columns))
 	for i, c := range columns {
 		colDTOs[i] = *s.mapColumnToDTO(&c)
 	}
-
-	var studentRows []dto.StudentGradeRowDTO
-	for studentID, gs := range studentGrades {
-		gradeDTOs := make([]dto.GradeResponseDTO, len(gs))
-		for i, g := range gs {
-			gradeDTOs[i] = *s.mapGradeToDTO(&g)
-		}
-		studentRows = append(studentRows, dto.StudentGradeRowDTO{
-			StudentID:   studentID,
-			StudentName: studentNames[studentID],
-			Grades:      gradeDTOs,
-		})
-	}
-
-	result := &dto.GradeBookDTO{
-		ClassID:  classID,
-		Columns:  colDTOs,
-		Students: studentRows,
-	}
-
-	// Cache
-	if s.redis != nil {
-		if data, err := json.Marshal(result); err == nil {
-			s.redis.Set(ctx, gradeBookCachePrefix+classID.String(), data, gradeBookCacheTTL)
-		}
-	}
-
-	return result, nil
+	return &dto.GradeBookDTO{ClassID: classID, IsFinalized: finalized, Columns: colDTOs, Students: rows}, nil
 }
 
 func (s *GradeService) GetStudentGrades(ctx context.Context, classID, studentID, requesterID uuid.UUID) ([]dto.GradeResponseDTO, error) {
@@ -419,7 +407,7 @@ func (s *GradeService) UpdateGrade(ctx context.Context, id, gradedBy uuid.UUID, 
 	if err != nil || grade == nil {
 		return nil, errors.New("grade not found")
 	}
-	if err := s.requireClassGraderWritable(ctx, grade.ClassID, gradedBy); err != nil {
+	if err := s.requireGradeWritable(ctx, grade.ClassID, gradedBy); err != nil {
 		return nil, err
 	}
 
@@ -431,6 +419,11 @@ func (s *GradeService) UpdateGrade(ctx context.Context, id, gradedBy uuid.UUID, 
 	}
 	if req.Weight != nil {
 		grade.Weight = decimal.NewFromFloat(*req.Weight)
+	}
+	// Điểm gắn cột: max/trọng số luôn theo cột HIỆN TẠI (không theo max lưu trên dòng điểm lúc nhập), nên đổi
+	// max của cột 10 -> 20 rồi sửa điểm thành 15 là hợp lệ. column_id gửi kèm thì gắn/chuyển điểm sang cột đó.
+	if err := s.applyCurrentColumn(ctx, grade, req.ColumnID); err != nil {
+		return nil, err
 	}
 	if req.Feedback != nil {
 		grade.Feedback = req.Feedback
@@ -462,7 +455,7 @@ func (s *GradeService) DeleteGrade(ctx context.Context, id, actorUserID uuid.UUI
 	if err != nil || grade == nil {
 		return errors.New("grade not found")
 	}
-	if err := s.requireClassGraderWritable(ctx, grade.ClassID, actorUserID); err != nil {
+	if err := s.requireGradeWritable(ctx, grade.ClassID, actorUserID); err != nil {
 		return err
 	}
 
@@ -477,17 +470,25 @@ func (s *GradeService) DeleteGrade(ctx context.Context, id, actorUserID uuid.UUI
 func (s *GradeService) BulkCreateGrades(ctx context.Context, classID, gradedBy uuid.UUID, req dto.BulkCreateGradesDTO) ([]dto.GradeResponseDTO, error) {
 	// Kiểm quyền và học viên của CẢ lô trước khi ghi dòng nào (như điểm danh lớp, M-4 review S4),
 	// để một học viên ngoài lớp không làm lô ghi dở dang.
-	if err := s.requireClassGraderWritable(ctx, classID, gradedBy); err != nil {
+	if err := s.requireGradeWritable(ctx, classID, gradedBy); err != nil {
 		return nil, err
 	}
 	// Dựng và validate TOÀN BỘ lô (học viên thuộc lớp, khoảng điểm) trước khi ghi: một dòng sai ở giữa lô
 	// không được để lại các dòng trước đó đã ghi. Ghi bằng MỘT câu INSERT nhiều dòng nên Postgres coi là
 	// nguyên tử: hoặc đủ cả lô, hoặc không dòng nào.
 	grades := make([]model.Grade, 0, len(req.Grades))
+	inLot := make(map[[2]uuid.UUID]bool) // (học viên, cột) đã có trong lô: hai dòng cùng cột cũng là trùng
 	for i, gReq := range req.Grades {
 		grade, err := s.buildGrade(ctx, classID, gradedBy, gReq)
 		if err != nil {
 			return nil, fmt.Errorf("dòng %d: %w", i+1, err)
+		}
+		if grade.ColumnID != nil {
+			key := [2]uuid.UUID{grade.StudentID, *grade.ColumnID}
+			if inLot[key] {
+				return nil, fmt.Errorf("dòng %d: %w", i+1, ErrGradeAlreadyInColumn)
+			}
+			inLot[key] = true
 		}
 		grades = append(grades, *grade)
 	}
@@ -512,84 +513,6 @@ func (s *GradeService) BulkCreateGrades(ctx context.Context, classID, gradedBy u
 // FINAL GRADE
 // ============================================================================
 
-func (s *GradeService) CalculateFinalGrades(ctx context.Context, classID, actorUserID uuid.UUID) ([]dto.FinalGradeResponseDTO, error) {
-	if err := s.requireClassGraderWritable(ctx, classID, actorUserID); err != nil {
-		return nil, err
-	}
-	grades, err := s.repo.GetGradesByClassID(ctx, classID)
-	if err != nil {
-		return nil, err
-	}
-
-	// Group by student
-	studentGrades := make(map[uuid.UUID][]model.Grade)
-	for _, g := range grades {
-		studentGrades[g.StudentID] = append(studentGrades[g.StudentID], g)
-	}
-
-	type studentAvg struct {
-		studentID uuid.UUID
-		avg       decimal.Decimal
-	}
-	var avgs []studentAvg
-
-	for studentID, gs := range studentGrades {
-		totalWeight := decimal.Zero
-		weightedSum := decimal.Zero
-		for _, g := range gs {
-			score := g.Score.Div(g.MaxScore).Mul(decimal.NewFromInt(10)) // Normalize to 10
-			weightedSum = weightedSum.Add(score.Mul(g.Weight))
-			totalWeight = totalWeight.Add(g.Weight)
-		}
-		avg := decimal.Zero
-		if !totalWeight.IsZero() {
-			avg = weightedSum.Div(totalWeight)
-		}
-		avgs = append(avgs, studentAvg{studentID: studentID, avg: avg})
-	}
-
-	// Sort by average descending for ranking
-	sort.Slice(avgs, func(i, j int) bool {
-		return avgs[i].avg.GreaterThan(avgs[j].avg)
-	})
-
-	var results []dto.FinalGradeResponseDTO
-	for rank, sa := range avgs {
-		letterGrade := s.calculateLetterGrade(sa.avg)
-		gpa := s.calculateGPA(sa.avg)
-		status := "in_progress"
-		if sa.avg.GreaterThanOrEqual(decimal.NewFromFloat(4.0)) {
-			status = "passed"
-		} else {
-			status = "failed"
-		}
-		r := rank + 1
-
-		fg := &model.FinalGrade{
-			StudentID:       sa.studentID,
-			ClassID:         classID,
-			WeightedAverage: sa.avg,
-			LetterGrade:     &letterGrade,
-			GPA:             &gpa,
-			Rank:            &r,
-			Status:          status,
-			CalculatedAt:    time.Now(),
-		}
-
-		if err := s.repo.UpsertFinalGrade(ctx, fg); err != nil {
-			return nil, err
-		}
-
-		loaded, _ := s.repo.GetFinalGradeByStudentAndClass(ctx, sa.studentID, classID)
-		if loaded != nil {
-			results = append(results, *s.mapFinalGradeToDTO(loaded))
-		}
-	}
-
-	s.invalidateGradeCache(ctx, classID)
-	return results, nil
-}
-
 // GetFinalGrades (H-04 residual, review vòng 1): TRƯỚC ĐÂY không kiểm actorUserID -> rò rỉ
 // điểm tổng kết toàn lớp cho bất kỳ user nào đã đăng nhập. Cùng lỗ hổng như GetGradeColumns.
 func (s *GradeService) GetFinalGrades(ctx context.Context, classID, actorUserID uuid.UUID) ([]dto.FinalGradeResponseDTO, error) {
@@ -609,7 +532,7 @@ func (s *GradeService) GetFinalGrades(ctx context.Context, classID, actorUserID 
 }
 
 func (s *GradeService) UpdateFinalGrade(ctx context.Context, classID, id, actorUserID uuid.UUID, req dto.UpdateFinalGradeDTO) (*dto.FinalGradeResponseDTO, error) {
-	if err := s.requireClassGraderWritable(ctx, classID, actorUserID); err != nil {
+	if err := s.requireGradeWritable(ctx, classID, actorUserID); err != nil {
 		return nil, err
 	}
 	fg, err := s.repo.GetFinalGradeByID(ctx, id)
@@ -640,7 +563,7 @@ func (s *GradeService) UpdateFinalGrade(ctx context.Context, classID, id, actorU
 }
 
 func (s *GradeService) FinalizeFinalGrades(ctx context.Context, classID, userID uuid.UUID) error {
-	if err := s.requireClassGraderWritable(ctx, classID, userID); err != nil {
+	if err := s.requireGradeWritable(ctx, classID, userID); err != nil {
 		return err
 	}
 	if err := s.repo.FinalizeFinalGrades(ctx, classID, userID); err != nil {
@@ -749,6 +672,7 @@ func (s *GradeService) mapGradeToDTO(g *model.Grade) *dto.GradeResponseDTO {
 		AssignmentID: g.AssignmentID,
 		QuizID:       g.QuizID,
 		SessionID:    g.SessionID,
+		ColumnID:     g.ColumnID,
 		GradeType:    string(g.GradeType),
 		Title:        g.Title,
 		Score:        g.Score,
