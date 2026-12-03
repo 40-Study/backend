@@ -157,11 +157,9 @@ func (h *EnrollmentHandler) GetMyEnrollments(c *fiber.Ctx) error {
 	page := c.QueryInt("page", 1)
 	pageSize := c.QueryInt("page_size", 20)
 
-	enrollments, err := h.service.GetMyEnrollments(c.Context(), userID, page, pageSize)
+	enrollments, err := h.service.GetMyEnrollments(c.Context(), userID, c.Query("status"), page, pageSize)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"message": "Failed to retrieve enrollments", "error": err.Error(),
-		})
+		return RespondServiceError(c, err, "Không tải được danh sách khoá học đã đăng ký")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{

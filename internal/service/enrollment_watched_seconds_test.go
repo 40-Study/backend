@@ -59,6 +59,10 @@ type fakeEnrollmentRepoWatched struct {
 	updateErr     error
 }
 
+func (f *fakeEnrollmentRepoWatched) GetByUserIDWithStatus(ctx context.Context, userID uuid.UUID, _ string, page, pageSize int) ([]model.Enrollment, int64, error) {
+	return f.GetByUserID(ctx, userID, page, pageSize)
+}
+
 func (f *fakeEnrollmentRepoWatched) GetByUserID(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]model.Enrollment, int64, error) {
 	f.gotUserID = userID
 	return f.enrollments, f.total, nil
@@ -362,7 +366,7 @@ func TestGetMyEnrollments_GanWatchedSecondsChoTungGhiDanh(t *testing.T) {
 	}
 	svc := NewEnrollmentService(repo, nil, &fakeLessonRepoWatched{}, nil)
 
-	res, err := svc.GetMyEnrollments(context.Background(), uuid.New(), 1, 20)
+	res, err := svc.GetMyEnrollments(context.Background(), uuid.New(), "", 1, 20)
 	if err != nil {
 		t.Fatalf("khong mong doi loi: %v", err)
 	}
@@ -503,7 +507,7 @@ func TestGetMyEnrollments_LoiTongHopPhaiDuocTraVe(t *testing.T) {
 	}
 	svc := NewEnrollmentService(repo, nil, &fakeLessonRepoWatched{}, nil)
 
-	res, err := svc.GetMyEnrollments(context.Background(), uuid.New(), 1, 20)
+	res, err := svc.GetMyEnrollments(context.Background(), uuid.New(), "", 1, 20)
 	if err == nil {
 		t.Fatalf("mong doi loi duoc tra ve, nhung nhan res=%v err=nil (dang nuot loi)", res)
 	}
@@ -517,7 +521,7 @@ func TestGetMyEnrollments_KhongCoGhiDanhThiTraVeRong(t *testing.T) {
 	repo := &fakeEnrollmentRepoWatched{enrollments: nil, total: 0, watched: map[uuid.UUID]int{}}
 	svc := NewEnrollmentService(repo, nil, &fakeLessonRepoWatched{}, nil)
 
-	res, err := svc.GetMyEnrollments(context.Background(), uuid.New(), 1, 20)
+	res, err := svc.GetMyEnrollments(context.Background(), uuid.New(), "", 1, 20)
 	if err != nil {
 		t.Fatalf("khong mong doi loi: %v", err)
 	}

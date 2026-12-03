@@ -65,5 +65,5 @@ func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *R
 // live_game_routes.go) dựng được một bản mà không phải truyền qua Services.
 func newParentActivityNotifier(res *Resources, services *Services) *service.ParentActivityNotifier {
 	return service.NewParentActivityNotifier(repository.NewParentStudentRepository(res.DB), repository.NewUserRepository(res.DB),
-		services.Notification)
+		services.Notification).WithAttendanceNoticeStore(repository.NewNotificationRepository(res.DB))
 }

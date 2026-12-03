@@ -22,11 +22,23 @@ func (s *ScheduleService) WithParentNotifier(n attendanceNoticeSender) *Schedule
 	return s
 }
 
+// attendanceNoticeRetractor: notifier nào gỡ được thông báo vắng/muộn đã gửi (ParentActivityNotifier) thì cài thêm interface này.
+type attendanceNoticeRetractor interface {
+	RetractAttendanceNotices(ctx context.Context, childID, sessionID uuid.UUID)
+}
+
 // notifyParentsOfAttendance: gọi SAU khi ghi DB thành công. prev = trạng thái trước khi sửa ("" khi tạo mới): sửa ghi chú của
-// một bản ghi đã absent không được bắn lại thông báo.
+// một bản ghi đã absent không được bắn lại thông báo. Sửa từ vắng/muộn sang trạng thái khác thì gỡ thông báo cũ của buổi đó
+// trước (Discord bug-report: sửa muộn thành có mặt, phụ huynh vẫn còn "Con đi học muộn"); đổi giữa vắng và muộn thì gỡ cái cũ
+// rồi gửi cái mới.
 func (s *ScheduleService) notifyParentsOfAttendance(ctx context.Context, att *model.SessionAttendance, prev model.AttendanceStatus) {
 	if s.parentNotice == nil || att == nil || att.Status == prev {
 		return
+	}
+	if prev == model.AttendanceAbsent || prev == model.AttendanceLate {
+		if r, ok := s.parentNotice.(attendanceNoticeRetractor); ok {
+			r.RetractAttendanceNotices(ctx, att.StudentID, att.SessionID)
+		}
 	}
 	s.parentNotice.NotifyAttendance(ctx, att.StudentID, att.SessionID, att.Status, att.LateMinutes)
 }

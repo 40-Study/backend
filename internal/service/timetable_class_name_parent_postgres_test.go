@@ -1,7 +1,7 @@
 package service
 
 // Thời khoá biểu phụ huynh xem của con (lịch lặp + buổi live) mang tên lớp, tên khoá chỉ khi lớp gắn khoá (lớp không
-// khoá thì course_name bị bỏ khỏi JSON), lớp đã lưu trữ vẫn hiện; mục của lớp đã xoá (vd đọc từ cache cũ) bị bỏ.
+// khoá thì course_name bị bỏ khỏi JSON), lớp đã lưu trữ không còn (Discord bug-report); mục của lớp đã xoá (vd đọc từ cache cũ) bị bỏ.
 
 import (
 	"context"
@@ -56,7 +56,7 @@ func TestParentChildTimetableCarriesClassAndCourseNames_Postgres(t *testing.T) {
 				t.Fatalf("mục lớp có khoá phải có tên lớp và tên khoá: %+v", en)
 			}
 			sawLive = sawLive || (en.SessionID != nil && *en.SessionID == live.ID)
-		case noCourse.ID, archived.ID:
+		case noCourse.ID:
 			if en.ClassName == "" || en.CourseName != nil || strings.Contains(string(raw), "course_name") {
 				t.Fatalf("lớp không gắn khoá: có class_name, không có course_name: %s", raw)
 			}
@@ -67,8 +67,8 @@ func TestParentChildTimetableCarriesClassAndCourseNames_Postgres(t *testing.T) {
 	if !sawLive {
 		t.Fatal("thiếu buổi live của lớp có khoá, hoặc buổi live không mang tên lớp/khoá")
 	}
-	if seen[noCourse.ID] != 1 || seen[archived.ID] != 1 {
-		t.Fatalf("lớp không khoá và lớp lưu trữ phải còn trên thời khoá biểu: %v", seen)
+	if seen[noCourse.ID] != 1 || seen[archived.ID] != 0 {
+		t.Fatalf("lớp không khoá phải còn, lớp lưu trữ phải bị bỏ khỏi thời khoá biểu: %v", seen)
 	}
 }
 

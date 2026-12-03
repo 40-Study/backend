@@ -83,7 +83,11 @@ func (r *ParentInvitationRepository) FindPendingByStudentAndEmail(ctx context.Co
 
 func (r *ParentInvitationRepository) FindPendingByInviteeUserID(ctx context.Context, userID uuid.UUID) ([]model.ParentInvitation, error) {
 	var invitations []model.ParentInvitation
-	err := r.db.WithContext(ctx).Where("invitee_user_id = ? AND status IN ?", userID, []string{model.ParentInvitationStatusInvited, model.ParentInvitationStatusPending}).Find(&invitations).Error
+	// Lời mời quá expires_at không còn phản hồi được (RespondToInvitation từ chối) nên không đưa vào danh sách chờ; kèm học viên
+	// đã mời để client biết lời mời của con nào.
+	err := r.db.WithContext(ctx).Preload("Student").
+		Where("invitee_user_id = ? AND status IN ? AND expires_at > ?", userID, []string{model.ParentInvitationStatusInvited, model.ParentInvitationStatusPending}, time.Now()).
+		Order("created_at DESC").Find(&invitations).Error
 	return invitations, err
 }
 

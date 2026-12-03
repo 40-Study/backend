@@ -105,7 +105,7 @@ func TestLearnerPaths_KhoaPublishedVaArchived_NguoiTrongCuocDuocHoc(t *testing.T
 				dto.UpdateLessonProgressDTO{}, false); err != nil && !errors.Is(err, ErrLessonLocked) {
 				t.Errorf("cap nhat tien do khoa %s: %v", status, err)
 			}
-			list, err := w.enrolls.GetMyEnrollments(context.Background(), w.student.ID, 1, 20)
+			list, err := w.enrolls.GetMyEnrollments(context.Background(), w.student.ID, "", 1, 20)
 			if err != nil || list == nil || len(list.Enrollments) != 1 {
 				t.Errorf("GetMyEnrollments khoa %s: %v %+v (khoa da ghi danh phai con trong danh sach)", status, err, list)
 			}

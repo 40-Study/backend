@@ -1728,6 +1728,11 @@ func (s *QuizService) SaveAnswer(ctx context.Context, attemptID, userID uuid.UUI
 	if err := s.requirePartnerActive(ctx, attempt.QuizID, isAdmin); err != nil {
 		return err
 	}
+	// Bài đã nộp thì không nhận nháp nữa (GetAttemptProgress cũng bỏ qua nháp của bài đã nộp); trước đây vẫn ghi Redis,
+	// để lại key thừa tới khi hết TTL (Discord bug-report).
+	if attempt.CompletedAt != nil {
+		return ErrQuizAttemptAlreadySubmitted
+	}
 	// Save in-progress answer to Redis for auto-save
 	if s.redis == nil {
 		return nil

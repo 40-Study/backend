@@ -30,8 +30,8 @@ func (h *ParentInvitationHandler) InviteParent(c *fiber.Ctx) error {
 	var req dto.InviteParentRequestDto
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Invalid request body",
-			"error":   err.Error(),
+			"code":    "ERR_INVALID_REQUEST",
+			"message": "Dữ liệu gửi lên không hợp lệ",
 		})
 	}
 
@@ -47,10 +47,7 @@ func (h *ParentInvitationHandler) InviteParent(c *fiber.Ctx) error {
 		return sendErr
 	}
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"message": "Failed to send invitation",
-			"error":   err.Error(),
-		})
+		return RespondServiceError(c, err, "Không gửi được lời mời, vui lòng thử lại")
 	}
 
 	if response.Status == "error" {
@@ -122,16 +119,14 @@ func (h *ParentInvitationHandler) RespondToInvitation(c *fiber.Ctx) error {
 
 	invitationID, err := uuid.Parse(c.Params("id"))
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Invalid invitation ID",
-		})
+		return invalidIDResponse(c, "Mã lời mời không hợp lệ")
 	}
 
 	var req dto.RespondInvitationRequestDto
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Invalid request body",
-			"error":   err.Error(),
+			"code":    "ERR_INVALID_REQUEST",
+			"message": "Dữ liệu gửi lên không hợp lệ",
 		})
 	}
 
@@ -143,10 +138,7 @@ func (h *ParentInvitationHandler) RespondToInvitation(c *fiber.Ctx) error {
 	}
 
 	if err := h.invitationService.RespondToInvitation(c.Context(), invitationID, userID, req.Action); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Failed to respond to invitation",
-			"error":   err.Error(),
-		})
+		return RespondServiceError(c, err, "Không phản hồi được lời mời, vui lòng thử lại")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -165,10 +157,7 @@ func (h *ParentInvitationHandler) GetPendingInvitations(c *fiber.Ctx) error {
 
 	invitations, err := h.invitationService.GetPendingInvitations(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"message": "Failed to get pending invitations",
-			"error":   err.Error(),
-		})
+		return RespondServiceError(c, err, "Không tải được lời mời đang chờ, vui lòng thử lại")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -188,10 +177,7 @@ func (h *ParentInvitationHandler) GetSentInvitations(c *fiber.Ctx) error {
 
 	invitations, err := h.invitationService.GetSentInvitations(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"message": "Failed to get sent invitations",
-			"error":   err.Error(),
-		})
+		return RespondServiceError(c, err, "Không tải được lời mời đã gửi, vui lòng thử lại")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -211,16 +197,11 @@ func (h *ParentInvitationHandler) RevokeInvitation(c *fiber.Ctx) error {
 
 	invitationID, err := uuid.Parse(c.Params("id"))
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Invalid invitation ID",
-		})
+		return invalidIDResponse(c, "Mã lời mời không hợp lệ")
 	}
 
 	if err := h.invitationService.RevokeInvitation(c.Context(), invitationID, userID); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Failed to revoke invitation",
-			"error":   err.Error(),
-		})
+		return RespondServiceError(c, err, "Không thu hồi được lời mời, vui lòng thử lại")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{

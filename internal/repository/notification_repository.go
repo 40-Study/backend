@@ -96,6 +96,37 @@ func (r *NotificationRepository) DeleteResolvedFriendRequestNotices(userIDs ...u
 	return q.Delete(&model.Notification{}).Error
 }
 
+// DeleteChildAttendanceNotices xoá thông báo child_absent/child_late đã gửi phụ huynh cho buổi sessionID của học sinh childID
+// (notifications.data ghi child_id và session_id). Gọi khi điểm danh được sửa khỏi vắng/muộn để phụ huynh không còn thấy
+// thông báo sai.
+func (r *NotificationRepository) DeleteChildAttendanceNotices(childID, sessionID uuid.UUID) error {
+	return r.db.Where("notification_type IN ? AND data->>'child_id' = ? AND data->>'session_id' = ?",
+		[]string{model.NotificationTypeChildAbsent, model.NotificationTypeChildLate}, childID.String(), sessionID.String()).
+		Delete(&model.Notification{}).Error
+}
+
+// UpsertConversationMessageNotice ghi thông báo new_message của hội thoại convID cho userID: đã có thông báo CHƯA ĐỌC của hội
+// thoại đó thì cập nhật nội dung, đưa lên đầu (created_at = now) và tăng data.message_count; chưa có thì tạo mới. data là
+// JSON object (không gồm message_count).
+func (r *NotificationRepository) UpsertConversationMessageNotice(userID, convID uuid.UUID, title, content string, data []byte) error {
+	// Một câu INSERT ... ON CONFLICT trên index một phần uq_notifications_new_message_unread (database/migrations.go): hai tin
+	// tới cùng lúc cũng chỉ còn một dòng chưa đọc.
+	return r.db.Exec(`INSERT INTO notifications (user_id, title, content, notification_type, reference_type, reference_id, data, created_at)
+		VALUES (?, ?, ?, ?, 'conversation', ?, CAST(? AS jsonb) || jsonb_build_object('message_count', 1), NOW())
+		ON CONFLICT (user_id, reference_id) WHERE notification_type = 'new_message' AND is_read = false
+		DO UPDATE SET title = EXCLUDED.title, content = EXCLUDED.content, created_at = NOW(),
+			data = EXCLUDED.data || jsonb_build_object('message_count', COALESCE((notifications.data->>'message_count')::int, 1) + 1)`,
+		userID, title, content, model.NotificationTypeNewMessage, convID, string(data)).Error
+}
+
+// MarkConversationMessageNoticesRead đánh dấu đã đọc thông báo new_message của hội thoại convID (người dùng đã mở hội thoại).
+func (r *NotificationRepository) MarkConversationMessageNoticesRead(userID, convID uuid.UUID) error {
+	return r.db.Model(&model.Notification{}).
+		Where("user_id = ? AND notification_type = ? AND reference_type = 'conversation' AND reference_id = ? AND is_read = false",
+			userID, model.NotificationTypeNewMessage, convID).
+		Updates(map[string]any{"is_read": true, "read_at": time.Now()}).Error
+}
+
 // Delete chỉ xoá thông báo của chính userID; 0 dòng bị xoá (không tồn tại hoặc của người khác) trả gorm.ErrRecordNotFound.
 func (r *NotificationRepository) Delete(id, userID uuid.UUID) error {
 	res := r.db.Where("id = ? AND user_id = ?", id, userID).Delete(&model.Notification{})

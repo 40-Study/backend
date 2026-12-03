@@ -76,6 +76,16 @@ func TestQuizAttemptProgress_TraDapAnDaLuu(t *testing.T) {
 	if err != nil || done.SavedAnswers == nil || len(*done.SavedAnswers) != 0 {
 		t.Fatalf("bài đã nộp: err=%v saved=%v, muốn [] (không khôi phục bản nháp đè lên bài đã chấm)", err, done.SavedAnswers)
 	}
+	// Discord bug-report: bài đã nộp thì save-answer bị từ chối và không ghi thêm nháp vào Redis.
+	draftKey := attemptCachePrefix + attempt.ID.String()
+	draftBefore := mr.HGet(draftKey, quiz.SingleQ.String())
+	if err := svc.SaveAnswer(ctx, attempt.ID, student, false, dto.SaveAnswerDTO{QuestionID: quiz.SingleQ.String(),
+		SelectedAnswerIDs: []string{quiz.SingleWrong.String()}}); !errors.Is(err, ErrQuizAttemptAlreadySubmitted) {
+		t.Fatalf("save-answer sau khi nộp: err=%v, muốn ErrQuizAttemptAlreadySubmitted", err)
+	}
+	if draftAfter := mr.HGet(draftKey, quiz.SingleQ.String()); draftAfter != draftBefore {
+		t.Fatalf("save-answer sau khi nộp vẫn ghi Redis: trước %q, sau %q", draftBefore, draftAfter)
+	}
 
 	// Cuộc thi: thí sinh bị khoá ở cả hai route.
 	contestQuiz := f.standaloneQuiz(teacher, false)

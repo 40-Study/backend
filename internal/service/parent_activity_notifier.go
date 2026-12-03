@@ -21,6 +21,30 @@ type ParentActivityNotifier struct {
 	parents  repository.ParentStudentRepositoryInterface
 	users    repository.UserRepositoryInterface
 	notifier NotificationServiceInterface
+	// attendanceNotices: xoá thông báo vắng/muộn đã gửi khi điểm danh được sửa (WithAttendanceNoticeStore); nil = không xoá.
+	attendanceNotices attendanceNoticeStore
+}
+
+// attendanceNoticeStore: phần NotificationRepository dùng để gỡ thông báo vắng/muộn của một buổi.
+type attendanceNoticeStore interface {
+	DeleteChildAttendanceNotices(childID, sessionID uuid.UUID) error
+}
+
+// WithAttendanceNoticeStore gắn nơi xoá thông báo vắng/muộn cũ (setter để không đổi chữ ký NewParentActivityNotifier).
+func (n *ParentActivityNotifier) WithAttendanceNoticeStore(store attendanceNoticeStore) *ParentActivityNotifier {
+	n.attendanceNotices = store
+	return n
+}
+
+// RetractAttendanceNotices gỡ thông báo child_absent/child_late đã gửi cho buổi này (giáo viên sửa điểm danh vắng/muộn thành
+// trạng thái khác). Lỗi chỉ log như mọi thông báo phụ huynh.
+func (n *ParentActivityNotifier) RetractAttendanceNotices(_ context.Context, childID, sessionID uuid.UUID) {
+	if n == nil || n.attendanceNotices == nil {
+		return
+	}
+	if err := n.attendanceNotices.DeleteChildAttendanceNotices(childID, sessionID); err != nil {
+		log.Printf("[WARN] retract attendance notices for child %s session %s: %v", childID, sessionID, err)
+	}
 }
 
 func NewParentActivityNotifier(parents repository.ParentStudentRepositoryInterface, users repository.UserRepositoryInterface,
