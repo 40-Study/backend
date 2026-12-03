@@ -35,6 +35,11 @@ type ScheduleRepositoryInterface interface {
 	UpdateSession(ctx context.Context, session *model.ClassSession, columns ...string) error
 	DeleteSession(ctx context.Context, id uuid.UUID) error
 	GetUpcomingSessions(ctx context.Context, classID uuid.UUID, limit int) ([]model.ClassSession, error)
+	// ListUpcomingSessionsForClasses: buổi chưa huỷ, chưa kết thúc của các lớp trong [from, to] (to zero = không giới hạn),
+	// sắp theo ngày + giờ bắt đầu trên mọi lớp, phân trang; kèm tổng số buổi khớp.
+	ListUpcomingSessionsForClasses(ctx context.Context, classIDs []uuid.UUID, q UpcomingSessionsQuery) ([]model.ClassSession, int64, error)
+	// ClassPrimaryTeachers: giảng viên chính của từng lớp (không có thì giảng viên được phân công sớm nhất).
+	ClassPrimaryTeachers(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]model.User, error)
 	GetSessionsByClassIDsAndDateRange(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
 	GetCancelledScheduledSessions(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
 	HasOverlappingSession(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay, excludeID *uuid.UUID) (bool, error)
@@ -88,6 +93,8 @@ type ScheduleRepositoryInterface interface {
 	// Timetable
 	GetStudentClassIDs(ctx context.Context, studentID uuid.UUID) ([]uuid.UUID, error)
 	GetTeacherClassIDs(ctx context.Context, teacherID uuid.UUID) ([]uuid.UUID, error)
+	// GetTeacherScheduleClassIDs: như GetTeacherClassIDs nhưng bỏ lớp đã lưu trữ (thời khoá biểu giảng viên).
+	GetTeacherScheduleClassIDs(ctx context.Context, teacherID uuid.UUID) ([]uuid.UUID, error)
 	// GetTeacherClassRoles: vai (primary/assistant) của giảng viên ở từng lớp được phân công.
 	GetTeacherClassRoles(ctx context.Context, teacherID uuid.UUID) (map[uuid.UUID]string, error)
 	// GetTeacherClassRole: vai của giảng viên ở một lớp; "" khi không được phân công.
@@ -288,6 +295,46 @@ func (r *ScheduleRepository) GetUpcomingSessions(ctx context.Context, classID uu
 		Limit(limit).
 		Find(&sessions).Error
 	return sessions, err
+}
+
+// UpcomingSessionsQuery: tham số của ListUpcomingSessionsForClasses. Now là thời điểm hiện tại theo giờ của buổi học (giờ VN):
+// buổi trước ngày Now, và buổi trong ngày Now đã qua giờ kết thúc, không còn "sắp tới" (cột status vẫn là scheduled).
+type UpcomingSessionsQuery struct {
+	Now    time.Time
+	From   time.Time // ngày bắt đầu (bị nâng lên ngày Now nếu sớm hơn)
+	To     time.Time // ngày kết thúc, zero = không giới hạn
+	Limit  int
+	Offset int
+}
+
+func (r *ScheduleRepository) ListUpcomingSessionsForClasses(ctx context.Context, classIDs []uuid.UUID, q UpcomingSessionsQuery) ([]model.ClassSession, int64, error) {
+	if len(classIDs) == 0 {
+		return []model.ClassSession{}, 0, nil
+	}
+	today := q.Now.Format("2006-01-02")
+	from := today
+	if !q.From.IsZero() && q.From.Format("2006-01-02") > today {
+		from = q.From.Format("2006-01-02")
+	}
+	query := r.db.WithContext(ctx).Model(&model.ClassSession{}).
+		Where("class_id IN ? AND status = 'scheduled' AND date >= ?", classIDs, from).
+		Where("NOT (date = ? AND end_time <= ?)", today, q.Now.Format("15:04:05"))
+	if !q.To.IsZero() {
+		query = query.Where("date <= ?", q.To.Format("2006-01-02"))
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var sessions []model.ClassSession
+	err := query.Preload("Class").Preload("Schedule").Preload("Substitute").
+		Order("date ASC, start_time ASC, id ASC").Limit(q.Limit).Offset(q.Offset).
+		Find(&sessions).Error
+	return sessions, total, err
+}
+
+func (r *ScheduleRepository) ClassPrimaryTeachers(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]model.User, error) {
+	return NewParentChildReadRepository(r.db).PrimaryTeachers(ctx, classIDs)
 }
 
 // HasOverlappingSession (B-10): có buổi chưa huỷ nào cùng ngày, giao khoảng [start, end) với buổi
@@ -533,7 +580,7 @@ func (r *ScheduleRepository) GetStudentClassIDs(ctx context.Context, studentID u
 	var ids []uuid.UUID
 	err := r.db.WithContext(ctx).
 		Table("student_classes").
-		Where("student_id = ? AND status = ? AND "+liveClassIDCondition, studentID, "active").
+		Where("student_id = ? AND status = ? AND "+scheduleClassIDCondition, studentID, "active").
 		Where(`class_id IN (
 			SELECT c.id FROM classes c
 			WHERE c.course_id IS NULL OR (
@@ -555,9 +602,23 @@ func (r *ScheduleRepository) GetTeacherClassIDs(ctx context.Context, teacherID u
 	return ids, err
 }
 
+func (r *ScheduleRepository) GetTeacherScheduleClassIDs(ctx context.Context, teacherID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := r.db.WithContext(ctx).
+		Table("teacher_classes").
+		Where("teacher_id = ? AND "+scheduleClassIDCondition, teacherID).
+		Pluck("class_id", &ids).Error
+	return ids, err
+}
+
 // liveClassIDCondition: chỉ lớp chưa xoá mềm. Lớp đã xoá vẫn còn dòng teacher_classes/student_classes; trước đây lịch và
 // buổi của nó lọt vào thời khoá biểu với class_name rỗng (Preload("Class") bỏ qua lớp đã xoá).
 const liveClassIDCondition = "class_id IN (SELECT id FROM classes WHERE deleted_at IS NULL)"
+
+// scheduleClassIDCondition: như liveClassIDCondition, bỏ thêm lớp đã lưu trữ. Dùng cho lịch (thời khoá biểu, lịch của con,
+// kiểm trùng lịch): chi tiết buổi đã chặn lớp lưu trữ (ScheduleService.classArchived) nhưng thời khoá biểu vẫn hiện buổi của
+// nó (Discord bug-report). Danh sách đơn xin nghỉ của giảng viên vẫn dùng liveClassIDCondition để giữ đơn của lớp đã lưu trữ.
+const scheduleClassIDCondition = "class_id IN (SELECT id FROM classes WHERE deleted_at IS NULL AND status <> 'archived')"
 
 // ClassNames: tên lớp và tên khoá (nếu lớp gắn khoá còn sống) để gắn vào thời khoá biểu.
 type ClassNames struct {

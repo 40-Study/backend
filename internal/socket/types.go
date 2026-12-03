@@ -46,9 +46,12 @@ type ConversationNewMessagePayload struct {
 	ConversationID uuid.UUID  `json:"conversation_id"`
 	MessageID      uuid.UUID  `json:"message_id"`
 	SenderID       *uuid.UUID `json:"sender_id,omitempty"`
-	SenderName     string     `json:"sender_name"`
-	Type           string     `json:"type"`
-	Preview        string     `json:"preview"`
+	SenderName     string     `json:"sender_name"` // tên đăng nhập, như sender_name của gói conversation_message
+	// SenderFullName: họ tên hiển thị của người gửi (như sender_full_name của gói conversation_message); vắng khi chưa có họ
+	// tên, client rơi về sender_name.
+	SenderFullName *string `json:"sender_full_name,omitempty"`
+	Type           string  `json:"type"`
+	Preview        string  `json:"preview"`
 	// AttachmentCount: số tệp đính kèm (tin chỉ có tệp thì preview rỗng); tệp đầy đủ nằm ở gói conversation_message.
 	AttachmentCount int       `json:"attachment_count,omitempty"`
 	IsMuted         bool      `json:"is_muted"`

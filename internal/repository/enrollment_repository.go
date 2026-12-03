@@ -36,6 +36,8 @@ type EnrollmentRepositoryInterface interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Enrollment, error)
 	GetDetailByID(ctx context.Context, id uuid.UUID) (*model.Enrollment, error)
 	GetByUserID(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]model.Enrollment, int64, error)
+	// GetByUserIDWithStatus: như GetByUserID, lọc thêm theo EnrollmentListStatus* ("" = mọi ghi danh).
+	GetByUserIDWithStatus(ctx context.Context, userID uuid.UUID, status string, page, pageSize int) ([]model.Enrollment, int64, error)
 	GetByCourseID(ctx context.Context, courseID uuid.UUID, page, pageSize int) ([]model.Enrollment, int64, error)
 	GetByCourseIDIncludeDeleted(ctx context.Context, courseID uuid.UUID) ([]model.Enrollment, error)
 	Delete(ctx context.Context, id uuid.UUID) error
@@ -230,7 +232,22 @@ func (r *EnrollmentRepository) GetDetailByID(ctx context.Context, id uuid.UUID) 
 	return &enrollment, nil
 }
 
+// Giá trị ?status= của GET /api/enrollments. Ghi danh đã hoàn tiền bị xoá mềm nên không bao giờ có trong danh sách.
+const (
+	EnrollmentListStatusActive    = "active"    // chưa học xong và chưa hết hạn truy cập
+	EnrollmentListStatusCompleted = "completed" // đã học xong khoá
+)
+
+// IsEnrollmentListStatus: status có phải giá trị lọc hợp lệ của danh sách ghi danh không.
+func IsEnrollmentListStatus(status string) bool {
+	return status == EnrollmentListStatusActive || status == EnrollmentListStatusCompleted
+}
+
 func (r *EnrollmentRepository) GetByUserID(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]model.Enrollment, int64, error) {
+	return r.GetByUserIDWithStatus(ctx, userID, "", page, pageSize)
+}
+
+func (r *EnrollmentRepository) GetByUserIDWithStatus(ctx context.Context, userID uuid.UUID, status string, page, pageSize int) ([]model.Enrollment, int64, error) {
 	var enrollments []model.Enrollment
 	var total int64
 
@@ -238,6 +255,12 @@ func (r *EnrollmentRepository) GetByUserID(ctx context.Context, userID uuid.UUID
 	// dòng trống tên (Preload("Course") không tìm thấy khoá nên trả struct rỗng).
 	query := r.db.WithContext(ctx).Model(&model.Enrollment{}).Where("user_id = ?", userID).
 		Where("EXISTS (SELECT 1 FROM courses WHERE courses.id = enrollments.course_id AND courses.deleted_at IS NULL)")
+	switch status {
+	case EnrollmentListStatusActive:
+		query = query.Where("enrollments.completed_at IS NULL AND (enrollments.expires_at IS NULL OR enrollments.expires_at > ?)", time.Now())
+	case EnrollmentListStatusCompleted:
+		query = query.Where("enrollments.completed_at IS NOT NULL")
+	}
 
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err

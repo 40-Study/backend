@@ -600,6 +600,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	// QA hồi quy A-06: phụ huynh nhắn được giảng viên đang dạy con (lớp/khoá con ghi danh).
 	// Plan 261130: học viên/phụ huynh của giảng viên theo MỘT định nghĩa chung với danh bạ GET /teachers/me/contacts.
 	s.Conversation.SetTeacherReach(repos.TeacherReach)
+	// Tin nhắn mới cho người nhận offline vào danh sách thông báo (new_message, gộp theo hội thoại).
+	s.Conversation.SetMessageNoticeStore(repos.Notification)
 	s.UserStats.SetFriendshipChecker(s.Friendship)
 	// Tác giả bài diễn đàn/bình luận/đánh giá hiện tên theo leaderboard_display (cùng luật bảng xếp hạng).
 	s.Discussion.SetAuthorDisplayReader(repos.UserPreference)

@@ -51,7 +51,7 @@ type ParentInvitation struct {
 
 	// Token ngẫu nhiên gửi qua email, dùng để validate khi click link
 	// Sinh bằng crypto/rand, 32 bytes hex encode (64 chars)
-	TokenHash string `gorm:"type:varchar(100);uniqueIndex;not null" json:"token_hash"`
+	TokenHash string `gorm:"type:varchar(100);uniqueIndex;not null" json:"-"` // không bao giờ đưa ra API
 
 	// Thời hạn lời mời (7 ngày kể từ khi tạo)
 	ExpiresAt time.Time `gorm:"not null" json:"expires_at"`

@@ -1,6 +1,10 @@
 package dto
 
-import "github.com/google/uuid"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // Học sinh gửi mời phụ huynh
 type InviteParentRequestDto struct {
@@ -21,16 +25,25 @@ type InviteParentResponseDto struct {
 	Message      string    `json:"message"`       // thông báo cho FE hiển thị
 }
 
-// Phụ huynh xem invitation cần respond
+// PendingInvitationDto: một lời mời phụ huynh cần phản hồi (GET /invitations/pending). Chỉ trả trường cần hiển thị:
+// không có token_hash, không có invitee_email (Discord bug-report: lộ dữ liệu qua API).
 type PendingInvitationDto struct {
-	ID              uuid.UUID `json:"id"`                       // ID của invitation
-	StudentName     string  `json:"student_name"`             // tên học sinh gửi lời mời
-	StudentUsername string  `json:"student_username"`         // username của học sinh, dùng để hiển thị trong link tới profile
-	StudentAvatar   *string `json:"student_avatar,omitempty"` // avatar của học sinh
-	Relationship    string  `json:"relationship"`             // mối quan hệ: parent, guardian, grandparent
-	Message         *string `json:"message,omitempty"`        // lời nhắn từ học sinh
-	CreatedAt       string  `json:"created_at"`               // thời gian gửi lời mời
-	ExpiresAt       string  `json:"expires_at"`               // thời hạn lời mời
+	ID            uuid.UUID               `json:"id"`
+	StudentUserID uuid.UUID               `json:"student_user_id"`
+	Relationship  string                  `json:"relationship"` // parent, guardian, grandparent
+	Status        string                  `json:"status"`       // invited hoặc pending
+	Message       *string                 `json:"message,omitempty"`
+	CreatedAt     time.Time               `json:"created_at"`
+	ExpiresAt     time.Time               `json:"expires_at"`
+	Student       *InvitationStudentDto   `json:"student,omitempty"`
+}
+
+// InvitationStudentDto: học viên đã gửi lời mời.
+type InvitationStudentDto struct {
+	ID        uuid.UUID `json:"id"`
+	UserName  string    `json:"user_name"`
+	FullName  *string   `json:"full_name,omitempty"`
+	AvatarURL *string   `json:"avatar_url,omitempty"`
 }
 
 // Học sinh xem invitation đã gửi
