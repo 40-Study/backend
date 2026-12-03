@@ -37,6 +37,7 @@ type GradeRepositoryInterface interface {
 	UpdateFinalGrade(ctx context.Context, fg *model.FinalGrade) error
 	GetFinalGradeByStudentAndClass(ctx context.Context, studentID, classID uuid.UUID) (*model.FinalGrade, error)
 	FinalizeFinalGrades(ctx context.Context, classID, finalizedBy uuid.UUID) error
+	ClearFinalGradeRanksOfDepartedStudents(ctx context.Context, classID uuid.UUID) error
 
 	// Gradebook theo cột + khoá lớp + khoá sau khi chốt (grade_repository_gradebook.go)
 	WithClassLock(ctx context.Context, classID uuid.UUID, fn func(tx GradeRepositoryInterface) error) error
@@ -191,7 +192,9 @@ func (r *GradeRepository) CreateFinalGrade(ctx context.Context, fg *model.FinalG
 
 func (r *GradeRepository) UpsertFinalGrade(ctx context.Context, fg *model.FinalGrade) error {
 	// Assign bằng map (không phải struct): struct bỏ qua giá trị rỗng, nên học viên chuyển sang "incomplete" sẽ
-	// giữ lại hạng/điểm chữ cũ.
+	// giữ lại hạng/điểm chữ cũ. letter_grade/gpa ghi đúng giá trị service đưa vào: service đã thay bằng giá trị sửa
+	// tay khi dòng có cờ *_overridden (đọc trong cùng transaction khoá lớp). Cờ không nằm trong Assign nên tính lại
+	// không bao giờ xoá cờ.
 	return r.db.WithContext(ctx).
 		Where("student_id = ? AND class_id = ?", fg.StudentID, fg.ClassID).
 		Assign(map[string]interface{}{
@@ -230,7 +233,8 @@ func (r *GradeRepository) GetFinalGradeByID(ctx context.Context, id uuid.UUID) (
 }
 
 func (r *GradeRepository) UpdateFinalGrade(ctx context.Context, fg *model.FinalGrade) error {
-	return r.db.WithContext(ctx).Save(fg).Error
+	// Omit associations: fg nạp kèm Student (Preload) — Save sẽ upsert luôn dòng users đó.
+	return r.db.WithContext(ctx).Omit(clause.Associations).Save(fg).Error
 }
 
 func (r *GradeRepository) GetFinalGradeByStudentAndClass(ctx context.Context, studentID, classID uuid.UUID) (*model.FinalGrade, error) {
@@ -247,14 +251,31 @@ func (r *GradeRepository) GetFinalGradeByStudentAndClass(ctx context.Context, st
 	return &fg, nil
 }
 
+// activeStudentOfClassSQL: final_grades.student_id đang học lớp (student_classes theo StudentClassActiveCondition).
+// "status" không tiền tố trong subquery thuộc student_classes (phạm vi trong cùng thắng), không phải final_grades.
+const activeStudentOfClassSQL = "student_id IN (SELECT student_id FROM student_classes WHERE class_id = ? AND " + StudentClassActiveCondition + ")"
+
 // FinalizeFinalGrades chỉ ghi dấu chốt. Không đụng status: trước đây chốt ghi đè status = 'passed' cho MỌI học
-// viên, kể cả người "failed"/"incomplete" theo kết quả tính tổng kết.
+// viên, kể cả người "failed"/"incomplete" theo kết quả tính tổng kết. Chỉ đóng dấu dòng của học viên ĐANG học:
+// dòng cũ của người đã rời lớp được giữ nguyên (dữ liệu giảng viên đã nhập, không xoá) nhưng không thuộc kết quả chốt.
 func (r *GradeRepository) FinalizeFinalGrades(ctx context.Context, classID, finalizedBy uuid.UUID) error {
 	return r.db.WithContext(ctx).
 		Model(&model.FinalGrade{}).
 		Where("class_id = ? AND finalized_at IS NULL", classID).
+		Where(activeStudentOfClassSQL, classID).
 		Updates(map[string]interface{}{
 			"finalized_at": gorm.Expr("NOW()"),
 			"finalized_by": finalizedBy,
 		}).Error
+}
+
+// ClearFinalGradeRanksOfDepartedStudents bỏ hạng (rank = NULL) trên dòng tổng kết của người không còn học lớp. Hạng là
+// số tính ra, không phải dữ liệu giảng viên nhập; để lại hạng cũ thì người đã rời "giữ chỗ" và hai người cùng hạng.
+// Các cột khác (điểm, chữ, GPA, ghi chú) giữ nguyên.
+func (r *GradeRepository) ClearFinalGradeRanksOfDepartedStudents(ctx context.Context, classID uuid.UUID) error {
+	return r.db.WithContext(ctx).
+		Model(&model.FinalGrade{}).
+		Where("class_id = ? AND rank IS NOT NULL", classID).
+		Where("NOT ("+activeStudentOfClassSQL+")", classID).
+		Update("rank", nil).Error
 }

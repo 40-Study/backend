@@ -2293,6 +2293,24 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
 
 ---
 
+### Chốt điểm tổng kết giữ chỉnh sửa tay, bỏ người đã rời lớp (04/12/2026)
+
+- `PUT /api/classes/:classId/final-grades/:id`: gửi `letter_grade` / `gpa` có giá trị là **sửa tay**; tính lại
+  (`POST .../final-grades/calculate`) và chốt (`POST .../final-grades/finalize`) giữ nguyên giá trị đó (trước đây chốt ghi đè mất). Gửi `null` hoặc
+  `""` là **bỏ sửa tay**: giá trị quay về số tính từ `weighted_average` (học viên `incomplete` thì để trống). Vắng mặt: giữ
+  nguyên. **Đổi hành vi**: trước đây `null` bị bỏ qua như vắng mặt. `notes` không đổi (null/vắng = giữ nguyên). Kiểm tra mới:
+  `letter_grade` 1-5 ký tự (bỏ khoảng trắng hai đầu), `gpa` trong [0, 4]; sai: `400 FINAL_GRADE_OVERRIDE_INVALID`.
+- Phản hồi điểm tổng kết (`GET .../final-grades`, `POST .../final-grades/calculate`, PUT) thêm `letter_grade_overridden`, `gpa_overridden`
+  (`true` = giá trị đang hiện là sửa tay). Dòng có từ trước bản này mặc định `false` (không biết dòng nào từng sửa tay).
+- `weighted_average`, `status` và `rank` luôn theo điểm tính, không theo điểm chữ/GPA sửa tay: GPA thang 4 gom nhiều mức
+  trung bình về cùng một số, xếp theo đó sẽ hoà hàng loạt và lệch với trung bình đang hiện.
+- Chỉ học viên đang học lớp (`student_classes` active) có dòng tổng kết và hạng. Người đã nghỉ/bị gỡ mà còn điểm: không
+  được tạo dòng, không chiếm hạng nên không đẩy hạng người khác. Dòng cũ của họ **không bị xoá** (giữ điểm, điểm chữ, GPA,
+  ghi chú giảng viên đã nhập), chỉ bỏ `rank`, không bị đóng dấu khi chốt và không còn trong `GET .../final-grades` hay kết quả
+  `POST .../final-grades/calculate`. Học viên quay lại lớp thì dòng cũ được tính lại như bình thường (giữ giá trị sửa tay).
+
+---
+
 ## Phân tích tính năng còn thiếu
 
 ### 1. SCHEDULING & TIMETABLE (Lịch học)
