@@ -314,11 +314,21 @@ func TestStudioClassInsights_SuppressGroupsSmallerThanThree(t *testing.T) {
 func TestStudioSave_ExerciseRolledBackWhenLessonContentFails(t *testing.T) {
 	e := newStudioEnv(t)
 	ctx := context.Background()
-	// Khoá đang chờ duyệt: giáo viên vẫn là chủ khoá nhưng không thêm được nội dung bài giảng.
-	e.must(e.db.Model(&model.Course{}).Where("id = ?", e.course.ID).Update("status", "pending_review").Error)
+	// Ép bước gắn nội dung vào bài giảng thất bại sau khi bài tập đã được tạo.
+	forced := errors.New("forced lesson content failure")
+	const hook = "studio_test:fail_lesson_content"
+	e.must(e.db.Callback().Create().Before("gorm:create").Register(hook, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*model.LessonContent); ok {
+			_ = tx.AddError(forced)
+		}
+	}))
+	t.Cleanup(func() { _ = e.db.Callback().Create().Remove(hook) })
 
-	if _, err := e.ws.Save(ctx, e.owner.ID, e.lesson.ID, e.artifact(teachingTestExercise)); !errors.Is(err, ErrCourseLockedForReview) {
-		t.Fatalf("save into a locked course = %v", err)
+	if _, err := e.ws.Save(ctx, e.owner.ID, e.lesson.ID, e.artifact(teachingTestExercise)); !errors.Is(err, forced) {
+		t.Fatalf("save with a failing content insert = %v", err)
+	}
+	if n := e.count("course_exercises", "created_by = ?", e.owner.ID); n != 1 {
+		t.Fatalf("exercise rows (including removed) = %d, want the one created before the failure", n)
 	}
 	if n := e.count("course_exercises", "created_by = ? AND deleted_at IS NULL", e.owner.ID); n != 0 {
 		t.Fatalf("%d exercises left behind by a failed save", n)
@@ -384,5 +394,29 @@ func TestStudioWorkspace_FailedTableProbeIsNotCached(t *testing.T) {
 	}
 	if !e.ws.hasTable(context.Background(), tableSessionInterventions) {
 		t.Fatal("a failed probe hid the table from later requests")
+	}
+}
+
+// Khoá đang chờ duyệt không nhận nội dung mới: mọi loại học liệu bị từ chối trước khi ghi bản ghi nào.
+func TestStudioSave_RefusesCoursePendingReviewBeforeWriting(t *testing.T) {
+	e := newStudioEnv(t)
+	ctx := context.Background()
+	e.must(e.db.Model(&model.Course{}).Where("id = ?", e.course.ID).Update("status", model.CourseStatusPendingReview).Error)
+
+	for _, ws := range []*OpenDesignWorkspace{e.ws, e.ws.AsAdmin()} {
+		for _, raw := range []string{teachingTestReading, teachingTestQuiz, teachingTestExercise} {
+			if _, err := ws.Save(ctx, e.owner.ID, e.lesson.ID, e.artifact(raw)); !errors.Is(err, ErrCourseLockedForReview) {
+				t.Fatalf("save %s into a course under review = %v", raw[:24], err)
+			}
+		}
+	}
+	if n := e.count("course_exercises", "created_by = ?", e.owner.ID); n != 0 {
+		t.Fatalf("%d exercises created for a course under review", n)
+	}
+	if n := e.count("lesson_contents", "lesson_id = ?", e.lesson.ID); n != 0 {
+		t.Fatalf("%d lesson contents created for a course under review", n)
+	}
+	if n := e.count("quizzes", "lesson_id = ?", e.lesson.ID); n != 0 {
+		t.Fatalf("%d quizzes created for a course under review", n)
 	}
 }

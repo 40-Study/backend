@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -184,10 +185,15 @@ func (h *OpenDesignHandler) Save(c *fiber.Ctx) error {
 		if errors.Is(err, service.ErrDesignLessonNotFound) {
 			return c.Status(404).JSON(fiber.Map{"message": err.Error()})
 		}
+		if errors.Is(err, service.ErrCourseLockedForReview) {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"code": CourseLockedCode,
+				"message": "Khoá học đang chờ duyệt nên chưa thể lưu thêm nội dung. Hãy rút yêu cầu duyệt hoặc chờ duyệt xong rồi lưu lại."})
+		}
 		if handled, sendErr := respondIfKnownError(c, err); handled {
 			return sendErr
 		}
-		return c.Status(500).JSON(fiber.Map{"message": "Không lưu được vào bài giảng. Vui lòng thử lại."})
+		log.Printf("[ERROR] open-design save lesson=%s kind=%s: %v", lessonID, input.Artifact.Kind, err)
+		return c.Status(500).JSON(fiber.Map{"code": "ERR_STUDIO_SAVE_FAILED", "message": "Không lưu được vào bài giảng. Vui lòng thử lại."})
 	}
 	return c.JSON(fiber.Map{"data": result})
 }

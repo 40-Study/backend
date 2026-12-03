@@ -216,6 +216,10 @@ func (w *OpenDesignWorkspace) Save(ctx context.Context, teacher, lessonID uuid.U
 	if err != nil {
 		return nil, err
 	}
+	// Khoá đang chờ duyệt (hoặc bị khoá vì phí sàn) không nhận nội dung mới: từ chối trước khi ghi bất cứ bản ghi nào.
+	if err := ensureCourseEditable(ctx, course, w.admin); err != nil {
+		return nil, err
+	}
 	result := &DesignSaveResult{Kind: artifact.Kind, LessonID: lesson.ID.String(), LessonTitle: lesson.Title, CourseID: course.ID.String(), CourseTitle: course.Title}
 	title := clip(strings.TrimSpace(artifact.Title), 250)
 	if artifact.Kind == "quiz" {

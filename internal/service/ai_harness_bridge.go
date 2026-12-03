@@ -631,7 +631,7 @@ func harnessStudioEvent(requestID string, ev aiharness.Event) (DesignEvent, bool
 		}
 		return DesignEvent{EventID: fmt.Sprintf("%s:h:%d", requestID, ev.Sequence), Phase: phase, EventType: "status", Status: "completed", Title: str("title"), Detail: str("detail")}, true
 	case "ai.tool_start", "ai.tool_end":
-		status, title := "running", "Dùng công cụ "+str("tool")
+		status, title := "running", designToolTitle(str("tool")) // nhãn tiếng Việt, không lộ tên công cụ (open_design_tool_labels.go)
 		if ev.Type == "ai.tool_end" {
 			status = str("status")
 		}

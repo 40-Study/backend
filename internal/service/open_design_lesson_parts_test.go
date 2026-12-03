@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"study.com/v1/internal/aiharness"
 	"study.com/v1/internal/config"
 )
 
@@ -119,5 +120,18 @@ func TestHarnessFailureAnnouncesFallbackOnlyForSlidesAndQuiz(t *testing.T) {
 		if fallback != announced {
 			t.Errorf("%s: fallback announced = %v, want %v", output, fallback, announced)
 		}
+	}
+}
+
+// Dòng thời gian của AI Studio chỉ hiện nhãn tiếng Việt, kể cả với công cụ chưa có nhãn.
+func TestStudioToolStepsNeverShowToolNames(t *testing.T) {
+	for _, tool := range []string{"get_course_outline", "extract_document_chunks", "todo_write", "generate_outline_artifact", "validate_artifact_schema", "tool_added_later"} {
+		ev, ok := harnessStudioEvent("rq", aiharness.Event{Type: "ai.tool_start", Data: map[string]interface{}{"tool": tool, "call_id": "c1"}})
+		if !ok || ev.Title == "" || strings.Contains(ev.Title, tool) || strings.Contains(ev.Title, "_") {
+			t.Errorf("%s: title %q", tool, ev.Title)
+		}
+	}
+	if got := designToolTitle("tool_added_later"); got != "Đang xử lý" {
+		t.Errorf("fallback title = %q", got)
 	}
 }

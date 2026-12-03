@@ -41,5 +41,10 @@ nhận. Dàn ý và bài đọc lưu thành nội dung `article`; bài tập l�
 dung `exercise` (tên ngôn ngữ được đưa về dạng chuẩn, ví dụ `c++` thành `cpp`; gắn nội dung thất bại thì bài tập vừa
 tạo bị xoá). Bài giảng phải thuộc khoá của giáo viên, nếu không trả 404 và không ghi gì.
 
+Khoá học đang chờ duyệt không nhận nội dung mới: `save` trả 409 `COURSE_PENDING_REVIEW` trước khi ghi bản ghi nào
+(web khoá các bài giảng của khoá đó trong hộp chọn). Lỗi lưu ngoài dự kiến được ghi log và trả 500
+`ERR_STUDIO_SAVE_FAILED`. Các bước công cụ trong dòng thời gian hiện nhãn tiếng Việt
+(`internal/service/open_design_tool_labels.go`), công cụ chưa có nhãn hiện "Đang xử lý".
+
 Vai được dùng AI Studio: `TEACHER` và `SYSTEM_ADMIN` (theo vai đang dùng trong phiên). Quản trị hệ thống được coi
 như chủ mọi khoá học và lớp (`OpenDesignWorkspace.AsAdmin`): đọc học liệu và lưu vào bài giảng của bất kỳ khoá nào.
