@@ -126,9 +126,7 @@ func (s *AttendanceService) GetAllAttendances(ctx context.Context, classID, acto
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	var dateFilter *time.Time
 	if dateStr != "" {

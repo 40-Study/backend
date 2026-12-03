@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -48,11 +49,28 @@ type RabbitMQService struct {
 
 	url string
 
-	mu sync.RWMutex // bảo vệ channel/connection khi reconnect
+	mu sync.RWMutex // bảo vệ channel/connection/isClosing khi reconnect
 
-	isClosing       bool
-	notifyConnClose chan *amqp.Error
+	isClosing bool
+
+	// Topology (exchange/queue/bind) và consumer đã đăng ký, phát lại trên mỗi connection mới: queue/consumer gắn với
+	// connection cũ chết cùng nó, nếu không đăng ký lại thì sau reconnect không ai nhận message. Xem
+	// rabbitmq_topology_registry.go.
+	registry topologyRegistry
+	// consumerMu tuần tự hoá ConsumeMessages với restoreAfterReconnect (xem ConsumeMessages).
+	consumerMu sync.Mutex
+
+	// Chờ giữa các lần reconnect thất bại: bắt đầu reconnectBaseDelay, nhân đôi tới reconnectMaxDelay.
+	reconnectBaseDelay time.Duration
+	reconnectMaxDelay  time.Duration
 }
+
+const (
+	defaultReconnectBaseDelay = time.Second
+	defaultReconnectMaxDelay  = 30 * time.Second
+)
+
+var errServiceClosing = errors.New("rabbitmq service is closing")
 
 //
 // =======================
@@ -60,7 +78,10 @@ type RabbitMQService struct {
 // =======================
 //
 
-func (r *RabbitMQService) connect() error {
+// connect mở connection + channel mới và trả channel báo đóng CỦA RIÊNG connection này. amqp091 đóng channel báo
+// đóng khi connection đóng, nên không được dùng lại cho connection sau: gắn channel đã đóng vào connection mới làm
+// thư viện close/send vào channel đã đóng ở lần đóng kế tiếp -> panic, sập cả API.
+func (r *RabbitMQService) connect() (chan *amqp.Error, error) {
 
 	var conn *amqp.Connection
 	var err error
@@ -77,27 +98,33 @@ func (r *RabbitMQService) connect() error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("failed to connect: %w", err)
+		return nil, fmt.Errorf("failed to connect: %w", err)
 	}
 
 	ch, err := conn.Channel()
 	if err != nil {
 		conn.Close()
-		return err
+		return nil, err
 	}
 
-	// lock khi gán vì có thể đang reconnect
+	// Đăng ký TRƯỚC khi công bố connection: buffer 1 để thư viện gửi lỗi đóng không bị chặn dù handleReconnect
+	// chưa kịp nhận.
+	notifyClose := conn.NotifyClose(make(chan *amqp.Error, 1))
+
 	r.mu.Lock()
+	if r.isClosing {
+		// Close() chạy trong lúc đang reconnect: không công bố connection mới, đóng nó luôn.
+		r.mu.Unlock()
+		conn.Close()
+		return nil, errServiceClosing
+	}
 	r.conn = conn
 	r.channel = ch
 	r.mu.Unlock()
 
-	// đăng ký listener khi connection chết
-	r.conn.NotifyClose(r.notifyConnClose)
-
 	log.Println("[RabbitMQ] Connected successfully")
 
-	return nil
+	return notifyClose, nil
 }
 
 func buildAMQPURL(cfg *config.Config) string {
@@ -126,40 +153,95 @@ func buildAMQPURL(cfg *config.Config) string {
 func NewRabbitMQService(cfg *config.Config) (*RabbitMQService, error) {
 
 	r := &RabbitMQService{
-		url:             buildAMQPURL(cfg),
-		notifyConnClose: make(chan *amqp.Error),
+		url:                buildAMQPURL(cfg),
+		reconnectBaseDelay: defaultReconnectBaseDelay,
+		reconnectMaxDelay:  defaultReconnectMaxDelay,
 	}
 
-	if err := r.connect(); err != nil {
+	notifyClose, err := r.connect()
+	if err != nil {
 		return nil, err
 	}
 
-	go r.handleReconnect()
+	r.watchConnection(notifyClose)
 
 	return r, nil
 }
 
-func (r *RabbitMQService) handleReconnect() {
-	for {
-		err := <-r.notifyConnClose
+func (r *RabbitMQService) closing() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.isClosing
+}
 
-		if r.isClosing {
+// watchConnection chạy handleReconnect trong goroutine có recover: lỗi MQ không được làm chết process API. Nếu
+// vòng reconnect panic, log rồi khởi động lại vòng mới (có backoff) để service vẫn tự hồi phục.
+func (r *RabbitMQService) watchConnection(notifyClose chan *amqp.Error) {
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("[RabbitMQ] recovered panic in reconnect loop: %v", p)
+				if !r.closing() {
+					r.watchConnection(r.reconnectWithBackoff())
+				}
+			}
+		}()
+		r.handleReconnect(notifyClose)
+	}()
+}
+
+// handleReconnect chờ connection hiện tại đóng rồi kết nối lại. Mỗi connection có channel báo đóng riêng (xem
+// connect). Channel bị đóng mà không có lỗi (ok == false: đóng êm, hoặc broker cắt sau khi đã gửi lỗi) cũng là mất
+// kết nối.
+func (r *RabbitMQService) handleReconnect(notifyClose chan *amqp.Error) {
+	for {
+		amqpErr, ok := <-notifyClose
+
+		if r.closing() {
 			log.Println("[RabbitMQ] Closed intentionally")
 			return
 		}
 
-		log.Printf("[RabbitMQ] Connection lost: %v", err)
+		if ok {
+			log.Printf("[RabbitMQ] Connection lost: %v", amqpErr)
+		} else {
+			log.Println("[RabbitMQ] Connection closed without error, reconnecting")
+		}
 
-		for {
-			time.Sleep(3 * time.Second)
+		notifyClose = r.reconnectWithBackoff()
+		if notifyClose == nil {
+			log.Println("[RabbitMQ] Closed intentionally")
+			return
+		}
+		log.Println("[RabbitMQ] Reconnected successfully")
+		r.restoreAfterReconnect()
+	}
+}
 
-			if err := r.connect(); err != nil {
-				log.Println("[RabbitMQ] Reconnect failed, retrying...")
-				continue
-			}
+// reconnectWithBackoff thử connect tới khi được, chờ tăng dần (base, 2x, 4x... tối đa max) giữa các lần để không
+// quay vòng dồn dập khi broker sập lâu. Trả nil khi service đang đóng.
+func (r *RabbitMQService) reconnectWithBackoff() chan *amqp.Error {
+	delay := r.reconnectBaseDelay
+	for {
+		if r.closing() {
+			return nil
+		}
+		time.Sleep(delay)
+		if r.closing() {
+			return nil
+		}
 
-			log.Println("[RabbitMQ] Reconnected successfully")
-			break
+		notifyClose, err := r.connect()
+		if err == nil {
+			return notifyClose
+		}
+		if errors.Is(err, errServiceClosing) {
+			return nil
+		}
+		log.Printf("[RabbitMQ] Reconnect failed, retrying in %s: %v", delay, err)
+		delay *= 2
+		if delay > r.reconnectMaxDelay {
+			delay = r.reconnectMaxDelay
 		}
 	}
 }
@@ -214,6 +296,13 @@ func (r *RabbitMQService) SetupQueue(
 	queue string,
 	routingKey string,
 ) error {
+	return r.registry.rememberTopology("queue|"+exchange+"|"+queue+"|"+routingKey, func() error {
+		return r.declareQueue(exchange, queue, routingKey)
+	})
+}
+
+// declareQueue khai báo exchange + queue + bind trên connection hiện tại (gọi lần đầu và khi phát lại sau reconnect).
+func (r *RabbitMQService) declareQueue(exchange, queue, routingKey string) error {
 
 	// Channel riêng, đóng khi xong: xem openChannel.
 	ch, err := r.openChannel()
@@ -314,9 +403,39 @@ func (r *RabbitMQService) ConsumeMessages(
 	queue string,
 	handler func(context.Context, []byte) error,
 ) error {
+	// consumerMu khoá chung với restoreAfterReconnect: đăng ký + mở consumer là một bước, nên lần phát lại sau reconnect
+	// không thể chạy giữa chừng (bỏ sót consumer vừa mở trên connection cũ, hoặc mở trùng consumer vừa mở trên
+	// connection mới).
+	r.consumerMu.Lock()
+	defer r.consumerMu.Unlock()
 
+	spec := &consumerSpec{ctx: ctx, queue: queue, handler: handler}
+	r.registry.rememberConsumer(spec)
+	if err := r.startConsumer(spec); err != nil {
+		r.registry.forgetConsumer(spec)
+		return err
+	}
+	return nil
+}
+
+// startConsumer mở channel + Consume cho spec trên connection hiện tại. Khi connection chết, msgs đóng và goroutine
+// thoát; restoreAfterReconnect gọi lại hàm này trên connection mới.
+// Gọi khi đang giữ consumerMu. Ghi spec.conn = connection consumer đang chạy trên đó.
+func (r *RabbitMQService) startConsumer(spec *consumerSpec) error {
+	ctx, queue, handler := spec.ctx, spec.queue, spec.handler
+	if ctx.Err() != nil {
+		// Consumer đã bị huỷ: không mở lại (tránh xử lý thêm một message sau khi huỷ).
+		return nil
+	}
+
+	r.mu.RLock()
+	conn := r.conn
+	r.mu.RUnlock()
+	if conn == nil || conn.IsClosed() {
+		return fmt.Errorf("open consumer channel: connection not ready")
+	}
 	// Mỗi consumer một channel riêng (xem openChannel); Qos cũng vì thế áp dụng đúng cho riêng consumer này.
-	ch, err := r.openChannel()
+	ch, err := conn.Channel()
 	if err != nil {
 		return fmt.Errorf("open consumer channel: %w", err)
 	}
@@ -340,6 +459,7 @@ func (r *RabbitMQService) ConsumeMessages(
 		ch.Close()
 		return err
 	}
+	spec.conn = conn
 
 	// M-05 (audit 260909 vòng 2): bọc SafeGo — panic trong handler(ctx, d.Body) của 1 message
 	// (business logic tuỳ consumer) trước đây sập cả process, kéo theo mọi queue/worker khác
@@ -381,10 +501,10 @@ func (r *RabbitMQService) ConsumeMessages(
 
 func (r *RabbitMQService) Close() error {
 
-	r.isClosing = true
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	r.isClosing = true
 
 	if r.channel != nil {
 		r.channel.Close()

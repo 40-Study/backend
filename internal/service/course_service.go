@@ -268,9 +268,7 @@ func (s *CourseService) GetAllCourses(ctx context.Context, params dto.CourseFilt
 	if params.Page < 1 {
 		params.Page = 1
 	}
-	if params.PageSize < 1 || params.PageSize > 100 {
-		params.PageSize = 20
-	}
+	params.PageSize = utils.ClampPageSize(params.PageSize, 20, 100)
 
 	dbParams := repository.CourseFilterDBParams{
 		CategoryID:   params.CategoryID,

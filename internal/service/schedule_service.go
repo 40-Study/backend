@@ -18,6 +18,7 @@ import (
 	"study.com/v1/internal/model"
 	asynq_queue "study.com/v1/internal/queue/asynq"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 type ScheduleServiceInterface interface {
@@ -542,9 +543,7 @@ func (s *ScheduleService) GetSessionsByClass(ctx context.Context, classID, actor
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	sessions, total, page, err := s.repo.GetSessionsByClassID(ctx, classID, page, pageSize, opts)
 	if err != nil {
@@ -1171,12 +1170,8 @@ func (s *ScheduleService) StudentCheckOut(ctx context.Context, sessionID, studen
 }
 
 func (s *ScheduleService) GetMyAttendances(ctx context.Context, studentID uuid.UUID, page, pageSize int) ([]dto.SessionAttendanceResponseDTO, int64, error) {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	page = utils.ClampPage(page)
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	atts, total, err := s.repo.GetStudentAttendanceHistory(ctx, studentID, page, pageSize)
 	if err != nil {
@@ -1433,21 +1428,53 @@ func (s *ScheduleService) GetMyTimetableWithSessions(ctx context.Context, userID
 // REMINDER
 // ============================================================================
 
+// reminderEventTypes: mọi loại nhắc lịch, đúng thứ tự GET trả về (khớp CHECK event_type của reminder_settings và
+// validate oneof của PUT).
+var reminderEventTypes = []string{"class", "livestream", "assignment", "quiz"}
+
+// Cấu hình mặc định cho loại chưa lưu phải mô tả đúng cái hệ thống THẬT SỰ gửi: bật (default của cột is_enabled,
+// cũng là giá trị PUT dùng khi tạo dòng mà không gửi is_enabled), nhắc trước 15 phút qua thông báo trong app
+// ("in_app": bản ghi hộp thông báo + sự kiện WebSocket). Đó là hành vi của LessonReminderService.Sweep (nhắc T−15 và
+// lúc bắt đầu cho buổi học/lịch lớp/livestream). Hệ thống chưa có kênh push thiết bị (FCM/APNs). Sweep chưa đọc
+// reminder_settings, và assignment/quiz chưa có bộ gửi nhắc (xem API_DOCUMENTATION.md).
+var (
+	defaultReminderBeforeMinutes = []int32{15}
+	defaultReminderChannels      = []string{"in_app"}
+)
+
+// GetReminderSettings luôn trả đủ 4 loại nhắc lịch: loại đã lưu lấy dòng trong DB (có id), loại chưa lưu lấy cấu
+// hình mặc định (không có id). Trước đây user mới nhận [] và client phải tự đoán loại lẫn giá trị mặc định.
 func (s *ScheduleService) GetReminderSettings(ctx context.Context, userID uuid.UUID) ([]dto.ReminderSettingResponseDTO, error) {
 	settings, err := s.repo.GetReminderSettings(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 
-	result := make([]dto.ReminderSettingResponseDTO, len(settings))
-	for i, rs := range settings {
-		result[i] = dto.ReminderSettingResponseDTO{
-			ID:                  rs.ID,
+	saved := make(map[string]model.ReminderSetting, len(settings))
+	for _, rs := range settings {
+		saved[rs.EventType] = rs
+	}
+
+	result := make([]dto.ReminderSettingResponseDTO, 0, len(reminderEventTypes))
+	for _, eventType := range reminderEventTypes {
+		rs, ok := saved[eventType]
+		if !ok {
+			result = append(result, dto.ReminderSettingResponseDTO{
+				EventType:           eventType,
+				RemindBeforeMinutes: append([]int32(nil), defaultReminderBeforeMinutes...),
+				Channels:            append([]string(nil), defaultReminderChannels...),
+				IsEnabled:           true,
+			})
+			continue
+		}
+		id := rs.ID
+		result = append(result, dto.ReminderSettingResponseDTO{
+			ID:                  &id,
 			EventType:           rs.EventType,
 			RemindBeforeMinutes: rs.RemindBeforeMinutes,
 			Channels:            rs.Channels,
 			IsEnabled:           rs.IsEnabled,
-		}
+		})
 	}
 	return result, nil
 }
@@ -1465,7 +1492,7 @@ func (s *ScheduleService) UpdateReminderSetting(ctx context.Context, userID uuid
 	}
 
 	return &dto.ReminderSettingResponseDTO{
-		ID:                  setting.ID,
+		ID:                  &setting.ID,
 		EventType:           setting.EventType,
 		RemindBeforeMinutes: setting.RemindBeforeMinutes,
 		Channels:            setting.Channels,

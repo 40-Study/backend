@@ -12,6 +12,7 @@ import (
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
 	"study.com/v1/internal/socket"
+	"study.com/v1/internal/utils"
 )
 
 type NotificationServiceInterface interface {
@@ -38,9 +39,7 @@ func (s *NotificationService) GetNotifications(userID uuid.UUID, page, pageSize 
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	notifications, total, err := s.repo.GetByUserID(userID, page, pageSize)
 	if err != nil {

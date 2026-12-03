@@ -136,9 +136,7 @@ func (s *OrganizationService) GetAllOrganizations(ctx context.Context, page, pag
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	orgs, total, err := s.repo.GetAllOrganizations(ctx, page, pageSize, keyword, status)
 	if err != nil {

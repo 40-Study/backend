@@ -49,9 +49,7 @@ func (s *TagService) GetAllTags(ctx context.Context, page, pageSize int, keyword
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	tags, total, err := s.tagRepo.GetAll(ctx, page, pageSize, keyword)
 	if err != nil {

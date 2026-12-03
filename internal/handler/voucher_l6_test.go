@@ -14,6 +14,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/service"
+	"study.com/v1/internal/utils"
 )
 
 type unsaveStub struct {
@@ -24,11 +25,9 @@ type unsaveStub struct {
 
 func (s *unsaveStub) UnsaveVoucher(context.Context, uuid.UUID, uuid.UUID) error { return s.unsaveErr }
 
-// GetAllVouchers giả lập chuẩn hoá của service: limit ngoài 1-100 về 20.
+// GetAllVouchers giả lập chuẩn hoá của service: thiếu/< 1 về 20, lớn hơn 100 kẹp về 100.
 func (s *unsaveStub) GetAllVouchers(_ context.Context, req *dto.GetVouchersRequest) ([]*model.Voucher, int64, error) {
-	if req.Limit <= 0 || req.Limit > 100 {
-		req.Limit = 20
-	}
+	req.Limit = utils.ClampPageSize(req.Limit, 20, 100)
 	s.listLimit = req.Limit
 	return nil, 0, nil
 }
@@ -88,7 +87,7 @@ func TestGetAllVouchers_EchoesNormalisedLimit(t *testing.T) {
 	app := fiber.New()
 	app.Get("/vouchers", h.GetAllVouchers)
 	_, body := call(t, app, "GET", "/vouchers?limit=500&offset=40")
-	if body["limit"] != float64(20) || body["offset"] != float64(40) {
-		t.Fatalf("limit/offset = %v/%v, muốn 20/40 (limit 500 bị chuẩn hoá)", body["limit"], body["offset"])
+	if body["limit"] != float64(100) || body["offset"] != float64(40) {
+		t.Fatalf("limit/offset = %v/%v, muốn 100/40 (limit 500 bị kẹp về trần 100)", body["limit"], body["offset"])
 	}
 }

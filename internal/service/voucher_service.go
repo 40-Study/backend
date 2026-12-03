@@ -15,6 +15,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // voucherCodePattern: mã voucher chỉ gồm chữ in hoa không dấu, số, gạch ngang và gạch dưới (QA3-11: "qa3 test!" lọt qua
@@ -506,9 +507,7 @@ func (vs *VoucherService) HardDeleteVoucher(ctx context.Context, voucherID uuid.
 }
 
 func (vs *VoucherService) GetAllVouchers(ctx context.Context, req *dto.GetVouchersRequest) ([]*model.Voucher, int64, error) {
-	if req.Limit <= 0 || req.Limit > 100 {
-		req.Limit = 20
-	}
+	req.Limit = utils.ClampPageSize(req.Limit, 20, 100)
 	if req.Offset < 0 {
 		req.Offset = 0
 	}
@@ -1185,9 +1184,7 @@ func (vs *VoucherService) GetVoucherUsageHistory(ctx context.Context, voucherID 
 	if _, err := vs.vr.GetVoucherByID(ctx, voucherID); err != nil {
 		return nil, 0, err
 	}
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
+	limit = utils.ClampPageSize(limit, 20, 100)
 	if offset < 0 {
 		offset = 0
 	}
@@ -1198,9 +1195,7 @@ func (vs *VoucherService) GetUserVoucherUsageHistory(ctx context.Context, userID
 	if _, err := vs.ur.FindUserByID(ctx, userID); err != nil {
 		return nil, 0, err
 	}
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
+	limit = utils.ClampPageSize(limit, 20, 100)
 	if offset < 0 {
 		offset = 0
 	}
@@ -1238,9 +1233,7 @@ func (vs *VoucherService) GetTopVouchers(ctx context.Context, startDate, endDate
 	if startDate.After(endDate) {
 		return nil, errors.New("start_date must be before end_date")
 	}
-	if limit <= 0 || limit > 100 {
-		limit = 10
-	}
+	limit = utils.ClampPageSize(limit, 10, 100)
 	return vs.vr.GetTopVouchers(ctx, startDate, endDate, limit)
 }
 
@@ -1255,9 +1248,7 @@ func (vs *VoucherService) GetVoucherUsageTrend(ctx context.Context, voucherID uu
 }
 
 func (vs *VoucherService) GetPublicVouchers(ctx context.Context, limit, offset int) ([]*model.Voucher, int64, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
+	limit = utils.ClampPageSize(limit, 20, 100)
 	if offset < 0 {
 		offset = 0
 	}

@@ -10,6 +10,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // ParentChildServiceInterface: các route CHỈ ĐỌC mới của phụ huynh (QA Discord #7, #10-#12, #14). Tách khỏi
@@ -53,9 +54,7 @@ func normalizeChildPage(page, pageSize int) (int, int) {
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 	return page, pageSize
 }
 

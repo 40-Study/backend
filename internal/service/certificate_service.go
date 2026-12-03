@@ -319,9 +319,7 @@ func (s *CertificateService) GetMyCertificates(ctx context.Context, userID uuid.
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 10
-	}
+	pageSize = utils.ClampPageSize(pageSize, 10, 50)
 
 	if err := s.issueMissingCertificates(ctx, userID); err != nil {
 		return nil, err

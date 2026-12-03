@@ -758,9 +758,7 @@ func (s *SessionEvaluationService) listByStudent(ctx context.Context, studentID 
 	if f.Page < 1 {
 		f.Page = 1
 	}
-	if f.PageSize < 1 || f.PageSize > 50 {
-		f.PageSize = 15
-	}
+	f.PageSize = utils.ClampPageSize(f.PageSize, 15, 50)
 	rows, total, stats, err := s.repo.ListByStudent(ctx, studentID, f)
 	if err != nil {
 		return nil, err

@@ -138,8 +138,8 @@ func TestGetMyStudents_PageSizeUpTo200AndClassOnlyHasNoCourseOrProgress(t *testi
 			t.Errorf("page_size %d bị đổi thành %d", size, got.PageSize)
 		}
 	}
-	if got, _ := svc.GetMyStudents(ctx, teacher.ID, 1, 201); got.PageSize != 20 {
-		t.Errorf("page_size 201 vượt trần phải về 20, nhận %d", got.PageSize)
+	if got, _ := svc.GetMyStudents(ctx, teacher.ID, 1, 201); got.PageSize != 200 {
+		t.Errorf("page_size 201 vượt trần phải bị kẹp về trần 200, nhận %d", got.PageSize)
 	}
 
 	got, err := svc.GetMyStudents(ctx, teacher.ID, 1, 200)

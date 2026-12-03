@@ -88,6 +88,7 @@ func (s *ChatService) SendMessage(ctx context.Context, userID uuid.UUID, req dto
 }
 
 func (s *ChatService) GetMessages(ctx context.Context, userID, sessionID uuid.UUID, page, pageSize int) (*dto.ChatMessageListDTO, error) {
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	// V3-6 (issue #58): chi thanh vien phien moi doc duoc lich su chat cua phien do — truoc day
 	// bat ky user dang nhap nao cung doc duoc chat cua bat ky lop nao.
 	if err := s.livestreamSvc.EnsureSessionMember(ctx, sessionID, userID); err != nil {

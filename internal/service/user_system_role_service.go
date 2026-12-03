@@ -11,6 +11,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // ErrSystemRoleNotAssignable: vai trò gán theo tổ chức (xem model.OrgScopedSystemRoleNames) bị gán như vai hệ thống.
@@ -252,9 +253,7 @@ func (s *UserSystemRoleService) GetUsersBySystemRole(
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	// Lay users
 	userSystemRoles, total, err := s.userSystemRoleRepo.FindBySystemRoleID(ctx, systemRoleID, page, pageSize, status)

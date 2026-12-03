@@ -179,9 +179,7 @@ func (r *UserRepository) AdminListUsers(ctx context.Context, filter AdminUserLis
 		page = 1
 	}
 	limit := filter.Limit
-	if limit < 1 || limit > 100 {
-		limit = 20
-	}
+	limit = utils.ClampPageSize(limit, 20, 100)
 
 	query := r.db.WithContext(ctx).Model(&model.User{})
 

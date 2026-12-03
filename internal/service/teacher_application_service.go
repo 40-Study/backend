@@ -10,6 +10,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // Phase 3 duyệt giáo viên đăng ký (2026-09-28) — quyết định #4 (hàng chờ TEACHER_APPLICANT),
@@ -62,9 +63,7 @@ func (s *TeacherApplicationService) List(ctx context.Context, status, keyword st
 	if page < 1 {
 		page = 1
 	}
-	if limit < 1 || limit > 100 {
-		limit = 20
-	}
+	limit = utils.ClampPageSize(limit, 20, 100)
 	rows, total, err := s.repo.List(ctx, repository.TeacherApplicationFilter{
 		Status: status, Keyword: keyword, Page: page, Limit: limit,
 	})

@@ -390,6 +390,8 @@ func (h *LivestreamHandler) GetParticipants(c *fiber.Ctx) error {
 
 	page := c.QueryInt("page", 1)
 	pageSize := c.QueryInt("page_size", 50)
+	// Repo phân trang qua ApplyPagination: phản hồi phải báo đúng page/page_size đã dùng.
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 
 	participants, total, err := h.svc.GetParticipants(c.Context(), userID, isAdmin, id, page, pageSize)
 	if err != nil {

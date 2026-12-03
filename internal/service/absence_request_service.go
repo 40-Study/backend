@@ -13,6 +13,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // AbsenceRequestService — phụ huynh xin phép vắng cho con theo buổi học, giảng viên lớp duyệt (Discord #6, quyết định:
@@ -69,9 +70,7 @@ func absencePaging(page, pageSize int) (int, int) {
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 	return page, pageSize
 }
 

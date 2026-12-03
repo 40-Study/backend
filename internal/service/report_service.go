@@ -9,6 +9,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 type ReportServiceInterface interface {
@@ -106,9 +107,7 @@ func (s *ReportService) ListReports(ctx context.Context, status, reportedType st
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	reports, total, err := s.repo.ListReports(ctx, status, reportedType, page, pageSize)
 	if err != nil {
@@ -165,9 +164,7 @@ func (s *ReportService) GetMyReports(ctx context.Context, reporterID uuid.UUID, 
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	reports, total, err := s.repo.GetReportsByReporter(ctx, reporterID, page, pageSize)
 	if err != nil {

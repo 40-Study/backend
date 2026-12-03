@@ -16,6 +16,7 @@ import (
 	"study.com/v1/internal/model"
 	asynq_queue "study.com/v1/internal/queue/asynq"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 type LivestreamServiceInterface interface {
@@ -523,6 +524,7 @@ func (s *LivestreamService) GetByID(ctx context.Context, userID uuid.UUID, isAdm
 }
 
 func (s *LivestreamService) GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID, classID *uuid.UUID) (*dto.LivestreamListDTO, error) {
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	// F-1 (issue #58 review vong 2): truoc day khong loc theo nguoi goi — bat ky user dang nhap
 	// nao cung liet ke duoc TOAN BO phien cua he thong. Loc thuc su nam o tang repo (mot truy
 	// van, giu dung tinh chinh xac cua phan trang).

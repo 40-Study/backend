@@ -13,6 +13,13 @@ import (
 // TTL đặt ở mức queue (không phải từng message) để message hết hạn theo đúng thứ tự vào, không bị message
 // có TTL dài chặn ở đầu hàng. Exchange phải đã được SetupQueue khai báo.
 func (r *RabbitMQService) SetupDelayQueue(exchange, queue, routingKey, deadLetterKey string, delay time.Duration) error {
+	key := fmt.Sprintf("delay|%s|%s|%s|%s|%s", exchange, queue, routingKey, deadLetterKey, delay)
+	return r.registry.rememberTopology(key, func() error {
+		return r.declareDelayQueue(exchange, queue, routingKey, deadLetterKey, delay)
+	})
+}
+
+func (r *RabbitMQService) declareDelayQueue(exchange, queue, routingKey, deadLetterKey string, delay time.Duration) error {
 	ch, err := r.openChannel()
 	if err != nil {
 		return fmt.Errorf("open delay queue channel: %w", err)

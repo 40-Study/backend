@@ -14,6 +14,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // ErrPaymentRequired: C-06 (audit 260909) — trước đây Enroll ghi danh được khóa trả phí mà
@@ -245,9 +246,7 @@ func (s *EnrollmentService) GetMyEnrollments(ctx context.Context, userID uuid.UU
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	enrollments, total, err := s.enrollmentRepo.GetByUserID(ctx, userID, page, pageSize)
 	if err != nil {
@@ -1156,9 +1155,7 @@ func (s *EnrollmentService) GetCourseEnrollments(ctx context.Context, courseID, 
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	enrollments, total, err := s.enrollmentRepo.GetByCourseID(ctx, courseID, page, pageSize)
 	if err != nil {
