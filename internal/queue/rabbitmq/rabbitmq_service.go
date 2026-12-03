@@ -57,6 +57,8 @@ type RabbitMQService struct {
 	// connection cũ chết cùng nó, nếu không đăng ký lại thì sau reconnect không ai nhận message. Xem
 	// rabbitmq_topology_registry.go.
 	registry topologyRegistry
+	// consumerMu tuần tự hoá ConsumeMessages với restoreAfterReconnect (xem ConsumeMessages).
+	consumerMu sync.Mutex
 
 	// Chờ giữa các lần reconnect thất bại: bắt đầu reconnectBaseDelay, nhân đôi tới reconnectMaxDelay.
 	reconnectBaseDelay time.Duration
@@ -225,6 +227,9 @@ func (r *RabbitMQService) reconnectWithBackoff() chan *amqp.Error {
 			return nil
 		}
 		time.Sleep(delay)
+		if r.closing() {
+			return nil
+		}
 
 		notifyClose, err := r.connect()
 		if err == nil {
@@ -398,21 +403,39 @@ func (r *RabbitMQService) ConsumeMessages(
 	queue string,
 	handler func(context.Context, []byte) error,
 ) error {
-	spec := consumerSpec{ctx: ctx, queue: queue, handler: handler}
+	// consumerMu khoá chung với restoreAfterReconnect: đăng ký + mở consumer là một bước, nên lần phát lại sau reconnect
+	// không thể chạy giữa chừng (bỏ sót consumer vừa mở trên connection cũ, hoặc mở trùng consumer vừa mở trên
+	// connection mới).
+	r.consumerMu.Lock()
+	defer r.consumerMu.Unlock()
+
+	spec := &consumerSpec{ctx: ctx, queue: queue, handler: handler}
+	r.registry.rememberConsumer(spec)
 	if err := r.startConsumer(spec); err != nil {
+		r.registry.forgetConsumer(spec)
 		return err
 	}
-	r.registry.rememberConsumer(spec)
 	return nil
 }
 
 // startConsumer mở channel + Consume cho spec trên connection hiện tại. Khi connection chết, msgs đóng và goroutine
 // thoát; restoreAfterReconnect gọi lại hàm này trên connection mới.
-func (r *RabbitMQService) startConsumer(spec consumerSpec) error {
+// Gọi khi đang giữ consumerMu. Ghi spec.conn = connection consumer đang chạy trên đó.
+func (r *RabbitMQService) startConsumer(spec *consumerSpec) error {
 	ctx, queue, handler := spec.ctx, spec.queue, spec.handler
+	if ctx.Err() != nil {
+		// Consumer đã bị huỷ: không mở lại (tránh xử lý thêm một message sau khi huỷ).
+		return nil
+	}
 
+	r.mu.RLock()
+	conn := r.conn
+	r.mu.RUnlock()
+	if conn == nil || conn.IsClosed() {
+		return fmt.Errorf("open consumer channel: connection not ready")
+	}
 	// Mỗi consumer một channel riêng (xem openChannel); Qos cũng vì thế áp dụng đúng cho riêng consumer này.
-	ch, err := r.openChannel()
+	ch, err := conn.Channel()
 	if err != nil {
 		return fmt.Errorf("open consumer channel: %w", err)
 	}
@@ -436,6 +459,7 @@ func (r *RabbitMQService) startConsumer(spec consumerSpec) error {
 		ch.Close()
 		return err
 	}
+	spec.conn = conn
 
 	// M-05 (audit 260909 vòng 2): bọc SafeGo — panic trong handler(ctx, d.Body) của 1 message
 	// (business logic tuỳ consumer) trước đây sập cả process, kéo theo mọi queue/worker khác

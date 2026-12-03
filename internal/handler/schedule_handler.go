@@ -839,6 +839,8 @@ func (h *ScheduleHandler) GetMyAttendances(c *fiber.Ctx) error {
 
 	page := c.QueryInt("page", 1)
 	pageSize := c.QueryInt("page_size", 20)
+	// Phản hồi báo đúng page/page_size service dùng (GetMyAttendances kẹp 1..50), không phải số client gửi.
+	page, pageSize = utils.ClampPage(page), utils.ClampPageSize(pageSize, 20, 50)
 
 	attendances, total, err := h.service.GetMyAttendances(c.Context(), userID, page, pageSize)
 	if err != nil {

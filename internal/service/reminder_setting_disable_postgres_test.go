@@ -11,6 +11,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 func TestReminderSetting_TatNhacLuuVaTraFalse_Postgres(t *testing.T) {
@@ -112,8 +113,8 @@ func TestReminderSetting_GetTraDuBonLoaiMacDinh_Postgres(t *testing.T) {
 	}
 	for i, rs := range list {
 		if rs.EventType != wantOrder[i] || rs.ID != nil || !rs.IsEnabled ||
-			len(rs.RemindBeforeMinutes) != 1 || rs.RemindBeforeMinutes[0] != 30 ||
-			len(rs.Channels) != 1 || rs.Channels[0] != "push" {
+			len(rs.RemindBeforeMinutes) != 1 || rs.RemindBeforeMinutes[0] != 15 ||
+			len(rs.Channels) != 1 || rs.Channels[0] != "in_app" {
 			t.Errorf("cấu hình %d sai mặc định: %+v", i, rs)
 		}
 	}
@@ -139,5 +140,24 @@ func TestReminderSetting_GetTraDuBonLoaiMacDinh_Postgres(t *testing.T) {
 		if rs.ID != nil || !rs.IsEnabled {
 			t.Errorf("%s chưa lưu phải giữ mặc định: %+v", rs.EventType, rs)
 		}
+	}
+}
+
+// PUT nhận kênh "in_app" (kênh mặc định GET trả về) và GET trả lại đúng giá trị đó.
+func TestReminderSetting_PutNhanKenhInApp_Postgres(t *testing.T) {
+	f := newS2Fixture(t)
+	ctx := context.Background()
+	svc := NewScheduleService(repository.NewScheduleRepository(f.db), repository.NewClassRepository(f.db), repository.NewCourseRepository(f.db), nil, nil)
+	u := f.user("rem-inapp")
+	resp, err := svc.UpdateReminderSetting(ctx, u.ID, dto.UpdateReminderSettingDTO{EventType: "class", RemindBeforeMinutes: []int32{15}, Channels: []string{"in_app"}})
+	if err != nil || len(resp.Channels) != 1 || resp.Channels[0] != "in_app" {
+		t.Fatalf("PUT in_app: %+v err=%v", resp, err)
+	}
+	if errs := utils.ValidateStruct(dto.UpdateReminderSettingDTO{EventType: "class", RemindBeforeMinutes: []int32{15}, Channels: []string{"in_app"}}); len(errs) > 0 {
+		t.Fatalf("validator từ chối channels=[in_app]: %v", errs)
+	}
+	list, err := svc.GetReminderSettings(ctx, u.ID)
+	if err != nil || list[0].EventType != "class" || list[0].ID == nil || list[0].Channels[0] != "in_app" {
+		t.Fatalf("GET sau PUT in_app: %+v err=%v", list, err)
 	}
 }

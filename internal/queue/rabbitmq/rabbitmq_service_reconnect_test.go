@@ -244,3 +244,74 @@ func TestRabbitMQService_ConsumerKeepsReceivingAfterBrokerForcedReconnect(t *tes
 		publishAndExpect(fmt.Sprintf("after-%d", i))
 	}
 }
+
+// queueConsumerCount đọc số consumer của queue qua management API (chờ tới khi số liệu ổn định bằng want).
+func queueConsumerCount(t *testing.T, mgmtURL, queue string) int {
+	t.Helper()
+	cfg := testRabbitConfig()
+	req, _ := http.NewRequest(http.MethodGet, mgmtURL+"/api/queues/"+url.PathEscape(cfg.RabbitMQVHost)+"/"+url.PathEscape(queue), nil)
+	req.SetBasicAuth(cfg.RabbitMQUser, cfg.RabbitMQPassword)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("đọc queue %s: %v", queue, err)
+	}
+	defer resp.Body.Close()
+	var q struct {
+		Consumers int `json:"consumers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&q); err != nil {
+		t.Fatalf("giải mã queue %s: %v", queue, err)
+	}
+	return q.Consumers
+}
+
+// Consumer vừa mở trên connection hiện tại (ConsumeMessages chạy ngay sau connect, trước lượt phát lại) không được
+// bị restoreAfterReconnect mở trùng: trước đây phát lại mở thêm một consumer, hai goroutine cùng tiêu thụ một queue và
+// mọi lần reconnect sau đều nhân đôi.
+func TestRabbitMQService_RestoreSkipsConsumerAlreadyLiveOnCurrentConnection(t *testing.T) {
+	mgmtURL := os.Getenv("RABBITMQ_MGMT_URL")
+	if mgmtURL == "" {
+		t.Skip("RABBITMQ_MGMT_URL chưa đặt: cần management API để đếm consumer")
+	}
+	svc := newReconnectTestService(t)
+
+	suffix := uuid.NewString()[:8]
+	exchange, queue, key := "test.restore."+suffix, "test.restore."+suffix+".q", "test.restore."+suffix+".k"
+	if err := svc.SetupQueue(exchange, queue, key); err != nil {
+		t.Fatalf("SetupQueue: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanup, err := amqp.Dial(buildAMQPURL(testRabbitConfig()))
+		if err != nil {
+			return
+		}
+		defer cleanup.Close()
+		if ch, err := cleanup.Channel(); err == nil {
+			_, _ = ch.QueueDelete(queue, false, false, false)
+			_ = ch.ExchangeDelete(exchange, false, false)
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := svc.ConsumeMessages(ctx, queue, func(context.Context, []byte) error { return nil }); err != nil {
+		t.Fatalf("ConsumeMessages: %v", err)
+	}
+
+	// Lượt phát lại chạy trên đúng connection consumer vừa mở (tình huống ConsumeMessages chen giữa connect và restore).
+	svc.restoreAfterReconnect()
+
+	// Management API cập nhật số liệu theo chu kỳ: chờ số ổn định rồi mới kết luận.
+	deadline := time.Now().Add(15 * time.Second)
+	n := 0
+	for time.Now().Before(deadline) {
+		if n = queueConsumerCount(t, mgmtURL, queue); n >= 1 {
+			time.Sleep(6 * time.Second)
+			n = queueConsumerCount(t, mgmtURL, queue)
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if n != 1 {
+		t.Fatalf("queue có %d consumer, muốn đúng 1 (phát lại không được mở trùng)", n)
+	}
+}

@@ -1056,8 +1056,14 @@ hồi và lần `GET` sau đều là `true`, cả khi tạo mới lẫn khi tắ
 
 **Nhắc lịch `GET /api/reminders/settings` (2026-12-03).** Luôn trả đủ 4 loại theo thứ tự `class`, `livestream`, `assignment`,
 `quiz`. Loại đã lưu trả dòng trong DB (có `id`); loại chưa lưu trả cấu hình mặc định **không có `id`**:
-`{ "event_type", "remind_before_minutes": [30], "channels": ["push"], "is_enabled": true }` (bật giống mặc định khi `PUT`
-tạo mới mà không gửi `is_enabled`). Trước đây user chưa lưu gì nhận `[]`. GET không ghi dòng nào. Dòng mặc định
+`{ "event_type", "remind_before_minutes": [15], "channels": ["in_app"], "is_enabled": true }` (bật giống mặc định khi `PUT`
+tạo mới mà không gửi `is_enabled`). Mặc định này mô tả đúng cái hệ thống đang gửi: `LessonReminderService.Sweep` nhắc
+**cố định** trước 15 phút và lúc bắt đầu cho buổi học, lịch lớp và livestream, qua thông báo trong app (bản ghi hộp thông
+báo + sự kiện WebSocket `notification`; chưa có push thiết bị FCM/APNs).
+
+**Giới hạn hiện tại:** cài đặt nhắc lịch chỉ được **lưu**; bộ gửi (`Sweep`) **chưa đọc** `reminder_settings`, nên đổi
+phút nhắc, kênh hay `is_enabled` chưa đổi việc nhắc thật. Loại `assignment` và `quiz` **chưa có bộ gửi nhắc** nào.
+Kênh `channels` nhận chuỗi tự do (vd `in_app`, `push`, `email`), chưa kiểm theo danh sách. Trước đây user chưa lưu gì nhận `[]`. GET không ghi dòng nào. Dòng mặc định
 **không có field `id`** (chưa có bản ghi); client coi `id` là tuỳ chọn và dùng `event_type` làm khoá. `PUT` một loại sẽ tạo
 dòng thật, các lần `GET` sau trả `id` của nó.
 
