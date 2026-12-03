@@ -1,11 +1,14 @@
 package handler
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
 	"study.com/v1/internal/service"
 )
 
@@ -79,17 +82,35 @@ func (h *WalletHandler) GetTeacherWallet(c *fiber.Ctx) error {
 	return c.JSON(wallet)
 }
 
-// GetTeacherTransactions - GET /api/wallet/teacher/transactions?type=income|refund&page=1&limit=20
+// GetTeacherTransactions - GET /api/wallet/teacher/transactions?type=income|refund&status=<order status>&page=1&limit=20
+// Default scope: entries of completed and refunded orders (money that moved). type=income keeps sale
+// entries, type=refund keeps refund entries (any other value = both, as before). status narrows to
+// one order status (any of model.OrderStatuses, e.g. pending to list unpaid orders).
 func (h *WalletHandler) GetTeacherTransactions(c *fiber.Ctx) error {
 	userID, err := parseUserID(c)
 	if err != nil {
 		return err
 	}
 
-	txType := c.Query("type", "")
+	filter := repository.TeacherTransactionFilter{}
+	switch c.Query("type", "") {
+	case "income":
+		filter.EntryType = repository.TeacherEntrySale
+	case "refund":
+		filter.EntryType = repository.TeacherEntryRefund
+	}
+	if status := c.Query("status", ""); status != "" {
+		if !slices.Contains(model.OrderStatuses, status) {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"code":    "ERR_INVALID_STATUS",
+				"message": "status must be one of the order statuses",
+			})
+		}
+		filter.OrderStatuses = []string{status}
+	}
 	page, limit := parsePagination(c)
 
-	result, err := h.walletService.GetTeacherTransactions(c.Context(), userID, txType, page, limit)
+	result, err := h.walletService.GetTeacherTransactions(c.Context(), userID, filter, page, limit)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"code":    "ERR_GET_TEACHER_TRANSACTIONS",

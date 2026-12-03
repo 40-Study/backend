@@ -264,7 +264,7 @@ func TestQA8_T02_TeacherTransactions_BuyerNameIsFullName(t *testing.T) {
 	}
 	buyerID := order.UserID
 	buyerName := func() string {
-		rows, _, err := repository.NewWalletRepository(f.db).GetTeacherTransactions(teacher, "", 1, 10)
+		rows, _, err := repository.NewWalletRepository(f.db).GetTeacherTransactions(teacher, repository.TeacherTransactionFilter{}, 1, 10)
 		if err != nil || len(rows) != 1 {
 			t.Fatalf("rows=%d err=%v", len(rows), err)
 		}
