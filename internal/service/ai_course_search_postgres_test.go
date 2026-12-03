@@ -96,6 +96,13 @@ func TestAITools_SearchCourses_NeverReturnsPrivateCourses(t *testing.T) {
 	if forChild["for_child"] == nil || len(rows) != 1 || rows[0]["already_enrolled"] != true {
 		t.Fatalf("tìm cho con đã liên kết phải đánh dấu khoá con đang học, nhận %s", aiToolJSON(forChild))
 	}
+	// Liên kết không có can_view_progress: vẫn tìm được cho con nhưng không lộ khoá con đã ghi danh.
+	w.must(w.db.Model(&model.ParentStudentRelation{}).Where("parent_user_id = ?", w.parent.ID).Update("can_view_progress", false).Error)
+	noProgress := w.wantOK(w.call("PARENT", w.parent, "search_courses", args))
+	rows = noProgress["results"].([]map[string]interface{})
+	if len(rows) != 1 || rows[0]["already_enrolled"] != nil {
+		t.Fatalf("thiếu can_view_progress thì không được đánh dấu khoá con đã ghi danh, nhận %s", aiToolJSON(noProgress))
+	}
 }
 
 // aiTestEmbedder đóng vai harness /v1/embed: vector [1,0] cho câu hỏi và văn bản chứa `near`, [0,1] cho phần còn lại.

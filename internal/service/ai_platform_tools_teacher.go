@@ -12,11 +12,23 @@ import (
 // Tool của giảng viên: lớp đang phụ trách và tình hình một lớp. class_id do model gửi luôn được đối chiếu với danh
 // sách lớp mà ClassService trả cho chính giảng viên đó.
 
+// teacherClasses: lớp giảng viên được PHÂN CÔNG (chính hoặc trợ giảng). Lớp chỉ dạy thay một buổi không tính: người
+// dạy thay không có quyền xem sổ điểm hay tình hình cả lớp.
 func (s *AIPlatformToolService) teacherClasses(ctx context.Context, teacherID uuid.UUID) ([]dto.ClassResponseDTO, error) {
 	if s.d.Class == nil {
 		return nil, errAIToolDependency
 	}
-	return s.d.Class.GetMyClasses(ctx, teacherID)
+	all, err := s.d.Class.GetMyClasses(ctx, teacherID, false)
+	if err != nil {
+		return nil, err
+	}
+	assigned := make([]dto.ClassResponseDTO, 0, len(all))
+	for _, c := range all {
+		if c.TeacherRole != sessionRoleSubstitute {
+			assigned = append(assigned, c)
+		}
+	}
+	return assigned, nil
 }
 
 func aiClassRow(c *dto.ClassResponseDTO) map[string]interface{} {

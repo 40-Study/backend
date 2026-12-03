@@ -84,29 +84,34 @@ func (s *AIPlatformToolService) toolMySchedule(ctx context.Context, actor AIActo
 }
 
 // aiEvaluationRows rút gọn phiếu đánh giá buổi học trong `days` ngày gần nhất (mới nhất trước).
-func aiEvaluationRows(list *dto.SessionEvaluationListResponseDTO, since time.Time) []map[string]interface{} {
+// hideScores (phụ huynh thiếu can_view_grades): bỏ MỌI con số chấm điểm và xếp loại, không chỉ điểm hiểu bài.
+// hideLive (phụ huynh thiếu can_view_attendance): bỏ hẳn các buổi học trực tuyến, vì một dòng buổi trực tuyến kèm
+// thời lượng chính là thông tin con có mặt ở buổi đó.
+func aiEvaluationRows(list *dto.SessionEvaluationListResponseDTO, since time.Time, hideScores, hideLive bool) []map[string]interface{} {
 	rows := []map[string]interface{}{}
 	if list == nil {
 		return rows
 	}
 	for _, it := range list.Items {
-		if it.SessionEndedAt.Before(since) {
+		if it.SessionEndedAt.Before(since) || (hideLive && it.SourceType == "live") {
 			continue
 		}
+		hidden := hideScores || it.GradesHidden
 		row := map[string]interface{}{
 			"title": it.SessionTitle, "context": it.ContextTitle, "kind": it.SourceType,
 			"ended_at":         it.SessionEndedAt.In(vnZone).Format("2006-01-02 15:04"),
 			"duration_minutes": it.DurationSeconds / 60, "active_minutes": it.ActiveSeconds / 60,
 			"headline": aiClip(it.Headline, 200), "summary": aiClip(it.Summary, 500),
 		}
-		row["overall_score"], row["performance_band"], row["risk_level"] = it.OverallScore, it.PerformanceBand, it.RiskLevel
-		// Phụ huynh thiếu quyền xem điểm: service đã bỏ điểm hiểu bài và các câu nhận định liên quan; báo rõ để model không suy diễn.
-		if it.GradesHidden {
-			row["comprehension_hidden"] = true
-		}
-		for key, score := range map[string]*int{"focus_score": it.FocusScore, "engagement_score": it.EngagementScore, "comprehension_score": it.ComprehensionScore} {
-			if score != nil {
-				row[key] = *score
+		if hidden {
+			// Báo rõ để model không suy diễn điểm từ phần nhận xét.
+			row["scores_hidden"] = true
+		} else {
+			row["overall_score"], row["performance_band"], row["risk_level"] = it.OverallScore, it.PerformanceBand, it.RiskLevel
+			for key, score := range map[string]*int{"focus_score": it.FocusScore, "engagement_score": it.EngagementScore, "comprehension_score": it.ComprehensionScore} {
+				if score != nil {
+					row[key] = *score
+				}
 			}
 		}
 		if it.LessonID != nil {
@@ -137,7 +142,7 @@ func (s *AIPlatformToolService) toolMyRecentLearning(ctx context.Context, actor 
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]interface{}{"days": days, "since": since.Format(aiToolDateLayout), "study_sessions": aiEvaluationRows(list, since)}
+	out := map[string]interface{}{"days": days, "since": since.Format(aiToolDateLayout), "study_sessions": aiEvaluationRows(list, since, false, false)}
 	if s.d.Schedule != nil {
 		if tt, err := s.timetable(ctx, actor, since, today); err == nil {
 			out["class_sessions"], _ = aiTimetableView(tt)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"log"
 	"strings"
 
@@ -52,6 +53,11 @@ func registerAIRoutes(fiberApp *fiber.App, res *Resources, services *Services, p
 func newAIPlatformToolService(res *Resources, services *Services) *service.AIPlatformToolService {
 	evaluations := service.NewSessionEvaluationService(res.DB, res.Config, res.Redis, repository.NewLearningSessionRepository(res.DB),
 		nil, services.Livestream, services.ParentChild, nil)
+	// Interface chứa con trỏ nil vẫn khác nil: chỉ nối kho tệp khi MinIO thật sự có.
+	var subtitles func(context.Context, string) (string, error)
+	if res.MinioWrapper != nil {
+		subtitles = service.NewAISubtitleFetcher(res.MinioWrapper)
+	}
 	return service.NewAIPlatformToolService(service.AIPlatformToolDeps{
 		DB:              res.DB,
 		ParentStudents:  repository.NewParentStudentRepository(res.DB),
@@ -67,6 +73,7 @@ func newAIPlatformToolService(res *Resources, services *Services) *service.AIPla
 		TeacherProfile:  service.NewPublicTeacherProfileService(repository.NewPublicTeacherProfileRepository(res.DB)),
 		TeacherReach:    repository.NewTeacherReachRepository(res.DB),
 		Embedder:        service.HarnessCourseEmbedder,
-		SubtitleText:    service.NewAISubtitleFetcher(res.Config),
+		SubtitleText:    subtitles,
+		Livestream:      services.Livestream,
 	})
 }

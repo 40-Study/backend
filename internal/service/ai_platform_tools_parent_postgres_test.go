@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"gorm.io/datatypes"
 	"study.com/v1/internal/model"
 )
 
@@ -139,5 +141,77 @@ func TestAITools_RoleTableIsEnforced(t *testing.T) {
 	}
 	if res := w.tools.Call(w.ctx, AIActor{UserID: w.child.ID, Role: "STUDENT"}, "drop_tables", nil); res.OK || res.Error.Code != AIToolNotFound {
 		t.Fatalf("tool lạ phải not_found, nhận %+v", res)
+	}
+}
+
+// Buổi học gần đây của con: thiếu can_view_grades thì không có con số chấm điểm hay xếp loại nào; thiếu
+// can_view_attendance thì buổi học trực tuyến (thông tin con có mặt) không xuất hiện.
+func TestAITools_ChildRecentLearning_HidesScoresAndLivePresenceByLinkFlags(t *testing.T) {
+	w := newAIToolWorld(t)
+	w.link(false, false)
+	w.must(w.db.AutoMigrate(&model.SessionEvaluation{}))
+	score := func(v int) *int { return &v }
+	ended := parentChildNow.Add(-24 * time.Hour)
+	for _, e := range []model.SessionEvaluation{
+		{SourceType: model.SessionEvalSourceVideo, SessionTitle: "Video đệ quy", OverallScore: 91, PerformanceBand: "excellent", RiskLevel: "low",
+			FocusScore: score(93), EngagementScore: score(94), ComprehensionScore: score(95)},
+		{SourceType: model.SessionEvalSourceLive, SessionTitle: "Buổi trực tuyến tối thứ ba", OverallScore: 37, PerformanceBand: "needs_attention",
+			RiskLevel: "high", FocusScore: score(38)},
+	} {
+		e.StudentID, e.SourceSessionID = w.child.ID, uuid.New()
+		e.SessionStartedAt, e.SessionEndedAt, e.DurationSeconds, e.ActiveSeconds = ended.Add(-time.Hour), ended, 3600, 3000
+		e.MetricsJSON, e.TimelineJSON, e.AIAnalysisJSON = datatypes.JSON("{}"), datatypes.JSON("[]"), datatypes.JSON("{}")
+		w.must(w.db.Create(&e).Error)
+	}
+	args := map[string]interface{}{"child_id": w.child.ID.String()}
+	setFlags := func(grades, attendance bool) {
+		w.must(w.db.Model(&model.ParentStudentRelation{}).Where("parent_user_id = ?", w.parent.ID).
+			Updates(map[string]interface{}{"can_view_grades": grades, "can_view_attendance": attendance}).Error)
+	}
+	scoreKeys := []string{"overall_score", "performance_band", "risk_level", "focus_score", "engagement_score", "comprehension_score"}
+	sessions := func() (map[string]interface{}, []map[string]interface{}) {
+		out := w.wantOK(w.call("PARENT", w.parent, "get_child_recent_learning", args))
+		return out, out["study_sessions"].([]map[string]interface{})
+	}
+
+	// Không quyền điểm, không quyền chuyên cần: chỉ còn buổi video, không có điểm.
+	out, rows := sessions()
+	if len(rows) != 1 || rows[0]["kind"] != model.SessionEvalSourceVideo || out["scores_hidden"] != true || out["live_sessions_hidden"] != true {
+		t.Fatalf("thiếu cả hai quyền: chỉ được thấy buổi video và cờ ẩn, nhận %s", aiToolJSON(out))
+	}
+	w.wantNoLeak(out, "Buổi trực tuyến tối thứ ba", "excellent", "needs_attention")
+	for _, key := range scoreKeys {
+		if _, has := rows[0][key]; has {
+			t.Fatalf("thiếu can_view_grades mà vẫn có %s: %s", key, aiToolJSON(rows[0]))
+		}
+	}
+
+	// Có quyền chuyên cần, vẫn không quyền điểm: thấy buổi trực tuyến nhưng không có điểm.
+	setFlags(false, true)
+	out, rows = sessions()
+	if len(rows) != 2 || out["live_sessions_hidden"] != nil || out["scores_hidden"] != true {
+		t.Fatalf("có can_view_attendance phải thấy cả buổi trực tuyến, nhận %s", aiToolJSON(out))
+	}
+	for _, row := range rows {
+		for _, key := range scoreKeys {
+			if _, has := row[key]; has {
+				t.Fatalf("thiếu can_view_grades mà vẫn có %s: %s", key, aiToolJSON(row))
+			}
+		}
+	}
+	w.wantNoLeak(out, "excellent", "needs_attention")
+
+	// Có quyền điểm, không quyền chuyên cần: buổi video có điểm, buổi trực tuyến vẫn ẩn.
+	setFlags(true, false)
+	out, rows = sessions()
+	if len(rows) != 1 || rows[0]["overall_score"] != 91 || rows[0]["performance_band"] != "excellent" || out["scores_hidden"] != nil {
+		t.Fatalf("có can_view_grades phải thấy điểm của buổi video, nhận %s", aiToolJSON(out))
+	}
+	w.wantNoLeak(out, "Buổi trực tuyến tối thứ ba")
+
+	// Đủ hai quyền: thấy hết.
+	setFlags(true, true)
+	if _, rows = sessions(); len(rows) != 2 {
+		t.Fatalf("đủ quyền phải thấy cả hai buổi, nhận %s", aiToolJSON(rows))
 	}
 }

@@ -173,13 +173,14 @@ func (s *AIPlatformToolService) toolSearchCourses(ctx context.Context, actor AIA
 	}
 	out := map[string]interface{}{}
 	learner := actor.UserID
-	youngLearner := false
+	youngLearner, showEnrolled := false, true
 	if args.str("for_child_id") != "" {
-		child, err := s.linkedChild(ctx, actor, args)
+		child, canViewProgress, err := s.linkedChild(ctx, actor, args)
 		if err != nil {
 			return nil, err
 		}
-		learner = child.ID
+		// Khoá con đã ghi danh là tiến độ học của con: chỉ đánh dấu khi liên kết có can_view_progress.
+		learner, showEnrolled = child.ID, canViewProgress
 		forChild := map[string]interface{}{"child_id": child.ID, "name": aiChildName(child)}
 		if child.DateOfBirth != nil {
 			age := aiAgeYears(*child.DateOfBirth, s.now())
@@ -231,7 +232,10 @@ func (s *AIPlatformToolService) toolSearchCourses(ctx context.Context, actor AIA
 		}
 	}
 
-	enrolled := s.enrolledCourseIDs(ctx, learner)
+	enrolled := map[uuid.UUID]bool{}
+	if showEnrolled {
+		enrolled = s.enrolledCourseIDs(ctx, learner)
+	}
 	results := make([]map[string]interface{}, 0, f.limit)
 	for i := range rows {
 		if len(results) == f.limit {
@@ -282,23 +286,25 @@ func (r *aiCourseRow) card(enrolled bool, now time.Time) map[string]interface{} 
 	return card
 }
 
-// linkedChild: con đang liên kết (active) của phụ huynh gọi tool; vai trò khác hoặc chưa liên kết -> not_linked.
-func (s *AIPlatformToolService) linkedChild(ctx context.Context, actor AIActor, args aiToolArgs) (*model.User, error) {
+// linkedChild: con đang liên kết (active) của phụ huynh gọi tool, kèm cờ can_view_progress của liên kết; vai trò khác
+// hoặc chưa liên kết -> not_linked.
+func (s *AIPlatformToolService) linkedChild(ctx context.Context, actor AIActor, args aiToolArgs) (*model.User, bool, error) {
 	childID, err := args.id("for_child_id", "học sinh")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if actor.Role != "PARENT" || s.d.ParentStudents == nil {
-		return nil, aiToolErr(AIToolNotLinked, "Chỉ phụ huynh đã liên kết mới tìm khoá học cho học sinh này.")
+		return nil, false, aiToolErr(AIToolNotLinked, "Chỉ phụ huynh đã liên kết mới tìm khoá học cho học sinh này.")
 	}
-	if _, err := verifyParentChildRelation(ctx, s.d.ParentStudents, actor.UserID, childID); err != nil {
-		return nil, err
+	link, err := verifyParentChildRelation(ctx, s.d.ParentStudents, actor.UserID, childID)
+	if err != nil {
+		return nil, false, err
 	}
 	var child model.User
 	if err := s.d.DB.WithContext(ctx).First(&child, "id = ?", childID).Error; err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &child, nil
+	return &child, link.CanViewProgress, nil
 }
 
 func (s *AIPlatformToolService) enrolledCourseIDs(ctx context.Context, userID uuid.UUID) map[uuid.UUID]bool {

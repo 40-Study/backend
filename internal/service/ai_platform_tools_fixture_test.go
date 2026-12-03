@@ -25,6 +25,8 @@ func newAIToolWorld(t *testing.T) *aiToolWorld {
 	parents, courses, enrollments, classes := repository.NewParentStudentRepository(db), repository.NewCourseRepository(db),
 		repository.NewEnrollmentRepository(db), repository.NewClassRepository(db)
 	evaluations := NewSessionEvaluationService(db, nil, nil, repository.NewLearningSessionRepository(db), nil, nil, w.svc, nil)
+	lessons := NewLessonService(repository.NewLessonRepository(db), repository.NewSectionRepository(db), courses, enrollments)
+	lessons.SetPartnerGate(NewPlatformFeeLock(repository.NewPlatformFeeRepository(db))) // cổng khoá đối tác thật như app
 	tools := NewAIPlatformToolService(AIPlatformToolDeps{
 		DB: db, ParentStudents: parents,
 		ParentDashboard: NewParentDashboardService(parents, repository.NewUserRepository(db), enrollments, repository.NewGradeRepository(db),
@@ -33,11 +35,13 @@ func newAIToolWorld(t *testing.T) *aiToolWorld {
 		Grade:          NewGradeService(repository.NewGradeRepository(db), classes, courses, nil, nil),
 		Evaluations:    evaluations,
 		Course:         NewCourseService(courses, repository.NewCategoryRepository(db), repository.NewTagRepository(db), enrollments),
-		Lesson:         NewLessonService(repository.NewLessonRepository(db), repository.NewSectionRepository(db), courses, enrollments),
+		Lesson:         lessons,
 		Class:          NewClassService(classes, courses, repository.NewTeacherRepository(db), repository.NewStudentRepository(db), parents),
 		ClassSelection: NewClassSelectionService(repository.NewClassSelectionRepository(db), classes),
 		TeacherProfile: NewPublicTeacherProfileService(repository.NewPublicTeacherProfileRepository(db)),
 		TeacherReach:   repository.NewTeacherReachRepository(db),
+		Livestream: NewLivestreamService(repository.NewLivestreamRepository(db), repository.NewParticipantRepository(db),
+			repository.NewAnalyticsRepository(db), classes, courses, enrollments, nil, nil, nil, nil),
 	})
 	tools.now = func() time.Time { return parentChildNow }
 	return &aiToolWorld{parentChildWorld: w, tools: tools}

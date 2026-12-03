@@ -32,8 +32,10 @@ func aiToolUnauthorized(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"code": "ERR_UNAUTHORIZED", "message": "unauthorized"})
 }
 
-// Call handles POST /api/internal/ai-tools/:tool, body {"actor": "<token>", "args": {...}}.
-// 401: chữ ký hoặc actor token sai/hết hạn. 404: tool không có trong hợp đồng. Còn lại luôn 200 với
+// Call handles POST /api/internal/ai-tools/:tool, body {"tool": "<tên tool>", "actor": "<token>", "args": {...}}.
+// Chữ ký chỉ phủ thân request, nên tên tool phải nằm TRONG thân và trùng với :tool trên đường dẫn: một request đã ký
+// cho tool này không phát lại được sang tool khác.
+// 401: chữ ký hoặc actor token sai/hết hạn, hoặc body.tool thiếu/khác đường dẫn. 404: tool không có trong hợp đồng. Còn lại luôn 200 với
 // {"ok":true,"data":...} hoặc {"ok":false,"error":{"code","message"}}.
 func (h *AIPlatformToolHandler) Call(c *fiber.Ctx) error {
 	body := c.BodyRaw() // đúng byte đã ký, không giải nén/biến đổi
@@ -42,6 +44,7 @@ func (h *AIPlatformToolHandler) Call(c *fiber.Ctx) error {
 		return aiToolUnauthorized(c)
 	}
 	var in struct {
+		Tool  string          `json:"tool"`
 		Actor string          `json:"actor"`
 		Args  json.RawMessage `json:"args"`
 	}
@@ -53,6 +56,9 @@ func (h *AIPlatformToolHandler) Call(c *fiber.Ctx) error {
 		return aiToolUnauthorized(c)
 	}
 	tool := c.Params("tool")
+	if in.Tool == "" || in.Tool != tool {
+		return aiToolUnauthorized(c)
+	}
 	if !service.HasAIPlatformTool(tool) {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"code": "ERR_NOT_FOUND", "message": "tool not found"})
 	}

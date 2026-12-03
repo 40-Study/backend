@@ -17,7 +17,7 @@ const AIChatMaxAttachments = 5
 
 var aiChatPageKinds = map[string]string{
 	"home": "trang chủ", "course": "trang khoá học", "lesson": "trang bài học", "video": "trang video bài học",
-	"live_session": "buổi học trực tuyến", "schedule": "trang lịch học", "parent": "khu vực phụ huynh",
+	"learn": "trang học của khoá học", "live_session": "buổi học trực tuyến", "schedule": "trang lịch học", "parent": "khu vực phụ huynh",
 	"parent_child": "trang theo dõi con", "teacher": "khu vực giảng viên", "teacher_class": "trang lớp học của giảng viên",
 	"studio": "AI Studio soạn học liệu", "other": "một trang khác",
 }
@@ -43,10 +43,16 @@ func (s *AIPlatformToolService) ResolveChatContext(ctx context.Context, actor AI
 			kind = "other"
 		}
 		out.Page = map[string]interface{}{"kind": kind, "path": aiChatSafePath(p.Path)}
-		if id, err := uuid.Parse(strings.TrimSpace(p.ID)); err == nil {
-			out.Page["id"] = id.String()
+		// Đối tượng của trang (khoá, bài, buổi, con, lớp) chỉ được nêu tên khi người gọi được xem nó; id không hợp lệ
+		// hoặc của người khác thì trang chỉ còn loại trang, không có id hay tiêu đề.
+		if entity, ok := s.resolveChatPage(ctx, actor, kind, strings.TrimSpace(p.ID)); ok {
+			for k, v := range entity {
+				out.Page[k] = v
+			}
+			parts = append(parts, fmt.Sprintf("Người dùng đang xem: %s «%s» (%s).", aiChatPageKinds[kind], entity["title"], aiChatPageRef(entity)))
+		} else {
+			parts = append(parts, "Người dùng đang mở "+aiChatPageKinds[kind]+".")
 		}
-		parts = append(parts, "Người dùng đang mở "+aiChatPageKinds[kind]+".")
 	}
 	dropped := 0
 	seen := map[string]bool{}
@@ -103,17 +109,7 @@ func (s *AIPlatformToolService) attachmentTitle(ctx context.Context, actor AIAct
 	case "lesson":
 		return s.openableLessonTitle(ctx, actor, id)
 	case "video":
-		// id của video là id nội dung bài học; chấp nhận cả id bài học để client không phải phân biệt.
-		lessonID, title := id, ""
-		if s.d.DB != nil {
-			var row struct {
-				LessonID uuid.UUID
-				Title    *string
-			}
-			if err := s.d.DB.WithContext(ctx).Raw(`SELECT lesson_id, title FROM lesson_contents WHERE id = ? AND type = 'video'`, id).Scan(&row).Error; err == nil && row.LessonID != uuid.Nil {
-				lessonID, title = row.LessonID, aiStrPtr(row.Title)
-			}
-		}
+		lessonID, title := s.videoLesson(ctx, id)
 		lessonTitle, ok := s.openableLessonTitle(ctx, actor, lessonID)
 		if !ok {
 			return "", false
@@ -151,6 +147,22 @@ func (s *AIPlatformToolService) attachmentTitle(ctx context.Context, actor AIAct
 		return aiClip(c.Name, 160), true
 	}
 	return "", false
+}
+
+// videoLesson: id của video là id nội dung bài học (lesson_contents); chấp nhận cả id bài học để client không phải phân
+// biệt. Trả id bài học chứa video và tiêu đề video (rỗng khi id là id bài học).
+func (s *AIPlatformToolService) videoLesson(ctx context.Context, id uuid.UUID) (uuid.UUID, string) {
+	if s.d.DB == nil {
+		return id, ""
+	}
+	var row struct {
+		LessonID uuid.UUID
+		Title    *string
+	}
+	if err := s.d.DB.WithContext(ctx).Raw(`SELECT lesson_id, title FROM lesson_contents WHERE id = ? AND type = 'video'`, id).Scan(&row).Error; err != nil || row.LessonID == uuid.Nil {
+		return id, ""
+	}
+	return row.LessonID, aiStrPtr(row.Title)
 }
 
 // openableLessonTitle: bài mà actor mở học được ngay (đã ghi danh, học thử, chủ khoá, admin).

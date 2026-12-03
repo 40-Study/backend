@@ -4,44 +4,60 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
+	"net/url"
 	"strings"
-	"time"
 
-	"study.com/v1/internal/config"
-	"study.com/v1/internal/storage"
+	"github.com/minio/minio-go/v7"
+	"study.com/v1/internal/hlsauth"
 )
 
 const aiSubtitleMaxBytes = 512 << 10
 
-// NewAISubtitleFetcher trả hàm tải phụ đề .vtt của video bài học thành văn bản thuần. Chỉ tải từ kho tệp của chính hệ
-// thống (URL phải nằm dưới endpoint MinIO nội bộ sau khi quy đổi); URL ngoài bị từ chối để tool không thành đường gọi
-// tới máy chủ tuỳ ý.
-func NewAISubtitleFetcher(cfg *config.Config) func(ctx context.Context, subtitleURL string) (string, error) {
-	if cfg == nil {
+// AISubtitleStore: phần kho tệp mà tool cần để đọc phụ đề (storage.MinioClient thoả).
+type AISubtitleStore interface {
+	GetDefaultBucket() string
+	StatObject(ctx context.Context, bucket, objectKey string) (minio.ObjectInfo, error)
+	GetObject(ctx context.Context, bucket, objectKey string) (io.ReadCloser, error)
+}
+
+// aiSubtitleObjectKey rút khoá object của phụ đề từ subtitle_url. Nhận hai dạng mà hệ thống tự sinh: URL ký
+// "/api/hls/object?key=..." (dạng LessonService trả cho người xem) và URL kho tệp đã lưu trỏ vào bucket video. Khoá
+// phải qua hlsauth.AllowedObjectKey (chỉ tệp .vtt, không có ".."), nên không đọc được video hay tệp khác.
+func aiSubtitleObjectKey(subtitleURL string) (string, bool) {
+	raw := strings.TrimSpace(subtitleURL)
+	if u, err := url.Parse(raw); err == nil && u.Host == "" && u.Path == "/api/hls/object" {
+		key := u.Query().Get("key")
+		return key, hlsauth.AllowedObjectKey(key)
+	}
+	return hlsauth.ObjectKey(raw)
+}
+
+// NewAISubtitleFetcher trả hàm đọc phụ đề .vtt của video bài học thành văn bản thuần. Chỉ đọc đúng một bucket đã cấu
+// hình (bucket video của hệ thống) qua kho tệp, không gọi HTTP tới URL do giảng viên nhập: URL ngoài, bucket khác hay
+// tệp không phải .vtt đều bị từ chối.
+func NewAISubtitleFetcher(store AISubtitleStore) func(ctx context.Context, subtitleURL string) (string, error) {
+	if store == nil {
 		return nil
 	}
-	base := strings.TrimSuffix(storage.InternalObjectURL(cfg, "", ""), "/")
-	base = strings.TrimSuffix(base, "/") + "/"
-	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return func(ctx context.Context, subtitleURL string) (string, error) {
-		internal := storage.InternalizeURL(cfg, strings.TrimSpace(subtitleURL))
-		if !strings.HasPrefix(internal, base) || strings.Contains(internal, "..") {
-			return "", errors.New("subtitle url outside storage")
+		key, ok := aiSubtitleObjectKey(subtitleURL)
+		bucket := store.GetDefaultBucket()
+		if !ok || bucket == "" {
+			return "", errors.New("subtitle is not a stored .vtt object")
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, internal, nil)
+		info, err := store.StatObject(ctx, bucket, key)
 		if err != nil {
 			return "", err
 		}
-		res, err := client.Do(req)
+		if info.Size > aiSubtitleMaxBytes {
+			return "", errors.New("subtitle too large")
+		}
+		reader, err := store.GetObject(ctx, bucket, key)
 		if err != nil {
 			return "", err
 		}
-		defer res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			return "", errors.New("subtitle not readable")
-		}
-		raw, err := io.ReadAll(io.LimitReader(res.Body, aiSubtitleMaxBytes))
+		defer reader.Close()
+		raw, err := io.ReadAll(io.LimitReader(reader, aiSubtitleMaxBytes))
 		if err != nil {
 			return "", err
 		}

@@ -2,7 +2,6 @@ package handler
 
 import (
 	"errors"
-	"strings"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -67,18 +66,20 @@ func aiActiveRole(c *fiber.Ctx) string {
 	return role
 }
 
-// chatRole: vai trò đã xác thực gửi sang AI harness (STUDENT | TEACHER | PARENT | ADMIN). active_role trong JWT là TÊN
-// vai hệ thống, nên quản trị viên mang "SYSTEM_ADMIN": chỉ đổi thành ADMIN khi quyền quản trị còn hiệu lực trong DB.
-// Vai khác bốn vai trên (vd ORG_OWNER) được service coi là STUDENT: chỉ thấy dữ liệu của chính mình.
+// chatRole: vai trò đã xác thực gửi sang AI harness (STUDENT | TEACHER | PARENT | ADMIN). Danh sách ĐÓNG: active_role
+// trong JWT là TÊN vai, và vai của tổ chức do tổ chức tự đặt tên (một tổ chức đặt được vai tên "ADMIN"), nên không
+// tên nào được chuyển nguyên sang. Chỉ đúng ba tên vai hệ thống STUDENT/TEACHER/PARENT đi qua; SYSTEM_ADMIN thành
+// ADMIN khi quyền quản trị còn hiệu lực trong DB; mọi tên khác là STUDENT (chỉ thấy dữ liệu của chính mình).
 func (h *AIHandler) chatRole(c *fiber.Ctx, userID uuid.UUID) string {
-	role := strings.ToUpper(strings.TrimSpace(aiActiveRole(c)))
-	if role == "SYSTEM_ADMIN" {
+	switch role := aiActiveRole(c); role {
+	case "STUDENT", "TEACHER", "PARENT":
+		return role
+	case "SYSTEM_ADMIN":
 		if isAdminActor(c, h.permChecker, userID) {
 			return "ADMIN"
 		}
-		return "STUDENT"
 	}
-	return role
+	return "STUDENT"
 }
 
 // Chat handles POST /api/ai/chat

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/model"
 	"study.com/v1/internal/utils"
 )
 
@@ -22,9 +23,10 @@ const (
 	aiLessonVideoMaxRunes   = 4000
 )
 
-// teachesClassOfLesson: giảng viên đang phụ trách một lớp gắn với khoá chứa bài này (không phải chủ khoá).
-func (s *AIPlatformToolService) teachesClassOfLesson(ctx context.Context, teacherID, lessonID uuid.UUID) bool {
-	if s.d.DB == nil || s.d.Class == nil {
+// teachesActiveClassOfLesson: giảng viên được phân công một lớp ĐANG HOẠT ĐỘNG (status active, chưa qua ngày kết thúc)
+// gắn với khoá chứa bài này. Lớp đã lưu trữ/kết thúc, lớp nháp và lớp chỉ dạy thay không tính.
+func (s *AIPlatformToolService) teachesActiveClassOfLesson(ctx context.Context, teacherID, lessonID uuid.UUID) bool {
+	if s.d.DB == nil {
 		return false
 	}
 	var row struct{ CourseID uuid.UUID }
@@ -33,17 +35,32 @@ func (s *AIPlatformToolService) teachesClassOfLesson(ctx context.Context, teache
 	if err != nil || row.CourseID == uuid.Nil {
 		return false
 	}
-	courseID := row.CourseID
-	classes, err := s.d.Class.GetMyClasses(ctx, teacherID)
+	classes, err := s.teacherClasses(ctx, teacherID)
 	if err != nil {
 		return false
 	}
 	for _, c := range classes {
-		if c.CourseID != nil && *c.CourseID == courseID {
+		if c.CourseID != nil && *c.CourseID == row.CourseID && c.Status == "active" && !c.IsEnded {
 			return true
 		}
 	}
 	return false
+}
+
+// classTeacherLessonContents nạp nội dung bài cho giảng viên của lớp. Chỉ gọi SAU khi LessonService.GetLessonByID đã
+// trả bài (ở trạng thái khoá vì chưa ghi danh) cho chính người này với quyền thường: khi đó khoá đã qua cổng "chưa
+// xuất bản" và cổng khoá đối tác, hai cổng này không bị bỏ qua ở đây.
+func (s *AIPlatformToolService) classTeacherLessonContents(ctx context.Context, lessonID uuid.UUID) ([]dto.LessonContentResponseDTO, error) {
+	var contents []model.LessonContent
+	if err := s.d.DB.WithContext(ctx).Where("lesson_id = ?", lessonID).Order("display_order").Find(&contents).Error; err != nil {
+		return nil, err
+	}
+	out := make([]dto.LessonContentResponseDTO, 0, len(contents))
+	for _, c := range contents {
+		out = append(out, dto.LessonContentResponseDTO{ID: c.ID, LessonID: c.LessonID, Type: c.Type, Title: c.Title,
+			Duration: c.Duration, SubtitleURL: c.SubtitleURL, ArticleBody: c.ArticleBody})
+	}
+	return out, nil
 }
 
 func (s *AIPlatformToolService) toolLessonContent(ctx context.Context, actor AIActor, args aiToolArgs) (interface{}, error) {
@@ -58,11 +75,12 @@ func (s *AIPlatformToolService) toolLessonContent(ctx context.Context, actor AIA
 	if err != nil {
 		return nil, err
 	}
-	if lesson.Locked && actor.Role == "TEACHER" && s.teachesClassOfLesson(ctx, actor.UserID, lessonID) {
-		// Giảng viên của lớp thuộc khoá này đọc bài như người quản lý khoá (không cần ghi danh).
-		if lesson, err = s.d.Lesson.GetLessonByID(ctx, lessonID, actor.UserID, true); err != nil {
+	if lesson.Locked && actor.Role == "TEACHER" && s.teachesActiveClassOfLesson(ctx, actor.UserID, lessonID) {
+		// Giảng viên của lớp đang hoạt động thuộc khoá này đọc được bài để dạy, không cần ghi danh.
+		if lesson.Contents, err = s.classTeacherLessonContents(ctx, lessonID); err != nil {
 			return nil, err
 		}
+		lesson.Locked = false
 	}
 	if lesson.Locked {
 		if aiStrPtr(lesson.LockReason) == LockReasonPreviousIncomplete {

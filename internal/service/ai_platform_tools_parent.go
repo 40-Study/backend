@@ -106,8 +106,8 @@ func (s *AIPlatformToolService) toolChildSchedule(ctx context.Context, actor AIA
 		"upcoming_sessions": upcoming, "weekly_schedule": weekly}, nil
 }
 
-// toolChildRecentLearning: các buổi con vừa học kèm đánh giá. Cần can_view_progress; thiếu can_view_grades thì service
-// đã bỏ phần điểm hiểu bài trước khi trả về.
+// toolChildRecentLearning: các buổi con vừa học kèm đánh giá. Cần can_view_progress (service kiểm). Thiếu
+// can_view_grades thì không có con số chấm điểm nào; thiếu can_view_attendance thì không có buổi học trực tuyến.
 func (s *AIPlatformToolService) toolChildRecentLearning(ctx context.Context, actor AIActor, args aiToolArgs) (interface{}, error) {
 	childID, err := s.childArg(args)
 	if err != nil {
@@ -121,9 +121,24 @@ func (s *AIPlatformToolService) toolChildRecentLearning(ctx context.Context, act
 	if err != nil {
 		return nil, err
 	}
+	if s.d.ParentStudents == nil {
+		return nil, errAIToolDependency
+	}
+	// Đọc cờ quyền của liên kết đang hoạt động (ListForParent ở trên đã từ chối khi thiếu can_view_progress).
+	link, err := verifyParentChildRelation(ctx, s.d.ParentStudents, actor.UserID, childID)
+	if err != nil {
+		return nil, err
+	}
 	since := s.today().AddDate(0, 0, -days)
-	return map[string]interface{}{"child_id": childID, "days": days, "since": since.Format(aiToolDateLayout),
-		"study_sessions": aiEvaluationRows(list, since)}, nil
+	out := map[string]interface{}{"child_id": childID, "days": days, "since": since.Format(aiToolDateLayout),
+		"study_sessions": aiEvaluationRows(list, since, !link.CanViewGrades, !link.CanViewAttendance)}
+	if !link.CanViewGrades {
+		out["scores_hidden"] = true
+	}
+	if !link.CanViewAttendance {
+		out["live_sessions_hidden"] = true
+	}
+	return out, nil
 }
 
 // toolChildGrades: điểm của con; ParentDashboardService từ chối khi thiếu can_view_grades.

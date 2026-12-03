@@ -3,7 +3,9 @@ package service
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"study.com/v1/internal/model"
 )
 
@@ -47,11 +49,49 @@ func TestAITools_LessonContent_EnrollmentGate(t *testing.T) {
 	w.wantOK(w.call("ADMIN", w.other, "get_lesson_content", lessonArgs(paid)))
 	otherTeacher := w.user("t2", "TEACHER")
 	w.wantCode(w.call("TEACHER", otherTeacher, "get_lesson_content", lessonArgs(paid)), AIToolNotEnrolled)
-	// Giảng viên phụ trách lớp gắn với khoá này đọc được dù không phải chủ khoá.
-	class := model.Class{Name: "Lớp Python tối", Status: "active", CourseID: &course.ID}
-	w.must(w.db.Create(&class).Error)
-	w.must(w.db.Create(&model.TeacherClass{TeacherID: otherTeacher.ID, ClassID: class.ID, Role: "assistant"}).Error)
-	w.wantOK(w.call("TEACHER", otherTeacher, "get_lesson_content", lessonArgs(paid)))
+	// Giảng viên được phân công lớp ĐANG HOẠT ĐỘNG gắn với khoá này đọc được dù không phải chủ khoá.
+	assign := func(teacher model.User, class model.Class) {
+		w.must(w.db.Create(&class).Error)
+		w.must(w.db.Create(&model.TeacherClass{TeacherID: teacher.ID, ClassID: class.ID, Role: "assistant"}).Error)
+	}
+	assign(otherTeacher, model.Class{Name: "Lớp Python tối", Status: "active", CourseID: &course.ID})
+	viaClass := w.wantOK(w.call("TEACHER", otherTeacher, "get_lesson_content", lessonArgs(paid)))
+	if !strings.Contains(viaClass["content"].(string), aiPaidLessonSecret) {
+		t.Fatalf("giảng viên của lớp đang hoạt động phải đọc được bài, nhận %s", aiToolJSON(viaClass))
+	}
+	// Lớp đã lưu trữ, lớp nháp, lớp đã qua ngày kết thúc: không mở được bài.
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, class := range map[string]model.Class{
+		"lớp đã lưu trữ":           {Name: "Lớp cũ", Status: "archived", CourseID: &course.ID},
+		"lớp nháp":                 {Name: "Lớp nháp", Status: "draft", CourseID: &course.ID},
+		"lớp đã qua ngày kết thúc": {Name: "Lớp hết hạn", Status: "active", CourseID: &course.ID, EndDate: &past},
+	} {
+		formerTeacher := w.user("t-"+uuid.NewString()[:6], "TEACHER")
+		assign(formerTeacher, class)
+		res := w.call("TEACHER", formerTeacher, "get_lesson_content", lessonArgs(paid))
+		w.wantCode(res, AIToolNotEnrolled)
+		w.wantNoLeak(res, "NOI-DUNG-TRA-PHI")
+		t.Log("đã từ chối:", name)
+	}
+	// Lớp đang hoạt động nhưng khoá chưa xuất bản: cổng "khoá nháp" vẫn giữ, giảng viên của lớp nhận not_found.
+	unpublished := w.course(w.teacher, "Khoá chưa mở", model.CourseStatusDraft, 0)
+	unpublishedLesson := w.lesson(unpublished, "Bài chưa mở", "<p>BAI-CHUA-XUAT-BAN</p>", false)
+	assign(otherTeacher, model.Class{Name: "Lớp của khoá chưa mở", Status: "active", CourseID: &unpublished.ID})
+	gated := w.call("TEACHER", otherTeacher, "get_lesson_content", lessonArgs(unpublishedLesson))
+	w.wantCode(gated, AIToolNotFound)
+	w.wantNoLeak(gated, "BAI-CHUA-XUAT-BAN")
+	// Khoá của đối tác hết hạn phí sàn: cổng khoá đối tác vẫn giữ với giảng viên của lớp.
+	lockedPartner := w.user("t-locked", "TEACHER")
+	lockedCourse := w.course(lockedPartner, "Khoá của đối tác hết hạn", model.CourseStatusPublished, 100000)
+	lockedLesson := w.lesson(lockedCourse, "Bài của đối tác", "<p>BAI-CUA-DOI-TAC-BI-KHOA</p>", false)
+	tier := model.PlatformFeeTier{Target: "TEACHER", Name: "Gói thử", Scale: "nhỏ"}
+	w.must(w.db.Create(&tier).Error)
+	w.must(w.db.Create(&model.PlatformSubscription{OwnerType: "TEACHER", OwnerID: lockedPartner.ID, TierID: tier.ID,
+		PaidUntil: time.Now().Add(-24 * time.Hour)}).Error)
+	assign(otherTeacher, model.Class{Name: "Lớp của khoá đối tác", Status: "active", CourseID: &lockedCourse.ID})
+	partnerGated := w.call("TEACHER", otherTeacher, "get_lesson_content", lessonArgs(lockedLesson))
+	w.wantCode(partnerGated, AIToolUnavailable)
+	w.wantNoLeak(partnerGated, "BAI-CUA-DOI-TAC-BI-KHOA")
 
 	// Bài của khoá chưa xuất bản: người ngoài nhận not_found, kể cả bài đánh dấu học thử.
 	draft := w.course(w.teacher, "Khoá nháp", model.CourseStatusDraft, 0)

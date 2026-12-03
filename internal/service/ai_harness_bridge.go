@@ -267,18 +267,28 @@ func harnessToolLabel(tool string) string {
 		return "Đọc kết quả đã lưu"
 	case "ask_user":
 		return "Đặt câu hỏi làm rõ"
-	case "get_my_schedule", "get_child_schedule":
+	case "get_my_schedule":
 		return "Xem lịch học"
-	case "get_my_recent_learning", "get_child_recent_learning":
+	case "get_my_recent_learning":
 		return "Xem các buổi học gần đây"
-	case "get_my_assignments", "get_child_assignments":
+	case "get_my_assignments":
 		return "Xem bài tập"
-	case "get_my_grades", "get_child_grades":
+	case "get_my_grades":
 		return "Xem điểm số"
-	case "list_my_children", "get_child_overview":
-		return "Xem thông tin học tập của con"
+	case "list_my_children":
+		return "Xem danh sách con đã liên kết"
+	case "get_child_overview":
+		return "Xem tổng quan học tập của con"
+	case "get_child_schedule":
+		return "Xem lịch học của con"
+	case "get_child_recent_learning":
+		return "Xem các buổi học gần đây của con"
+	case "get_child_grades":
+		return "Xem điểm của con"
 	case "get_child_attendance":
-		return "Xem chuyên cần"
+		return "Xem chuyên cần của con"
+	case "get_child_assignments":
+		return "Xem bài tập của con"
 	case "search_courses":
 		return "Tìm khoá học phù hợp"
 	case "get_course_overview":
@@ -287,10 +297,12 @@ func harnessToolLabel(tool string) string {
 		return "Đọc nội dung bài học"
 	case "get_teacher_profile":
 		return "Xem hồ sơ giảng viên"
-	case "get_my_classes", "get_class_insights":
+	case "get_my_classes":
+		return "Xem các lớp đang dạy"
+	case "get_class_insights":
 		return "Xem tình hình lớp học"
 	case "propose_action":
-		return "Đề xuất thao tác để bạn xác nhận"
+		return "Đề xuất thao tác"
 	default:
 		if tool == "" {
 			return "Dùng công cụ"

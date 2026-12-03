@@ -52,8 +52,17 @@ func (h aiToolHTTP) post(tool string, body, signedBody []byte, secret string, ts
 }
 
 func (h aiToolHTTP) signed(tool, actorToken string, args map[string]interface{}) (int, map[string]interface{}) {
-	body, _ := json.Marshal(map[string]interface{}{"actor": actorToken, "args": args})
-	return h.post(tool, body, body, aiToolTestSecret, time.Now(), true)
+	return h.signedAs(tool, tool, actorToken, args)
+}
+
+// signedAs: request ký hợp lệ có body.tool = bodyTool, gửi tới đường dẫn của pathTool.
+func (h aiToolHTTP) signedAs(pathTool, bodyTool, actorToken string, args map[string]interface{}) (int, map[string]interface{}) {
+	payload := map[string]interface{}{"actor": actorToken, "args": args}
+	if bodyTool != "" {
+		payload["tool"] = bodyTool
+	}
+	body, _ := json.Marshal(payload)
+	return h.post(pathTool, body, body, aiToolTestSecret, time.Now(), true)
 }
 
 func TestAIPlatformTools_HTTP_SignatureAndActorToken_Postgres(t *testing.T) {
@@ -82,7 +91,7 @@ func TestAIPlatformTools_HTTP_SignatureAndActorToken_Postgres(t *testing.T) {
 	token := func(user model.User, role string) string {
 		return service.MintAIActorToken(aiToolTestSecret, user.ID, role, "run-1", 2*time.Minute, now)
 	}
-	good, _ := json.Marshal(map[string]interface{}{"actor": token(parent, "PARENT"), "args": map[string]interface{}{}})
+	good, _ := json.Marshal(map[string]interface{}{"tool": "list_my_children", "actor": token(parent, "PARENT"), "args": map[string]interface{}{}})
 
 	// 401: thiếu/sai chữ ký, body bị sửa sau khi ký, timestamp quá cũ.
 	rejected := map[string]func() (int, map[string]interface{}){
@@ -129,6 +138,18 @@ func TestAIPlatformTools_HTTP_SignatureAndActorToken_Postgres(t *testing.T) {
 		if status, body := h.signed("list_my_children", bad, nil); status != 401 || body["ok"] != nil {
 			t.Errorf("%s: muốn 401, nhận %d %v", name, status, body)
 		}
+	}
+
+	// 401: tên tool không nằm trong thân đã ký, hoặc request ký cho tool này bị phát lại sang tool khác.
+	childArgs := map[string]interface{}{"child_id": child.ID.String()}
+	if status, body := h.signedAs("get_child_attendance", "get_child_grades", valid, childArgs); status != 401 || body["ok"] != nil || body["data"] != nil {
+		t.Errorf("phát lại request của get_child_grades sang get_child_attendance: muốn 401 không dữ liệu, nhận %d %v", status, body)
+	}
+	if status, body := h.signedAs("list_my_children", "", valid, nil); status != 401 || body["ok"] != nil {
+		t.Errorf("thân không có tên tool: muốn 401, nhận %d %v", status, body)
+	}
+	if status, body := h.signedAs("run_sql", "list_my_children", valid, nil); status != 401 || body["ok"] != nil {
+		t.Errorf("tên tool trong thân khác đường dẫn (tool lạ): muốn 401, nhận %d %v", status, body)
 	}
 
 	// 404: tool không có trong hợp đồng (chữ ký và token đều hợp lệ).

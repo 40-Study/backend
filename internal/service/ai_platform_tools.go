@@ -73,6 +73,8 @@ type AIPlatformToolDeps struct {
 	ClassSelection  *ClassSelectionService
 	TeacherProfile  *PublicTeacherProfileService
 	TeacherReach    TeacherReachChecker
+	// Livestream kiểm người gọi có là thành viên của buổi học trực tuyến đang mở trên trang chat; nil = bỏ qua trang đó.
+	Livestream *LivestreamService
 	// Embedder trả client embedding hiện hành (nil khi harness tắt); gọi mỗi lần tìm để theo đúng cấu hình đang chạy.
 	Embedder func() aiCourseEmbedder
 	// SubtitleText tải phụ đề (.vtt) của video bài học thành văn bản; nil = không kèm lời thoại video.
@@ -161,9 +163,13 @@ func (s *AIPlatformToolService) Call(ctx context.Context, actor AIActor, tool st
 	return AIToolResult{OK: true, Data: data}
 }
 
-const aiToolUnavailableMessage = "Hệ thống tạm thời chưa lấy được dữ liệu này, bạn thử lại sau nhé."
+const (
+	aiToolUnavailableMessage = "Hệ thống tạm thời chưa lấy được dữ liệu này, bạn thử lại sau nhé."
+	aiToolNotFoundMessage    = "Không tìm thấy nội dung được yêu cầu."
+)
 
-// aiToolErrorFrom đổi lỗi của service sang mã hợp đồng. Lỗi không nhận diện được chỉ ghi loại lỗi vào log (không ghi
+// aiToolErrorFrom đổi lỗi của service sang mã hợp đồng. Lời của lỗi service KHÔNG được chuyển sang model (một lỗi sau
+// này có thể mang chi tiết nội bộ): mỗi mã có câu cố định, trừ ERR_CHILD_PERMISSION_DENIED. Lỗi không nhận diện được chỉ ghi loại lỗi vào log (không ghi
 // nội dung, id hay tham số) và trả "unavailable".
 func aiToolErrorFrom(tool string, err error) *AIToolError {
 	var toolErr *AIToolError
@@ -176,21 +182,22 @@ func aiToolErrorFrom(tool string, err error) *AIToolError {
 		case known.Code == childNotLinkedCode:
 			return aiToolErr(AIToolNotLinked, "Tài khoản của bạn chưa liên kết với học sinh này.")
 		case known.Code == childPermissionDeniedCode:
+			// Mã duy nhất được chuyển nguyên lời: câu do ParentDashboardService viết cho phụ huynh (thiếu quyền nào).
 			return aiToolErr(AIToolPermissionDenied, known.Message)
 		case known == ErrPartnerLocked:
 			return aiToolErr(AIToolUnavailable, "Nội dung này đang tạm khoá, bạn thử lại sau nhé.")
 		case known.Status == http.StatusNotFound:
-			return aiToolErr(AIToolNotFound, known.Message)
+			return aiToolErr(AIToolNotFound, aiToolNotFoundMessage)
 		case known.Status == http.StatusForbidden:
 			return aiToolErr(AIToolPermissionDenied, "Bạn không có quyền xem thông tin này.")
 		case known.Status == http.StatusBadRequest:
-			return aiToolErr(AIToolInvalidArgs, known.Message)
+			return aiToolErr(AIToolInvalidArgs, "Thông tin yêu cầu chưa hợp lệ, bạn kiểm tra lại giúp nhé.")
 		}
 	}
 	switch {
 	case errors.Is(err, ErrCourseHidden), errors.Is(err, ErrClassNotFound), errors.Is(err, ErrTeacherPublicProfileNotFound),
 		errors.Is(err, ErrLessonNotInCourse), errors.Is(err, gorm.ErrRecordNotFound):
-		return aiToolErr(AIToolNotFound, "Không tìm thấy nội dung được yêu cầu.")
+		return aiToolErr(AIToolNotFound, aiToolNotFoundMessage)
 	case errors.Is(err, ErrNotClassMember), errors.Is(err, ErrNotClassTeacher):
 		return aiToolErr(AIToolPermissionDenied, "Bạn không có quyền xem thông tin của lớp này.")
 	case errors.Is(err, ErrLessonLocked):
