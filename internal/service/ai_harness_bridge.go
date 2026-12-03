@@ -777,7 +777,7 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 		"skills":           input.Skills,
 		"current_artifact": input.Current,
 	}
-	if token := studioPlatformActor(client.Secret(), teacher, input.RequestID, time.Now()); token != "" {
+	if token := studioPlatformActor(client.Secret(), teacher, studioCallerIsAdmin(workspace), input.RequestID, time.Now()); token != "" {
 		payload["platform_actor"] = token // công cụ quản lý lớp của giảng viên gọi ngược cổng tool (ai_platform_tools_teacher_manage.go)
 	}
 	if ws := studioWorkspacePayload(ctx, workspace, teacher, input.LessonID, input.Prompt, input.LessonIDs...); ws != nil {

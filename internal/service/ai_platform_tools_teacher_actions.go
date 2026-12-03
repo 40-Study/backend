@@ -19,7 +19,6 @@ const (
 	aiActionOpenClass      = "open_class"
 	aiActionOpenGrading    = "open_grading"
 	aiActionOpenAbsences   = "open_absence_requests"
-	aiAbsenceLookupLimit   = 100
 )
 
 // validateTeacherAction trả thẻ hợp lệ cho các kind của giảng viên; kind khác hoặc vai trò khác -> false.
@@ -105,20 +104,16 @@ func (s *AIPlatformToolService) teachesStudent(ctx context.Context, teacherID, s
 	return err == nil && n > 0
 }
 
-// teacherAbsenceRequest tìm đơn `id` trong các đơn mà ListForTeacher (đã kiểm quyền theo lớp) trả cho giảng viên.
+// teacherAbsenceRequest tra đơn `id` trực tiếp qua service (service tự kiểm quyền theo lớp của buổi). status "pending"
+// nghĩa là thẻ duyệt/từ chối: cần đúng quyền ghi như Review và đơn còn chờ; status rỗng là thẻ chỉ mở trang đơn.
 func (s *AIPlatformToolService) teacherAbsenceRequest(ctx context.Context, actor AIActor, id uuid.UUID, status string) (dto.AbsenceRequestDTO, bool) {
 	if s.manage.Absences == nil {
 		return dto.AbsenceRequestDTO{}, false
 	}
-	list, err := s.manage.Absences.ListForTeacher(ctx, actor.UserID, false, nil, status, 1, aiAbsenceLookupLimit)
-	if err != nil {
+	req, err := s.manage.Absences.GetForTeacher(ctx, actor.UserID, false, id, status == "pending")
+	if err != nil || req == nil || (status != "" && req.Status != status) {
 		return dto.AbsenceRequestDTO{}, false
 	}
-	for _, r := range list.Items {
-		if r.ID == id {
-			r.Reason = strings.TrimSpace(r.Reason)
-			return r, true
-		}
-	}
-	return dto.AbsenceRequestDTO{}, false
+	req.Reason = strings.TrimSpace(req.Reason)
+	return *req, true
 }

@@ -34,6 +34,7 @@ type AITeacherManageDeps struct {
 
 type aiManageAbsences interface {
 	ListForTeacher(ctx context.Context, actorID uuid.UUID, isAdmin bool, classID *uuid.UUID, status string, page, pageSize int) (*dto.AbsenceRequestListDTO, error)
+	GetForTeacher(ctx context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID, forReview bool) (*dto.AbsenceRequestDTO, error)
 }
 
 // SetTeacherManage nối các service của nhóm công cụ quản lý (gọi một lần lúc khởi tạo app).

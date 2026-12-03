@@ -128,9 +128,11 @@ func (s *AIPlatformToolService) toolTeacherAnalytics(ctx context.Context, actor 
 		if err != nil {
 			return nil, err
 		}
-		out := map[string]interface{}{"kind": "livestream", "livestream": stream}
-		if people, err := s.manage.Analytics.GetParticipantAnalytics(ctx, id, actor.UserID, false); err == nil {
-			out["participants"] = people
+		out := map[string]interface{}{"kind": "livestream", "livestream": map[string]interface{}{"session_id": stream.SessionID,
+			"peak_viewers": stream.PeakViewers, "total_viewers": stream.TotalViewers, "total_messages": stream.TotalMessages,
+			"avg_watch_time_secs": stream.AvgWatchTimeSecs}}
+		if people, err := s.manage.Analytics.GetParticipantAnalytics(ctx, id, actor.UserID, false); err == nil && people != nil {
+			out["participants"] = map[string]interface{}{"active_count": people.ActiveCount, "total_joined": people.TotalJoined, "by_role": people.ByRole}
 		}
 		return out, nil
 	}
@@ -142,5 +144,7 @@ func (s *AIPlatformToolService) toolTeacherAnalytics(ctx context.Context, actor 
 	if err != nil {
 		return nil, err
 	}
-	return map[string]interface{}{"kind": "assignment", "assignment": stats}, nil
+	return map[string]interface{}{"kind": "assignment", "assignment": map[string]interface{}{"assignment_id": stats.AssignmentID,
+		"total_submissions": stats.TotalSubmissions, "accepted_count": stats.AcceptedCount, "acceptance_rate": stats.AcceptanceRate,
+		"avg_execution_time": stats.AvgExecutionTime, "avg_memory_used": stats.AvgMemoryUsed, "difficulty": stats.Difficulty, "success_rate_by_level": stats.SuccessRateByLevel}}, nil
 }

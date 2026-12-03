@@ -223,6 +223,33 @@ func (s *AbsenceRequestService) ListForTeacher(ctx context.Context, actorID uuid
 	return s.list(ctx, repository.AbsenceRequestFilter{ClassIDs: classIDs, Status: status}, page, pageSize)
 }
 
+// GetForTeacher tìm đúng một đơn theo id (không phân trang, không giới hạn số đơn mới nhất). Quyền = quyền xem danh sách của lớp
+// của buổi (ListForTeacher); forReview=true đòi thêm quyền ghi và lớp chưa lưu trữ, tức đúng điều kiện của Review. Không thấy
+// đơn hoặc không đủ quyền đều trả errAbsenceRequestNotFound.
+func (s *AbsenceRequestService) GetForTeacher(ctx context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID, forReview bool) (*dto.AbsenceRequestDTO, error) {
+	row, err := s.repo(s.db).FindByID(ctx, requestID)
+	if err != nil {
+		return nil, fmt.Errorf("load absence request: %w", err)
+	}
+	if row == nil {
+		return nil, errAbsenceRequestNotFound
+	}
+	classID := row.Session.ClassID
+	if forReview {
+		err = ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, s.authz, actorID, classID, isAdmin)
+	} else {
+		err = ensureClassManageOrNotFound(ctx, s.classRepo, s.courseRepo, actorID, classID, isAdmin)
+	}
+	if err != nil {
+		if errors.Is(err, ErrClassNotFound) || errors.Is(err, ErrNotClassTeacher) {
+			return nil, errAbsenceRequestNotFound
+		}
+		return nil, classAccessErr(err)
+	}
+	out := toAbsenceRequestDTO(row)
+	return &out, nil
+}
+
 // Review duyệt (approve=true) hoặc từ chối đơn. Quyền = quyền GHI điểm danh của lớp của buổi (giảng viên lớp, chủ khoá,
 // người tạo lớp, chủ tổ chức, admin) và lớp chưa lưu trữ — cùng luật với điểm danh buổi (ScheduleService).
 func (s *AbsenceRequestService) Review(ctx context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID, approve bool, note string) (*dto.AbsenceRequestDTO, error) {

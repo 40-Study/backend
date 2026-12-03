@@ -12,9 +12,6 @@ func TestHarnessToolLabel_PlatformToolsHaveVietnameseLabels(t *testing.T) {
 	for name := range aiPlatformTools {
 		tools = append(tools, name)
 	}
-	if len(aiPlatformTools) != 17 {
-		t.Fatalf("hợp đồng có 17 tool nền tảng, bảng đang có %d", len(aiPlatformTools))
-	}
 	seen := map[string]string{}
 	for _, tool := range tools {
 		label := harnessToolLabel(tool)

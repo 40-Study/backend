@@ -210,3 +210,31 @@ func TestAITools_Manage_TeacherActionsOnlyForOwnTargets(t *testing.T) {
 		t.Fatal("đơn đã duyệt: chỉ còn thẻ mở trang")
 	}
 }
+
+// Thẻ duyệt/từ chối tra đơn theo id: đơn cũ vẫn có thẻ dù đã có hàng chục đơn mới hơn, và lớp đã lưu trữ thì không có thẻ duyệt.
+func TestAITools_Manage_AbsenceCardsLookUpByIDNotByRecentPage(t *testing.T) {
+	w := newAIToolWorld(t)
+	w.withManage()
+	class := w.class("Lớp Sử 8A", "active", nil)
+	oldest := w.session(class, 1, ictDay(12, 3), "")
+	oldReq := model.AbsenceRequest{ParentUserID: w.parent.ID, StudentUserID: w.child.ID, SessionID: oldest.ID, Reason: "Con ốm", Status: "pending"}
+	w.must(w.db.Create(&oldReq).Error)
+	w.must(w.db.Model(&oldReq).Update("created_at", time.Now().Add(-72*time.Hour)).Error)
+	for n := 2; n < 62; n++ {
+		s := w.session(class, n, ictDay(12, 3).AddDate(0, 0, n), "")
+		w.must(w.db.Create(&model.AbsenceRequest{ParentUserID: w.parent.ID, StudentUserID: w.child.ID, SessionID: s.ID, Reason: "Việc nhà", Status: "pending"}).Error)
+	}
+	propose := func(kind string, id uuid.UUID) int {
+		out := map[string]interface{}{"actions": []interface{}{map[string]interface{}{"kind": kind, "target_id": id.String()}}}
+		return len(w.tools.ValidateActions(w.ctx, AIActor{UserID: w.teacher.ID, Role: "TEACHER"}, out))
+	}
+	for _, kind := range []string{"approve_absence_request", "reject_absence_request", "open_absence_requests"} {
+		if propose(kind, oldReq.ID) != 1 {
+			t.Fatalf("%s: đơn cũ nhất của giảng viên vẫn phải có thẻ", kind)
+		}
+	}
+	w.must(w.db.Model(&model.Class{}).Where("id = ?", class.ID).Update("status", "archived").Error)
+	if propose("approve_absence_request", oldReq.ID) != 0 || propose("reject_absence_request", oldReq.ID) != 0 {
+		t.Fatal("lớp đã lưu trữ: không có thẻ duyệt/từ chối vì Review sẽ từ chối")
+	}
+}
