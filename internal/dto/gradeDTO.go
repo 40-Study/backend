@@ -14,7 +14,7 @@ import (
 type CreateGradeColumnDTO struct {
 	Name         string  `json:"name" validate:"required,min=1,max=100"`
 	GradeType    string  `json:"grade_type" validate:"required,oneof=assignment quiz midterm final attendance participation project other"`
-	Weight       float64 `json:"weight" validate:"required,gt=0"`
+	Weight       float64 `json:"weight" validate:"required,gt=0,lte=1"` // phân số: 0.3 = 30%
 	MaxScore     float64 `json:"max_score,omitempty"`
 	DisplayOrder int     `json:"display_order"`
 	IsRequired   *bool   `json:"is_required,omitempty"`
@@ -23,7 +23,7 @@ type CreateGradeColumnDTO struct {
 type UpdateGradeColumnDTO struct {
 	Name         *string  `json:"name" validate:"omitempty,min=1,max=100"`
 	GradeType    *string  `json:"grade_type" validate:"omitempty,oneof=assignment quiz midterm final attendance participation project other"`
-	Weight       *float64 `json:"weight" validate:"omitempty,gt=0"`
+	Weight       *float64 `json:"weight" validate:"omitempty,gt=0,lte=1"`
 	MaxScore     *float64 `json:"max_score" validate:"omitempty,gt=0"`
 	DisplayOrder *int     `json:"display_order"`
 	IsRequired   *bool    `json:"is_required"`

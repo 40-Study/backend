@@ -43,8 +43,9 @@ var (
 	ErrGradeColumnMaxChangeHasGrades = errors.New("column already has grades; changing max_score keeps the entered scores as they are, resend with force=true to confirm")
 	// ErrGradeColumnDeleteHasGrades: xoá cột đang có điểm (409). Xoá điểm trước, hoặc giữ cột.
 	ErrGradeColumnDeleteHasGrades = errors.New("column has grades; delete or move them before deleting the column")
-	// ErrGradeColumnWeightNotPositive: trọng số cột phải > 0 (400).
-	ErrGradeColumnWeightNotPositive = errors.New("weight must be greater than 0")
+	// ErrGradeColumnWeightOutOfRange: trọng số cột là PHÂN SỐ trong (0, 1] (0.3 = 30%) (400). Gửi 30/70 trước đây tràn
+	// cột decimal(5,4) và thành 500. Câu tiếng Việt vì web/mobile hiện thẳng cho giảng viên.
+	ErrGradeColumnWeightOutOfRange = errors.New("Trọng số cột phải lớn hơn 0 và không quá 1 (vd 0.3 = 30%).")
 )
 
 // Mã lỗi máy đọc được cho client (trường "code" của body lỗi).
