@@ -124,7 +124,7 @@ func (s *TeacherLeaveReviewService) List(ctx context.Context, actorID uuid.UUID,
 		return nil, apperr.BadRequestCode(ErrTeacherLeaveInvalidStatus, "Trạng thái lọc không hợp lệ. Dùng một trong: "+strings.Join(model.TeacherLeaveStatuses, ", ")+".")
 	}
 	page, pageSize = absencePaging(page, pageSize)
-	f := repository.TeacherLeaveReviewFilter{ReviewerID: actorID, Status: status, AllClasses: isAdmin}
+	f := repository.TeacherLeaveReviewFilter{ReviewerID: actorID, Status: status, AllClasses: isAdmin && classID == nil}
 	if classID != nil {
 		class, err := s.classRepo.GetByID(ctx, *classID)
 		if err != nil {
@@ -140,13 +140,13 @@ func (s *TeacherLeaveReviewService) List(ctx context.Context, actorID uuid.UUID,
 		if !ok {
 			return nil, apperr.NotFound("Không tìm thấy lớp học.")
 		}
-		f.ClassID = classID
+		f.ClassIDs = []uuid.UUID{*classID}
 	} else if !isAdmin {
-		managed, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID)
+		ids, err := s.reviewableClassIDs(ctx, actorID, status)
 		if err != nil {
-			return nil, fmt.Errorf("load managed organizations: %w", err)
+			return nil, err
 		}
-		f.ManagedOrgIDs = managed
+		f.ClassIDs = ids
 	}
 	rows, total, err := s.repo.ListForReview(ctx, f, page, pageSize)
 	if err != nil {
@@ -157,6 +157,28 @@ func (s *TeacherLeaveReviewService) List(ctx context.Context, actorID uuid.UUID,
 		items[i] = toTeacherLeaveRequestDTO(&rows[i])
 	}
 	return &dto.TeacherLeaveRequestListDTO{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
+}
+
+// reviewableClassIDs: lớp có đơn mà actorID (không phải admin) duyệt được — ĐÚNG luật leaveDecider: phần vai trên lớp lọc bằng
+// SQL (ReviewCandidateClassIDs), rồi bỏ lớp đang khoá phí sàn (leaveDecider từ chối người không phải admin trên lớp đó). Nhờ
+// vậy danh sách không bao giờ hiện đơn mà GET/duyệt trả 404/403. Lớp đã lưu trữ VẪN hiện: vẫn xem và từ chối được (chỉ duyệt bị 409).
+func (s *TeacherLeaveReviewService) reviewableClassIDs(ctx context.Context, actorID uuid.UUID, status string) ([]uuid.UUID, error) {
+	managed, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID)
+	if err != nil {
+		return nil, fmt.Errorf("load managed organizations: %w", err)
+	}
+	candidates, err := s.repo.ReviewCandidateClassIDs(ctx, actorID, managed, status)
+	if err != nil {
+		return nil, fmt.Errorf("load reviewable classes: %w", err)
+	}
+	locked := classesPartnerLocked(ctx, candidates)
+	ids := make([]uuid.UUID, 0, len(candidates))
+	for _, id := range candidates {
+		if !locked[id] {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 func (s *TeacherLeaveReviewService) Get(ctx context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID) (*dto.TeacherLeaveRequestDTO, error) {
@@ -171,8 +193,8 @@ func (s *TeacherLeaveReviewService) Get(ctx context.Context, actorID uuid.UUID, 
 // Approve duyệt đơn. Người dạy thay = req.SubstituteTeacherID nếu có (người duyệt chọn/đổi), không thì người giảng viên đã
 // đề xuất; có thể không có ai (duyệt nghỉ mà không giao buổi cho người khác, buổi giữ nguyên các giảng viên còn lại).
 //
-// Thứ tự: quyền -> lớp chưa lưu trữ -> người dạy thay hợp lệ (đọc, ngoài transaction) -> transaction: khoá theo người dạy thay,
-// khoá dòng buổi, kiểm buổi còn dạy được/không trùng lịch/không đè người dạy thay khác, gán người dạy thay, rồi đổi đơn có điều kiện
+// Thứ tự: quyền -> lớp chưa lưu trữ -> người dạy thay hợp lệ (đọc, ngoài transaction, để báo lỗi sớm) -> transaction: khoá theo
+// người dạy thay, kiểm lại lớp chưa lưu trữ và người dạy thay hợp lệ dưới khoá FOR SHARE, khoá dòng buổi, kiểm buổi còn dạy được/không trùng lịch/không đè người dạy thay khác, gán người dạy thay, rồi đổi đơn có điều kiện
 // status = pending. Bất kỳ bước nào trong transaction thất bại thì buổi cũng không bị đổi.
 func (s *TeacherLeaveReviewService) Approve(ctx context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID, req dto.ReviewTeacherLeaveRequestDTO) (*dto.TeacherLeaveRequestDTO, error) {
 	row, class, err := s.loadForDecision(ctx, actorID, isAdmin, requestID)
@@ -212,6 +234,32 @@ func (s *TeacherLeaveReviewService) Approve(ctx context.Context, actorID uuid.UU
 		}
 		if sess == nil || sess.Status == model.SessionCancelled {
 			return errLeaveSessionGone
+		}
+		// Kiểm lại trong transaction, dưới khoá, những gì đã kiểm ở trên (lớp lưu trữ, người dạy thay hợp lệ): giữa lúc đọc và
+		// lúc ghi, lớp có thể vừa bị lưu trữ hoặc người dạy thay vừa bị thu hồi vai/rời tổ chức. Khoá FOR SHARE bắt các thao
+		// tác đó chờ transaction này xong. Khoá buổi trước, lớp sau (luồng ghi buổi cũng khoá dòng buổi trước) để giảm khả
+		// năng chờ vòng tròn; nếu Postgres vẫn phát hiện deadlock thì transaction này bị huỷ nguyên vẹn, không ghi dở.
+		classStatus, found, err := tx.ClassStatusForShare(ctx, class.ID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errLeaveRequestNotFound
+		}
+		if classStatus == classStatusArchived {
+			return classAccessErr(ErrClassArchived)
+		}
+		if chosen != nil {
+			isTeacher, isMember, err := tx.SubstituteEligibleForShare(ctx, *chosen, class.OrganizationID)
+			if err != nil {
+				return err
+			}
+			if !isTeacher {
+				return apperr.BadRequestCode(ErrTeacherLeaveSubstituteCode, "Người dạy thay phải là một giảng viên.")
+			}
+			if !isMember {
+				return apperr.BadRequestCode(ErrTeacherLeaveSubstituteCode, "Người dạy thay phải là thành viên của tổ chức sở hữu lớp.")
+			}
 		}
 		if effectiveSessionStatus(sess, now) == model.SessionCompleted {
 			return apperr.ConflictCode(ErrTeacherLeaveSessionEndedCode, "Buổi học đã kết thúc, không duyệt được đơn xin nghỉ. Hãy từ chối đơn này.")

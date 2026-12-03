@@ -66,9 +66,16 @@ func (s *AbsenceRequestService) repo(db *gorm.DB) *repository.AbsenceRequestRepo
 	return repository.NewAbsenceRequestRepository(db)
 }
 
+// maxListPage: trần số trang của các danh sách đơn (xin phép vắng, xin nghỉ). page cực lớn làm (page-1)*page_size tràn int
+// thành OFFSET âm/vô nghĩa; quá trần thì kẹp về trần (trang đó vốn rỗng), cùng cách kẹp page_size.
+const maxListPage = 10000
+
 func absencePaging(page, pageSize int) (int, int) {
 	if page < 1 {
 		page = 1
+	}
+	if page > maxListPage {
+		page = maxListPage
 	}
 	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 	return page, pageSize

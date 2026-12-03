@@ -2312,7 +2312,9 @@ hay chủ lớp. Lớp của đối tác hết hạn phí sàn: chỉ admin hệ
 
 - **Danh sách**: không gửi `class_id` = đơn của mọi lớp người gọi duyệt được (admin: mọi lớp chưa xoá); gửi `class_id` = chỉ lớp
   đó (lớp không tồn tại hoặc người gọi không duyệt được: `404 ERR_NOT_FOUND`). Đơn của chính người gọi không bao giờ có trong
-  danh sách. Mới nhất trước.
+  danh sách. Danh sách dùng đúng luật quyền duyệt từng đơn: lớp đang khoá phí sàn không hiện với người không phải admin; lớp
+  đã lưu trữ vẫn hiện (xem và từ chối được, chỉ duyệt bị `409`). Mới nhất trước. `page` lớn hơn 10000 được kẹp về 10000 (áp
+  dụng chung cho `/api/me/leave-requests` và danh sách đơn xin phép vắng).
 - **Một đơn**: như `/api/me/leave-requests` (`{ id, teacher_id, teacher_name, session_id, class_id, class_name, session_number,
   session_date, start_time, end_time, reason, status, substitute_teacher_id?, substitute_teacher_name?, review_note?,
   reviewed_by?, reviewed_at?, created_at, updated_at }`).
@@ -2328,6 +2330,8 @@ hay chủ lớp. Lớp của đối tác hết hạn phí sàn: chỉ admin hệ
   viên (system role TEACHER active), với lớp tổ chức phải là thành viên active của tổ chức (không miễn cho admin), và không có
   buổi khác chưa huỷ trùng giờ mà họ đang dạy (buổi họ dạy thay, hoặc buổi của lớp họ được phân công mà không có người khác dạy
   thay và họ không có đơn nghỉ đã duyệt). Hai lần duyệt giao cùng một người cho hai buổi trùng giờ được xếp hàng, chỉ một lần lọt.
+  Lớp chưa lưu trữ và người dạy thay hợp lệ được kiểm lại trong transaction duyệt (khoá `FOR SHARE`), nên lưu trữ lớp hay thu hồi
+  vai/rời tổ chức chạy cùng lúc không lọt.
 - **Từ chối**: đơn sang `rejected` kèm lý do; được cả khi lớp đã lưu trữ hoặc buổi đã huỷ/kết thúc (chỉ đóng đơn). Người dạy thay
   đề xuất trong đơn giữ nguyên để tra cứu, buổi không đổi.
 - **Đồng thời**: đổi trạng thái là UPDATE có điều kiện `status = 'pending'`, nên duyệt hai lần, duyệt và từ chối, hay duyệt và
