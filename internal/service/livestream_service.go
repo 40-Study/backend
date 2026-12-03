@@ -1254,6 +1254,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 			CanSubscribe:      ptrBool(canSubscribe),
 			CanPublishData:    ptrBool(canPublishData),
 			ValidFor:          tokenTTL,
+		Attributes:        participantAttributes(role),
 		})
 		if err != nil {
 			return nil, err
@@ -1292,6 +1293,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		CanSubscribe:      ptrBool(canSubscribe),
 		CanPublishData:    ptrBool(canPublishData),
 		ValidFor:          tokenTTL,
+		Attributes:        participantAttributes(role),
 	})
 	if err != nil {
 		return nil, err
@@ -1424,11 +1426,11 @@ func (s *LivestreamService) LockWhiteboard(ctx context.Context, actorID uuid.UUI
 	}
 
 	session.Settings.WhiteboardLocked = locked
+	// Gộp vào metadata hiện có thay vì ghi đè: phòng còn các khoá khác (vd ai_notes) không được mất.
 	settingsJSON, _ := json.Marshal(session.Settings)
-	updateReq := dto.UpdateRoomMetadataDTO{
-		Metadata: string(settingsJSON),
-	}
-	if _, err := s.livekitSvc.UpdateRoomMetadata(ctx, session.RoomName, updateReq); err != nil {
+	var settingsPatch map[string]any
+	_ = json.Unmarshal(settingsJSON, &settingsPatch)
+	if _, err := s.updateRoomMetadataMerged(ctx, session.RoomName, settingsPatch); err != nil {
 		return livekitCallFailure(s.cfg, "khoá/mở bảng trắng", session.RoomName, err)
 	}
 

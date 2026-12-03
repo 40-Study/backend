@@ -22,6 +22,7 @@ import (
 type chapterHarness struct {
 	mu       sync.Mutex
 	payloads map[int]map[string]interface{}
+	profiles []string
 	calls    map[int]int
 	delay    time.Duration
 	reply    func(idx int) interface{}
@@ -39,13 +40,15 @@ func startChapterHarness(t *testing.T, delay time.Duration, reply func(idx int) 
 			return
 		}
 		var in struct {
-			Payload map[string]interface{} `json:"payload"`
+			Payload          map[string]interface{} `json:"payload"`
+			ReasoningProfile string                 `json:"reasoning_profile"`
 		}
 		_ = json.Unmarshal(body, &in)
 		idx := int(in.Payload["chapter_index"].(float64))
 		h.mu.Lock()
 		h.calls[idx]++
 		h.payloads[idx] = in.Payload
+		h.profiles = append(h.profiles, in.ReasoningProfile)
 		h.mu.Unlock()
 		time.Sleep(h.delay)
 		_ = json.NewEncoder(w).Encode(h.reply(idx))
@@ -206,9 +209,16 @@ func TestStudyAssist_ChaptersTriggerAtEachFiveMinuteBoundary(t *testing.T) {
 			t.Fatalf("chapter %d content not normalized: %+v", i, c)
 		}
 	}
-	// Payload đúng contract: đúng 5 khóa, materials là chuỗi, segments mang trường người nói.
+	// Payload đúng contract: đúng 6 khóa (kèm is_final=false cho chương cuộn), materials là chuỗi, segments mang trường người nói.
 	p := h.payloads[1]
-	if len(p) != 5 || p["chapter_index"].(float64) != 1 || p["window_start"].(float64) != 300 || p["window_end"].(float64) != 600 || p["materials"] != "Slide đệ quy" {
+	h.mu.Lock()
+	for _, profile := range h.profiles {
+		if profile != "FAST" {
+			t.Fatalf("reasoning_profile = %q, want FAST", profile)
+		}
+	}
+	h.mu.Unlock()
+	if len(p) != 6 || p["is_final"] != false || p["chapter_index"].(float64) != 1 || p["window_start"].(float64) != 300 || p["window_end"].(float64) != 600 || p["materials"] != "Slide đệ quy" {
 		t.Fatalf("payload: %+v", p)
 	}
 	segs := p["segments"].([]interface{})
@@ -317,5 +327,88 @@ func TestDueChapterIndexes(t *testing.T) {
 	}
 	if got := dueChapterIndexes(300 * 100); len(got) != studyChapterMaxPerTrigger || got[len(got)-1] != 99 {
 		t.Fatalf("cap/newest: %v", got)
+	}
+}
+
+func TestStudyAssist_FinalizeLectureChaptersClosesThePartialWindow(t *testing.T) {
+	h := startChapterHarness(t, 0, okChapter)
+	svc, _ := studyTestService(t)
+	key, scope := liveKey(t)
+	save := func(from, to float64) {
+		t.Helper()
+		if _, err := svc.SaveContext(context.Background(), key, StudyContextUpdate{StudyScope: scope, Append: true, Segments: []StudySegment{{Start: from, End: to, Text: fmt.Sprintf("lời %.0f", from)}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chapters := func() []StudyChapterSummary {
+		lec, _ := svc.LoadContext(context.Background(), key)
+		return lec.Chapters
+	}
+
+	save(0, 300)
+	save(300, 450) // chương 0 khép, còn đoạn dở dang [300, 450]
+	waitFor(t, "rolling chapter 0", func() bool { return len(chapters()) == 1 })
+	if h.callCount(1) != 0 {
+		t.Fatal("partial window summarized before finalize")
+	}
+	if err := svc.FinalizeLectureChapters(context.Background(), scope); err != nil {
+		t.Fatal(err)
+	}
+	got := chapters()
+	if len(got) != 2 || got[1].Index != 1 || got[1].Start != 300 || got[1].End != 450 {
+		t.Fatalf("final chapter must end where the transcript ends: %+v", got)
+	}
+	p := h.payloads[1]
+	if p["is_final"] != true || p["window_start"].(float64) != 300 || p["window_end"].(float64) != 450 || h.payloads[0]["is_final"] != false {
+		t.Fatalf("final payload: %+v / rolling: %+v", p, h.payloads[0])
+	}
+	// Gọi lại không tạo thêm; transcript dài thêm thì chương cuối được tạo lại tới mốc mới.
+	if err := svc.FinalizeLectureChapters(context.Background(), scope); err != nil || h.callCount(1) != 1 {
+		t.Fatalf("repeat finalize: err=%v calls=%d", err, h.callCount(1))
+	}
+	save(450, 520)
+	if err := svc.FinalizeLectureChapters(context.Background(), scope); err != nil || h.callCount(1) != 2 || chapters()[1].End != 520 {
+		t.Fatalf("extended finalize: err=%v calls=%d chapters=%+v", err, h.callCount(1), chapters())
+	}
+}
+
+func TestStudyAssist_FinalizeOnBoundaryHasNoPartialAndCatchesUpMissingChapters(t *testing.T) {
+	h := startChapterHarness(t, 0, okChapter)
+	svc, _ := studyTestService(t)
+	key, scope := liveKey(t)
+	// Một lần lưu duy nhất (như VOD): 600 s, chưa chương nào chạy xong vì finalize chạy đồng bộ ngay.
+	raw, _ := json.Marshal(StudyLectureContext{Segments: []StudySegment{{Start: 0, End: 300, Text: "a"}, {Start: 300, End: 600, Text: "b"}}})
+	if err := svc.rdb.Set(context.Background(), studyContextKey(key), raw, time.Hour).Err(); err != nil { // ghi thẳng: không kích hoạt chương cuộn
+		t.Fatal(err)
+	}
+	if err := svc.FinalizeLectureChapters(context.Background(), scope); err != nil {
+		t.Fatal(err)
+	}
+	lec, _ := svc.LoadContext(context.Background(), key)
+	if len(lec.Chapters) != 2 || h.totalCalls() != 2 {
+		t.Fatalf("chapters=%d calls=%d", len(lec.Chapters), h.totalCalls())
+	}
+	for _, p := range h.payloads {
+		if p["is_final"] != false {
+			t.Fatalf("no partial window exists, nothing may be final: %+v", p)
+		}
+	}
+}
+
+func TestStudyAssist_FinalizeWithoutTranscriptOrSummarizerIsANoop(t *testing.T) {
+	restore := aiharness.SetDefault(aiharness.Config{})
+	defer restore()
+	svc, _ := studyTestService(t)
+	_, scope := liveKey(t)
+	if err := svc.FinalizeLectureChapters(context.Background(), scope); err != nil {
+		t.Fatalf("empty session: %v", err)
+	}
+	scope2 := StudyScope{SessionID: uuid.NewString()}
+	k2, _ := StudyScopeKey(scope2, uuid.Nil)
+	if _, err := svc.SaveContext(context.Background(), k2, StudyContextUpdate{StudyScope: scope2, Append: true, Segments: []StudySegment{{Start: 0, End: 450, Text: "a"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.FinalizeLectureChapters(context.Background(), scope2); err != nil {
+		t.Fatalf("no summarizer: %v", err)
 	}
 }

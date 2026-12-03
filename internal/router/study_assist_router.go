@@ -28,3 +28,11 @@ func SetupStudyAssistRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Cli
 func SetupStudyTranscriptIngestRoute(api fiber.Router, h *handler.StudyTranscriptIngestHandler) {
 	api.Post("/internal/study-assist/transcript-ingest", middleware.MaxBodyBytes(512<<10), h.Ingest)
 }
+
+// SetupStudyAINotesRoutes đăng ký bật/tắt ghi chú AI cả phòng (note-taker). Có auth; quyền điều hành do service kiểm.
+func SetupStudyAINotesRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Client, h *handler.StudyAINotesHandler) {
+	auth := middleware.AuthMiddleware(cfg, rdb)
+	origin := middleware.SameOriginRequired(cfg.ResolvedAllowedOrigins())
+	api.Get("/study-assist/rooms/:roomName/ai-notes", auth, aiUserRateLimit(rdb, "rl:study:ainotes-get", 30), h.Get)
+	api.Post("/study-assist/rooms/:roomName/ai-notes", origin, middleware.MaxBodyBytes(1<<10), auth, aiUserRateLimit(rdb, "rl:study:ainotes-set", 20), h.Set)
+}
