@@ -662,14 +662,14 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 			tracker.publish(de)
 		}
 	}, &out)
-	if err == nil && out.Artifact == nil {
-		err = errors.New("no artifact")
-	}
-	if err == nil && out.Artifact.Kind != input.Output {
-		err = errors.New("artifact kind mismatch")
-	}
-	if err == nil {
-		err = ValidateTeachingArtifact(out.Artifact)
+	if err == nil && out.Artifact != nil {
+		if out.Artifact.Kind != input.Output {
+			err = errors.New("artifact kind mismatch")
+		} else {
+			err = ValidateTeachingArtifact(out.Artifact)
+		}
+	} else if err == nil && strings.TrimSpace(out.Message) == "" {
+		err = errors.New("empty response")
 	}
 	if err != nil {
 		logHarness(harnessFlowStudio, err)
@@ -677,11 +677,15 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 		return nil, false
 	}
 	message := strings.TrimSpace(out.Message)
-	if message == "" {
+	if message == "" && out.Artifact != nil {
 		message = "Đã tạo bản nháp. Hãy kiểm tra nội dung và đáp án trước khi sử dụng."
 	}
 	duration := time.Since(started).Milliseconds()
-	tracker.publish(DesignEvent{Phase: "completed", EventType: "done", Status: "completed", Title: "Hoàn tất", LatencyMs: duration, Data: map[string]interface{}{"title": out.Artifact.Title, "kind": out.Artifact.Kind}})
+	doneData := map[string]interface{}{"mode": "chat"}
+	if out.Artifact != nil {
+		doneData = map[string]interface{}{"title": out.Artifact.Title, "kind": out.Artifact.Kind}
+	}
+	tracker.publish(DesignEvent{Phase: "completed", EventType: "done", Status: "completed", Title: "Hoàn tất", LatencyMs: duration, Data: doneData})
 	steps, thinking := tracker.snapshot()
 	return &DesignAgentResult{Message: message, Artifact: out.Artifact, Thinking: thinking, Steps: steps, DurationMs: duration}, true
 }

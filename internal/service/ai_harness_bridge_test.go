@@ -256,4 +256,16 @@ func TestHarnessStudioStreamsEventsAndValidatesArtifact(t *testing.T) {
 	if _, ok := s.runHarnessStudio(context.Background(), uuid.NewString(), DesignRequest{RequestID: "rq2", Output: "slides", Count: 1}, nil, newDesignTracker("rq2", nil)); ok {
 		t.Fatal("artifact of the wrong kind must not be accepted")
 	}
+	// Direct Q&A reply without artifact is accepted as conversational chat.
+	chatResult, _ := json.Marshal(map[string]interface{}{"ok": true, "result": map[string]interface{}{"message": "Props là dữ liệu truyền từ component cha xuống con.", "artifact": nil}})
+	startHarness(t, "studio", map[string]func(http.ResponseWriter){
+		"studio": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: ai.result\ndata: %s\n\n", chatResult)
+		},
+	})
+	chatRes, chatOK := s.runHarnessStudio(context.Background(), uuid.NewString(), DesignRequest{RequestID: "rq3", Output: "slides", Count: 5, Prompt: "Props là gì?"}, nil, newDesignTracker("rq3", nil))
+	if !chatOK || chatRes.Artifact != nil || !strings.Contains(chatRes.Message, "Props") {
+		t.Fatalf("expected direct chat answer without artifact, got %+v %v", chatRes, chatOK)
+	}
 }
