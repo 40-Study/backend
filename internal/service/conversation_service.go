@@ -13,6 +13,7 @@ import (
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
 	"study.com/v1/internal/socket"
+	"study.com/v1/internal/utils"
 )
 
 type ConversationServiceInterface interface {
@@ -121,6 +122,7 @@ func NewConversationService(
 // ============================================================================
 
 func (s *ConversationService) ListConversations(ctx context.Context, userID uuid.UUID, page, pageSize int) (*dto.ConversationListResponse, error) {
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	conversations, total, err := s.convRepo.ListByUserID(ctx, userID, page, pageSize)
 	if err != nil {
 		return nil, err
@@ -385,6 +387,7 @@ func (s *ConversationService) DeleteMessage(ctx context.Context, userID, convID,
 }
 
 func (s *ConversationService) ListMessages(ctx context.Context, userID, convID uuid.UUID, page, pageSize int) (*dto.MessageListResponse, error) {
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	if err := s.requireParticipant(ctx, convID, userID); err != nil {
 		return nil, err
 	}
@@ -517,6 +520,7 @@ func (s *ConversationService) RemoveReaction(ctx context.Context, userID, convID
 // ============================================================================
 
 func (s *ConversationService) SearchMessages(ctx context.Context, userID uuid.UUID, keyword string, convID *uuid.UUID, page, pageSize int) (*dto.MessageListResponse, error) {
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	messages, total, err := s.messageRepo.Search(ctx, userID, keyword, convID, page, pageSize)
 	if err != nil {
 		return nil, err

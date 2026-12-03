@@ -4,6 +4,7 @@ package service
 // nên client tưởng đã đủ và bỏ sót đơn. Nay page_size lớn hơn tối đa bị kẹp về 50. Postgres thật qua service.
 
 import (
+	"context"
 	"testing"
 )
 
@@ -30,6 +31,27 @@ func TestAbsenceRequestList_PageSizeLonBiKepVe50KhongVe20_Postgres(t *testing.T)
 		if list.PageSize != c.wantPageSize || len(list.Items) != c.wantItems || list.Total != n {
 			t.Errorf("page_size=%d: nhận page_size=%d items=%d total=%d, muốn page_size=%d items=%d total=%d",
 				c.pageSize, list.PageSize, len(list.Items), list.Total, c.wantPageSize, c.wantItems, n)
+		}
+	}
+}
+
+// Danh sách phân trang qua ApplyPagination phải báo page/limit ĐÃ DÙNG, không phải giá trị client xin: limit=500
+// trước đây trả về "limit": 500 trong khi truy vấn chỉ lấy 100 dòng.
+func TestGroupList_MetadataBaoPageSizeDaKep_Postgres(t *testing.T) {
+	e := newS6GroupEnv(t)
+	cases := []struct{ page, limit, wantPage, wantLimit int }{
+		{1, 500, 1, 100},
+		{0, 0, 1, 20},
+		{2, 30, 2, 30},
+	}
+	for _, c := range cases {
+		list, err := e.groups.ListGroups(context.Background(), nil, "", "", c.page, c.limit)
+		if err != nil {
+			t.Fatalf("ListGroups(%d, %d): %v", c.page, c.limit, err)
+		}
+		if list.Page != c.wantPage || list.Limit != c.wantLimit {
+			t.Errorf("ListGroups(page=%d, limit=%d) báo page=%d limit=%d, muốn page=%d limit=%d",
+				c.page, c.limit, list.Page, list.Limit, c.wantPage, c.wantLimit)
 		}
 	}
 }

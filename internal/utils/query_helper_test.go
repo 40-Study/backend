@@ -39,3 +39,18 @@ func TestClampPageSize_KepVeToiDaKhongVeMacDinh(t *testing.T) {
 		}
 	}
 }
+
+// NormalizePagination phải trả đúng cặp (page, pageSize) mà ApplyPagination dùng, để service báo metadata khớp.
+func TestNormalizePagination_KhopApplyPagination(t *testing.T) {
+	cases := []struct{ page, size, wantPage, wantSize int }{
+		{0, 0, 1, 20},
+		{2, 50, 2, 50},
+		{3, 500, 3, 100},
+		{MaxPage + 5, -1, MaxPage, 20},
+	}
+	for _, c := range cases {
+		if p, s := NormalizePagination(c.page, c.size); p != c.wantPage || s != c.wantSize {
+			t.Errorf("NormalizePagination(%d, %d) = (%d, %d), muốn (%d, %d)", c.page, c.size, p, s, c.wantPage, c.wantSize)
+		}
+	}
+}

@@ -1057,12 +1057,16 @@ hồi và lần `GET` sau đều là `true`, cả khi tạo mới lẫn khi tắ
 **Nhắc lịch `GET /api/reminders/settings` (2026-12-03).** Luôn trả đủ 4 loại theo thứ tự `class`, `livestream`, `assignment`,
 `quiz`. Loại đã lưu trả dòng trong DB (có `id`); loại chưa lưu trả cấu hình mặc định **không có `id`**:
 `{ "event_type", "remind_before_minutes": [30], "channels": ["push"], "is_enabled": true }` (bật giống mặc định khi `PUT`
-tạo mới mà không gửi `is_enabled`). Trước đây user chưa lưu gì nhận `[]`. GET không ghi dòng nào.
+tạo mới mà không gửi `is_enabled`). Trước đây user chưa lưu gì nhận `[]`. GET không ghi dòng nào. Dòng mặc định
+**không có field `id`** (chưa có bản ghi); client coi `id` là tuỳ chọn và dùng `event_type` làm khoá. `PUT` một loại sẽ tạo
+dòng thật, các lần `GET` sau trả `id` của nó.
 
 **Phân trang `page_size` / `limit` (2026-12-03).** Giá trị lớn hơn tối đa của API nay bị **kẹp về tối đa** (thường 50 hoặc
 100) thay vì rơi về mặc định (20, hoặc 10 với thảo luận); thiếu hoặc < 1 vẫn dùng mặc định. Ví dụ
 `GET /api/absence-requests?page_size=100` trả tối đa 50 dòng với `page_size: 50`, không còn âm thầm trả 20. Client đọc
-`page_size`/`total` trong phản hồi để biết có cần gọi trang tiếp.
+`page_size`/`total` trong phản hồi để biết có cần gọi trang tiếp. Metadata `page`/`page_size` (hoặc `limit`) trong phản hồi là
+giá trị **đã kẹp, thật sự dùng cho truy vấn**, không phải giá trị client gửi (vd `GET /api/livestream?page_size=500` báo
+`page_size: 100`; nhóm, hội thoại/tin nhắn, chat và người tham gia livestream cũng vậy).
 
 **Đăng nhập (2026-12-03).** Object `user` trong mọi phản hồi đăng nhập (`/auth/login`, OAuth, `/auth/select-role`,
 `/auth/switch-role`, chọn/đổi hồ sơ và tổ chức, nhánh `needs_role_registration`) có cùng các field như `GET /auth/me`,

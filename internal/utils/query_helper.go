@@ -34,10 +34,22 @@ func ClampPageSize(pageSize, defaultSize, maxSize int) int {
 	return pageSize
 }
 
+// Mặc định/tối đa của ApplyPagination.
+const (
+	DefaultPageSize = 20
+	MaxPageSize     = 100
+)
+
+// NormalizePagination trả đúng (page, pageSize) mà ApplyPagination sẽ dùng. Service phân trang qua ApplyPagination
+// phải gọi hàm này TRƯỚC rồi dùng kết quả cho cả truy vấn lẫn page/page_size trong phản hồi, để metadata khớp số
+// dòng thật (không báo page_size 200 khi chỉ trả 100 dòng).
+func NormalizePagination(page, pageSize int) (int, int) {
+	return ClampPage(page), ClampPageSize(pageSize, DefaultPageSize, MaxPageSize)
+}
+
 // ApplyPagination applies OFFSET and LIMIT to a query.
 func ApplyPagination(query *gorm.DB, page, pageSize int) *gorm.DB {
-	page = ClampPage(page)
-	pageSize = ClampPageSize(pageSize, 20, 100)
+	page, pageSize = NormalizePagination(page, pageSize)
 	offset := (page - 1) * pageSize
 	return query.Offset(offset).Limit(pageSize)
 }
