@@ -15,6 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/constants"
+	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/utils"
 )
 
@@ -42,6 +43,7 @@ func TestOpenDesignRoutesAuthAndConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := fiber.New()
+	app.Use(middleware.ErrorResponseFormat()) // như app thật: mọi lỗi phải ra dạng {code, message}
 	SetupOpenDesignRoutes(app.Group("/api"), cfg, rdb, nil)
 	for _, tc := range []struct {
 		method, path, body, auth, origin string
@@ -77,6 +79,15 @@ func TestOpenDesignRoutesAuthAndConfiguration(t *testing.T) {
 		res.Body.Close()
 		if res.StatusCode != tc.status {
 			t.Errorf("%s %s got %d want %d: %s", tc.method, tc.path, res.StatusCode, tc.status, raw)
+		}
+		if tc.status >= 400 {
+			var failure struct{ Code, Message string }
+			if json.Unmarshal(raw, &failure) != nil || failure.Code == "" || failure.Message == "" {
+				t.Errorf("%s %s: error body without code and message: %s", tc.method, tc.path, raw)
+			}
+		}
+		if tc.auth == studentToken && !strings.Contains(string(raw), "chỉ dành cho giáo viên và quản trị viên") {
+			t.Errorf("role refusal lost its reason: %s", raw)
 		}
 		if strings.HasSuffix(tc.path, "/status") && tc.status == 200 {
 			var body struct {
