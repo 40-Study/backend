@@ -20,7 +20,6 @@ func TestFinalGradeOverride_KiemTraDiemChuVaGPA(t *testing.T) {
 		ok   bool
 	}{
 		{"điểm chữ hợp lệ", dto.UpdateFinalGradeDTO{LetterGrade: str(" B+ ")}, true},
-		{"điểm chữ chỉ khoảng trắng", dto.UpdateFinalGradeDTO{LetterGrade: str("   ")}, false},
 		{"điểm chữ quá 5 ký tự", dto.UpdateFinalGradeDTO{LetterGrade: str("ABCDEF")}, false},
 		{"GPA biên 0 và 4", dto.UpdateFinalGradeDTO{GPA: f64(4)}, true},
 		{"GPA âm", dto.UpdateFinalGradeDTO{GPA: f64(-0.1)}, false},
@@ -42,6 +41,12 @@ func TestFinalGradeOverride_KiemTraDiemChuVaGPA(t *testing.T) {
 			}
 		})
 	}
+	t.Run("điểm chữ chỉ khoảng trắng là bỏ sửa tay", func(t *testing.T) {
+		req := dto.UpdateFinalGradeDTO{LetterGrade: str("   ")}
+		if err := validateFinalGradeOverride(&req); err != nil || req.LetterGrade != nil || !req.LetterGradeCleared {
+			t.Fatalf("err=%v req=%+v, muốn như gửi \"\": không lỗi, LetterGradeCleared", err, req)
+		}
+	})
 }
 
 func TestFinalGradeOverride_DatCoKhiSuaVaTinhLaiKhiBoSuaTay(t *testing.T) {

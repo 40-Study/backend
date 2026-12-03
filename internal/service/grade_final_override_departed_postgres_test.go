@@ -140,3 +140,43 @@ func TestGradeFinalize_NguoiDaRoiLopKhongCoTongKetVaKhongChiemHang(t *testing.T)
 		t.Fatalf("GET sau chốt: %+v, muốn chỉ học viên còn học, đã chốt, hạng 1", fgs)
 	}
 }
+
+func TestGradeFinal_NguoiRoiLopRoiQuayLaiDuocXepHangLaiVaGiuSuaTay(t *testing.T) {
+	g := newGradebookEnv(t)
+	col := g.column(t, "Cuối kỳ", "final", 1, 10)
+	back := g.enroll(t, "back", "active")
+	for _, sc := range []struct {
+		id    uuid.UUID
+		score float64
+	}{{g.student.ID, 7}, {back.ID, 9}} {
+		if _, err := g.gs.CreateGrade(g.ctx, g.class.ID, g.teacher, dto.CreateGradeDTO{StudentID: sc.id.String(), ColumnID: col.ID.String(), Score: gradeF64(sc.score)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fg := g.finalOf(t, back.ID)
+	letter := "A+"
+	if _, err := g.gs.UpdateFinalGrade(g.ctx, g.class.ID, fg.ID, g.teacher, dto.UpdateFinalGradeDTO{LetterGrade: &letter, GPA: gradeF64(4)}); err != nil {
+		t.Fatal(err)
+	}
+
+	g.leaveClass(t, back.ID)
+	if stay := g.finalOf(t, g.student.ID); stay.Rank == nil || *stay.Rank != 1 {
+		t.Fatalf("khi người 9 điểm đã rời: hạng %v, muốn 1", stay.Rank)
+	}
+	if row := g.finalRow(t, back.ID); row == nil || row.Rank != nil || !row.LetterGradeOverridden {
+		t.Fatalf("dòng của người đã rời: %+v, muốn còn dòng, rank NULL, giữ cờ sửa tay", row)
+	}
+
+	// Quay lại lớp: được tính và xếp hạng lại, vẫn giữ điểm chữ/GPA sửa tay; người kia lùi về hạng 2.
+	if err := g.f.db.Model(&model.StudentClass{}).Where("student_id = ? AND class_id = ?", back.ID, g.class.ID).Update("status", "active").Error; err != nil {
+		t.Fatal(err)
+	}
+	again := g.finalOf(t, back.ID)
+	if again.ID != fg.ID || again.Rank == nil || *again.Rank != 1 || again.LetterGrade == nil || *again.LetterGrade != "A+" ||
+		again.GPA == nil || again.GPA.String() != "4" || !again.LetterGradeOverridden || !again.GPAOverridden {
+		t.Fatalf("quay lại lớp: %+v, muốn cùng dòng %s, hạng 1, A+/4 sửa tay", again, fg.ID)
+	}
+	if stay := g.finalOf(t, g.student.ID); stay.Rank == nil || *stay.Rank != 2 {
+		t.Fatalf("người còn học sau khi bạn quay lại: hạng %v, muốn 2", stay.Rank)
+	}
+}
