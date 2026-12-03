@@ -812,7 +812,7 @@ phiên và cũng không phải GV của lớp/instructor của khoá chứa lớ
   Phiên của lớp đã xoá mềm không còn hiện với học viên (cùng luật với timetable), cũng như ở
   `GET /api/parent/children/:childId/live-sessions` của phụ huynh; chủ buổi, giảng viên của lớp và instructor của khoá vẫn thấy.
 - `GET /api/livestream?status=&page=&page_size=` phân trang sẵn: `{ data, total, page, page_size }`, `page_size` 1-100
-  (ngoài khoảng về 20), xếp `created_at` giảm dần với `id` phá hoà nên các trang không lặp/sót khi nhiều buổi tạo cùng lúc.
+  (thiếu hoặc < 1 về 20, lớn hơn 100 kẹp về 100), xếp `created_at` giảm dần với `id` phá hoà nên các trang không lặp/sót khi nhiều buổi tạo cùng lúc.
   Web cần lấy hết buổi đã kết thúc thì đọc `total` và gọi các trang tiếp theo (`page=2, 3, ...`).
 - `class_id=<uuid>` (tuỳ chọn) chỉ lấy buổi của một lớp, cùng phân trang/`total` (trang lớp dùng tham số này thay vì
   tải 100 buổi rồi lọc ở web). Chỉ thu hẹp trong phạm vi quyền ở trên: lớp người gọi không dạy/học trả danh sách rỗng.
@@ -1054,6 +1054,20 @@ trước đây bị lưu và trả thành `true` (cột mặc định `true`); n
 hồi và lần `GET` sau đều là `true`, cả khi tạo mới lẫn khi tắt cấu hình đang bật). Không gửi `is_enabled`: cấu hình mới được bật, cấu hình đã có **giữ nguyên** trạng thái đang lưu (không tự bật lại).
 `id` trong phản hồi là id thật của dòng (dòng cũ khi cập nhật).
 
+**Nhắc lịch `GET /api/reminders/settings` (2026-12-03).** Luôn trả đủ 4 loại theo thứ tự `class`, `livestream`, `assignment`,
+`quiz`. Loại đã lưu trả dòng trong DB (có `id`); loại chưa lưu trả cấu hình mặc định **không có `id`**:
+`{ "event_type", "remind_before_minutes": [30], "channels": ["push"], "is_enabled": true }` (bật giống mặc định khi `PUT`
+tạo mới mà không gửi `is_enabled`). Trước đây user chưa lưu gì nhận `[]`. GET không ghi dòng nào.
+
+**Phân trang `page_size` / `limit` (2026-12-03).** Giá trị lớn hơn tối đa của API nay bị **kẹp về tối đa** (thường 50 hoặc
+100) thay vì rơi về mặc định (20, hoặc 10 với thảo luận); thiếu hoặc < 1 vẫn dùng mặc định. Ví dụ
+`GET /api/absence-requests?page_size=100` trả tối đa 50 dòng với `page_size: 50`, không còn âm thầm trả 20. Client đọc
+`page_size`/`total` trong phản hồi để biết có cần gọi trang tiếp.
+
+**Đăng nhập (2026-12-03).** Object `user` trong mọi phản hồi đăng nhập (`/auth/login`, OAuth, `/auth/select-role`,
+`/auth/switch-role`, chọn/đổi hồ sơ và tổ chức, nhánh `needs_role_registration`) có cùng các field như `GET /auth/me`,
+gồm `full_name` và `avatar_url` (vắng khi người dùng chưa đặt). `/auth/refresh-token` không trả `user`.
+
 ---
 
 ### 20b. Nhắn tin: sự kiện kênh cá nhân và reaction (2026-12-01)
@@ -1191,7 +1205,7 @@ cùng cơ chế (không phân biệt hoa/thường và dấu tiếng Việt, `%`
 - `snippet` = tối đa 160 ký tự đầu của mô tả (+ `…`). Không trả nội dung bài, câu hỏi hay đáp án. Mở bài học vẫn theo quyền
   hiện có (ghi danh hoặc `is_preview`).
 - `keyword` bắt buộc (sau khi cắt khoảng trắng), tối đa 100 ký tự; sai → `400 { "code": "ERR_VALIDATION" }`.
-  `page` mặc định 1, `page_size` mặc định 20 (1..50, ngoài khoảng về 20).
+  `page` mặc định 1, `page_size` mặc định 20 (1..50, lớn hơn 50 kẹp về 50).
 - Body: `{ "message", "data": { "data": [...], "total", "page", "page_size" } }`.
 
 **Đánh giá theo giảng viên** `GET /api/teachers/:id/reviews?page=&page_size=` (công khai, token tuỳ chọn). `:id` là user id của giảng viên
@@ -1787,7 +1801,7 @@ Lưu ý: bản contract đầu tiên ghi "con không liên kết -> 404"; đã c
   `active`, **không** cần `can_view_progress`. Bỏ buổi con bị kick (cùng luật với quyền xem bản ghi). `page` lớn hơn
   100000 bị kẹp về 100000 (cả `GET /livestream`). **Envelope giống `GET /livestream`, không bọc `message`**: `{ data: [{ id,
   title, class_id, class_name, status, scheduled_at|null, scheduled_end_at|null, started_at|null, ended_at|null,
-  has_recording }], total, page, page_size }` (`page_size` 1-100, ngoài khoảng về 20). `status` lọc như `GET /livestream`
+  has_recording }], total, page, page_size }` (`page_size` 1-100: thiếu hoặc < 1 về 20, lớn hơn 100 kẹp về 100). `status` lọc như `GET /livestream`
   (nhiều giá trị cách dấu phẩy; `ended` gồm cả buổi quá giờ chưa bắt đầu, và `status` trả ra là trạng thái hiển thị đó);
   bỏ trống = mọi trạng thái. `has_recording` = có ít nhất một bản ghi `completed`; mở bằng `GET /api/livestream/:id/recordings`.
   Chưa liên kết / liên kết chưa active: `403 ERR_CHILD_NOT_LINKED`; id con sai dạng: `400 ERR_INVALID_ID`.
@@ -2122,7 +2136,7 @@ Query params lọc (tuỳ chọn, dùng được cùng `sessions_from`/`sessions
 ```
 - id: UUID
 - user_id: UUID (FK)
-- event_type: string (livestream|assignment|class)
+- event_type: string (class|livestream|assignment|quiz)
 - remind_before_minutes: int[] (VD: [30, 60, 1440])
 - channels: string[] (email, push, sms)
 - is_enabled: bool

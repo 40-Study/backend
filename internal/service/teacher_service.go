@@ -73,9 +73,7 @@ func (s *TeacherService) GetMyStudents(ctx context.Context, teacherID uuid.UUID,
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > repository.TeacherStudentsMaxPageSize {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, repository.TeacherStudentsMaxPageSize)
 
 	rows, total, err := s.enrollmentRepo.GetByInstructor(ctx, teacherID, page, pageSize)
 	if err != nil {
