@@ -11,6 +11,7 @@ var designToolTitles = map[string]string{
 	"list_live_sessions":         "Xem các buổi live đã dạy",
 	"get_live_session_material":  "Đọc nội dung buổi live",
 	"get_teaching_insights":      "Xem tình hình lớp",
+	"get_course_stats":           "Xem số học sinh và doanh thu khoá học",
 	"run_slide_python":           "Dựng hình minh hoạ cho slide",
 	"generate_slides_artifact":   "Soạn slide",
 	"generate_quiz_artifact":     "Soạn câu hỏi trắc nghiệm",

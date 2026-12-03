@@ -1363,7 +1363,14 @@ Danh tính và vai trò chỉ lấy từ token; `args` (child_id, lesson_id...) 
   `can_view_*`); `search_courses`, `get_course_overview`, `get_teacher_profile` (mọi vai, chỉ dữ liệu công khai);
   `get_lesson_content` (đã ghi danh, bài học thử, chủ khoá, admin, và giảng viên được phân công một lớp đang hoạt động gắn với
   khoá đó; còn lại `not_enrolled`. Khoá chưa xuất bản hay khoá của đối tác đang bị khoá vẫn đóng với giảng viên của lớp);
-  `get_my_classes`, `get_class_insights` (giảng viên được phân công lớp; lớp chỉ dạy thay không tính).
+  `get_my_classes`, `get_class_insights` (giảng viên được phân công lớp; lớp chỉ dạy thay không tính);
+  `get_my_course_stats` (giảng viên/admin, `course?`, `period=30d|90d|all`; ghi danh, ghi danh mới, tỉ lệ hoàn thành và doanh thu theo
+  khoá giảng viên sở hữu hoặc được phân công dạy; doanh thu chỉ ở khoá SỞ HỮU, là phần giảng viên sau phí nền tảng như trang Ví,
+  bỏ đơn hoàn tiền; khoá không thuộc phạm vi trả `not_found`; admin bắt buộc chỉ rõ khoá; chỉ số tổng hợp, không tên hay thanh toán
+  của từng học viên); `get_child_tuition` (phụ huynh, `child_id`: cần liên kết active và `can_make_payments`, đúng quyền của tab Học
+  phí; trả đơn chưa thanh toán + đơn đã thanh toán gần đây của con) và `get_my_tuition` (học viên, đơn của chính mình) với tên
+  khoá/lớp, số tiền, hạn thanh toán và chỗ thanh toán, không mã chuyển khoản, mã giao dịch hay phương thức thanh toán. `unpaid_total`/`unpaid_count` cộng trên mọi đơn chưa đóng; danh sách cắt ở 20 đơn mỗi trạng thái và có `truncated: true` khi bị cắt. Cùng số liệu
+  khoá nằm ở `course_stats` của payload workspace Studio.
 - Công cụ quản lý của giảng viên (chỉ vai `TEACHER`, đọc qua đúng service của web, mã lớp/bài tập/buổi phải thuộc giảng viên, sai là `permission_denied`):
   `get_class_students` (`class_id`; học sinh kèm điểm trung bình, chuyên cần; có tên, không email/SĐT), `get_teacher_assignments`
   (`class_id?`, `only_needs_grading?`; hạn nộp, đã nộp, cần chấm), `get_class_sessions` (`class_id`; buổi đã dạy gần nhất + sắp tới),

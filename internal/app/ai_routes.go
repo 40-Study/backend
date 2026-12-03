@@ -59,9 +59,14 @@ func newAIPlatformToolService(res *Resources, services *Services) *service.AIPla
 	if res.MinioWrapper != nil {
 		subtitles = service.NewAISubtitleFetcher(res.MinioWrapper)
 	}
+	parents := repository.NewParentStudentRepository(res.DB)
 	return service.NewAIPlatformToolService(service.AIPlatformToolDeps{
-		DB:              res.DB,
-		ParentStudents:  repository.NewParentStudentRepository(res.DB),
+		DB:             res.DB,
+		ParentStudents: parents,
+		Orders:         services.Order,
+		// Học phí của con đi qua ParentTuitionService (liên kết + quyền thanh toán); chỉ đọc danh sách đơn nên không cần
+		// kho người dùng/lịch sử đơn dùng cho biên lai.
+		Tuition:         service.NewParentTuitionService(parents, nil, services.Order, services.Payment, nil),
 		ParentDashboard: services.ParentDashboard,
 		Schedule:        services.Schedule,
 		Assignment:      services.Assignment,

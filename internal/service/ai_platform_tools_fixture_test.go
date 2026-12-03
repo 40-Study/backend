@@ -27,8 +27,10 @@ func newAIToolWorld(t *testing.T) *aiToolWorld {
 	evaluations := NewSessionEvaluationService(db, nil, nil, repository.NewLearningSessionRepository(db), nil, nil, w.svc, nil)
 	lessons := NewLessonService(repository.NewLessonRepository(db), repository.NewSectionRepository(db), courses, enrollments)
 	lessons.SetPartnerGate(NewPlatformFeeLock(repository.NewPlatformFeeRepository(db))) // cổng khoá đối tác thật như app
+	orders := NewOrderService(repository.NewOrderRepository(db), repository.NewOrderItemRepository(db), courses,
+		repository.NewCartItemRepository(db), nil, nil)
 	tools := NewAIPlatformToolService(AIPlatformToolDeps{
-		DB: db, ParentStudents: parents,
+		DB: db, ParentStudents: parents, Orders: orders, Tuition: NewParentTuitionService(parents, nil, orders, nil, nil),
 		ParentDashboard: NewParentDashboardService(parents, repository.NewUserRepository(db), enrollments, repository.NewGradeRepository(db),
 			repository.NewScheduleRepository(db), repository.NewSubmissionRepository(db), nil),
 		Schedule: NewScheduleService(repository.NewScheduleRepository(db), classes, courses, nil, nil),
