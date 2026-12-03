@@ -101,7 +101,7 @@ func TestGetMyEnrollments_TraInstructorID(t *testing.T) {
 	repo := &fakeEnrollmentRepoWatched{enrollments: []model.Enrollment{e}, total: 1}
 	svc := NewEnrollmentService(repo, nil, &fakeLessonRepoWatched{}, nil)
 
-	res, err := svc.GetMyEnrollments(context.Background(), uuid.New(), 1, 20)
+	res, err := svc.GetMyEnrollments(context.Background(), uuid.New(), "", 1, 20)
 	if err != nil {
 		t.Fatalf("GetMyEnrollments lỗi: %v", err)
 	}
