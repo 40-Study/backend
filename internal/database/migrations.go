@@ -554,6 +554,10 @@ func RunPostMigrations(db *gorm.DB) error {
 	if err := runGradeColumnIDBackfill(db); err != nil {
 		return err
 	}
+	// Một điểm còn sống mỗi (học viên, cột): unique index sau backfill, xem grade_column_id_backfill.go.
+	if err := ensureGradeStudentColumnUnique(db); err != nil {
+		return err
+	}
 
 	logNotValidCheckConstraints(db)
 

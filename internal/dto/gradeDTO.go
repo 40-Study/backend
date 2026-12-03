@@ -14,7 +14,7 @@ import (
 type CreateGradeColumnDTO struct {
 	Name         string  `json:"name" validate:"required,min=1,max=100"`
 	GradeType    string  `json:"grade_type" validate:"required,oneof=assignment quiz midterm final attendance participation project other"`
-	Weight       float64 `json:"weight" validate:"required"`
+	Weight       float64 `json:"weight" validate:"required,gt=0"`
 	MaxScore     float64 `json:"max_score,omitempty"`
 	DisplayOrder int     `json:"display_order"`
 	IsRequired   *bool   `json:"is_required,omitempty"`
@@ -23,10 +23,13 @@ type CreateGradeColumnDTO struct {
 type UpdateGradeColumnDTO struct {
 	Name         *string  `json:"name" validate:"omitempty,min=1,max=100"`
 	GradeType    *string  `json:"grade_type" validate:"omitempty,oneof=assignment quiz midterm final attendance participation project other"`
-	Weight       *float64 `json:"weight"`
-	MaxScore     *float64 `json:"max_score"`
+	Weight       *float64 `json:"weight" validate:"omitempty,gt=0"`
+	MaxScore     *float64 `json:"max_score" validate:"omitempty,gt=0"`
 	DisplayOrder *int     `json:"display_order"`
 	IsRequired   *bool    `json:"is_required"`
+	// Force: xác nhận đổi max_score của cột ĐÃ có điểm. Điểm đã nhập giữ nguyên số (8 trên thang 10 thành 8 trên
+	// thang mới), nên thiếu force thì 409 GRADE_COLUMN_HAS_GRADES.
+	Force bool `json:"force"`
 }
 
 type GradeColumnResponseDTO struct {
@@ -118,9 +121,12 @@ type GradeBookDTO struct {
 
 // StudentGradeRowDTO: một dòng cho MỖI học viên đang học lớp; chưa có điểm thì Grades là [] (không phải null).
 type StudentGradeRowDTO struct {
-	StudentID   uuid.UUID          `json:"student_id"`
-	StudentName string             `json:"student_name"`
-	Grades      []GradeResponseDTO `json:"grades"`
+	StudentID   uuid.UUID `json:"student_id"`
+	StudentName string    `json:"student_name"`
+	// MembershipStatus: "active" cho học viên đang học; "dropped"/"completed"… (theo student_classes) hoặc "removed"
+	// cho người không còn học nhưng còn điểm trong lớp (vẫn hiện để màn chấm bài xem/sửa được điểm).
+	MembershipStatus string             `json:"membership_status"`
+	Grades           []GradeResponseDTO `json:"grades"`
 }
 
 // ============================================================================

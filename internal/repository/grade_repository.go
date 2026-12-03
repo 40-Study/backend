@@ -38,8 +38,13 @@ type GradeRepositoryInterface interface {
 	GetFinalGradeByStudentAndClass(ctx context.Context, studentID, classID uuid.UUID) (*model.FinalGrade, error)
 	FinalizeFinalGrades(ctx context.Context, classID, finalizedBy uuid.UUID) error
 
-	// Gradebook theo cột + khoá sau khi chốt (grade_repository_gradebook.go)
+	// Gradebook theo cột + khoá lớp + khoá sau khi chốt (grade_repository_gradebook.go)
+	WithClassLock(ctx context.Context, classID uuid.UUID, fn func(tx GradeRepositoryInterface) error) error
 	GetActiveClassStudents(ctx context.Context, classID uuid.UUID) ([]model.User, error)
+	GetMembershipStatuses(ctx context.Context, classID uuid.UUID, studentIDs []uuid.UUID) (map[uuid.UUID]string, error)
+	CountGradesInColumn(ctx context.Context, columnID uuid.UUID) (int64, error)
+	UpsertGradesByColumn(ctx context.Context, grades []model.Grade) error
+	GetGradeByStudentAndColumn(ctx context.Context, studentID, columnID uuid.UUID) (*model.Grade, error)
 	FindLiveGradeColumnsByNameAndType(ctx context.Context, classID uuid.UUID, name string, gradeType model.GradeType) ([]model.GradeColumn, error)
 	GradeExistsForStudentInColumn(ctx context.Context, studentID, columnID uuid.UUID, excludeGradeID *uuid.UUID) (bool, error)
 	MaxScoreInColumn(ctx context.Context, columnID uuid.UUID) (*float64, error)

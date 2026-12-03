@@ -1,14 +1,19 @@
 package service
 
-// grade_column_link.go: điểm gắn chặt vào cột điểm (grades.column_id) và khoá sổ điểm sau khi chốt.
+// grade_column_link.go: điểm gắn chặt vào cột điểm (grades.column_id), khoá lớp khi ghi điểm và khoá sổ điểm sau khi
+// chốt.
 //
 // Trước đây điểm không có column_id: client nối điểm với cột theo title + grade_type, nên đổi tên cột làm mọi
 // điểm thành "Chưa nhập", nhập lại tạo bộ điểm thứ hai và tổng kết cộng cả hai. Giờ:
 //   - Tạo điểm có column_id: tên/loại/max/trọng số lấy theo cột.
 //   - Client cũ chỉ gửi title + grade_type: nối vào cột còn sống cùng tên + loại (đúng một cột); nhiều cột trùng
 //     thì từ chối (ErrGradeColumnAmbiguous), không cột nào thì là điểm rời như cũ (column_id NULL).
-//   - Mỗi học viên chỉ có một điểm mỗi cột (ErrGradeAlreadyInColumn); sửa điểm thì dùng PUT /grades/:id.
+//   - Mỗi học viên một điểm mỗi cột: unique index uq_grades_student_column ở DB; POST đơn lẻ trả 409
+//     GRADE_ALREADY_IN_COLUMN, POST bulk thì ghi đè điểm đang có (upsert).
 //   - Sửa cột đồng bộ title/grade_type/max_score/weight sang các điểm gắn cột.
+//
+// Mọi thao tác ghi điểm/cột/tổng kết và chốt điểm chạy trong inGradeWriteTx: một transaction khoá dòng lớp, kiểm
+// "đã chốt" BÊN TRONG khoá rồi mới ghi, nên không có khe giữa kiểm và ghi.
 
 import (
 	"context"
@@ -17,11 +22,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
 )
 
 var (
 	// ErrGradesFinalized: điểm tổng kết của lớp đã chốt, không sửa điểm/cột/tổng kết được nữa (409).
 	ErrGradesFinalized = errors.New("grades of this class are finalized and can no longer be changed")
+	// ErrNoGradesToFinalize: chốt điểm khi chưa học viên nào có điểm tính được (409).
+	ErrNoGradesToFinalize = errors.New("no student in this class has a grade to finalize")
 	// ErrGradeColumnNotFound: column_id không phải cột còn sống của lớp này (400).
 	ErrGradeColumnNotFound = errors.New("grade column not found in this class")
 	// ErrGradeColumnAmbiguous: client cũ gửi title + grade_type khớp nhiều cột; phải gửi column_id (400).
@@ -30,44 +38,56 @@ var (
 	ErrGradeAlreadyInColumn = errors.New("student already has a grade in this column; update it instead")
 	// ErrGradeColumnMaxBelowScores: hạ max_score của cột xuống dưới điểm đã nhập (400).
 	ErrGradeColumnMaxBelowScores = errors.New("max_score is lower than an existing grade in this column")
+	// ErrGradeColumnMaxChangeHasGrades: đổi max_score của cột đã có điểm mà không gửi force=true (409). Điểm đã
+	// nhập GIỮ NGUYÊN số, nên 8 trên thang 10 sẽ thành 8 trên thang mới; giảng viên phải xác nhận.
+	ErrGradeColumnMaxChangeHasGrades = errors.New("column already has grades; changing max_score keeps the entered scores as they are, resend with force=true to confirm")
+	// ErrGradeColumnDeleteHasGrades: xoá cột đang có điểm (409). Xoá điểm trước, hoặc giữ cột.
+	ErrGradeColumnDeleteHasGrades = errors.New("column has grades; delete or move them before deleting the column")
+	// ErrGradeColumnWeightNotPositive: trọng số cột phải > 0 (400).
+	ErrGradeColumnWeightNotPositive = errors.New("weight must be greater than 0")
 )
 
 // Mã lỗi máy đọc được cho client (trường "code" của body lỗi).
 const (
 	GradesFinalizedCode           = "GRADES_FINALIZED"
+	NoGradesToFinalizeCode        = "NO_GRADES_TO_FINALIZE"
 	GradeColumnNotFoundCode       = "GRADE_COLUMN_NOT_FOUND"
 	GradeColumnAmbiguousCode      = "GRADE_COLUMN_AMBIGUOUS"
 	GradeAlreadyInColumnCode      = "GRADE_ALREADY_IN_COLUMN"
 	GradeColumnMaxBelowScoresCode = "GRADE_COLUMN_MAX_BELOW_SCORES"
+	GradeColumnHasGradesCode      = "GRADE_COLUMN_HAS_GRADES"
+	GradeColumnWeightInvalidCode  = "GRADE_COLUMN_WEIGHT_INVALID"
 )
 
-// requireGradesNotFinalized chặn mọi thao tác ghi lên điểm, cột và tổng kết sau khi lớp đã chốt điểm.
-func (s *GradeService) requireGradesNotFinalized(ctx context.Context, classID uuid.UUID) error {
-	locked, err := s.repo.IsClassGradesFinalized(ctx, classID)
-	if err != nil {
-		return err
-	}
-	if locked {
-		return ErrGradesFinalized
-	}
-	return nil
-}
-
-// requireGradeWritable = quyền chấm + lớp chưa lưu trữ + chưa chốt điểm. Dùng cho mọi thao tác ghi điểm/cột.
-func (s *GradeService) requireGradeWritable(ctx context.Context, classID, userID uuid.UUID) error {
+// inGradeWriteTx: quyền chấm + lớp chưa lưu trữ (ngoài transaction), rồi fn chạy trong transaction đã khoá dòng
+// lớp, sau khi kiểm lớp chưa chốt điểm bên trong khoá. fn nhận repository gắn transaction.
+func (s *GradeService) inGradeWriteTx(ctx context.Context, classID, userID uuid.UUID, fn func(r repository.GradeRepositoryInterface) error) error {
 	if err := s.requireClassGraderWritable(ctx, classID, userID); err != nil {
 		return err
 	}
-	return s.requireGradesNotFinalized(ctx, classID)
+	err := s.repo.WithClassLock(ctx, classID, func(r repository.GradeRepositoryInterface) error {
+		locked, err := r.IsClassGradesFinalized(ctx, classID)
+		if err != nil {
+			return err
+		}
+		if locked {
+			return ErrGradesFinalized
+		}
+		return fn(r)
+	})
+	if repository.IsDuplicateKey(err) {
+		return ErrGradeAlreadyInColumn // chỉ uq_grades_student_column có thể trùng trên bảng grades
+	}
+	return err
 }
 
 // columnOfClass nạp cột còn sống theo id và kiểm cột thuộc lớp.
-func (s *GradeService) columnOfClass(ctx context.Context, classID uuid.UUID, rawID string) (*model.GradeColumn, error) {
+func columnOfClass(ctx context.Context, r repository.GradeRepositoryInterface, classID uuid.UUID, rawID string) (*model.GradeColumn, error) {
 	id, err := uuid.Parse(rawID)
 	if err != nil {
 		return nil, errors.New("invalid column_id")
 	}
-	col, err := s.repo.GetGradeColumnByID(ctx, id)
+	col, err := r.GetGradeColumnByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -79,11 +99,11 @@ func (s *GradeService) columnOfClass(ctx context.Context, classID uuid.UUID, raw
 
 // resolveColumnForNewGrade tìm cột cho điểm sắp tạo: theo column_id nếu có, không thì theo title + grade_type
 // (client cũ). Trả nil khi không có cột nào khớp (điểm rời).
-func (s *GradeService) resolveColumnForNewGrade(ctx context.Context, classID uuid.UUID, columnID, title, gradeType string) (*model.GradeColumn, error) {
+func resolveColumnForNewGrade(ctx context.Context, r repository.GradeRepositoryInterface, classID uuid.UUID, columnID, title, gradeType string) (*model.GradeColumn, error) {
 	if columnID != "" {
-		return s.columnOfClass(ctx, classID, columnID)
+		return columnOfClass(ctx, r, classID, columnID)
 	}
-	cols, err := s.repo.FindLiveGradeColumnsByNameAndType(ctx, classID, title, model.GradeType(gradeType))
+	cols, err := r.FindLiveGradeColumnsByNameAndType(ctx, classID, title, model.GradeType(gradeType))
 	if err != nil {
 		return nil, err
 	}
@@ -97,9 +117,9 @@ func (s *GradeService) resolveColumnForNewGrade(ctx context.Context, classID uui
 	}
 }
 
-// requireNoGradeInColumn: mỗi học viên một điểm mỗi cột.
-func (s *GradeService) requireNoGradeInColumn(ctx context.Context, studentID, columnID uuid.UUID, excludeGradeID *uuid.UUID) error {
-	exists, err := s.repo.GradeExistsForStudentInColumn(ctx, studentID, columnID, excludeGradeID)
+// requireNoGradeInColumn: mỗi học viên một điểm mỗi cột (unique index là chốt chặn cuối).
+func requireNoGradeInColumn(ctx context.Context, r repository.GradeRepositoryInterface, studentID, columnID uuid.UUID, excludeGradeID *uuid.UUID) error {
+	exists, err := r.GradeExistsForStudentInColumn(ctx, studentID, columnID, excludeGradeID)
 	if err != nil {
 		return err
 	}
@@ -118,38 +138,45 @@ func applyColumnToGrade(g *model.Grade, col *model.GradeColumn) {
 	g.Weight = col.Weight
 }
 
-// requireColumnMaxCoversScores: không hạ max_score của cột xuống dưới điểm đã nhập trong cột.
-func (s *GradeService) requireColumnMaxCoversScores(ctx context.Context, columnID uuid.UUID, newMax decimal.Decimal) error {
+// requireColumnMaxChangeAllowed: đổi max_score của cột. Cột chưa có điểm: đổi tự do. Cột đã có điểm: phải gửi
+// force=true (điểm đã nhập giữ nguyên số, không quy đổi), và không bao giờ được hạ xuống dưới điểm đã nhập.
+func requireColumnMaxChangeAllowed(ctx context.Context, r repository.GradeRepositoryInterface, col *model.GradeColumn, newMax decimal.Decimal, force bool) error {
 	if !newMax.IsPositive() {
 		return ErrGradeScoreOutOfRange
 	}
-	top, err := s.repo.MaxScoreInColumn(ctx, columnID)
-	if err != nil {
+	if newMax.Equal(col.MaxScore) {
+		return nil
+	}
+	top, err := r.MaxScoreInColumn(ctx, col.ID)
+	if err != nil || top == nil {
 		return err
 	}
-	if top != nil && decimal.NewFromFloat(*top).GreaterThan(newMax) {
+	if decimal.NewFromFloat(*top).GreaterThan(newMax) {
 		return ErrGradeColumnMaxBelowScores
+	}
+	if !force {
+		return ErrGradeColumnMaxChangeHasGrades
 	}
 	return nil
 }
 
 // applyCurrentColumn (PUT /grades/:id): gắn/chuyển điểm sang rawColumnID nếu có, rồi với điểm gắn cột thì lấy
 // tên/loại/max/trọng số theo cột HIỆN TẠI. Điểm rời giữ max/weight của chính nó.
-func (s *GradeService) applyCurrentColumn(ctx context.Context, g *model.Grade, rawColumnID *string) error {
+func applyCurrentColumn(ctx context.Context, r repository.GradeRepositoryInterface, g *model.Grade, rawColumnID *string) error {
 	var col *model.GradeColumn
 	var err error
 	switch {
 	case rawColumnID != nil && *rawColumnID != "":
-		if col, err = s.columnOfClass(ctx, g.ClassID, *rawColumnID); err != nil {
+		if col, err = columnOfClass(ctx, r, g.ClassID, *rawColumnID); err != nil {
 			return err
 		}
 		if g.ColumnID == nil || *g.ColumnID != col.ID {
-			if err := s.requireNoGradeInColumn(ctx, g.StudentID, col.ID, &g.ID); err != nil {
+			if err := requireNoGradeInColumn(ctx, r, g.StudentID, col.ID, &g.ID); err != nil {
 				return err
 			}
 		}
 	case g.ColumnID != nil:
-		if col, err = s.repo.GetGradeColumnByID(ctx, *g.ColumnID); err != nil {
+		if col, err = r.GetGradeColumnByID(ctx, *g.ColumnID); err != nil {
 			return err
 		}
 	}

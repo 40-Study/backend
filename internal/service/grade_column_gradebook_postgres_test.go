@@ -101,23 +101,31 @@ func TestGradebook_ColumnIDSurvivesRenameAndFinalCountsOncePerColumn(t *testing.
 	if _, err := g.gs.CreateGrade(g.ctx, g.class.ID, g.teacher, dto.CreateGradeDTO{StudentID: g.student.ID.String(), GradeType: "midterm", Title: newName, Score: gradeF64(9), MaxScore: 10}); !errors.Is(err, ErrGradeAlreadyInColumn) {
 		t.Fatalf("nhập lại theo tên mới: err=%v, muốn ErrGradeAlreadyInColumn", err)
 	}
-	if _, err := g.gs.BulkCreateGrades(g.ctx, g.class.ID, g.teacher, dto.BulkCreateGradesDTO{Grades: []dto.CreateGradeDTO{{StudentID: g.student.ID.String(), ColumnID: mid.ID.String(), Score: gradeF64(9)}}}); !errors.Is(err, ErrGradeAlreadyInColumn) {
-		t.Fatalf("nhập lại theo column_id: err=%v, muốn ErrGradeAlreadyInColumn", err)
+	// Lưu lại cả bảng (bulk) theo column_id: ghi đè đúng dòng đang có, không tạo bộ thứ hai.
+	if out, err := g.gs.BulkCreateGrades(g.ctx, g.class.ID, g.teacher, dto.BulkCreateGradesDTO{Grades: []dto.CreateGradeDTO{{StudentID: g.student.ID.String(), ColumnID: mid.ID.String(), Score: gradeF64(9)}}}); err != nil || len(out) != 1 || out[0].ID != legacy.ID {
+		t.Fatalf("bulk lưu lại theo column_id: %+v err=%v, muốn ghi đè dòng %s", out, err, legacy.ID)
 	}
 
-	// Tổng kết theo trọng số cột: chỉ giữa kỳ 8 -> 8.00; thêm cuối kỳ 6 -> 8*0.3 + 6*0.7 = 6.60.
-	if fg := g.finalOf(t, g.student.ID); fg.WeightedAverage.String() != "8" {
-		t.Fatalf("tổng kết một cột: %s, muốn 8", fg.WeightedAverage)
+	// Tổng kết theo trọng số cột: chỉ giữa kỳ 9 -> 9.00; thêm cuối kỳ 6 -> 9*0.3 + 6*0.7 = 6.90.
+	if fg := g.finalOf(t, g.student.ID); fg.WeightedAverage.String() != "9" {
+		t.Fatalf("tổng kết một cột: %s, muốn 9", fg.WeightedAverage)
 	}
 	if _, err := g.gs.BulkCreateGrades(g.ctx, g.class.ID, g.teacher, dto.BulkCreateGradesDTO{Grades: []dto.CreateGradeDTO{{StudentID: g.student.ID.String(), ColumnID: fin.ID.String(), Score: gradeF64(6)}}}); err != nil {
 		t.Fatalf("nhập cuối kỳ theo column_id: %v", err)
 	}
-	if fg := g.finalOf(t, g.student.ID); fg.WeightedAverage.String() != "6.6" {
-		t.Fatalf("tổng kết có trọng số: %s, muốn 6.6 (8*0.3 + 6*0.7)", fg.WeightedAverage)
+	if fg := g.finalOf(t, g.student.ID); fg.WeightedAverage.String() != "6.9" {
+		t.Fatalf("tổng kết có trọng số: %s, muốn 6.9 (9*0.3 + 6*0.7)", fg.WeightedAverage)
 	}
 
-	// Dữ liệu cũ trùng (bộ điểm nhập lại trước bản sửa, gắn cùng cột) chỉ tính điểm mới nhất, không cộng hai lần.
-	dup := model.Grade{StudentID: g.student.ID, ClassID: g.class.ID, ColumnID: &mid.ID, GradeType: "midterm", Title: newName,
+	// DB chặn hai điểm còn sống gắn cùng (học viên, cột): uq_grades_student_column.
+	dbDup := model.Grade{StudentID: g.student.ID, ClassID: g.class.ID, ColumnID: &mid.ID, GradeType: "midterm", Title: newName,
+		Score: decimal.NewFromInt(1), MaxScore: decimal.NewFromInt(10), Weight: decimal.NewFromFloat(0.3), GradedBy: g.teacher}
+	if err := g.f.db.Create(&dbDup).Error; err == nil {
+		t.Fatal("DB nhận điểm thứ hai gắn cùng (học viên, cột): thiếu unique index uq_grades_student_column")
+	}
+
+	// Dữ liệu cũ trùng (bộ điểm nhập lại trước bản sửa; backfill để NULL) cùng tên cột chỉ tính điểm mới nhất.
+	dup := model.Grade{StudentID: g.student.ID, ClassID: g.class.ID, GradeType: "midterm", Title: newName,
 		Score: decimal.NewFromInt(10), MaxScore: decimal.NewFromInt(10), Weight: decimal.NewFromFloat(0.3),
 		GradedBy: g.teacher, GradedAt: legacy.GradedAt.Add(1e9)}
 	if err := g.f.db.Create(&dup).Error; err != nil {
@@ -164,8 +172,16 @@ func TestGradeUpdate_ValidatesAgainstCurrentColumnMax(t *testing.T) {
 		t.Fatal(err)
 	}
 	twenty := 20.0
-	if _, err := g.gs.UpdateGradeColumn(g.ctx, g.class.ID, col.ID, g.teacher, dto.UpdateGradeColumnDTO{MaxScore: &twenty}); err != nil {
-		t.Fatalf("tăng max cột lên 20: %v", err)
+	// Cột đã có điểm: đổi max phải xác nhận (điểm đã nhập giữ nguyên số).
+	if _, err := g.gs.UpdateGradeColumn(g.ctx, g.class.ID, col.ID, g.teacher, dto.UpdateGradeColumnDTO{MaxScore: &twenty}); !errors.Is(err, ErrGradeColumnMaxChangeHasGrades) {
+		t.Fatalf("đổi max cột đã có điểm không force: err=%v, muốn ErrGradeColumnMaxChangeHasGrades", err)
+	}
+	if _, err := g.gs.UpdateGradeColumn(g.ctx, g.class.ID, col.ID, g.teacher, dto.UpdateGradeColumnDTO{MaxScore: &twenty, Force: true}); err != nil {
+		t.Fatalf("tăng max cột lên 20 với force: %v", err)
+	}
+	zero := 0.0
+	if _, err := g.gs.UpdateGradeColumn(g.ctx, g.class.ID, col.ID, g.teacher, dto.UpdateGradeColumnDTO{Weight: &zero}); !errors.Is(err, ErrGradeColumnWeightNotPositive) {
+		t.Fatalf("weight 0: err=%v, muốn ErrGradeColumnWeightNotPositive", err)
 	}
 	fifteen := 15.0
 	up, err := g.gs.UpdateGrade(g.ctx, gr.ID, g.teacher, dto.UpdateGradeDTO{Score: &fifteen})
@@ -185,7 +201,7 @@ func TestGradeUpdate_ValidatesAgainstCurrentColumnMax(t *testing.T) {
 		t.Fatalf("21/20: err=%v, muốn ErrGradeScoreOutOfRange", err)
 	}
 	ten := 10.0
-	if _, err := g.gs.UpdateGradeColumn(g.ctx, g.class.ID, col.ID, g.teacher, dto.UpdateGradeColumnDTO{MaxScore: &ten}); !errors.Is(err, ErrGradeColumnMaxBelowScores) {
+	if _, err := g.gs.UpdateGradeColumn(g.ctx, g.class.ID, col.ID, g.teacher, dto.UpdateGradeColumnDTO{MaxScore: &ten, Force: true}); !errors.Is(err, ErrGradeColumnMaxBelowScores) {
 		t.Fatalf("hạ max cột xuống 10 khi có điểm 15: err=%v, muốn ErrGradeColumnMaxBelowScores", err)
 	}
 	// Tổng kết chuẩn hoá theo max hiện tại của cột: 15/20 -> 7.5.
@@ -243,12 +259,16 @@ func TestGradebook_ListsEveryActiveMemberWithEmptyGrades(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows := map[uuid.UUID]int{}
+	rows := map[uuid.UUID]string{}
 	for _, r := range book.Students {
-		rows[r.StudentID] = len(r.Grades)
+		rows[r.StudentID] = r.MembershipStatus + "/" + string(rune('0'+len(r.Grades)))
 	}
-	if len(rows) != 2 || rows[g.student.ID] != 1 || rows[second.ID] != 0 {
-		t.Fatalf("dòng sổ điểm: %v, muốn đúng 2 học viên đang học (một có 1 điểm, một chưa có) và không có người đã nghỉ", rows)
+	want := map[uuid.UUID]string{g.student.ID: "active/1", second.ID: "active/0", dropped.ID: "dropped/1"}
+	if len(rows) != 3 || rows[g.student.ID] != want[g.student.ID] || rows[second.ID] != want[second.ID] || rows[dropped.ID] != want[dropped.ID] {
+		t.Fatalf("dòng sổ điểm: %v, muốn %v (người đã nghỉ còn điểm vẫn hiện, gắn membership_status)", rows, want)
+	}
+	if last := book.Students[len(book.Students)-1]; last.StudentID != dropped.ID {
+		t.Fatalf("người đã nghỉ phải xếp sau học viên đang học, dòng cuối là %s", last.StudentID)
 	}
 
 	// Tổng kết: học viên chưa có điểm là incomplete, không xếp hạng; người có điểm vẫn xếp hạng.

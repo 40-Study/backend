@@ -29,6 +29,10 @@ func TestBulkCreateGrades_GradebookErrorsCarryStatusAndCode(t *testing.T) {
 		{service.ErrGradeColumnNotFound, fiber.StatusBadRequest, service.GradeColumnNotFoundCode},
 		{service.ErrGradeColumnAmbiguous, fiber.StatusBadRequest, service.GradeColumnAmbiguousCode},
 		{service.ErrGradeColumnMaxBelowScores, fiber.StatusBadRequest, service.GradeColumnMaxBelowScoresCode},
+		{service.ErrGradeColumnMaxChangeHasGrades, fiber.StatusConflict, service.GradeColumnHasGradesCode},
+		{service.ErrGradeColumnDeleteHasGrades, fiber.StatusConflict, service.GradeColumnHasGradesCode},
+		{service.ErrNoGradesToFinalize, fiber.StatusConflict, service.NoGradesToFinalizeCode},
+		{service.ErrGradeColumnWeightNotPositive, fiber.StatusBadRequest, service.GradeColumnWeightInvalidCode},
 	}
 	body := `{"grades":[{"student_id":"` + uuid.NewString() + `","column_id":"` + uuid.NewString() + `","score":8}]}`
 	for _, c := range cases {
@@ -73,5 +77,14 @@ func TestCreateGradeDTO_ColumnIDOrLegacyTitleTypeValidates(t *testing.T) {
 	}
 	if errs := utils.ValidateStruct(dto.CreateGradeDTO{StudentID: student, ColumnID: "not-a-uuid", Score: &score}); errs == nil {
 		t.Fatal("column_id không phải uuid mà vẫn qua validate")
+	}
+	zero, neg := 0.0, -0.5
+	for _, w := range []*float64{&zero, &neg} {
+		if errs := utils.ValidateStruct(dto.UpdateGradeColumnDTO{Weight: w}); errs == nil {
+			t.Fatalf("weight %v của cột lọt qua validate", *w)
+		}
+	}
+	if errs := utils.ValidateStruct(dto.CreateGradeColumnDTO{Name: "x", GradeType: "quiz", Weight: -1}); errs == nil {
+		t.Fatal("tạo cột weight âm lọt qua validate")
 	}
 }

@@ -1,18 +1,23 @@
 package service
 
-// grade_final_calculation.go: tính điểm tổng kết theo CỘT điểm.
+// grade_final_calculation.go: tính và chốt điểm tổng kết.
 //
-// Quy tắc (cũng là cách trọng số và loại điểm tương tác):
-//   - Mỗi học viên, mỗi cột tính ĐÚNG MỘT điểm: điểm gắn cột (column_id) mới nhất theo graded_at. Điểm trùng cũ
-//     (do lỗi nối theo tên trước đây) không còn được cộng hai lần.
-//   - Điểm gắn cột dùng max_score và weight HIỆN TẠI của cột; điểm gắn cột đã xoá không được tính.
-//   - Điểm rời (column_id NULL) mà (title, grade_type) khớp đúng một cột còn sống thì vào CÙNG nhóm với cột đó
-//     (không cộng thêm lần nữa cạnh điểm gắn cột), dùng weight của cột nhưng max_score của chính nó (điểm được
-//     chấm theo thang lúc nhập). Điểm rời không khớp cột nào nhóm theo (grade_type, title), dùng max_score và
-//     weight lưu trên dòng điểm (mặc định 1.0). Mọi nhóm đều lấy điểm mới nhất.
+// Quy tắc tính (thang 10; mỗi "thành phần" là một cột hoặc nhóm "khác"):
+//   - Mỗi học viên, mỗi cột tính ĐÚNG MỘT điểm: điểm mới nhất (graded_at) trong cột. Điểm gắn cột (column_id) dùng
+//     max_score và weight HIỆN TẠI của cột. Điểm rời (column_id NULL) có (title, grade_type) khớp đúng một cột còn
+//     sống thì thuộc cột đó (dùng weight của cột, max_score của chính nó vì được chấm theo thang lúc nhập).
+//   - Lớp CÓ cột: điểm rời không khớp cột nào (vd điểm bài tập chấm từ web) gộp thành MỘT thành phần ngầm "khác":
+//     trung bình đều của các điểm đó (mỗi (grade_type, title) lấy điểm mới nhất), trọng số
+//     max(0, 1 − Σ weight các cột còn sống). Tổng weight cột >= 1 thì nhóm "khác" không được tính. Điểm gắn cột
+//     đã bị xoá (dữ liệu cũ; giờ không xoá được cột còn điểm) cũng vào nhóm "khác".
+//   - Lớp KHÔNG có cột: trung bình đều của mọi điểm (mỗi (grade_type, title) lấy điểm mới nhất); weight lưu trên
+//     dòng điểm không dùng.
+//   - Trung bình = Σ(điểm/max × 10 × weight) / Σ weight trên các thành phần học viên có điểm (weight > 0).
 //   - grade_type chỉ là nhãn, không ảnh hưởng trọng số: hai cột cùng loại "midterm" vẫn mỗi cột một trọng số riêng.
-//   - Trung bình = Σ(điểm/max × 10 × weight) / Σ weight trên các cột học viên đã có điểm; cột weight <= 0 bị bỏ qua.
-//   - Học viên đang học mà chưa có điểm tính được: status "incomplete", không xếp hạng.
+//   - Học viên đang học mà không có thành phần nào tính được: status "incomplete", không xếp hạng.
+//
+// Tính và chốt đều chạy trong transaction khoá lớp (inGradeWriteTx); chốt TÍNH LẠI rồi đóng dấu trong cùng
+// transaction nên không chốt số cũ, và học viên vào lớp sau lần tính trước cũng có dòng.
 
 import (
 	"context"
@@ -23,90 +28,115 @@ import (
 	"github.com/shopspring/decimal"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
 )
 
-type gradeContribution struct {
-	grade  model.Grade
-	max    decimal.Decimal
-	weight decimal.Decimal
+var gradeScaleTen = decimal.NewFromInt(10)
+
+type latestGrade struct {
+	grade model.Grade
+	max   decimal.Decimal
 }
 
-// latestContributionPerColumn chọn một điểm mỗi cột (hoặc mỗi nhóm điểm rời) kèm max/weight hiệu lực.
-func latestContributionPerColumn(gs []model.Grade, liveCols map[uuid.UUID]model.GradeColumn) []gradeContribution {
-	// (grade_type, title) -> cột còn sống duy nhất có cùng loại + tên; trùng nhiều cột thì không nối.
-	byNameType := make(map[string]*model.GradeColumn, len(liveCols))
+func keepLatest(m map[string]latestGrade, key string, g model.Grade, max decimal.Decimal) {
+	prev, seen := m[key]
+	if !seen || g.GradedAt.After(prev.grade.GradedAt) ||
+		(g.GradedAt.Equal(prev.grade.GradedAt) && g.CreatedAt.After(prev.grade.CreatedAt)) {
+		m[key] = latestGrade{grade: g, max: max}
+	}
+}
+
+func normalizedOn10(l latestGrade) (decimal.Decimal, bool) {
+	if !l.max.IsPositive() {
+		return decimal.Zero, false
+	}
+	return l.grade.Score.Div(l.max).Mul(gradeScaleTen), true
+}
+
+// studentWeightedAverage trả trung bình thang 10 và số thành phần đã tính, theo quy tắc ở đầu file.
+func studentWeightedAverage(gs []model.Grade, liveCols map[uuid.UUID]model.GradeColumn) (decimal.Decimal, int) {
+	byNameType := make(map[string]uuid.UUID, len(liveCols))
 	ambiguous := make(map[string]bool)
-	for id := range liveCols {
-		col := liveCols[id]
+	colWeightSum := decimal.Zero
+	for id, col := range liveCols {
 		k := string(col.GradeType) + "\x00" + col.Name
-		if byNameType[k] != nil {
+		if _, dup := byNameType[k]; dup {
 			ambiguous[k] = true
 		}
-		byNameType[k] = &col
-	}
-	picked := make(map[string]gradeContribution)
-	for _, g := range gs {
-		var key string
-		c := gradeContribution{grade: g, max: g.MaxScore, weight: g.Weight}
-		if g.ColumnID != nil {
-			col, ok := liveCols[*g.ColumnID]
-			if !ok {
-				continue // cột đã xoá: không còn thuộc cấu trúc điểm của lớp
-			}
-			key, c.max, c.weight = "col:"+g.ColumnID.String(), col.MaxScore, col.Weight
-		} else if k := string(g.GradeType) + "\x00" + g.Title; byNameType[k] != nil && !ambiguous[k] {
-			key, c.weight = "col:"+byNameType[k].ID.String(), byNameType[k].Weight
-		} else {
-			key = "legacy:" + k
-		}
-		prev, seen := picked[key]
-		if !seen || g.GradedAt.After(prev.grade.GradedAt) ||
-			(g.GradedAt.Equal(prev.grade.GradedAt) && g.CreatedAt.After(prev.grade.CreatedAt)) {
-			picked[key] = c
+		byNameType[k] = id
+		if col.Weight.IsPositive() {
+			colWeightSum = colWeightSum.Add(col.Weight)
 		}
 	}
-	out := make([]gradeContribution, 0, len(picked))
-	for _, c := range picked {
-		out = append(out, c)
-	}
-	return out
-}
 
-// weightedAverageOn10 trả trung bình có trọng số thang 10 và số cột đã tính.
-func weightedAverageOn10(contribs []gradeContribution) (decimal.Decimal, int) {
-	ten := decimal.NewFromInt(10)
-	totalWeight, weightedSum, counted := decimal.Zero, decimal.Zero, 0
-	for _, c := range contribs {
-		if !c.max.IsPositive() || !c.weight.IsPositive() {
+	perColumn := make(map[string]latestGrade) // key = column id
+	colWeight := make(map[string]decimal.Decimal)
+	other := make(map[string]latestGrade) // key = grade_type + title
+	for _, g := range gs {
+		if g.ColumnID != nil {
+			if col, ok := liveCols[*g.ColumnID]; ok {
+				keepLatest(perColumn, g.ColumnID.String(), g, col.MaxScore)
+				colWeight[g.ColumnID.String()] = col.Weight
+				continue
+			}
+		}
+		k := string(g.GradeType) + "\x00" + g.Title
+		if id, ok := byNameType[k]; ok && !ambiguous[k] && g.ColumnID == nil {
+			keepLatest(perColumn, id.String(), g, g.MaxScore)
+			colWeight[id.String()] = liveCols[id].Weight
 			continue
 		}
-		weightedSum = weightedSum.Add(c.grade.Score.Div(c.max).Mul(ten).Mul(c.weight))
-		totalWeight = totalWeight.Add(c.weight)
+		keepLatest(other, k, g, g.MaxScore)
+	}
+
+	weightedSum, totalWeight, counted := decimal.Zero, decimal.Zero, 0
+	add := func(score, weight decimal.Decimal) {
+		weightedSum = weightedSum.Add(score.Mul(weight))
+		totalWeight = totalWeight.Add(weight)
 		counted++
 	}
-	if counted == 0 {
+	for key, l := range perColumn {
+		w := colWeight[key]
+		if score, ok := normalizedOn10(l); ok && w.IsPositive() {
+			add(score, w)
+		}
+	}
+	otherWeight := decimal.NewFromInt(1).Sub(colWeightSum)
+	if len(liveCols) == 0 {
+		otherWeight = decimal.NewFromInt(1)
+	}
+	if len(other) > 0 && otherWeight.IsPositive() {
+		sum, n := decimal.Zero, 0
+		for _, l := range other {
+			if score, ok := normalizedOn10(l); ok {
+				sum, n = sum.Add(score), n+1
+			}
+		}
+		if n > 0 {
+			add(sum.Div(decimal.NewFromInt(int64(n))), otherWeight)
+		}
+	}
+	if counted == 0 || !totalWeight.IsPositive() {
 		return decimal.Zero, 0
 	}
 	return weightedSum.Div(totalWeight).Round(2), counted
 }
 
-func (s *GradeService) CalculateFinalGrades(ctx context.Context, classID, actorUserID uuid.UUID) ([]dto.FinalGradeResponseDTO, error) {
-	if err := s.requireGradeWritable(ctx, classID, actorUserID); err != nil {
-		return nil, err
-	}
-	columns, err := s.repo.GetGradeColumnsByClassID(ctx, classID)
+// recalculateFinalGrades tính và ghi (upsert) điểm tổng kết của cả lớp bằng repository r (đang trong transaction
+// khoá lớp). Trả số học viên có điểm tính được.
+func (s *GradeService) recalculateFinalGrades(ctx context.Context, r repository.GradeRepositoryInterface, classID uuid.UUID) ([]dto.FinalGradeResponseDTO, int, error) {
+	columns, err := r.GetGradeColumnsByClassID(ctx, classID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	grades, err := s.repo.GetGradesByClassID(ctx, classID)
+	grades, err := r.GetGradesByClassID(ctx, classID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	members, err := s.repo.GetActiveClassStudents(ctx, classID)
+	members, err := r.GetActiveClassStudents(ctx, classID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-
 	liveCols := make(map[uuid.UUID]model.GradeColumn, len(columns))
 	for _, c := range columns {
 		liveCols[c.ID] = c
@@ -126,7 +156,7 @@ func (s *GradeService) CalculateFinalGrades(ctx context.Context, classID, actorU
 	}
 	avgs := make([]studentAvg, 0, len(studentGrades))
 	for studentID, gs := range studentGrades {
-		avg, counted := weightedAverageOn10(latestContributionPerColumn(gs, liveCols))
+		avg, counted := studentWeightedAverage(gs, liveCols)
 		avgs = append(avgs, studentAvg{studentID: studentID, avg: avg, counted: counted})
 	}
 	// Học viên có điểm xếp trước theo trung bình giảm dần; incomplete xếp sau. Hoà thì theo id cho ổn định.
@@ -141,10 +171,11 @@ func (s *GradeService) CalculateFinalGrades(ctx context.Context, classID, actorU
 	})
 
 	results := make([]dto.FinalGradeResponseDTO, 0, len(avgs))
-	now := time.Now()
+	graded, now := 0, time.Now()
 	for i, sa := range avgs {
 		fg := &model.FinalGrade{StudentID: sa.studentID, ClassID: classID, WeightedAverage: sa.avg, Status: "incomplete", CalculatedAt: now}
 		if sa.counted > 0 {
+			graded++
 			letter, gpa, rank := s.calculateLetterGrade(sa.avg), s.calculateGPA(sa.avg), i+1
 			fg.LetterGrade, fg.GPA, fg.Rank = &letter, &gpa, &rank
 			fg.Status = "failed"
@@ -152,14 +183,46 @@ func (s *GradeService) CalculateFinalGrades(ctx context.Context, classID, actorU
 				fg.Status = "passed"
 			}
 		}
-		if err := s.repo.UpsertFinalGrade(ctx, fg); err != nil {
-			return nil, err
+		if err := r.UpsertFinalGrade(ctx, fg); err != nil {
+			return nil, 0, err
 		}
-		if loaded, _ := s.repo.GetFinalGradeByStudentAndClass(ctx, sa.studentID, classID); loaded != nil {
+		if loaded, _ := r.GetFinalGradeByStudentAndClass(ctx, sa.studentID, classID); loaded != nil {
 			results = append(results, *s.mapFinalGradeToDTO(loaded))
 		}
 	}
+	return results, graded, nil
+}
 
+func (s *GradeService) CalculateFinalGrades(ctx context.Context, classID, actorUserID uuid.UUID) ([]dto.FinalGradeResponseDTO, error) {
+	var results []dto.FinalGradeResponseDTO
+	err := s.inGradeWriteTx(ctx, classID, actorUserID, func(r repository.GradeRepositoryInterface) error {
+		var err error
+		results, _, err = s.recalculateFinalGrades(ctx, r, classID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
 	s.invalidateGradeCache(ctx, classID)
 	return results, nil
+}
+
+// FinalizeFinalGrades tính lại rồi chốt trong cùng transaction khoá lớp. Lớp chưa học viên nào có điểm tính được thì
+// từ chối (409 NO_GRADES_TO_FINALIZE). Không có đường mở khoá.
+func (s *GradeService) FinalizeFinalGrades(ctx context.Context, classID, userID uuid.UUID) error {
+	err := s.inGradeWriteTx(ctx, classID, userID, func(r repository.GradeRepositoryInterface) error {
+		_, graded, err := s.recalculateFinalGrades(ctx, r, classID)
+		if err != nil {
+			return err
+		}
+		if graded == 0 {
+			return ErrNoGradesToFinalize
+		}
+		return r.FinalizeFinalGrades(ctx, classID, userID)
+	})
+	if err != nil {
+		return err
+	}
+	s.invalidateGradeCache(ctx, classID)
+	return nil
 }

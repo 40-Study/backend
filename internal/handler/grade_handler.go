@@ -55,6 +55,12 @@ func gradebookErrorCode(err error) (string, int) {
 		return service.GradeColumnAmbiguousCode, fiber.StatusBadRequest
 	case errors.Is(err, service.ErrGradeColumnMaxBelowScores):
 		return service.GradeColumnMaxBelowScoresCode, fiber.StatusBadRequest
+	case errors.Is(err, service.ErrGradeColumnMaxChangeHasGrades), errors.Is(err, service.ErrGradeColumnDeleteHasGrades):
+		return service.GradeColumnHasGradesCode, fiber.StatusConflict
+	case errors.Is(err, service.ErrNoGradesToFinalize):
+		return service.NoGradesToFinalizeCode, fiber.StatusConflict
+	case errors.Is(err, service.ErrGradeColumnWeightNotPositive):
+		return service.GradeColumnWeightInvalidCode, fiber.StatusBadRequest
 	}
 	return "", 0
 }
