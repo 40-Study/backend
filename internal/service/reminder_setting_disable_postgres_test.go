@@ -47,8 +47,8 @@ func TestReminderSetting_TatNhacLuuVaTraFalse_Postgres(t *testing.T) {
 		t.Errorf("DB vẫn lưu is_enabled=true sau PUT false")
 	}
 	list, err := svc.GetReminderSettings(ctx, u.ID)
-	if err != nil || len(list) != 1 || list[0].IsEnabled {
-		t.Errorf("GET sau PUT false phải có đúng 1 cấu hình is_enabled=false: %+v err=%v", list, err)
+	if err != nil || len(list) != 4 || list[0].EventType != "class" || list[0].IsEnabled || list[0].ID == nil {
+		t.Errorf("GET sau PUT false phải trả cấu hình class đã lưu (có id) is_enabled=false: %+v err=%v", list, err)
 	}
 
 	// Tạo mới đã tắt ngay lần đầu; id phản hồi trùng id dòng trong DB.
@@ -60,8 +60,8 @@ func TestReminderSetting_TatNhacLuuVaTraFalse_Postgres(t *testing.T) {
 	if resp.IsEnabled || row.IsEnabled {
 		t.Errorf("tạo mới với is_enabled=false: phản hồi=%v DB=%v, muốn cả hai false", resp.IsEnabled, row.IsEnabled)
 	}
-	if resp.ID != row.ID {
-		t.Errorf("id phản hồi %s khác id trong DB %s", resp.ID, row.ID)
+	if resp.ID == nil || *resp.ID != row.ID {
+		t.Errorf("id phản hồi %v khác id trong DB %s", resp.ID, row.ID)
 	}
 
 	// Đã tắt rồi PUT không gửi is_enabled (chỉ đổi phút nhắc): giữ nguyên false, không tự bật lại.
@@ -91,5 +91,53 @@ func TestReminderSetting_TatNhacLuuVaTraFalse_Postgres(t *testing.T) {
 	f.db.Model(&model.ReminderSetting{}).Where("user_id = ?", u.ID).Count(&n)
 	if n != 3 {
 		t.Errorf("có %d dòng reminder_settings, muốn 3 (class + quiz + livestream)", n)
+	}
+}
+
+// User chưa lưu nhắc lịch nào: GET trả đủ 4 loại (class, livestream, assignment, quiz) với cấu hình mặc định (bật,
+// 30 phút, push, không có id) thay vì []. Lưu một loại thì loại đó lấy dòng trong DB, các loại còn lại vẫn mặc định.
+func TestReminderSetting_GetTraDuBonLoaiMacDinh_Postgres(t *testing.T) {
+	f := newS2Fixture(t)
+	ctx := context.Background()
+	svc := NewScheduleService(repository.NewScheduleRepository(f.db), repository.NewClassRepository(f.db), repository.NewCourseRepository(f.db), nil, nil)
+	u := f.user("rem-default")
+	wantOrder := []string{"class", "livestream", "assignment", "quiz"}
+
+	list, err := svc.GetReminderSettings(ctx, u.ID)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	if len(list) != len(wantOrder) {
+		t.Fatalf("user mới nhận %d cấu hình, muốn 4: %+v", len(list), list)
+	}
+	for i, rs := range list {
+		if rs.EventType != wantOrder[i] || rs.ID != nil || !rs.IsEnabled ||
+			len(rs.RemindBeforeMinutes) != 1 || rs.RemindBeforeMinutes[0] != 30 ||
+			len(rs.Channels) != 1 || rs.Channels[0] != "push" {
+			t.Errorf("cấu hình %d sai mặc định: %+v", i, rs)
+		}
+	}
+	var n int64
+	f.db.Model(&model.ReminderSetting{}).Where("user_id = ?", u.ID).Count(&n)
+	if n != 0 {
+		t.Errorf("GET không được ghi dòng nào, có %d", n)
+	}
+
+	off := false
+	if _, err := svc.UpdateReminderSetting(ctx, u.ID, dto.UpdateReminderSettingDTO{EventType: "quiz", RemindBeforeMinutes: []int32{60, 1440}, Channels: []string{"email"}, IsEnabled: &off}); err != nil {
+		t.Fatalf("PUT quiz: %v", err)
+	}
+	list, err = svc.GetReminderSettings(ctx, u.ID)
+	if err != nil || len(list) != 4 {
+		t.Fatalf("GET sau PUT: %+v err=%v", list, err)
+	}
+	quiz := list[3]
+	if quiz.EventType != "quiz" || quiz.ID == nil || quiz.IsEnabled || len(quiz.RemindBeforeMinutes) != 2 || quiz.Channels[0] != "email" {
+		t.Errorf("quiz phải là dòng đã lưu: %+v", quiz)
+	}
+	for _, rs := range list[:3] {
+		if rs.ID != nil || !rs.IsEnabled {
+			t.Errorf("%s chưa lưu phải giữ mặc định: %+v", rs.EventType, rs)
+		}
 	}
 }

@@ -205,12 +205,13 @@ type UpdateReminderSettingDTO struct {
 	IsEnabled           *bool   `json:"is_enabled"`
 }
 
+// ReminderSettingResponseDTO: ID vắng khi loại nhắc chưa được lưu (GET trả cấu hình mặc định).
 type ReminderSettingResponseDTO struct {
-	ID                  uuid.UUID `json:"id"`
-	EventType           string    `json:"event_type"`
-	RemindBeforeMinutes []int32   `json:"remind_before_minutes"`
-	Channels            []string  `json:"channels"`
-	IsEnabled           bool      `json:"is_enabled"`
+	ID                  *uuid.UUID `json:"id,omitempty"`
+	EventType           string     `json:"event_type"`
+	RemindBeforeMinutes []int32    `json:"remind_before_minutes"`
+	Channels            []string   `json:"channels"`
+	IsEnabled           bool       `json:"is_enabled"`
 }
 
 // ============================================================================

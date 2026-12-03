@@ -1416,21 +1416,50 @@ func (s *ScheduleService) GetMyTimetableWithSessions(ctx context.Context, userID
 // REMINDER
 // ============================================================================
 
+// reminderEventTypes: mọi loại nhắc lịch, đúng thứ tự GET trả về (khớp CHECK event_type của reminder_settings và
+// validate oneof của PUT).
+var reminderEventTypes = []string{"class", "livestream", "assignment", "quiz"}
+
+// Cấu hình mặc định cho loại chưa lưu: bật (default của cột is_enabled, cũng là giá trị PUT dùng khi tạo dòng mà
+// không gửi is_enabled), nhắc trước 30 phút qua push.
+var (
+	defaultReminderBeforeMinutes = []int32{30}
+	defaultReminderChannels      = []string{"push"}
+)
+
+// GetReminderSettings luôn trả đủ 4 loại nhắc lịch: loại đã lưu lấy dòng trong DB (có id), loại chưa lưu lấy cấu
+// hình mặc định (không có id). Trước đây user mới nhận [] và client phải tự đoán loại lẫn giá trị mặc định.
 func (s *ScheduleService) GetReminderSettings(ctx context.Context, userID uuid.UUID) ([]dto.ReminderSettingResponseDTO, error) {
 	settings, err := s.repo.GetReminderSettings(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 
-	result := make([]dto.ReminderSettingResponseDTO, len(settings))
-	for i, rs := range settings {
-		result[i] = dto.ReminderSettingResponseDTO{
-			ID:                  rs.ID,
+	saved := make(map[string]model.ReminderSetting, len(settings))
+	for _, rs := range settings {
+		saved[rs.EventType] = rs
+	}
+
+	result := make([]dto.ReminderSettingResponseDTO, 0, len(reminderEventTypes))
+	for _, eventType := range reminderEventTypes {
+		rs, ok := saved[eventType]
+		if !ok {
+			result = append(result, dto.ReminderSettingResponseDTO{
+				EventType:           eventType,
+				RemindBeforeMinutes: append([]int32(nil), defaultReminderBeforeMinutes...),
+				Channels:            append([]string(nil), defaultReminderChannels...),
+				IsEnabled:           true,
+			})
+			continue
+		}
+		id := rs.ID
+		result = append(result, dto.ReminderSettingResponseDTO{
+			ID:                  &id,
 			EventType:           rs.EventType,
 			RemindBeforeMinutes: rs.RemindBeforeMinutes,
 			Channels:            rs.Channels,
 			IsEnabled:           rs.IsEnabled,
-		}
+		})
 	}
 	return result, nil
 }
@@ -1448,7 +1477,7 @@ func (s *ScheduleService) UpdateReminderSetting(ctx context.Context, userID uuid
 	}
 
 	return &dto.ReminderSettingResponseDTO{
-		ID:                  setting.ID,
+		ID:                  &setting.ID,
 		EventType:           setting.EventType,
 		RemindBeforeMinutes: setting.RemindBeforeMinutes,
 		Channels:            setting.Channels,
