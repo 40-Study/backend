@@ -18,7 +18,7 @@ type WalletServiceInterface interface {
 	GetTransactions(ctx context.Context, userID uuid.UUID, txType string, page, limit int) (*dto.WalletTransactionListResponse, error)
 	// Teacher
 	GetTeacherWallet(ctx context.Context, teacherID uuid.UUID) (*dto.TeacherWalletResponse, error)
-	GetTeacherTransactions(ctx context.Context, teacherID uuid.UUID, txType string, page, limit int) (*dto.TeacherTransactionListResponse, error)
+	GetTeacherTransactions(ctx context.Context, teacherID uuid.UUID, filter repository.TeacherTransactionFilter, page, limit int) (*dto.TeacherTransactionListResponse, error)
 	UpdateBankInfo(ctx context.Context, teacherID uuid.UUID, req dto.UpdateBankInfoRequest) error
 }
 
@@ -147,34 +147,17 @@ func (s *WalletService) GetTeacherWallet(ctx context.Context, teacherID uuid.UUI
 	return resp, nil
 }
 
-// GetTeacherTransactions returns paginated earning transactions for the teacher
-func (s *WalletService) GetTeacherTransactions(_ context.Context, teacherID uuid.UUID, txType string, page, limit int) (*dto.TeacherTransactionListResponse, error) {
-	rows, total, err := s.walletRepo.GetTeacherTransactions(teacherID, txType, page, limit)
+// GetTeacherTransactions returns the paginated wallet ledger of the teacher (see
+// repository.TeacherTransactionRow for the entry model and default scope).
+func (s *WalletService) GetTeacherTransactions(_ context.Context, teacherID uuid.UUID, filter repository.TeacherTransactionFilter, page, limit int) (*dto.TeacherTransactionListResponse, error) {
+	rows, total, err := s.walletRepo.GetTeacherTransactions(teacherID, filter, page, limit)
 	if err != nil {
 		return nil, err
 	}
 
 	txs := make([]dto.TeacherTransaction, 0, len(rows))
 	for _, r := range rows {
-		txKind := dto.TransactionTypeIncome
-		if r.OrderStatus == "refunded" {
-			txKind = dto.TransactionTypeExpense
-		}
-
-		txs = append(txs, dto.TeacherTransaction{
-			OrderID:       r.OrderID,
-			OrderNumber:   r.OrderNumber,
-			CourseName:    r.CourseName,
-			CourseID:      r.CourseID,
-			BuyerName:     r.BuyerName,
-			Amount:        r.FinalPrice,
-			Currency:      r.Currency,
-			Type:          txKind,
-			Status:        r.OrderStatus,
-			PaymentMethod: r.PaymentMethod,
-			CreatedAt:     r.CreatedAt,
-			PaidAt:        r.PaidAt,
-		})
+		txs = append(txs, teacherTransactionDTO(r))
 	}
 
 	totalPages := int(math.Ceil(float64(total) / float64(limit)))

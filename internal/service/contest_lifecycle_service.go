@@ -52,7 +52,8 @@ func (s *ContestService) transitionErr(ctx context.Context, id uuid.UUID) error 
 
 // Create — #8.
 func (s *ContestService) Create(ctx context.Context, actor *ContestActor, req *dto.ContestUpsertRequest) (*dto.ContestManageDTO, error) {
-	if err := s.validateUpsert(ctx, actor, req, actor.UserID, nil); err != nil {
+	clearBlankOptionalText(req)
+	if err := s.validateUpsert(ctx, actor, req, actor.UserID, nil, true); err != nil {
 		return nil, err
 	}
 	d := req.DurationMinutes
@@ -86,24 +87,51 @@ func (s *ContestService) Create(ctx context.Context, actor *ContestActor, req *d
 	return s.reloadManage(ctx, c.ID)
 }
 
-// Update — #9: thay toàn bộ nội dung + giải khi DRAFT/REJECTED.
+// contestEdit là nội dung sẽ ghi khi sửa; prizes/problems=false nghĩa là giữ nguyên các dòng đang lưu.
+type contestEdit struct {
+	req      *dto.ContestUpsertRequest
+	prizes   bool
+	problems bool
+}
+
+// Update — #9: thay toàn bộ nội dung + giải khi DRAFT/REJECTED (request đầy đủ). HTTP đi qua UpdatePartial.
 func (s *ContestService) Update(ctx context.Context, id uuid.UUID, actor *ContestActor, req *dto.ContestUpsertRequest) (*dto.ContestManageDTO, error) {
-	c, err := s.loadForManage(ctx, id, actor, false)
-	if err != nil {
-		return nil, err
-	}
-	if !isOneOf(c.Status, editableStatuses) {
-		return nil, ErrContestInvalidStatus
-	}
-	if c.Type == model.ContestTypeCoding {
-		req.Type = "CODING"
-	} else if req.Type == "CODING" {
-		return nil, invalidField("type", "Không đổi loại cuộc thi sau khi tạo.")
-	}
-	if err := s.validateUpsert(ctx, actor, req, c.CreatedBy, &c.ID); err != nil {
-		return nil, err
-	}
-	err = s.repo.Transaction(ctx, func(tx *gorm.DB) error {
+	return s.updateLocked(ctx, id, actor, func(*model.Contest) (contestEdit, error) {
+		return contestEdit{req: req, prizes: true, problems: true}, nil
+	})
+}
+
+// updateLocked đọc cuộc thi với SELECT ... FOR UPDATE rồi dựng, kiểm và ghi trong CÙNG transaction: hai
+// PUT đồng thời nối tiếp nhau, PUT sau gộp lên kết quả của PUT trước (không ghi đè bằng ảnh cũ).
+func (s *ContestService) updateLocked(ctx context.Context, id uuid.UUID, actor *ContestActor,
+	build func(*model.Contest) (contestEdit, error)) (*dto.ContestManageDTO, error) {
+	err := s.repo.Transaction(ctx, func(tx *gorm.DB) error {
+		c, err := s.repo.GetForUpdateTx(tx, id)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return ErrContestNotFound
+		}
+		if !actor.canManage(c) {
+			return ErrContestForbidden
+		}
+		if !isOneOf(c.Status, editableStatuses) {
+			return ErrContestInvalidStatus
+		}
+		edit, err := build(c)
+		if err != nil {
+			return err
+		}
+		req := edit.req
+		if c.Type == model.ContestTypeCoding {
+			req.Type = "CODING"
+		} else if req.Type == "CODING" {
+			return invalidField("type", "Không đổi loại cuộc thi sau khi tạo.")
+		}
+		if err := s.validateUpsert(ctx, actor, req, c.CreatedBy, &c.ID, edit.prizes); err != nil {
+			return err
+		}
 		values := upsertValues(req)
 		if c.Type == model.ContestTypeCoding {
 			values["quiz_id"] = nil
@@ -115,10 +143,7 @@ func (s *ContestService) Update(ctx context.Context, id uuid.UUID, actor *Contes
 		if n == 0 {
 			return ErrContestInvalidStatus
 		}
-		if c.Type == model.ContestTypeCoding {
-			if err := tx.Model(&model.Contest{}).Where("id = ?", id).Update("quiz_id", nil).Error; err != nil {
-				return err
-			}
+		if c.Type == model.ContestTypeCoding && edit.problems {
 			if err := tx.Where("contest_id = ?", id).Delete(&model.ContestProblem{}).Error; err != nil {
 				return err
 			}
@@ -126,6 +151,9 @@ func (s *ContestService) Update(ctx context.Context, id uuid.UUID, actor *Contes
 			if err := tx.Create(&problems).Error; err != nil {
 				return err
 			}
+		}
+		if !edit.prizes {
+			return nil
 		}
 		return s.repo.ReplacePrizesTx(tx, id, prizeModels(req.Prizes))
 	})
