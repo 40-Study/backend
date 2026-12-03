@@ -1342,6 +1342,12 @@ Mọi route cần đăng nhập. AI chưa cấu hình / không kết nối đư�
 - `attachments?: [{ kind, id }]`, tối đa 5 (nhiều hơn → 400 `ERR_VALIDATION`); `kind` ∈ `course|lesson|video|session|child|class`.
   Backend kiểm quyền từng đính kèm theo người đang đăng nhập (bài học phải mở học được, `child` phải là con đang liên kết,
   `class`/`session` phải là lớp mình thuộc về...). Cái không hợp lệ bị bỏ, AI chỉ nhận tiêu đề và id của cái hợp lệ.
+
+Lịch sử chat do server giữ: sau mỗi lượt có câu trả lời cuối (chat thường, stream, cả khi đường dự phòng trả lời), backend ghi câu hỏi
+và câu trả lời (chỉ chữ) vào bảng `ai_chat_turns` theo `(user_id, session_id)`, giữ tối đa 40 lượt mỗi phiên. Lượt sau của cùng phiên,
+backend đọc ≤ 12 lượt gần nhất của chính người dùng đó và gửi sang harness (`history` trong `/v1/runs`); harness chỉ nạp khi
+checkpoint của thread trống (khởi động lại, đường dự phòng), còn lại bỏ qua. Client không gửi được lịch sử (body không có trường
+này), nên không giả được lượt `assistant`.
 - Phản hồi có thêm `actions?: [{ kind, target_id, label, href?, text?, recipient_user_id? }]` (JSON `/ai/chat`, và event cuối
   `is_final: true` của SSE). `kind` ∈ `open_course|open_lesson|message_child|message_teacher`. Backend đã kiểm đích hợp lệ với
   người đang chat nhưng **không thực hiện gì**: `open_*` chỉ điều hướng tới `href`; `message_*` chỉ gửi `text` tới

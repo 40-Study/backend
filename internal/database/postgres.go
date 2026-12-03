@@ -276,6 +276,8 @@ func Migrate(db *gorm.DB) error {
 		&model.LearningSession{},
 		&model.LearningSessionEvent{},
 		&model.SessionEvaluation{},
+		// Lịch sử chat AI do server ghi (nạp lại phiên cho harness); chỉ phụ thuộc user_id, không FK.
+		&model.AIChatTurn{},
 
 		// ===== 31. Student AI Portfolio / CV (phụ thuộc User) =====
 		&model.StudentPortfolio{},

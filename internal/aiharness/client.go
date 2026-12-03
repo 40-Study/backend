@@ -142,7 +142,14 @@ type RunBody struct {
 	RequestContext RequestContext    `json:"request_context"`
 	Bundle         map[string]any    `json:"bundle,omitempty"`
 	RuntimeInputs  map[string]string `json:"runtime_inputs,omitempty"`
-	Stream         bool              `json:"stream"`
+	// History: lượt gần nhất do client giữ; harness chỉ nạp khi thread chưa có tin nhắn nào.
+	History []HistoryTurn `json:"history,omitempty"`
+	Stream  bool          `json:"stream"`
+}
+
+type HistoryTurn struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
 }
 
 type RunOutcome struct {

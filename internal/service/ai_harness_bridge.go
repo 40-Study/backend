@@ -179,6 +179,7 @@ func harnessChatBody(ctx context.Context, platform *harnessChatPlatform, userID 
 		ThreadID:       scopedAISessionID(userID, sessionID),
 		Message:        req.Message,
 		RequestContext: aiharness.RequestContext{UserID: userID.String(), ActiveRole: normalizeHarnessRole(role), ScopedPermissions: []string{}},
+		History:        harnessHistory(req.History),
 	}
 	var workspace []string
 	if platform != nil {
