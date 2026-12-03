@@ -147,10 +147,20 @@ func TestTeacherTransactions_LedgerReconcilesWithWallet(t *testing.T) {
 	}
 	pending := teacherTxAll(t, f, teacher, repository.TeacherTransactionFilter{OrderStatuses: []string{"pending"}})
 	if len(pending) != 1 || pending[0].Direction != dto.TransactionDirectionNone || !pending[0].BalanceEffect.IsZero() ||
-		!pending[0].PlatformFee.IsZero() {
+		!pending[0].PlatformFee.IsZero() || !pending[0].NetAmount.IsZero() {
 		t.Fatalf("status=pending -> %+v", pending)
 	}
 	if got := teacherTxAll(t, f, other, repository.TeacherTransactionFilter{}); len(got) != 1 || !got[0].NetAmount.Equal(decimal.NewFromInt(665000)) {
 		t.Fatalf("other teacher sees only own item: %+v", got)
+	}
+
+	// The fee split is scoped to the requested teachers' orders but still partitions the whole order,
+	// so the shared order b gives each teacher the same share whether asked alone or together.
+	byIDs, err := repository.NewWalletRepository(f.db).GetTeacherEarningsByIDs([]uuid.UUID{teacher, other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !byIDs[teacher].Equal(w.TotalEarnings) || !byIDs[other].Equal(decimal.NewFromInt(665000)) {
+		t.Fatalf("batched earnings %v, want teacher %s other 665000", byIDs, w.TotalEarnings)
 	}
 }

@@ -7,7 +7,7 @@ import (
 )
 
 // teacherTransactionDTO maps one ledger row. Sale of a completed/refunded order credits the wallet,
-// the refund entry debits the same net amount; a sale of an unpaid order moves nothing.
+// the refund entry debits the same net amount; a sale of an unpaid order moves nothing (net 0).
 func teacherTransactionDTO(r repository.TeacherTransactionRow) dto.TeacherTransaction {
 	net := r.FinalPrice.Sub(r.PlatformFee)
 	direction, effect, legacyType := dto.TransactionDirectionNone, decimal.Zero, dto.TransactionTypeIncome
@@ -16,6 +16,9 @@ func teacherTransactionDTO(r repository.TeacherTransactionRow) dto.TeacherTransa
 		direction, effect, legacyType = dto.TransactionDirectionOut, net.Neg(), dto.TransactionTypeExpense
 	case r.OrderStatus == "completed" || r.OrderStatus == "refunded":
 		direction, effect = dto.TransactionDirectionIn, net
+	}
+	if direction == dto.TransactionDirectionNone {
+		net = decimal.Zero // chưa có tiền vào ví: không có phần thực nhận
 	}
 	return dto.TeacherTransaction{
 		ID:            r.EntryType + ":" + r.OrderItemID.String(),

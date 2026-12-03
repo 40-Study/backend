@@ -83,8 +83,9 @@ func (h *WalletHandler) GetTeacherWallet(c *fiber.Ctx) error {
 }
 
 // GetTeacherTransactions - GET /api/wallet/teacher/transactions?type=income|refund&status=<order status>&page=1&limit=20
-// Default scope: entries of completed and refunded orders (money that moved). type=income keeps sale
-// entries, type=refund keeps refund entries (any other value = both, as before). status narrows to
+// Default scope: entries of completed and refunded orders (money that moved). type=income = sale
+// entries of completed orders (legacy meaning) unless status is given, type=refund = refund entries
+// (any other value = both, as before). status narrows to
 // one order status (any of model.OrderStatuses, e.g. pending to list unpaid orders).
 func (h *WalletHandler) GetTeacherTransactions(c *fiber.Ctx) error {
 	userID, err := parseUserID(c)
@@ -107,6 +108,9 @@ func (h *WalletHandler) GetTeacherTransactions(c *fiber.Ctx) error {
 			})
 		}
 		filter.OrderStatuses = []string{status}
+	} else if filter.EntryType == repository.TeacherEntrySale {
+		// Giữ nghĩa cũ của type=income (đơn completed); muốn cả thu nhập của đơn đã hoàn thì gửi status.
+		filter.OrderStatuses = []string{"completed"}
 	}
 	page, limit := parsePagination(c)
 

@@ -6,6 +6,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -126,5 +128,107 @@ func TestContestUpdatePartial_CodingKeepsProblems(t *testing.T) {
 	}
 	if _, err := s.UpdatePartial(ctx, created.ID, teacher, []byte(`{"problems":[]}`)); err == nil {
 		t.Fatal("coding contest without problems must be rejected")
+	}
+}
+
+// Stored prizes the owner could not submit (admin-only voucher, voucher no longer usable) must not
+// block an edit that does not send prizes; sending them is still validated.
+func TestContestUpdatePartial_AbsentPrizesNotRevalidated(t *testing.T) {
+	f := newContestFixture(t)
+	ctx := context.Background()
+	owner := f.user("partial-prize-owner")
+	repo := repository.NewContestRepository(f.db)
+	s := NewContestService(repo, nil, nil, nil)
+	now := time.Now()
+	s.SetClock(func() time.Time { return now })
+	teacher := &ContestActor{UserID: owner, ActiveRole: "TEACHER"}
+	created, err := s.Create(ctx, teacher, &dto.ContestUpsertRequest{Title: "Voucher prize contest", QuizID: f.standaloneQuiz(owner, false).ID,
+		StartTime: now.Add(time.Hour), EndTime: now.Add(4 * time.Hour), DurationMinutes: 45, IsPublic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	voucher := f.voucher(false, nil) // set by an admin, since deactivated
+	if err := f.db.Create(&model.ContestPrize{ID: uuid.New(), ContestID: created.ID, RankFrom: 1, RankTo: 1, VoucherID: &voucher}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdatePartial(ctx, created.ID, teacher, []byte(`{"title":"Voucher prize renamed"}`)); err != nil {
+		t.Fatalf("title-only edit blocked by stored prize: %v", err)
+	}
+	c, _ := repo.GetByID(ctx, created.ID)
+	if c.Title != "Voucher prize renamed" || len(c.Prizes) != 1 || c.Prizes[0].VoucherID == nil || *c.Prizes[0].VoucherID != voucher {
+		t.Fatalf("prize not kept: %+v", c.Prizes)
+	}
+	body := `{"prizes":[{"rank_from":1,"rank_to":1,"voucher_id":"` + voucher.String() + `"}]}`
+	if _, err := s.UpdatePartial(ctx, created.ID, teacher, []byte(body)); !errors.Is(err, ErrContestVoucherAdminOnly) {
+		t.Fatalf("sent voucher prize by a teacher: %v, want ErrContestVoucherAdminOnly", err)
+	}
+}
+
+// Two PUTs touching different fields at the same time both land: the read-merge-write runs under a
+// row lock, so the second merges onto the first instead of overwriting it with a stale snapshot.
+func TestContestUpdatePartial_ConcurrentEditsBothKept(t *testing.T) {
+	f := newContestFixture(t)
+	ctx := context.Background()
+	owner := f.user("partial-race-owner")
+	repo := repository.NewContestRepository(f.db)
+	s := NewContestService(repo, nil, nil, nil)
+	now := time.Now()
+	s.SetClock(func() time.Time { return now })
+	teacher := &ContestActor{UserID: owner, ActiveRole: "TEACHER"}
+	created, err := s.Create(ctx, teacher, &dto.ContestUpsertRequest{Title: "Race contest", QuizID: f.standaloneQuiz(owner, false).ID,
+		StartTime: now.Add(time.Hour), EndTime: now.Add(4 * time.Hour), DurationMinutes: 45, IsPublic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 8; i++ {
+		desc, banner := fmt.Sprintf("desc-%d", i), fmt.Sprintf("https://cdn.example.com/b%d.png", i)
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for j, body := range []string{`{"description":"` + desc + `"}`, `{"banner_url":"` + banner + `"}`} {
+			wg.Add(1)
+			go func(j int, body string) {
+				defer wg.Done()
+				_, errs[j] = s.UpdatePartial(ctx, created.ID, teacher, []byte(body))
+			}(j, body)
+		}
+		wg.Wait()
+		if errs[0] != nil || errs[1] != nil {
+			t.Fatalf("round %d: %v / %v", i, errs[0], errs[1])
+		}
+		c, _ := repo.GetByID(ctx, created.ID)
+		if c.Description == nil || *c.Description != desc || c.BannerURL == nil || *c.BannerURL != banner {
+			t.Fatalf("round %d lost an update: description=%v banner=%v", i, c.Description, c.BannerURL)
+		}
+	}
+}
+
+// Problems stored with NULL judge limits take the defaults shown to the owner (5 s, 128 MB) instead
+// of 0, which would fail validation on every later edit.
+func TestContestUpdatePartial_NullJudgeLimitsUseDefaults(t *testing.T) {
+	f := newContestFixture(t)
+	ctx := context.Background()
+	owner := f.user("partial-limits-owner")
+	repo := repository.NewContestRepository(f.db)
+	s := NewContestService(repo, nil, nil, nil)
+	now := time.Now()
+	s.SetClock(func() time.Time { return now })
+	teacher := &ContestActor{UserID: owner, ActiveRole: "TEACHER"}
+	created, err := s.Create(ctx, teacher, &dto.ContestUpsertRequest{Title: "Limits contest", Type: "CODING",
+		Problems: []dto.ContestCodeProblemInput{{Title: "Sum", Description: "Add", Difficulty: "EASY", Points: 10, TimeLimit: 2, MemoryLimit: 64,
+			Tests: []dto.ContestCodeTest{{Input: "1 2", ExpectedOutput: "3"}}}},
+		StartTime: now.Add(time.Hour), EndTime: now.Add(4 * time.Hour), DurationMinutes: 60, IsPublic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Model(&model.ContestProblem{}).Where("contest_id = ?", created.ID).
+		Updates(map[string]interface{}{"time_limit_seconds": nil, "memory_limit_mb": nil}).Error; err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.UpdatePartial(ctx, created.ID, teacher, []byte(`{"title":"Limits renamed"}`))
+	if err != nil {
+		t.Fatalf("edit of contest with NULL limits: %v", err)
+	}
+	if res.Title != "Limits renamed" || len(res.Problems) != 1 {
+		t.Fatalf("unexpected result: %+v", res)
 	}
 }

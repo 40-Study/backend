@@ -52,6 +52,20 @@ func (r *ContestRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.C
 	return &c, nil
 }
 
+// GetForUpdateTx khoá dòng cuộc thi (FOR UPDATE) trong tx rồi đọc kèm chi tiết như GetByID. Khoá
+// bằng câu riêng vì preload không được mang FOR UPDATE sang bảng khác.
+func (r *ContestRepository) GetForUpdateTx(tx *gorm.DB, id uuid.UUID) (*model.Contest, error) {
+	var locked model.Contest
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&locked, "id = ?", id).Error; err != nil {
+		return nil, firstOrNil(err)
+	}
+	var c model.Contest
+	if err := r.withDetails(tx).First(&c, "contests.id = ?", id).Error; err != nil {
+		return nil, firstOrNil(err)
+	}
+	return &c, nil
+}
+
 func (r *ContestRepository) GetBySlug(ctx context.Context, slug string) (*model.Contest, error) {
 	var c model.Contest
 	if err := r.withDetails(r.db.WithContext(ctx)).First(&c, "contests.slug = ?", slug).Error; err != nil {

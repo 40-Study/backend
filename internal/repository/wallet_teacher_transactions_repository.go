@@ -77,7 +77,8 @@ func (r *WalletRepository) GetTeacherTransactions(teacherID uuid.UUID, f Teacher
 	if len(statuses) == 0 {
 		statuses = TeacherSettledOrderStatuses
 	}
-	args := []interface{}{teacherID, statuses, f.EntryType, f.EntryType}
+	// Thứ tự tham số theo vị trí trong SQL: subquery phí (trong LEFT JOIN) đứng trước WHERE.
+	args := []interface{}{[]uuid.UUID{teacherID}, teacherID, statuses, f.EntryType, f.EntryType}
 
 	var total int64
 	if err := r.db.Raw(teacherTransactionItemsSQL+`SELECT COUNT(*) FROM entries`, args...).Scan(&total).Error; err != nil {

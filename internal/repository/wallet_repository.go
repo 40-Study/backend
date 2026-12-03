@@ -84,12 +84,16 @@ type TeacherEarningsRow struct {
 //
 // Dùng SỐ TIỀN phí đã chốt (không tính lại từ %) để khớp đúng báo cáo doanh thu admin
 // (teacher_share = net − platform_fee_amount) với đơn 1 khoá. Đơn tạo trước khi có phí có
-// platform_fee_amount = 0 nên phần GV = final_price như trước. Chỉ đơn `completed` được tính: đơn
-// `refunded` rơi khỏi tổng (đó là cách "trừ doanh thu giảng viên khi hoàn tiền" của Phase 2).
+// platform_fee_amount = 0 nên phần GV = final_price như trước. TỔNG thu nhập chỉ cộng đơn `completed`
+// (lọc ở câu ngoài GetTeacherEarnings*): đơn `refunded` rơi khỏi tổng (cách "trừ doanh thu giảng viên
+// khi hoàn tiền" của Phase 2).
 // teacherItemFeeShareSQL chia platform_fee_amount ĐÃ CHỐT của đơn cho từng order_item theo tỉ lệ
 // final_price (dòng cuối nhận phần lẻ làm tròn, nên tổng các phần = đúng phí của đơn). Tính cho đơn
 // completed và refunded: phân vùng theo từng đơn nên phần của đơn completed không đổi khi thêm đơn
 // refunded; lịch sử ví cần phí của đơn đã hoàn để hiện bút toán hoàn đúng số đã ghi có trước đó.
+// Tham số `?` là danh sách giảng viên: chỉ chia phí cho các đơn có ít nhất một khoá của họ (Postgres
+// không đẩy được bộ lọc item vào subquery có window, nếu thiếu sẽ quét mọi đơn đã thanh toán). Phân
+// vùng vẫn theo cả đơn (mọi item của đơn đó, kể cả khoá giảng viên khác) nên số liệu không đổi.
 const teacherItemFeeShareSQL = `(
 		SELECT r.id,
 			CASE WHEN r.items_total <= 0 THEN 0
@@ -104,6 +108,8 @@ const teacherItemFeeShareSQL = `(
 					ELSE 0 END AS rounded
 			FROM order_items oi JOIN orders o ON o.id = oi.order_id
 			WHERE o.status IN ('completed', 'refunded')
+				AND oi.order_id IN (SELECT oi2.order_id FROM order_items oi2
+					JOIN courses c2 ON c2.id = oi2.course_id WHERE c2.instructor_id IN ?)
 		) AS r
 	) AS item_fee`
 
@@ -117,7 +123,7 @@ const teacherShareExpr = `order_items.final_price - item_fee.fee_share`
 func (r *WalletRepository) GetTeacherEarnings(teacherID uuid.UUID) (*TeacherEarningsRow, error) {
 	var res TeacherEarningsRow
 	err := r.db.Model(&model.OrderItem{}).
-		Joins(teacherEarningsJoins).
+		Joins(teacherEarningsJoins, []uuid.UUID{teacherID}).
 		Where("courses.instructor_id = ? AND orders.status = ?", teacherID, "completed").
 		Select("COALESCE(SUM(" + teacherShareExpr + "), 0) AS total_earnings, COUNT(DISTINCT orders.id) AS order_count").
 		Scan(&res).Error
@@ -136,7 +142,7 @@ func (r *WalletRepository) GetTeacherEarningsByIDs(teacherIDs []uuid.UUID) (map[
 		Total     decimal.Decimal
 	}
 	err := r.db.Model(&model.OrderItem{}).
-		Joins(teacherEarningsJoins).
+		Joins(teacherEarningsJoins, teacherIDs).
 		Where("courses.instructor_id IN ? AND orders.status = ?", teacherIDs, "completed").
 		Select("courses.instructor_id AS teacher_id, COALESCE(SUM(" + teacherShareExpr + "), 0) AS total").
 		Group("courses.instructor_id").

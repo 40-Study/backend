@@ -35,7 +35,8 @@ func TestTeacherTransactions_QueryToFilter(t *testing.T) {
 		want  *repository.TeacherTransactionFilter
 	}{
 		{"", 200, &repository.TeacherTransactionFilter{}},
-		{"?type=income", 200, &repository.TeacherTransactionFilter{EntryType: repository.TeacherEntrySale}},
+		{"?type=income", 200, &repository.TeacherTransactionFilter{EntryType: repository.TeacherEntrySale, OrderStatuses: []string{"completed"}}},
+		{"?type=income&status=refunded", 200, &repository.TeacherTransactionFilter{EntryType: repository.TeacherEntrySale, OrderStatuses: []string{"refunded"}}},
 		{"?type=refund", 200, &repository.TeacherTransactionFilter{EntryType: repository.TeacherEntryRefund}},
 		{"?type=whatever", 200, &repository.TeacherTransactionFilter{}},
 		{"?status=pending", 200, &repository.TeacherTransactionFilter{OrderStatuses: []string{"pending"}}},
