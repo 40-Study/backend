@@ -52,6 +52,18 @@ func TestAITools_Parent_GradePermissionGatesGradesAndHidesAssignmentScores(t *te
 	if hidden["scores_hidden"] != true || len(rows) != 2 {
 		t.Fatalf("thiếu quyền xem điểm: phải có cờ scores_hidden và đủ 2 bài, nhận %s", aiToolJSON(hidden))
 	}
+	// Ghi chú nói rõ CON là người cấp quyền, ở Cài đặt › Gia đình, và điểm đang ẩn chứ không phải chưa chấm.
+	hiddenNote, _ := hidden["ghi_chu"].(string)
+	for _, want := range []string{"chưa được con cấp quyền xem điểm số", "điểm đang được ẩn", "do chính con bật", "Cài đặt › Gia đình", "không phải do giảng viên hay nhà trường"} {
+		if !strings.Contains(hiddenNote, want) {
+			t.Fatalf("ghi_chu thiếu %q: %q", want, hiddenNote)
+		}
+	}
+	// Tool bị từ chối hẳn (get_child_grades) cũng chỉ đúng nơi mở quyền.
+	if denied := w.call("PARENT", w.parent, "get_child_grades", args); denied.Error == nil || !strings.Contains(denied.Error.Message, "Cài đặt › Gia đình") ||
+		len([]rune(denied.Error.Message)) > 300 {
+		t.Fatalf("lỗi thiếu quyền phải kèm cách mở quyền và gọn dưới 300 ký tự, nhận %+v", denied.Error)
+	}
 	for _, r := range rows {
 		for _, key := range []string{"best_score", "best_verdict", "test_cases_passed", "total_test_cases"} {
 			if _, ok := r[key]; ok {
@@ -60,6 +72,11 @@ func TestAITools_Parent_GradePermissionGatesGradesAndHidesAssignmentScores(t *te
 		}
 		if r["status"] == "graded" {
 			t.Fatalf("trạng thái đã đạt là kết quả chấm, phải ẩn: %s", aiToolJSON(r))
+		}
+		// Bài đã nộp có thể đã được chấm: nhãn phải nói điểm đang ẩn, không được nói chưa chấm / chưa có điểm.
+		label, _ := r["status_label"].(string)
+		if r["status"] == "submitted" && (!strings.Contains(label, "đang được ẩn") || strings.Contains(label, "chưa có điểm") || strings.Contains(label, "chờ")) {
+			t.Fatalf("thiếu quyền xem điểm thì bài đã nộp phải ghi điểm đang ẩn, nhận nhãn %q", label)
 		}
 	}
 	w.wantNoLeak(hidden, "CHILD_CODE_SECRET", "STARTER_SECRET", "accepted")
@@ -183,8 +200,9 @@ func TestAITools_ChildRecentLearning_HidesScoresAndLivePresenceByLinkFlags(t *te
 	// Lời giải thích cho phụ huynh là câu tiếng Việt trong ghi_chu, không chứa tên trường nội bộ.
 	note, _ := out["ghi_chu"].(string)
 	if !strings.Contains(note, "chưa được con cấp quyền xem điểm số") || !strings.Contains(note, "chưa được con cấp quyền xem chuyên cần") ||
+		!strings.Contains(note, "do chính con bật") || strings.Count(note, "Cài đặt › Gia đình") != 1 ||
 		strings.Contains(note, "hidden") || strings.Contains(note, "_") {
-		t.Fatalf("ghi_chu phải là câu tiếng Việt cho cả hai quyền còn thiếu, nhận %q", note)
+		t.Fatalf("ghi_chu phải là câu tiếng Việt cho cả hai quyền còn thiếu, chỉ đúng một lần nơi mở quyền, nhận %q", note)
 	}
 	if _, has := rows[0]["scores_hidden"]; has {
 		t.Fatalf("từng buổi học không mang cờ nội bộ: %s", aiToolJSON(rows[0]))
