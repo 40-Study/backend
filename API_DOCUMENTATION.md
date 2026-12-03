@@ -1088,12 +1088,12 @@ hồi và lần `GET` sau đều là `true`, cả khi tạo mới lẫn khi tắ
 **Nhắc lịch `GET /api/reminders/settings` (2026-12-03).** Luôn trả đủ 4 loại theo thứ tự `class`, `livestream`, `assignment`,
 `quiz`. Loại đã lưu trả dòng trong DB (có `id`); loại chưa lưu trả cấu hình mặc định **không có `id`**:
 `{ "event_type", "remind_before_minutes": [15], "channels": ["in_app"], "is_enabled": true }` (bật giống mặc định khi `PUT`
-tạo mới mà không gửi `is_enabled`). Mặc định này mô tả đúng cái hệ thống đang gửi: `LessonReminderService.Sweep` nhắc
-**cố định** trước 15 phút và lúc bắt đầu cho buổi học, lịch lớp và livestream, qua thông báo trong app (bản ghi hộp thông
-báo + sự kiện WebSocket `notification`; chưa có push thiết bị FCM/APNs).
+tạo mới mà không gửi `is_enabled`). Mặc định này là cái bộ gửi dùng cho người chưa lưu cấu hình: nhắc trước 15 phút và lúc
+bắt đầu qua thông báo trong app (bản ghi hộp thông báo + sự kiện WebSocket `notification`; chưa có push thiết bị FCM/APNs).
 
-**Giới hạn hiện tại:** cài đặt nhắc lịch chỉ được **lưu**; bộ gửi (`Sweep`) **chưa đọc** `reminder_settings`, nên đổi
-phút nhắc, kênh hay `is_enabled` chưa đổi việc nhắc thật. Loại `assignment` và `quiz` **chưa có bộ gửi nhắc** nào.
+**Giới hạn hiện tại:** từ 04/12/2026 bộ gửi đọc `is_enabled` và `remind_before_minutes` của loại `class` và `livestream`
+(xem mục "Nhắc lịch theo cài đặt" bên dưới). `channels` vẫn chỉ được lưu, mọi nhắc đều là thông báo trong app. Loại
+`assignment` và `quiz` **chưa có bộ gửi nhắc** nào.
 Kênh `channels` nhận chuỗi tự do (vd `in_app`, `push`, `email`), chưa kiểm theo danh sách. Trước đây user chưa lưu gì nhận `[]`. GET không ghi dòng nào. Dòng mặc định
 **không có field `id`** (chưa có bản ghi); client coi `id` là tuỳ chọn và dùng `event_type` làm khoá. `PUT` một loại sẽ tạo
 dòng thật, các lần `GET` sau trả `id` của nó.
@@ -2293,6 +2293,30 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
 
 ---
 
+### Nhắc lịch theo cài đặt, mã lỗi hết lượt làm quiz (04/12/2026)
+
+- **Nhắc lịch theo `PUT /api/reminders/settings`.** Trước đây bộ gửi bỏ qua cài đặt và luôn nhắc trước 15 phút. Nay mỗi
+  người nhận được nhắc theo cài đặt **của chính họ**: loại `class` cho buổi học và lịch tuần của lớp (kể cả buổi có phòng live
+  gắn kèm), loại `livestream` cho buổi live lẻ không gắn buổi học.
+  - Chưa lưu cấu hình: như mặc định `GET` trả về (bật, nhắc trước 15 phút).
+  - `is_enabled: false`: không nhận nhắc nào của loại đó, kể cả "Đến giờ vào học" lúc bắt đầu.
+  - `remind_before_minutes`: nhắc đúng các mốc đã chọn, mỗi mốc một thông báo (vd `[15, 1440]` nhắc trước 1 ngày và trước
+    15 phút). Tiêu đề: "Lớp học bắt đầu sau 15 phút" / "... sau 1 giờ" / "... sau 1 ngày". Lúc bắt đầu vẫn có "Đến giờ
+    vào học" nếu loại đang bật.
+  - `PUT` nay kiểm `remind_before_minutes`: ít nhất 1 mốc, mỗi mốc từ `1` đến `1440` (1 ngày), sai thì `400 Validation
+    failed`. Mobile hiện chỉ gửi 10/15/30/60. Dòng đã lưu từ trước có mốc ngoài khoảng này thì mốc đó bị bỏ qua; dòng
+    đang bật mà không còn mốc hợp lệ nào (vd `[]`) được nhắc theo mặc định 15 phút.
+  - Bộ gửi giữ tập mốc đang dùng trong bộ nhớ tối đa 1 phút, nên mốc mới lưu có hiệu lực trong khoảng 1 phút (vẫn kịp
+    trong 2 phút ân hạn của mốc).
+  - Phụ huynh nhận theo cài đặt của chính phụ huynh. Người đã nhận "Phòng học đã mở" của buổi không nhận thêm nhắc trước giờ
+    của buổi đó (như cũ).
+  - Mỗi (lịch, người nhận, mốc) chỉ một thông báo. Đổi mốc sau khi mốc cũ đã gửi thì mốc mới vẫn được gửi khi tới hạn. Mốc
+    chỉ phát trong 2 phút sau khi tới hạn: đổi cài đặt sau thời điểm đó thì không nhắc bù.
+  - `channels` chưa có tác dụng (mọi nhắc là thông báo trong app). Loại `assignment` và `quiz` **chưa có bộ gửi nhắc**
+    (hạn nộp bài tập phụ thuộc gia hạn riêng từng học viên và trạng thái đã nộp), cài đặt của hai loại này chỉ được lưu.
+- `POST /api/quizzes/:id/start` khi đã dùng hết số lần làm chính thức (`max_attempts`): vẫn `400`, nay có
+  `code: "ERR_QUIZ_MAX_ATTEMPTS"` và `message` tiếng Việt ("Bạn đã dùng hết số lần làm bài kiểm tra này."). Khoá `error`
+  vẫn là `"max attempts reached"` cho client cũ, nhưng client nên xử lý theo `code`. Lượt `practice` không bị giới hạn.
 ### Chốt điểm tổng kết giữ chỉnh sửa tay, bỏ người đã rời lớp (04/12/2026)
 
 - `PUT /api/classes/:classId/final-grades/:id`: gửi `letter_grade` / `gpa` có giá trị là **sửa tay**; tính lại
