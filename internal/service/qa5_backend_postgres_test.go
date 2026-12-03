@@ -160,7 +160,7 @@ func TestQA5_AssignmentList_MySubmissionLatestAndGrade(t *testing.T) {
 		Score: decimal.NewFromFloat(9), MaxScore: decimal.NewFromInt(10), Weight: decimal.NewFromInt(1), GradedBy: teacher.ID, GradedAt: time.Now()}).Error)
 
 	svc := &AssignmentService{submissionRepo: repository.NewSubmissionRepository(f.db)}
-	data, err := svc.toResponseDTOsWithMySubmission(ctx, me.ID, []model.Assignment{untouched, submitted, graded, onlyOther})
+	data, err := svc.toResponseDTOsWithMySubmission(ctx, me.ID, []model.Assignment{untouched, submitted, graded, onlyOther}, false)
 	qa5Must(t, err)
 	by := map[string]*dto.MySubmissionDTO{}
 	for _, d := range data {
@@ -183,7 +183,7 @@ func TestQA5_AssignmentList_MySubmissionLatestAndGrade(t *testing.T) {
 	}
 	// submissionRepo nil (test khác dựng service không có repo): không panic, không có my_submission.
 	bare := &AssignmentService{}
-	if out, err := bare.toResponseDTOsWithMySubmission(ctx, me.ID, []model.Assignment{graded}); err != nil || out[0].MySubmission != nil {
+	if out, err := bare.toResponseDTOsWithMySubmission(ctx, me.ID, []model.Assignment{graded}, false); err != nil || out[0].MySubmission != nil {
 		t.Fatalf("không repo: out=%+v err=%v", out, err)
 	}
 }
@@ -204,7 +204,7 @@ func TestQA5_AssignmentList_MySubmissionIgnoresSystemError(t *testing.T) {
 	af.submit(me.ID, only, VerdictJudgeUnavailable, 0, 0)
 
 	svc := &AssignmentService{submissionRepo: repository.NewSubmissionRepository(f.db)}
-	data, err := svc.toResponseDTOsWithMySubmission(context.Background(), me.ID, []model.Assignment{counted, only})
+	data, err := svc.toResponseDTOsWithMySubmission(context.Background(), me.ID, []model.Assignment{counted, only}, false)
 	qa5Must(t, err)
 	by := map[string]*dto.MySubmissionDTO{}
 	for _, d := range data {

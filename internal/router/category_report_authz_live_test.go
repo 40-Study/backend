@@ -50,6 +50,24 @@ func (f *fakeUSRRepoCR) FindByUserID(ctx context.Context, userID uuid.UUID, stat
 type fakeSRRepoCR struct {
 	repository.SystemRoleRepositoryInterface
 	perms map[uuid.UUID][]string
+	names map[string]uuid.UUID // active_role -> id vai (PermissionChecker chi tinh vai dang chon)
+}
+
+// GetSystemRoleByName: names nil va fake chi co DUNG MOT vai -> moi ten deu la vai do (user cua fake chi giu mot vai,
+// token mang ten vai do). Fake nhieu vai phai khai bao names.
+func (f *fakeSRRepoCR) GetSystemRoleByName(ctx context.Context, name string) (*model.SystemRole, error) {
+	id, ok := f.names[name]
+	if !ok && f.names == nil && len(f.perms) == 1 {
+		for only := range f.perms {
+			id, ok = only, true
+		}
+	}
+	if !ok {
+		return nil, nil
+	}
+	r := &model.SystemRole{Name: name}
+	r.ID = id
+	return r, nil
 }
 
 func (f *fakeSRRepoCR) GetPermissionsBySystemRoleID(ctx context.Context, roleID uuid.UUID) ([]model.Permission, error) {
@@ -178,7 +196,7 @@ func newCatRepAuthzEnv(t *testing.T, roleName string) *catRepAuthzEnv {
 
 	permChecker := middleware.NewPermissionChecker(
 		&fakeUSRRepoCR{systemRoleID: sysRoleID},
-		&fakeSRRepoCR{perms: perms},
+		&fakeSRRepoCR{perms: perms, names: map[string]uuid.UUID{roleName: sysRoleID}},
 		nil, nil,
 	)
 

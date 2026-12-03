@@ -103,7 +103,7 @@ func (e *s6OrgEnv) has(user model.User, org *model.Organization, perm string) bo
 	if org != nil {
 		orgID = &org.ID
 	}
-	ok, err := e.checker.HasPermission(context.Background(), user.ID, orgID, perm)
+	ok, err := e.checker.HasPermission(context.Background(), user.ID, "ORG_OWNER", orgID, perm)
 	if err != nil {
 		e.t.Fatalf("HasPermission(%s): %v", perm, err)
 	}
