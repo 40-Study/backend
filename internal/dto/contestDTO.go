@@ -201,6 +201,15 @@ type ContestStartResponseDTO struct {
 	ServerTime      time.Time            `json:"server_time"`
 	DurationMinutes int                  `json:"duration_minutes"`
 	Questions       []AttemptQuestionDTO `json:"questions"`
+	// SavedAnswers: nháp đáp án đã lưu qua PUT /contests/:id/draft (mở lại bài sau khi đóng app/đổi thiết bị); [] khi chưa có.
+	SavedAnswers []SubmitAnswerDTO `json:"saved_answers"`
+}
+
+// ContestDraftResponseDTO: kết quả PUT /contests/:id/draft.
+type ContestDraftResponseDTO struct {
+	AttemptID   uuid.UUID `json:"attempt_id"`
+	SavedAt     time.Time `json:"saved_at"`
+	AnswerCount int       `json:"answer_count"`
 }
 
 type ContestSubmitResponseDTO struct {

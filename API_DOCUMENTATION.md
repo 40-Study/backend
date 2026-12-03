@@ -2209,7 +2209,15 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
   đáp án đã lưu qua `POST /api/attempts/:attemptId/save-answer` (mỗi câu giữ bản lưu mới nhất, xếp theo `question_id`), để
   client khôi phục bài đang làm. `[]` khi chưa lưu gì, bài đã nộp, hoặc người xem không phải chủ bài làm. Hai route này
   **không phục vụ cuộc thi**: với quiz gắn cuộc thi, thí sinh nhận `403 QUIZ_LOCKED_BY_CONTEST` ở cả hai; bài thi cuộc thi
-  nộp một lần qua `POST /api/contests/:id/submit` và hiện chưa có lưu nháp phía server.
+  dùng `PUT /api/contests/:id/draft` bên dưới để lưu nháp.
+- `PUT /api/contests/:id/draft` (mới, bài thi QUIZ): lưu nháp đáp án đang làm, body giống `/submit`
+  (`{ "attempt_id", "answers": [{ question_id, selected_answer_ids?, text_answer? }] }`), ghi đè cả bộ. Trả
+  `200 { attempt_id, saved_at, answer_count }`. Nháp **không** được chấm; chỉ `/submit` chấm theo body của nó. `POST
+  /api/contests/:id/start` (mở lại bài, cùng attempt) thêm `saved_answers` (`[]` khi chưa có). Lỗi giống `/submit`:
+  `409 CONTEST_ATTEMPT_MISMATCH` (attempt không phải của mình), `409 CONTEST_ALREADY_SUBMITTED`,
+  `409 CONTEST_DEADLINE_PASSED`, `404 CONTEST_NOT_FOUND`; nháp quá lớn (> 500 câu, > 50 lựa chọn/câu, > 10.000 ký tự/câu,
+  hoặc JSON > 512 KiB): `413 CONTEST_DRAFT_TOO_LARGE` (body vượt giới hạn chung 4 MiB của server bị chặn trước với 413 không
+  có `code`). Giới hạn 60 request/phút/người. Nộp bài xong thì nháp bị xoá.
 - `GET /api/lessons/:lessonId/attachments`: host của `url` lấy từ `MINIO_PUBLIC_ENDPOINT` (trống thì là
   `MINIO_HOST:MINIO_PORT`). URL `http://localhost:9000/...` nghĩa là môi trường chưa đặt biến này; xem
   `docs/local-development-seed.md` (mục cấu hình `.env`).
