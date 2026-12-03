@@ -539,3 +539,42 @@ func TestPlatformFee_ExtendReviewRacingSweepExtendsOnce(t *testing.T) {
 		t.Fatalf("hoá đơn tháng sau khi gia hạn: %+v", inv)
 	}
 }
+
+// Đồng hồ ghim (UTC, có nano giây như Linux) quanh nửa đêm giờ Việt Nam và giờ CI đã từng lỗi: gán hạn, nhắc hạn và job
+// kỳ dùng giá trị đọc lại từ DB, nên hạn lưu đúng tới micro giây, số ngày còn lại đúng, và thông báo nhắc không lặp.
+func TestPlatformFee_PinnedUTCClockAroundVietnamMidnight(t *testing.T) {
+	for _, at := range []time.Time{
+		time.Date(2026, 12, 2, 16, 59, 59, 999999999, time.UTC), // 23:59:59.999 giờ VN
+		time.Date(2026, 12, 2, 17, 0, 0, 1, time.UTC),           // 00:00:00 giờ VN hôm sau
+		time.Date(2026, 12, 2, 23, 4, 55, 898711123, time.UTC),  // 06:04 giờ VN, lúc CI chạy
+	} {
+		t.Run(at.Format(time.RFC3339Nano), func(t *testing.T) {
+			f := newPFFixture(t)
+			f.now = at
+			ctx := context.Background()
+			teacher := f.user("pf-pinned")
+			owner := PlatformFeeOwner{Type: model.PlatformFeeTargetTeacher, ID: teacher.ID}
+			tier := f.tier(model.PlatformFeeTargetTeacher)
+			due := at.Add(20 * 24 * time.Hour)
+			req := dto.PlatformFeeAssignRequest{OwnerType: model.PlatformFeeTargetTeacher, OwnerID: teacher.ID, TierID: tier.ID,
+				PaidUntil: &due, ForceShortNotice: true}
+			sub, err := f.svc.Assign(ctx, f.admin.ID, req)
+			if err != nil {
+				t.Fatalf("gán: %v", err)
+			}
+			if got := f.sub(sub.ID).PaidUntil; got.Sub(due).Abs() >= time.Microsecond {
+				t.Fatalf("hạn lưu %s, muốn %s (sai lệch phải < 1µs)", got, due)
+			}
+			my, err := f.svc.My(ctx, owner)
+			if err != nil || my.Subscription == nil || my.Subscription.DaysLeft != 20 || my.Subscription.Locked {
+				t.Fatalf("còn 20 ngày, chưa khoá: %+v err=%v", my, err)
+			}
+			notices := len(f.notes.titles())
+			f.svc.RunPeriodJob(ctx, at)
+			f.svc.RunPeriodJob(ctx, at.Add(time.Hour))
+			if n := len(f.notes.titles()); n != notices {
+				t.Fatalf("job kỳ lặp lại nhắc hạn đã báo lúc gán: %d -> %d thông báo", notices, n)
+			}
+		})
+	}
+}

@@ -22,10 +22,6 @@ type QuizCourseEditLocker interface {
 var _ QuizCourseEditLocker = (*service.QuizService)(nil)
 
 // quizLocker — nil khi service là fake trong test handler/router cũ (không cài guard).
-// QuizService phải khớp QuizCourseEditLocker: middleware tìm nó bằng type assertion lúc chạy, lệch chữ ký thì khoá sửa
-// quiz tắt âm thầm.
-var _ QuizCourseEditLocker = (*service.QuizService)(nil)
-
 func (h *QuizHandler) quizLocker() QuizCourseEditLocker {
 	l, _ := h.service.(QuizCourseEditLocker)
 	return l

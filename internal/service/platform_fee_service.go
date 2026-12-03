@@ -437,6 +437,13 @@ func (s *PlatformFeeService) createInvoice(ctx context.Context, subID uuid.UUID,
 		if err != nil {
 			return err
 		}
+		// Thứ tự khoá: đăng ký -> mức -> hoá đơn (UpdateTier: mức -> hoá đơn), nên huỷ hoá đơn quá hạn bên dưới không
+		// tạo vòng chờ với việc đổi giá. FOR SHARE: đổi giá mức (UpdateTier giữ FOR UPDATE) xong trước thì đọc giá mới,
+		// không thì đổi giá chờ hoá đơn này ghi xong rồi huỷ nó (TIER_CHANGED).
+		var tier model.PlatformFeeTier
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "SHARE"}).First(&tier, "id = ?", sub.TierID).Error; err != nil {
+			return err
+		}
 		now := s.now()
 		// Hoá đơn chờ đã quá hạn trả của kỳ này bị huỷ (giá có thể đã cũ); chỉ dùng lại hoá đơn còn hạn.
 		if err := repository.CancelPendingInvoicesTx(tx, model.PlatformInvoiceCancelExpired, now,
@@ -447,12 +454,6 @@ func (s *PlatformFeeService) createInvoice(ctx context.Context, subID uuid.UUID,
 			Order("created_at DESC").First(&inv).Error; err == nil {
 			return nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		// FOR SHARE: đổi giá mức (UpdateTier giữ FOR UPDATE) hoặc xong trước -> đọc giá mới, hoặc chờ hoá đơn này ghi
-		// xong rồi huỷ nó (TIER_CHANGED); không có hoá đơn chờ nào giữ giá cũ sau khi đổi giá.
-		var tier model.PlatformFeeTier
-		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "SHARE"}).First(&tier, "id = ?", sub.TierID).Error; err != nil {
 			return err
 		}
 		amount, err := platformFeePeriodPrice(&tier, period)

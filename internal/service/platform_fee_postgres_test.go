@@ -83,7 +83,9 @@ type pfFixture struct {
 func newPFFixture(t *testing.T) *pfFixture {
 	t.Helper()
 	base := newS2Fixture(t)
-	f := &pfFixture{s2Fixture: base, bank: &pfBank{}, notes: &pfNotifications{}, now: time.Now()}
+	// Đồng hồ giả theo độ chính xác của timestamptz (micro giây): time.Now() trên Linux có nano giây, giá trị đọc lại từ
+	// DB không còn Equal giá trị đã ghi (macOS chỉ có micro giây nên chạy local không lộ).
+	f := &pfFixture{s2Fixture: base, bank: &pfBank{}, notes: &pfNotifications{}, now: time.Now().Truncate(time.Microsecond)}
 	f.repo = repository.NewPlatformFeeRepository(base.db)
 	f.lock = NewPlatformFeeLock(f.repo)
 	f.lock.now = func() time.Time { return f.now }

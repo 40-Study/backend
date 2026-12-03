@@ -56,3 +56,30 @@ func TestClassSessionLiveRoomSkipsPartnerLockedClass_Postgres(t *testing.T) {
 		t.Fatalf("hết khoá: lượt quét sau phải mở phòng: %+v", got.LivestreamSession)
 	}
 }
+
+// Nhắc giờ học (không có phòng live) cho lớp của đối tác hết hạn: không ai trong lớp nhận nhắc; hết khoá thì nhắc như
+// thường.
+func TestLessonReminderSkipsPartnerLockedClass_Postgres(t *testing.T) {
+	f, _ := newClassSessionLiveRoomFixture(t)
+	classSessionAt(f, 1, "10:15", "11:15", nil)
+	reminders := NewLessonReminderService(f.db, nil)
+	count := func() int64 {
+		var n int64
+		f.db.Model(&model.Notification{}).Where("notification_type = ? AND user_id IN ?", "lesson_reminder",
+			[]uuid.UUID{f.teacher, f.student}).Count(&n)
+		return n
+	}
+
+	if err := reminders.Sweep(WithPartnerGate(context.Background(), lockedClassGate{class: f.classID}), liveRoomNow); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("lớp bị khoá phí sàn: %d nhắc giờ học, muốn 0", n)
+	}
+	if err := reminders.Sweep(WithPartnerGate(context.Background(), lockedClassGate{}), liveRoomNow); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 2 {
+		t.Fatalf("hết khoá: giảng viên và học viên phải được nhắc, có %d", n)
+	}
+}
