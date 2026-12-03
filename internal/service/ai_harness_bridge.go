@@ -531,18 +531,83 @@ type harnessStudioResult struct {
 	References []map[string]interface{} `json:"references"`
 }
 
-func studioWorkspacePayload(ctx context.Context, workspace DesignWorkspace, teacher uuid.UUID, lessonID string) map[string]interface{} {
+func studioWorkspacePayload(ctx context.Context, workspace DesignWorkspace, teacher uuid.UUID, lessonID, prompt string) map[string]interface{} {
 	if workspace == nil || teacher == uuid.Nil {
 		return nil
 	}
 	out := map[string]interface{}{}
-	if outline, err := workspace.Outline(ctx, teacher); err == nil {
-		out["outline"] = outline
+	var outline []DesignCourseOutline
+	if o, err := workspace.Outline(ctx, teacher); err == nil {
+		outline = o
+		out["outline"] = o
 	}
+	lessons := map[string]interface{}{}
 	if id, err := uuid.Parse(lessonID); err == nil {
 		if lesson, err := workspace.Lesson(ctx, teacher, id); err == nil && lesson != nil {
-			out["lessons"] = map[string]interface{}{lessonID: lesson}
+			lessons[lessonID] = lesson
 		}
+	}
+	// Tải sẵn tối đa 20 bài giảng ưu tiên khớp prompt để `get_lesson_brief` đọc được ngay thay vì báo lỗi lặp lại.
+	type candidate struct {
+		id    uuid.UUID
+		rawID string
+		score int
+	}
+	tokens := strings.Fields(strings.ToLower(prompt))
+	var candidates []candidate
+	for _, course := range outline {
+		courseLower := strings.ToLower(course.Title)
+		for _, sec := range course.Sections {
+			secLower := strings.ToLower(sec.Title)
+			for _, ref := range sec.Lessons {
+				if _, exists := lessons[ref.ID]; exists {
+					continue
+				}
+				id, err := uuid.Parse(ref.ID)
+				if err != nil {
+					continue
+				}
+				titleLower := strings.ToLower(ref.Title)
+				score := 0
+				for _, tok := range tokens {
+					if len(tok) < 2 {
+						continue
+					}
+					if strings.Contains(titleLower, tok) {
+						score += 3
+					} else if strings.Contains(secLower, tok) || strings.Contains(courseLower, tok) {
+						score++
+					}
+				}
+				candidates = append(candidates, candidate{id: id, rawID: ref.ID, score: score})
+			}
+		}
+	}
+	// Ưu tiên bài khớp từ khoá prompt trước, giữ thứ tự tương đối cho phần còn lại.
+	for i := 1; i < len(candidates); i++ {
+		for j := i; j > 0 && candidates[j].score > candidates[j-1].score; j-- {
+			candidates[j], candidates[j-1] = candidates[j-1], candidates[j]
+		}
+	}
+	const maxPreloadLessons = 20
+	const maxPreloadChars = 40000
+	usedChars := 0
+	for _, c := range candidates {
+		if len(lessons) >= maxPreloadLessons || usedChars >= maxPreloadChars {
+			break
+		}
+		brief, err := workspace.Lesson(ctx, teacher, c.id)
+		if err != nil || brief == nil {
+			continue
+		}
+		usedChars += len(brief.Description)
+		for _, item := range brief.Contents {
+			usedChars += len(item.Text)
+		}
+		lessons[c.rawID] = brief
+	}
+	if len(lessons) > 0 {
+		out["lessons"] = lessons
 	}
 	return out
 }
@@ -587,7 +652,7 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 		"skills":           input.Skills,
 		"current_artifact": input.Current,
 	}
-	if ws := studioWorkspacePayload(ctx, workspace, teacher, input.LessonID); ws != nil {
+	if ws := studioWorkspacePayload(ctx, workspace, teacher, input.LessonID, input.Prompt); ws != nil {
 		payload["workspace"] = ws
 	}
 	var out harnessStudioResult

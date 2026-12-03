@@ -3,9 +3,26 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
+
+var forbiddenVisualHTML = regexp.MustCompile(`(?i)(<\s*(script|iframe|object|embed|applet|form|link|meta|base)\b|\bon[a-z]+\s*=|javascript\s*:|vbscript\s*:|https?://)`)
+
+type TeachingSlideItem struct {
+	Title string `json:"title,omitempty"`
+	Text  string `json:"text,omitempty"`
+	Label string `json:"label,omitempty"`
+	Value string `json:"value,omitempty"`
+	Note  string `json:"note,omitempty"`
+}
+
+type TeachingSlideCode struct {
+	Language string `json:"language,omitempty"`
+	Content  string `json:"content"`
+	Caption  string `json:"caption,omitempty"`
+}
 
 type TeachingSlide struct {
 	Title    string   `json:"title"`
@@ -15,6 +32,12 @@ type TeachingSlide struct {
 	Layout   string   `json:"layout"`
 	// Highlight: ý cốt lõi / công thức / ví dụ nổi bật của slide (tuỳ chọn), hiển thị thành khối nhấn.
 	Highlight string `json:"highlight,omitempty"`
+	// Items: dữ liệu có cấu trúc cho layout cards / kpi / split (kiểu FileZ slide families).
+	Items []TeachingSlideItem `json:"items,omitempty"`
+	// Code: khối mã nguồn minh hoạ (ngôn ngữ lập trình, công thức, cú pháp).
+	Code *TeachingSlideCode `json:"code,omitempty"`
+	// VisualHTML: mã HTML/CSS/SVG nội tuyến an toàn do AI tự viết cho slide trực quan 16:9.
+	VisualHTML string `json:"visual_html,omitempty"`
 }
 type TeachingQuestion struct {
 	Question      string   `json:"question"`
@@ -52,14 +75,29 @@ func ValidateTeachingArtifact(a *TeachingArtifact) error {
 			return invalid
 		}
 		for _, s := range a.Slides {
-			if !boundedText(s.Title, 1, 140) || !boundedText(s.Subtitle, 0, 320) || !boundedText(s.Notes, 0, 3000) || len(s.Bullets) > 6 {
+			if !boundedText(s.Title, 1, 140) || !boundedText(s.Subtitle, 0, 320) || !boundedText(s.Notes, 0, 3000) || len(s.Bullets) > 6 || len(s.Items) > 6 {
 				return invalid
 			}
-			if s.Layout != "cover" && s.Layout != "content" && s.Layout != "split" && s.Layout != "summary" {
+			switch s.Layout {
+			case "cover", "section", "content", "split", "cards", "kpi", "statement", "visual", "summary":
+			default:
 				return invalid
 			}
-			if !boundedText(s.Highlight, 0, 300) {
+			if !boundedText(s.Highlight, 0, 300) || !boundedText(s.VisualHTML, 0, 16000) {
 				return invalid
+			}
+			if s.VisualHTML != "" && forbiddenVisualHTML.MatchString(s.VisualHTML) {
+				return invalid
+			}
+			if s.Code != nil {
+				if !boundedText(s.Code.Language, 0, 32) || !boundedText(s.Code.Content, 1, 2400) || !boundedText(s.Code.Caption, 0, 160) {
+					return invalid
+				}
+			}
+			for _, it := range s.Items {
+				if !boundedText(it.Title, 0, 120) || !boundedText(it.Text, 0, 320) || !boundedText(it.Label, 0, 60) || !boundedText(it.Value, 0, 40) || !boundedText(it.Note, 0, 160) {
+					return invalid
+				}
 			}
 			for _, b := range s.Bullets {
 				if !boundedText(b, 1, 240) {

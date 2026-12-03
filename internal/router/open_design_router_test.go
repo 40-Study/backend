@@ -74,7 +74,7 @@ func TestOpenDesignRoutesAuthAndConfiguration(t *testing.T) {
 					Provider   string `json:"provider"`
 				} `json:"data"`
 			}
-			if json.Unmarshal(raw, &body) != nil || body.Data.Configured || body.Data.Provider != "Viettel AI" {
+			if json.Unmarshal(raw, &body) != nil || body.Data.Configured || body.Data.Provider != "ForteX AI" {
 				t.Errorf("incorrect configuration response: %s", raw)
 			}
 			if strings.Contains(string(raw), cfg.JWTSecret) {

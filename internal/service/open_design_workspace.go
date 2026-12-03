@@ -234,12 +234,34 @@ func renderSlidesArticle(a *TeachingArtifact) string {
 		if s.Subtitle != "" {
 			fmt.Fprintf(&b, "<p><em>%s</em></p>", e(s.Subtitle))
 		}
+		if len(s.Items) > 0 {
+			b.WriteString("<ul>")
+			for _, it := range s.Items {
+				head := strings.TrimSpace(strings.Join([]string{it.Value, it.Label, it.Title}, " "))
+				detail := strings.TrimSpace(strings.Join([]string{it.Text, it.Note}, " — "))
+				switch {
+				case head != "" && detail != "":
+					fmt.Fprintf(&b, "<li><strong>%s:</strong> %s</li>", e(head), e(detail))
+				case head != "":
+					fmt.Fprintf(&b, "<li><strong>%s</strong></li>", e(head))
+				case detail != "":
+					fmt.Fprintf(&b, "<li>%s</li>", e(detail))
+				}
+			}
+			b.WriteString("</ul>")
+		}
 		if len(s.Bullets) > 0 {
 			b.WriteString("<ul>")
 			for _, bullet := range s.Bullets {
 				fmt.Fprintf(&b, "<li>%s</li>", e(bullet))
 			}
 			b.WriteString("</ul>")
+		}
+		if s.Code != nil && strings.TrimSpace(s.Code.Content) != "" {
+			if s.Code.Caption != "" {
+				fmt.Fprintf(&b, "<p><strong>%s</strong></p>", e(s.Code.Caption))
+			}
+			fmt.Fprintf(&b, "<pre><code>%s</code></pre>", e(s.Code.Content))
 		}
 		if s.Highlight != "" {
 			fmt.Fprintf(&b, "<blockquote><strong>%s</strong></blockquote>", e(s.Highlight))

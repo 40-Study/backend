@@ -26,8 +26,8 @@ var (
 	ErrDesignNotConfigured = errors.New("Chưa cấu hình VIETTEL_AI_API_KEY, VIETTEL_AI_BASE_URL và VIETTEL_AI_MODEL ở backend.")
 	ErrDesignBusy          = errors.New("Bạn đang có một yêu cầu AI đang chạy. Hãy đợi hoặc huỷ trước khi gửi tiếp.")
 	ErrDesignInput         = errors.New("Yêu cầu không hợp lệ. Chọn Slide hoặc Trắc nghiệm, số lượng phù hợp và tài liệu tối đa 60.000 ký tự.")
-	ErrDesignUpstream      = errors.New("Viettel AI chưa trả về kết quả hợp lệ. Hãy kiểm tra endpoint, model và quyền của API key.")
-	ErrDesignRateLimit     = errors.New("Viettel AI đang giới hạn lượt gọi. Vui lòng thử lại sau.")
+	ErrDesignUpstream      = errors.New("Hệ thống AI chưa trả về kết quả hợp lệ. Vui lòng thử lại sau.")
+	ErrDesignRateLimit     = errors.New("Hệ thống AI đang quá tải tạm thời. Vui lòng thử lại sau.")
 	ErrDesignTruncated     = errors.New("Kết quả AI chưa hoàn chỉnh. Hãy giảm số lượng slide/câu hỏi và thử lại.")
 )
 

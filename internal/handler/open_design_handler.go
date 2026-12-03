@@ -39,7 +39,7 @@ func (h *OpenDesignHandler) agentWorkspace() service.DesignWorkspace {
 
 func (h *OpenDesignHandler) Status(c *fiber.Ctx) error {
 	c.Set("Cache-Control", "no-store")
-	return c.JSON(fiber.Map{"data": fiber.Map{"configured": h.service.Configured(), "provider": "Viettel AI"}})
+	return c.JSON(fiber.Map{"data": fiber.Map{"configured": h.service.Configured(), "provider": "ForteX AI"}})
 }
 
 func (h *OpenDesignHandler) Document(c *fiber.Ctx) error {
@@ -100,7 +100,7 @@ func (h *OpenDesignHandler) Generate(c *fiber.Ctx) error {
 			err = errors.New("Đã huỷ yêu cầu AI.")
 		case errors.Is(err, context.DeadlineExceeded):
 			status = 504
-			err = errors.New("Viettel AI phản hồi quá lâu. Hãy thử lại.")
+			err = errors.New("Hệ thống AI phản hồi quá lâu. Hãy thử lại.")
 		}
 		return c.Status(status).JSON(fiber.Map{"message": err.Error()})
 	}
