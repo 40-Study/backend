@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/utils"
 )
 
 // Định dạng lỗi chung của API: mọi phản hồi lỗi (status >= 400) là JSON có `code` (mã ổn định để client rẽ nhánh) và `message`
@@ -47,7 +48,18 @@ func JSONErrorHandler(c *fiber.Ctx, err error) error {
 		log.Printf("[ERROR] %s %s: %v", c.Method(), c.Path(), err)
 	}
 	code := defaultCode(status, false)
-	return c.Status(status).JSON(fiber.Map{"code": code, "message": defaultMessage(status, code)})
+	body := fiber.Map{"code": code, "message": defaultMessage(status, code)}
+	// fiber.NewError(4xx, "lý do cụ thể"): giữ lý do (câu tiếng Việt làm message, câu khác ở `error`) thay vì chỉ câu chung theo
+	// status. Câu mặc định của Fiber ("Upgrade Required", "Cannot GET /x" khi không có route) và chuỗi lỗi nội bộ thì bỏ.
+	if fe != nil && status < fiber.StatusInternalServerError && fe.Message != "" && fe.Message != utils.StatusMessage(status) &&
+		!strings.HasPrefix(fe.Message, "Cannot "+c.Method()+" ") && !IsLeakingErrorText(fe.Message) {
+		if hasVietnamese(fe.Message) {
+			body["message"] = fe.Message
+		} else {
+			body["error"] = fe.Message
+		}
+	}
+	return c.Status(status).JSON(body)
 }
 
 // normalizeErrorResponse viết lại body lỗi JSON của response hiện tại về dạng chuẩn (xem normalizeErrorBody).
@@ -81,6 +93,11 @@ func normalizeErrorResponse(c *fiber.Ctx) {
 // thay (để ghi log).
 func normalizeErrorBody(status int, body map[string]any) (leaks []string) {
 	code, _ := body["code"].(string)
+	// 429 của bộ giới hạn tần suất (rate_limiter.go, account_lockout.go) cố ý không có `code`, chỉ `{error, retry_after}`: client
+	// coi đó là 429 hạ tầng và tự hiện "thử lại sau N giây" theo retry_after. Thêm code/message chung sẽ làm mất số giây đó.
+	if status == fiber.StatusTooManyRequests && code == "" {
+		return nil
+	}
 	msg, _ := body["message"].(string)
 	errText, errIsString := body["error"].(string)
 	fieldErrs := fieldErrorList(body)
@@ -114,7 +131,7 @@ func normalizeErrorBody(status int, body map[string]any) (leaks []string) {
 		body["code"] = code
 	}
 
-	keepCodeMessage := status == fiber.StatusForbidden && isBareCode(msg)
+	keepCodeMessage := isBareCode(msg) && (status == fiber.StatusForbidden || strings.HasPrefix(msg, "LIVESTREAM_"))
 	if !keepCodeMessage && !hasVietnamese(msg) {
 		// Câu nghiệp vụ tiếng Anh (không phải mã, không phải lỗi nội bộ) chuyển sang `error` nếu trống, để client đang dịch theo
 		// câu đó vẫn đọc được; body có lỗi theo trường thì không (web ưu tiên `error` hơn errors[0].message).
@@ -122,6 +139,9 @@ func normalizeErrorBody(status int, body map[string]any) (leaks []string) {
 			body["error"] = msg
 		}
 		msg = firstFieldMessage(fieldErrs)
+		if msg == "" && errIsString && !errLeaked && !isRunResult && hasVietnamese(errText) {
+			msg = errText // câu tiếng Việt cụ thể handler đặt ở `error` tốt hơn câu chung theo status
+		}
 		if msg == "" {
 			msg = defaultMessage(status, code)
 		}
@@ -177,7 +197,17 @@ func firstFieldMessage(list []any) string {
 	return ""
 }
 
-// hasVietnamese: chuỗi có chữ có dấu (câu viết cho người dùng Việt). Lỗi kỹ thuật gần như luôn chỉ ASCII.
+// hasVietnamese: chuỗi có chữ cái tiếng Việt có dấu (câu viết cho người dùng Việt). Chỉ tính đúng bộ chữ tiếng Việt, không tính
+// gạch dài, ngoặc kép cong, "…", "×" hay chữ có dấu của ngôn ngữ khác (ü, ñ, ç), để câu tiếng Anh có ký tự đó không bị coi là
+// câu cho người dùng.
 func hasVietnamese(s string) bool {
-	return strings.IndexFunc(s, func(r rune) bool { return r >= 0xC0 }) >= 0
+	return strings.IndexFunc(s, isVietnameseLetter) >= 0
+}
+
+// vietnameseLatin1Letters: các chữ tiếng Việt có dấu nằm trong khối Latin-1/Latin Extended-A/B.
+const vietnameseLatin1Letters = "àáâãèéêìíòóôõùúýÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝăĂđĐĩĨũŨơƠưƯ"
+
+func isVietnameseLetter(r rune) bool {
+	// Khối Latin Extended Additional từ Ạ (U+1EA0) đến ỹ (U+1EF9) là chữ tiếng Việt có dấu thanh.
+	return (r >= 0x1EA0 && r <= 0x1EF9) || strings.ContainsRune(vietnameseLatin1Letters, r)
 }

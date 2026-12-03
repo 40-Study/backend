@@ -990,7 +990,7 @@ func (s *ScheduleService) MarkAttendance(ctx context.Context, sessionID uuid.UUI
 	}
 
 	if err := s.repo.CreateAttendance(ctx, att); err != nil {
-		return nil, err
+		return nil, s.mapAttendanceUniqueViolation(ctx, sessionID, []uuid.UUID{studentID}, err)
 	}
 	s.notifyParentsOfAttendance(ctx, att, "")
 
@@ -1045,7 +1045,11 @@ func (s *ScheduleService) BulkMarkAttendance(ctx context.Context, sessionID uuid
 	}
 
 	if err := s.repo.BulkCreateAttendance(ctx, attendances); err != nil {
-		return nil, err
+		studentIDs := make([]uuid.UUID, len(attendances))
+		for i := range attendances {
+			studentIDs[i] = attendances[i].StudentID
+		}
+		return nil, s.mapAttendanceUniqueViolation(ctx, sessionID, studentIDs, err)
 	}
 
 	results := make([]dto.SessionAttendanceResponseDTO, len(attendances))

@@ -87,8 +87,9 @@ func TestErrorResponseFormat_BareCodeGetsMessage(t *testing.T) {
 			return c.Status(409).JSON(fiber.Map{"code": "LIVESTREAM_STATE_CONFLICT", "message": "livestream is not live", "error": "LIVESTREAM_STATE_CONFLICT"})
 		})
 	})
+	// Mã LIVESTREAM_* trần giữ nguyên ở `message`: phòng live web/mobile đọc mã ở đó (MeetApiError.code = body.message).
 	_, body, raw := callJSON(t, app, "GET", "/live")
-	if body["code"] != "LIVESTREAM_STATE_CONFLICT" || body["message"] != codeMessages["LIVESTREAM_STATE_CONFLICT"] {
+	if body["code"] != "LIVESTREAM_STATE_CONFLICT" || body["message"] != "LIVESTREAM_STATE_CONFLICT" {
 		t.Fatalf("/live: %s", raw)
 	}
 	if body["error"] != "livestream is not live" {
@@ -197,7 +198,7 @@ func TestJSONErrorHandler_GoErrorsPanicsAndUnknownRoutes(t *testing.T) {
 		if status != want.status || body["code"] != want.code || !hasVietnamese(body["message"].(string)) {
 			t.Errorf("%s: status %d body %s, muốn %d %s", path, status, raw, want.status, want.code)
 		}
-		for _, leak := range []string{"sql:", "nil map", "Cannot GET", "validation failed"} {
+		for _, leak := range []string{"sql:", "nil map", "Cannot GET"} {
 			if strings.Contains(raw, leak) {
 				t.Errorf("%s lộ %q: %s", path, leak, raw)
 			}

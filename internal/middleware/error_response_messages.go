@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"fmt"
 	"net/http"
 	"regexp"
 )
@@ -43,11 +44,15 @@ var statusCodes = map[int]string{
 	http.StatusForbidden:             "ERR_FORBIDDEN",
 	http.StatusNotFound:              "ERR_NOT_FOUND",
 	http.StatusMethodNotAllowed:      "ERR_METHOD_NOT_ALLOWED",
+	http.StatusRequestTimeout:        "ERR_TIMEOUT",
 	http.StatusConflict:              "ERR_CONFLICT",
 	http.StatusGone:                  "ERR_GONE",
 	http.StatusRequestEntityTooLarge: "ERR_PAYLOAD_TOO_LARGE",
+	http.StatusUnsupportedMediaType:  "ERR_UNSUPPORTED_MEDIA_TYPE",
 	http.StatusUnprocessableEntity:   ValidationErrorCode,
+	http.StatusUpgradeRequired:       "ERR_UPGRADE_REQUIRED",
 	http.StatusTooManyRequests:       "ERR_RATE_LIMITED",
+	http.StatusNotImplemented:        "ERR_NOT_IMPLEMENTED",
 	http.StatusBadGateway:            "ERR_BAD_GATEWAY",
 	http.StatusServiceUnavailable:    "ERR_SERVICE_UNAVAILABLE",
 	http.StatusGatewayTimeout:        "ERR_TIMEOUT",
@@ -59,13 +64,20 @@ var statusMessages = map[int]string{
 	http.StatusForbidden:             "Bạn không có quyền thực hiện thao tác này.",
 	http.StatusNotFound:              "Không tìm thấy dữ liệu, có thể đã bị xoá.",
 	http.StatusMethodNotAllowed:      "Thao tác này không được hỗ trợ.",
+	http.StatusRequestTimeout:        "Yêu cầu mất quá nhiều thời gian, vui lòng thử lại.",
 	http.StatusConflict:              "Thao tác xung đột với dữ liệu hiện có. Hãy tải lại rồi thử lại.",
 	http.StatusGone:                  "Dữ liệu này không còn tồn tại.",
 	http.StatusRequestEntityTooLarge: "Dữ liệu gửi lên quá lớn.",
+	http.StatusUnsupportedMediaType:  "Định dạng dữ liệu gửi lên không được hỗ trợ.",
 	http.StatusUnprocessableEntity:   "Dữ liệu gửi lên không hợp lệ, vui lòng kiểm tra lại.",
+	http.StatusUpgradeRequired:       "Địa chỉ này chỉ nhận kết nối thời gian thực (WebSocket).",
 	http.StatusTooManyRequests:       "Bạn thao tác quá nhanh. Vui lòng thử lại sau ít phút.",
+	http.StatusNotImplemented:        "Chức năng này chưa được hỗ trợ.",
 	http.StatusServiceUnavailable:    "Dịch vụ đang tạm thời gián đoạn, vui lòng thử lại sau.",
 }
+
+// unknownClientErrorMessage: 4xx không có trong bảng; không dùng câu của 400 vì lỗi có thể không do dữ liệu nhập.
+const unknownClientErrorMessage = "Máy chủ không chấp nhận yêu cầu này."
 
 // defaultCode: mã chung theo HTTP status (400 có danh sách lỗi trường thì là ERR_VALIDATION).
 func defaultCode(status int, hasFieldErrors bool) string {
@@ -78,7 +90,7 @@ func defaultCode(status int, hasFieldErrors bool) string {
 	if status >= 500 {
 		return "ERR_INTERNAL"
 	}
-	return "ERR_INVALID_REQUEST"
+	return fmt.Sprintf("ERR_CLIENT_%d", status)
 }
 
 // defaultMessage: câu tiếng Việt theo mã đã biết, rồi theo HTTP status.
@@ -92,5 +104,5 @@ func defaultMessage(status int, code string) string {
 	if status >= 500 {
 		return GenericErrorMessage
 	}
-	return statusMessages[http.StatusBadRequest]
+	return unknownClientErrorMessage
 }
