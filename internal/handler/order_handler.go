@@ -138,6 +138,14 @@ func (h *OrderHandler) CreateOrder(c *fiber.Ctx) error {
 		if body, ok := paymentStateConflict(err); ok {
 			return c.Status(fiber.StatusConflict).JSON(body)
 		}
+		// Mã giảm giá bị từ chối: mã theo nguyên nhân (ERR_VOUCHER_EXPIRED, ERR_VOUCHER_USAGE_LIMIT...), câu giữ "invalid coupon".
+		var coupon *service.CouponRejection
+		if errors.As(err, &coupon) {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": coupon.Code, "message": coupon.Error()})
+		}
+		if errors.Is(err, service.ErrVoucherNotApplicableToFreeOrder) {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_VOUCHER_NOT_APPLICABLE", "message": err.Error()})
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"code":    "ERR_CREATE_ORDER",
 			"message": err.Error(),

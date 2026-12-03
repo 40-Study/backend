@@ -362,7 +362,7 @@ func (s *OAuthService) DisconnectProvider(ctx context.Context, userID uuid.UUID,
 	}
 
 	// Kiểm tra user có password thực sự không (không phải placeholder OAuth)
-	hasPassword := user.PasswordHash != "" && user.PasswordHash != "$oauth$no-password" && !strings.HasPrefix(user.PasswordHash, "$oauth$")
+	hasPassword := userHasPassword(user.PasswordHash)
 
 	// Cho phép disconnect nếu còn ít nhất 1 provider khác hoặc có password
 	if !hasPassword && len(providers) <= 1 {

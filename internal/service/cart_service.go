@@ -92,7 +92,7 @@ func (s *CartService) AddToCart(ctx context.Context, userID uuid.UUID, req dto.A
 		return nil, err
 	}
 	if exists {
-		return nil, apperr.Conflict("course already in cart")
+		return nil, apperr.ConflictCode("ERR_CART_ALREADY_ADDED", "course already in cart")
 	}
 
 	// Check if user already enrolled
@@ -101,7 +101,7 @@ func (s *CartService) AddToCart(ctx context.Context, userID uuid.UUID, req dto.A
 		return nil, err
 	}
 	if enrollment != nil {
-		return nil, apperr.Conflict("you are already enrolled in this course")
+		return nil, apperr.ConflictCode("ERR_ALREADY_ENROLLED", "you are already enrolled in this course")
 	}
 
 	// Create cart item

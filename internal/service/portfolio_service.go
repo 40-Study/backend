@@ -167,6 +167,9 @@ type PortfolioChatRequest struct {
 	History       []DesignMessage    `json:"history"`
 	Current       *PortfolioDocument `json:"current,omitempty"`
 	ForceGenerate bool               `json:"force_generate"`
+	// AutoSave: true thì portfolio AI trả về (action=update) được lưu ngay. Mặc định false: AI chỉ gợi ý, người dùng tự
+	// áp vào bản nháp rồi lưu qua PUT /portfolio/me (Discord bug-report: AI ghi đè portfolio khi chưa được đồng ý).
+	AutoSave bool `json:"auto_save"`
 }
 
 type PortfolioChatResponse struct {
@@ -563,11 +566,7 @@ QUY TẮC QUAN TRỌNG:
 	}
 
 	if parsed, ok := harnessPortfolioChat(ctx, userID, ev, req); ok { // AI harness khi cờ "portfolio-chat" bật
-		if parsed.Action == "update" && parsed.Portfolio != nil && s.db != nil {
-			if _, saveErr := s.SaveDocument(ctx, userID, *parsed.Portfolio); saveErr != nil {
-				log.Printf("[PortfolioAI] warning: auto-save failed: %v", saveErr)
-			}
-		}
+		s.autoSaveChat(ctx, userID, req, parsed)
 		return parsed, nil
 	}
 	if s.llm == nil || !s.llm.Configured() {
@@ -622,12 +621,18 @@ QUY TẮC QUAN TRỌNG:
 		log.Printf("[PortfolioAI] parse response rejected: %v", err)
 		return nil, ErrAIUnavailable
 	}
-	if parsed.Action == "update" && parsed.Portfolio != nil && s.db != nil {
-		if _, saveErr := s.SaveDocument(ctx, userID, *parsed.Portfolio); saveErr != nil {
-			log.Printf("[PortfolioAI] warning: auto-save failed: %v", saveErr)
-		}
-	}
+	s.autoSaveChat(ctx, userID, req, parsed)
 	return parsed, nil
+}
+
+// autoSaveChat lưu portfolio AI vừa tạo CHỈ khi client yêu cầu (req.AutoSave). Lỗi lưu chỉ log: câu trả lời vẫn về client.
+func (s *PortfolioService) autoSaveChat(ctx context.Context, userID uuid.UUID, req PortfolioChatRequest, parsed *PortfolioChatResponse) {
+	if !req.AutoSave || parsed == nil || parsed.Action != "update" || parsed.Portfolio == nil || s.db == nil {
+		return
+	}
+	if _, err := s.SaveDocument(ctx, userID, *parsed.Portfolio); err != nil {
+		log.Printf("[PortfolioAI] warning: auto-save failed: %v", err)
+	}
 }
 
 func parsePortfolioChatResponse(raw string, ev *PortfolioEvidence) (*PortfolioChatResponse, error) {

@@ -186,6 +186,23 @@ func SendResetPasswordOTP(cfg *config.Config, to string, otp string) error {
 	return SendEmail(cfg, []string{to}, subject, body)
 }
 
+// SendDeleteAccountOTP gửi mã xác nhận xoá tài khoản (tài khoản đăng nhập bằng Google/Facebook, chưa có mật khẩu).
+func SendDeleteAccountOTP(cfg *config.Config, to string, otp string) error {
+	subject := "Mã xác nhận xoá tài khoản forteX"
+	body := fmt.Sprintf(`<!DOCTYPE html>
+<html lang="vi"><head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:20px;background:#f8f9fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#202124;font-size:14px;line-height:1.5;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:3px;padding:20px;">
+    <h2 style="margin:0 0 20px;font-size:20px;">Xác nhận xoá tài khoản forteX</h2>
+    <p style="margin:0 0 20px;">Mã xác nhận xoá tài khoản của bạn là:</p>
+    <p style="margin:0 0 20px;font-size:28px;font-weight:bold;letter-spacing:6px;">%s</p>
+    <p style="margin:0 0 20px;">Mã có hiệu lực trong 5 phút. Sau khi xoá, bạn sẽ không đăng nhập được bằng tài khoản này nữa.</p>
+    <p style="margin:0;color:#5f6368;">Nếu bạn không yêu cầu xoá tài khoản, hãy bỏ qua email này và đăng xuất khỏi các thiết bị lạ.</p>
+  </div>
+</body></html>`, otp)
+	return SendEmail(cfg, []string{to}, subject, body)
+}
+
 func ChangePasswordNotify(cfg *config.Config, to string) error {
 	subject := "Mật khẩu forteX của bạn đã được thay đổi"
 

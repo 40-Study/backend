@@ -42,6 +42,7 @@ type QuizRepositoryInterface interface {
 	GetAttemptWithAnswers(ctx context.Context, id uuid.UUID) (*model.QuizAttempt, error)
 	UpdateAttempt(ctx context.Context, attempt *model.QuizAttempt) error
 	GetAttemptsByUserAndQuiz(ctx context.Context, userID, quizID uuid.UUID) ([]model.QuizAttempt, error)
+	ListUserQuizHistory(ctx context.Context, userID uuid.UUID, limit, offset int) ([]QuizHistoryRow, int64, error)
 	GetAttemptsByQuiz(ctx context.Context, quizID uuid.UUID) ([]model.QuizAttempt, error)
 	CountAttemptsByUserAndQuiz(ctx context.Context, userID, quizID uuid.UUID) (int64, error)
 	// CompleteAttemptIfPending (R8, review 260919 — nộp quiz hai lần ghi trùng answers): cập
@@ -349,6 +350,38 @@ func (r *QuizRepository) CompleteAttemptIfPending(ctx context.Context, attempt *
 		return nil
 	})
 	return updated, err
+}
+
+// QuizHistoryRow: một dòng lịch sử làm quiz của học viên (ListUserQuizHistory).
+type QuizHistoryRow struct {
+	model.QuizAttempt
+	QuizTitle   string
+	LessonID    *uuid.UUID
+	LessonTitle *string
+	CourseID    *uuid.UUID
+	CourseTitle *string
+}
+
+// ListUserQuizHistory: các lượt làm quiz của userID, mới nhất trước, BỎ lượt thi cuộc thi (mode contest: kết quả cuộc thi
+// có luật công bố riêng qua /contests/:id/my-result) và quiz đã xoá. Khoá lấy từ quizzes.course_id, không có thì qua bài
+// học → chương; khoá đã xoá mềm thì không trả tên khoá.
+func (r *QuizRepository) ListUserQuizHistory(ctx context.Context, userID uuid.UUID, limit, offset int) ([]QuizHistoryRow, int64, error) {
+	base := r.db.WithContext(ctx).Table("quiz_attempts qa").
+		Joins("JOIN quizzes q ON q.id = qa.quiz_id AND q.deleted_at IS NULL").
+		Where("qa.user_id = ? AND qa.mode <> ?", userID, "contest")
+	var total int64
+	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	rows := []QuizHistoryRow{}
+	err := base.Session(&gorm.Session{}).
+		Select(`qa.*, q.title AS quiz_title, l.id AS lesson_id, l.title AS lesson_title, c.id AS course_id, c.title AS course_title`).
+		Joins("LEFT JOIN lessons l ON l.id = q.lesson_id").
+		Joins("LEFT JOIN sections s ON s.id = l.section_id AND s.deleted_at IS NULL").
+		Joins("LEFT JOIN courses c ON c.id = COALESCE(q.course_id, s.course_id) AND c.deleted_at IS NULL").
+		Order("qa.started_at DESC, qa.id DESC").Limit(limit).Offset(offset).
+		Scan(&rows).Error
+	return rows, total, err
 }
 
 func (r *QuizRepository) GetAttemptsByUserAndQuiz(ctx context.Context, userID, quizID uuid.UUID) ([]model.QuizAttempt, error) {

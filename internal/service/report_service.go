@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"study.com/v1/internal/apperr"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,13 +38,16 @@ func NewReportService(repo repository.ReportRepositoryInterface) *ReportService 
 func (s *ReportService) CreateReport(ctx context.Context, reporterID uuid.UUID, req dto.CreateReportDTO) (*dto.ReportResponseDTO, error) {
 	reportedID, err := uuid.Parse(req.ReportedID)
 	if err != nil {
-		return nil, errors.New("invalid reported_id")
+		return nil, apperr.BadRequestCode("ERR_VALIDATION", "invalid reported_id")
 	}
 
-	// Check duplicate
-	isDuplicate, _ := s.repo.CheckDuplicateReport(ctx, reporterID, req.ReportedType, reportedID)
+	// Check duplicate. Mã riêng (Discord bug-report): client không phải dò theo câu chữ.
+	isDuplicate, err := s.repo.CheckDuplicateReport(ctx, reporterID, req.ReportedType, reportedID)
+	if err != nil {
+		return nil, err
+	}
 	if isDuplicate {
-		return nil, errors.New("you have already reported this content")
+		return nil, apperr.BadRequestCode("ERR_REPORT_DUPLICATE", "you have already reported this content")
 	}
 
 	report := &model.Report{

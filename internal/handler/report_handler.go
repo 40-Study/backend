@@ -43,10 +43,7 @@ func (h *ReportHandler) CreateReport(c *fiber.Ctx) error {
 
 	report, err := h.service.CreateReport(c.Context(), userID, req)
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Failed to create report",
-			"error":   err.Error(),
-		})
+		return RespondServiceError(c, err, "Không gửi được báo cáo, vui lòng thử lại")
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{

@@ -227,6 +227,45 @@ const pendingOrderDefaultTTL = 24 * time.Hour
 // "kiểm" và "ghi", nhờ vậy test đỏ chắc chắn nếu thiếu khoá advisory. Production luôn nil.
 var afterOpenOrderCheckHook func()
 
+// CouponRejection: mã giảm giá bị từ chối khi tạo đơn. Error() vẫn là "invalid coupon" và errors.Is(err, ErrCouponInvalid)
+// vẫn đúng (web đang dịch theo câu này); Code cho biết nguyên nhân cụ thể (Discord bug-report: trước đây chỉ có
+// ERR_CREATE_ORDER chung). Lỗi không thuộc luật voucher giữ mã chung ERR_COUPON_INVALID.
+type CouponRejection struct {
+	Code  string
+	cause error
+}
+
+func (e *CouponRejection) Error() string        { return ErrCouponInvalid.Error() }
+func (e *CouponRejection) Unwrap() error        { return e.cause }
+func (e *CouponRejection) Is(target error) bool { return target == ErrCouponInvalid }
+
+func newCouponRejection(cause error) *CouponRejection {
+	code := "ERR_COUPON_INVALID"
+	switch {
+	case errors.Is(cause, ErrVoucherNotFoundByCode), errors.Is(cause, repository.ErrVoucherNotFound):
+		code = "ERR_VOUCHER_NOT_FOUND"
+	case errors.Is(cause, ErrVoucherInactive):
+		code = "ERR_VOUCHER_INACTIVE"
+	case errors.Is(cause, ErrVoucherNotStarted):
+		code = "ERR_VOUCHER_NOT_STARTED"
+	case errors.Is(cause, ErrVoucherExpired):
+		code = "ERR_VOUCHER_EXPIRED"
+	case errors.Is(cause, ErrVoucherMinPurchase):
+		code = "ERR_VOUCHER_MIN_PURCHASE"
+	case errors.Is(cause, ErrVoucherPaymentNotAllow):
+		code = "ERR_VOUCHER_PAYMENT_METHOD"
+	case errors.Is(cause, ErrVoucherUsageLimitExceeded):
+		code = "ERR_VOUCHER_USAGE_LIMIT"
+	case errors.Is(cause, ErrVoucherPerUserLimitExceeded):
+		code = "ERR_VOUCHER_USER_LIMIT"
+	case errors.Is(cause, ErrVoucherNotMoneyUnit):
+		code = "ERR_VOUCHER_NOT_MONEY_UNIT"
+	case errors.Is(cause, ErrVoucherNotApplicable):
+		code = "ERR_VOUCHER_NOT_APPLICABLE"
+	}
+	return &CouponRejection{Code: code, cause: cause}
+}
+
 func (s *OrderService) CreateOrder(ctx context.Context, userID uuid.UUID, req dto.CreateOrderRequest) (*dto.OrderResponse, error) {
 	return s.createOrder(ctx, userID, req, createOrderOptions{})
 }
@@ -412,7 +451,7 @@ func (s *OrderService) createOrder(ctx context.Context, userID uuid.UUID, req dt
 				}
 				return nil, ErrVoucherFirstOrderOnly
 			}
-			return nil, ErrCouponInvalid
+			return nil, newCouponRejection(err)
 		}
 	}
 

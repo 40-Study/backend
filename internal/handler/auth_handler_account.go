@@ -28,8 +28,8 @@ func (h *AuthHandler) DeleteAccount(c *fiber.Ctx) error {
 	var req dto.DeleteAccountDto
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"code":    "ERR_INVALID_REQUEST",
 			"message": "Invalid request body",
-			"error":   err.Error(),
 		})
 	}
 	if errs := utils.ValidateStruct(req); len(errs) > 0 {
@@ -53,3 +53,18 @@ func (h *AuthHandler) DeleteAccount(c *fiber.Ctx) error {
 	})
 }
 
+
+// RequestAccountDeleteOTP handles POST /auth/me/delete-otp: gửi OTP xác nhận xoá tới email của tài khoản chưa có mật khẩu.
+func (h *AuthHandler) RequestAccountDeleteOTP(c *fiber.Ctx) error {
+	userID, ok := getUserIDFromCtx(c)
+	if !ok {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"message": "Unauthorized"})
+	}
+	if err := h.authService.RequestAccountDeleteOTP(c.Context(), userID); err != nil {
+		return RespondServiceError(c, err, "Không gửi được mã xác nhận. Vui lòng thử lại sau.")
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"message": "Đã gửi mã xác nhận tới email của bạn",
+		"data":    fiber.Map{"expires_in_seconds": 300},
+	})
+}

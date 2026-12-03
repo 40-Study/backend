@@ -2224,6 +2224,37 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
 
 ---
 
+### Sửa lỗi từ forum bug-report: quiz-history, portfolio AI, xoá tài khoản OAuth, mã lỗi (04/12/2026)
+
+- `GET /api/me/quiz-history?page=&page_size=` (mặc định 20, tối đa 100): trước đây luôn `[]`. Nay `data` là các lượt làm quiz
+  của chính người gọi, mới nhất trước, không gồm lượt thi cuộc thi; thêm `total`. Mỗi mục có các trường của attempt (`id`,
+  `quiz_id`, `mode`, `score`, `total_points`, `percentage`, `is_passed`, `time_spent_seconds`, `started_at`, `completed_at`)
+  cộng `quiz_title`, `lesson_id`, `lesson_title`, `course_id`, `course_title` (khoá lấy từ quiz hoặc bài học → chương; vắng
+  khi quiz không gắn khoá hoặc khoá đã xoá). Lỗi: `500 ERR_INTERNAL`.
+- `POST /api/portfolio/chat`: **không còn tự lưu** portfolio khi AI trả `action=update`; client áp gợi ý vào bản nháp rồi
+  lưu bằng `PUT /api/portfolio/me`. Muốn lưu ngay thì gửi thêm `"auto_save": true`.
+- `GET /api/auth/me` (và object `user` trong response đăng nhập) thêm `has_password`: `false` với tài khoản tạo qua
+  Google/Facebook chưa đặt mật khẩu.
+- Xoá tài khoản không có mật khẩu: `POST /api/auth/me/delete-otp` (đăng nhập, 3 lần/10 phút/người) gửi mã 6 số tới email,
+  hiệu lực 5 phút, trả `200 { data: { expires_in_seconds: 300 } }`; tài khoản có mật khẩu nhận `400 ERR_HAS_PASSWORD`. Sau đó
+  `DELETE /api/auth/me` với `{ "otp": "123456" }`. Mã dùng một lần; sai 5 lần thì mã bị huỷ. Lỗi:
+  `400 ERR_OTP_REQUIRED` (tài khoản không mật khẩu mà không gửi otp), `400 ERR_INVALID_OTP`, `400 ERR_OTP_EXPIRED` (hết hạn,
+  đã dùng hoặc chưa xin mã), `429 ERR_OTP_TOO_MANY_ATTEMPTS`. Tài khoản có mật khẩu vẫn gửi `{ "password" }`; thiếu thì
+  `400 ERR_PASSWORD_REQUIRED`, sai thì `400 ERR_INVALID_PASSWORD` như cũ.
+- Mã lỗi mới (câu `message` giữ nguyên):
+  - `POST /api/reports`: báo cáo trùng `400 ERR_REPORT_DUPLICATE`; `reported_id` sai `400 ERR_VALIDATION`; lỗi hệ thống
+    `500 ERR_INTERNAL` (trước đây 400 kèm câu lỗi thô).
+  - `POST /api/cart`: khoá đã trong giỏ `409 ERR_CART_ALREADY_ADDED`; đã ghi danh `409 ERR_ALREADY_ENROLLED`.
+  - `POST /api/coins/gift`: `400 ERR_GIFT_SELF`, `400 ERR_GIFT_INVALID_AMOUNT`, `400 ERR_INSUFFICIENT_BALANCE`, người nhận
+    không tồn tại hoặc bị khoá `404 ERR_NOT_FOUND`; lỗi hệ thống `500 ERR_INTERNAL`.
+  - `POST /api/orders` với `coupon_code` bị từ chối: `400` với `message: "invalid coupon"` và `code` theo nguyên nhân:
+    `ERR_VOUCHER_NOT_FOUND`, `ERR_VOUCHER_INACTIVE`, `ERR_VOUCHER_NOT_STARTED`, `ERR_VOUCHER_EXPIRED`,
+    `ERR_VOUCHER_MIN_PURCHASE`, `ERR_VOUCHER_PAYMENT_METHOD`, `ERR_VOUCHER_USAGE_LIMIT`, `ERR_VOUCHER_USER_LIMIT`,
+    `ERR_VOUCHER_NOT_MONEY_UNIT`, `ERR_VOUCHER_NOT_APPLICABLE`, còn lại `ERR_COUPON_INVALID` (trước đây `ERR_CREATE_ORDER`).
+    Voucher cho đơn 0đ: `400 ERR_VOUCHER_NOT_APPLICABLE`. `VOUCHER_FIRST_ORDER_ONLY` giữ như cũ.
+
+---
+
 ### Sửa lỗi từ forum bug-report: phụ huynh, lời mời, tin nhắn, lịch (03/12/2026)
 
 - `GET /api/parent/children/:id/schedule`: mỗi phần tử `upcoming_sessions` thêm `instructor_id`, `instructor_name` (giảng
@@ -2259,6 +2290,8 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
   dấu thông báo này đã đọc.
 - Điểm danh: giáo viên sửa trạng thái khỏi `absent`/`late` thì thông báo `child_absent`/`child_late` của buổi đó bị xoá khỏi
   danh sách thông báo của phụ huynh; đổi giữa vắng và muộn thì thông báo cũ bị thay bằng thông báo mới.
+
+---
 
 ## Phân tích tính năng còn thiếu
 

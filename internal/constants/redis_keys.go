@@ -17,6 +17,8 @@ const (
 	PrefixLoginLocked   = "login_locked"
 	PrefixRegisterOTP   = "register:otp"
 	PrefixPasswordReset = "password_reset:otp"
+	// PrefixAccountDeleteOTP: OTP xác nhận xoá tài khoản cho tài khoản không có mật khẩu (OAuth). Key ...:fails đếm lần sai.
+	PrefixAccountDeleteOTP = "account_delete:otp"
 	// PrefixAccountLocked (Phase 1 quản lý người dùng): marker riêng cho lý do "tài khoản bị
 	// admin khoá" — user_version cũng bump khi đổi mật khẩu/đăng xuất nơi khác, nên
 	// AuthMiddleware không thể suy ra lý do CHỈ từ user_version lệch. Set/Del cùng lúc với
@@ -80,6 +82,14 @@ func KeyLoginLocked(email string) string {
 
 func KeyRegisterOTP(email string) string {
 	return fmt.Sprintf("%s:%s", PrefixRegisterOTP, email)
+}
+
+func KeyAccountDeleteOTP(userID string) string {
+	return fmt.Sprintf("%s:%s", PrefixAccountDeleteOTP, userID)
+}
+
+func KeyAccountDeleteOTPFails(userID string) string {
+	return fmt.Sprintf("%s:%s:fails", PrefixAccountDeleteOTP, userID)
 }
 
 func KeyPasswordReset(userID string) string {

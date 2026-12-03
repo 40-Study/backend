@@ -214,6 +214,17 @@ type QuizAttemptResponseDTO struct {
 	CompletedAt   *time.Time       `json:"completed_at,omitempty"`
 }
 
+// QuizHistoryItemDTO: một lượt làm quiz trong GET /me/quiz-history, kèm tên quiz và khoá để client hiện danh sách không cần
+// gọi thêm. course_* vắng khi quiz không gắn khoá (quiz độc lập) hoặc khoá đã xoá.
+type QuizHistoryItemDTO struct {
+	QuizAttemptResponseDTO
+	QuizTitle   string     `json:"quiz_title"`
+	LessonID    *uuid.UUID `json:"lesson_id,omitempty"`
+	LessonTitle *string    `json:"lesson_title,omitempty"`
+	CourseID    *uuid.UUID `json:"course_id,omitempty"`
+	CourseTitle *string    `json:"course_title,omitempty"`
+}
+
 type QuizAttemptDetailDTO struct {
 	QuizAttemptResponseDTO
 	Answers []QuizAttemptAnswerDTO `json:"answers"`

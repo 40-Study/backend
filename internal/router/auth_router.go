@@ -1,6 +1,8 @@
 package router
 
 import (
+	"time"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/config"
@@ -110,6 +112,9 @@ func SetupAuthRoutes(api fiber.Router, cfg *config.Config, authHandler *handler.
 
 	// Account security
 	auth.Delete("/me", authHandler.DeleteAccount)
+	// Tài khoản OAuth chưa có mật khẩu xin OTP xoá tài khoản (gửi email). 3 lần/10 phút/người: mỗi mã chỉ cho 5 lần sai,
+	// giới hạn này chặn xin mã liên tục để dò.
+	auth.Post("/me/delete-otp", contestUserRateLimitWindow(redis, "rl:account-delete-otp", 3, 10*time.Minute), authHandler.RequestAccountDeleteOTP)
 
 	// Linked OAuth accounts
 	auth.Get("/linked-accounts", oauthHandler.ListLinkedAccounts)

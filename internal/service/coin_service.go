@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"study.com/v1/internal/apperr"
 	"time"
 
 	"github.com/google/uuid"
@@ -451,12 +452,25 @@ func (s *CoinService) GetPurchase(ctx context.Context, userID, purchaseID uuid.U
 // GIFT
 // ============================================================================
 
+// Lỗi tặng xu có mã riêng (Discord bug-report: trước đây 400 không có code, client dò câu chữ). Giữ nguyên câu cũ.
+var (
+	ErrGiftSelf                = apperr.BadRequestCode("ERR_GIFT_SELF", "cannot send gift to yourself")
+	ErrGiftInvalidAmount       = apperr.BadRequestCode("ERR_GIFT_INVALID_AMOUNT", "amount xu tặng phải > 0")
+	ErrGiftReceiverNotFound    = apperr.NotFound("Không tìm thấy người nhận")
+	ErrGiftInsufficientBalance = apperr.BadRequestCode("ERR_INSUFFICIENT_BALANCE", "insufficient balance")
+)
+
 func (s *CoinService) SendGift(ctx context.Context, senderID uuid.UUID, req dto.SendCoinGiftRequest) (*dto.CoinGiftResponse, error) {
 	if senderID == req.ReceiverID {
-		return nil, errors.New("cannot send gift to yourself")
+		return nil, ErrGiftSelf
 	}
 	if req.Amount <= 0 {
-		return nil, errors.New("amount xu tặng phải > 0")
+		return nil, ErrGiftInvalidAmount
+	}
+	if ok, err := s.walletRepo.ActiveUserExists(ctx, req.ReceiverID); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, ErrGiftReceiverNotFound
 	}
 
 	var senderBalanceAfter, receiverBalanceAfter int64
@@ -489,7 +503,7 @@ func (s *CoinService) SendGift(ctx context.Context, senderID uuid.UUID, req dto.
 		}
 
 		if senderWallet.Balance < req.Amount {
-			return errors.New("insufficient balance")
+			return ErrGiftInsufficientBalance
 		}
 
 		if err := tx.Model(&model.UserCoinWallet{}).Where("id = ?", senderWallet.ID).

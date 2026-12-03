@@ -89,6 +89,13 @@ func (r *CoinWalletRepository) GetOrCreate(ctx context.Context, userID uuid.UUID
 // WithTransaction chạy fn trong 1 DB transaction, trả về *gorm.DB đã bind transaction
 // để caller (service layer) tự khoá dòng (SELECT ... FOR UPDATE) và ghi ledger atomic
 // cùng với thay đổi số dư ví. Rollback tự động nếu fn trả lỗi.
+// ActiveUserExists: người dùng còn hoạt động (chưa xoá, chưa khoá) — người nhận xu hợp lệ.
+func (r *CoinWalletRepository) ActiveUserExists(ctx context.Context, userID uuid.UUID) (bool, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.User{}).Where("id = ? AND is_active = ?", userID, true).Count(&n).Error
+	return n > 0, err
+}
+
 func (r *CoinWalletRepository) WithTransaction(fn func(tx *gorm.DB) error) error {
 	return r.db.Transaction(fn)
 }

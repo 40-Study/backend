@@ -55,6 +55,7 @@ type AuthServiceInterface interface {
 	LoginWithOAuth(ctx context.Context, user *model.User, deviceInfo dto.DeviceInfoDTO) (*dto.LoginResponseDto, error)
 	// Account security
 	DeleteAccount(ctx context.Context, userID uuid.UUID, req dto.DeleteAccountDto) error
+	RequestAccountDeleteOTP(ctx context.Context, userID uuid.UUID) error
 }
 
 type AuthService struct {
@@ -1100,7 +1101,7 @@ func (s *AuthService) GetMe(ctx context.Context, userID uuid.UUID) (*dto.UserRes
 		if err == nil {
 			// Found in cache → unmarshal and return
 			var userResponse dto.UserResponseDto
-			if err := json.Unmarshal([]byte(cachedUser), &userResponse); err == nil {
+			if err := json.Unmarshal([]byte(cachedUser), &userResponse); err == nil && userResponse.HasPassword != nil {
 				return &userResponse, nil
 			}
 			// If unmarshal fails, continue to fetch from database
