@@ -248,9 +248,7 @@ func (h *CoinHandler) SendGift(c *fiber.Ctx) error {
 
 	result, err := h.coinService.SendGift(c.Context(), userID, req)
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": err.Error(),
-		})
+		return RespondServiceError(c, err, "Không tặng được xu, vui lòng thử lại")
 	}
 
 	return c.JSON(fiber.Map{

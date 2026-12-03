@@ -14,8 +14,13 @@ import (
 
 // contestUserRateLimit — giới hạn theo user_id (contract §2.2), đặt SAU auth nên luôn có user_id.
 func contestUserRateLimit(rdb *redis.Client, prefix string, max int) fiber.Handler {
+	return contestUserRateLimitWindow(rdb, prefix, max, time.Minute)
+}
+
+// contestUserRateLimitWindow: như contestUserRateLimit với cửa sổ tuỳ chọn.
+func contestUserRateLimitWindow(rdb *redis.Client, prefix string, max int, window time.Duration) fiber.Handler {
 	return middleware.RateLimiter(rdb, middleware.RateLimitConfig{
-		Max: max, Window: time.Minute, KeyPrefix: prefix,
+		Max: max, Window: window, KeyPrefix: prefix,
 		KeyGenerator: func(c *fiber.Ctx) string {
 			id, _ := c.Locals("user_id").(uuid.UUID)
 			return id.String()

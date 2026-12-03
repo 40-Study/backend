@@ -36,6 +36,9 @@ type UserResponseDto struct {
 	IsActive          bool      `json:"is_active" example:"true"`
 	CreatedAt         string    `json:"created_at" example:"2023-01-01T00:00:00Z"`
 	PasswordChangedAt *string   `json:"password_changed_at,omitempty" example:"2026-04-06T10:00:00Z"`
+	// HasPassword: false với tài khoản tạo qua Google/Facebook chưa đặt mật khẩu (xoá tài khoản dùng OTP email thay mật khẩu).
+	// Con trỏ để nhận ra bản cache cũ thiếu trường này (GetMe khi đó đọc lại DB).
+	HasPassword *bool `json:"has_password"`
 }
 
 type DeviceSessionDto struct {
@@ -331,7 +334,10 @@ type CreateProfileRequestDto struct {
 }
 
 // DeleteAccountDto - Soft-delete account (verify password first)
+// DeleteAccountDto: tài khoản có mật khẩu gửi password; tài khoản không có mật khẩu (đăng ký bằng Google/Facebook,
+// has_password=false ở /auth/me) gửi otp nhận qua POST /auth/me/delete-otp.
 type DeleteAccountDto struct {
-	Password string `json:"password" validate:"required"`
+	Password string `json:"password" validate:"omitempty,max=128"`
+	OTP      string `json:"otp" validate:"omitempty,len=6,numeric"`
 }
 

@@ -67,7 +67,7 @@ type QuizServiceInterface interface {
 	SaveAnswer(ctx context.Context, attemptID, userID uuid.UUID, isAdmin bool, req dto.SaveAnswerDTO) error
 	GetAttemptProgress(ctx context.Context, attemptID, userID uuid.UUID, isAdmin bool) (*dto.QuizAttemptDetailDTO, error)
 	GetMyCreatedQuizzes(ctx context.Context, userID uuid.UUID, page, pageSize int) (*dto.QuizListDTO, error)
-	GetMyQuizHistory(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]dto.QuizAttemptResponseDTO, error)
+	GetMyQuizHistory(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]dto.QuizHistoryItemDTO, int64, error)
 }
 
 type QuizService struct {
@@ -1810,9 +1810,32 @@ func (s *QuizService) GetMyCreatedQuizzes(ctx context.Context, userID uuid.UUID,
 	return &dto.QuizListDTO{Data: data, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
-func (s *QuizService) GetMyQuizHistory(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]dto.QuizAttemptResponseDTO, error) {
-	// This would need a separate repo method, for now return empty
-	return []dto.QuizAttemptResponseDTO{}, nil
+// GetMyQuizHistory: các lượt làm quiz của chính người gọi (mới nhất trước, page_size tối đa 100), không gồm lượt thi cuộc thi.
+func (s *QuizService) GetMyQuizHistory(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]dto.QuizHistoryItemDTO, int64, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	rows, total, err := s.repo.ListUserQuizHistory(ctx, userID, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]dto.QuizHistoryItemDTO, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, dto.QuizHistoryItemDTO{
+			QuizAttemptResponseDTO: dto.QuizAttemptResponseDTO{ID: r.ID, UserID: r.UserID, QuizID: r.QuizID, Mode: r.Mode,
+				Score: r.Score, TotalPoints: r.TotalPoints, Percentage: r.Percentage, IsPassed: r.IsPassed,
+				TimeSpentSecs: r.TimeSpentSecs, StartedAt: r.StartedAt, CompletedAt: r.CompletedAt},
+			QuizTitle: r.QuizTitle, LessonID: r.LessonID, LessonTitle: r.LessonTitle, CourseID: r.CourseID, CourseTitle: r.CourseTitle,
+		})
+	}
+	return out, total, nil
 }
 
 // ============================================================================

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"time"
 
 	"study.com/v1/internal/dto"
@@ -30,7 +31,15 @@ func userResponseFromModel(user *model.User) dto.UserResponseDto {
 		IsActive:          user.IsActive,
 		CreatedAt:         user.CreatedAt.Format(time.RFC3339),
 		PasswordChangedAt: utils.FormatTimestampPtr(user.PasswordChangedAt),
+		HasPassword:       hasPasswordPtr(user.PasswordHash),
 	}
 }
+
+// userHasPassword: false với hash giữ chỗ của tài khoản OAuth ("$oauth$...") hoặc rỗng.
+func userHasPassword(hash string) bool {
+	return hash != "" && !strings.HasPrefix(hash, "$oauth$")
+}
+
+func hasPasswordPtr(hash string) *bool { b := userHasPassword(hash); return &b }
 
 func userPtr(u dto.UserResponseDto) *dto.UserResponseDto { return &u }

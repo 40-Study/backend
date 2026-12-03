@@ -1016,16 +1016,14 @@ func (h *QuizHandler) GetMyQuizHistory(c *fiber.Ctx) error {
 	page := c.QueryInt("page", 1)
 	pageSize := c.QueryInt("page_size", 20)
 
-	attempts, err := h.service.GetMyQuizHistory(c.Context(), userID, page, pageSize)
+	attempts, total, err := h.service.GetMyQuizHistory(c.Context(), userID, page, pageSize)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"message": "Failed to retrieve quiz history",
-			"error":   err.Error(),
-		})
+		return RespondServiceError(c, err, "Không tải được lịch sử làm quiz, vui lòng thử lại")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Quiz history retrieved successfully",
 		"data":    attempts,
+		"total":   total,
 	})
 }
