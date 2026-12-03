@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	aiHistoryLoadTurns   = 12   // lượt gần nhất nạp lại cho harness
+	aiHistoryLoadTurns   = 20   // lượt gần nhất nạp lại cho harness (bằng mức tối đa harness nhận; DB giữ 40 lượt mỗi phiên)
 	aiHistoryTurnRunes   = 2000 // mỗi lượt gửi sang harness tối đa chừng này ký tự
 	aiHistoryAnswerRunes = 4000 // câu trả lời lưu tối đa chừng này ký tự
 	aiHistoryIOTimeout   = 5 * time.Second
