@@ -631,7 +631,7 @@ func harnessStudioEvent(requestID string, ev aiharness.Event) (DesignEvent, bool
 		}
 		return DesignEvent{EventID: fmt.Sprintf("%s:h:%d", requestID, ev.Sequence), Phase: phase, EventType: "status", Status: "completed", Title: str("title"), Detail: str("detail")}, true
 	case "ai.tool_start", "ai.tool_end":
-		status, title := "running", "Dùng công cụ "+str("tool")
+		status, title := "running", designToolTitle(str("tool")) // nhãn tiếng Việt, không lộ tên công cụ (open_design_tool_labels.go)
 		if ev.Type == "ai.tool_end" {
 			status = str("status")
 		}
@@ -662,6 +662,7 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 		"current_artifact": input.Current,
 	}
 	if ws := studioWorkspacePayload(ctx, workspace, teacher, input.LessonID, input.Prompt, input.LessonIDs...); ws != nil {
+		addStudioTeachingMaterial(ctx, workspace, teacher, ws) // buổi live đã dạy + tình hình lớp (open_design_material.go)
 		payload["workspace"] = ws
 	}
 	var out harnessStudioResult
@@ -682,7 +683,9 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 	}
 	if err != nil {
 		logHarness(harnessFlowStudio, err)
-		tracker.publish(DesignEvent{EventID: input.RequestID + ":harness-fallback", Phase: "drafting", EventType: "status", Status: "running", Title: "Chuyển sang chế độ soạn dự phòng"})
+		if designCountedOutput(input.Output) { // chỉ slide và trắc nghiệm có chế độ soạn dự phòng
+			tracker.publish(DesignEvent{EventID: input.RequestID + ":harness-fallback", Phase: "drafting", EventType: "status", Status: "running", Title: "Chuyển sang chế độ soạn dự phòng"})
+		}
 		return nil, false
 	}
 	message := strings.TrimSpace(out.Message)

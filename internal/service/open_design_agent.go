@@ -344,6 +344,10 @@ func (s *OpenDesignService) RunAgent(ctx context.Context, user string, input Des
 	if res, ok := s.runHarnessStudio(ctx, user, input, workspace, tracker); ok {
 		return res, nil
 	}
+	if !designCountedOutput(input.Output) {
+		// Vòng soạn dự phòng chỉ biết slide và trắc nghiệm.
+		return nil, ErrDesignNeedsAgent
+	}
 	if !s.Configured() {
 		return nil, ErrDesignNotConfigured
 	}

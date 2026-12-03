@@ -53,6 +53,10 @@ type TeachingArtifact struct {
 	Title     string             `json:"title"`
 	Slides    []TeachingSlide    `json:"slides,omitempty"`
 	Questions []TeachingQuestion `json:"questions,omitempty"`
+	// Dàn ý / bài đọc / bài tập lập trình (open_design_lesson_parts.go): mỗi artifact chỉ mang trường của loại mình.
+	Outline  *TeachingOutline  `json:"outline,omitempty"`
+	Reading  *TeachingReading  `json:"reading,omitempty"`
+	Exercise *TeachingExercise `json:"exercise,omitempty"`
 }
 type TeachingDocument struct {
 	Name string `json:"name"`
@@ -69,7 +73,14 @@ func ValidateTeachingArtifact(a *TeachingArtifact) error {
 	if a == nil || !boundedText(a.Title, 1, 160) {
 		return invalid
 	}
+	if (a.Kind == "slides" || a.Kind == "quiz") && (a.Outline != nil || a.Reading != nil || a.Exercise != nil) {
+		return invalid
+	}
 	switch a.Kind {
+	case "outline", "reading", "exercise":
+		if !validLessonPart(a) {
+			return invalid
+		}
 	case "slides":
 		if len(a.Slides) < 1 || len(a.Slides) > 20 || len(a.Questions) > 0 {
 			return invalid

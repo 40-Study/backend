@@ -11,6 +11,7 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -24,15 +25,33 @@ type OpenDesignWorkspace struct {
 	db      *gorm.DB
 	quiz    *QuizService
 	content *LessonContentService
+	// Tuỳ chọn, gắn qua WithLessonSources (open_design_lesson_sources.go).
+	exercises *ExerciseService
+	subtitles designSubtitleStore
+	tables    *sync.Map // tên bảng đã xác nhận tồn tại (chỉ lưu kết quả "có")
+	// admin: người dùng là quản trị hệ thống, được coi như chủ của mọi khoá học và lớp. Chỉ bật qua AsAdmin.
+	admin bool
 }
 
 func NewOpenDesignWorkspace(db *gorm.DB, quiz *QuizService, content *LessonContentService) *OpenDesignWorkspace {
-	return &OpenDesignWorkspace{db: db, quiz: quiz, content: content}
+	return &OpenDesignWorkspace{db: db, quiz: quiz, content: content, tables: &sync.Map{}}
+}
+
+// AsAdmin trả bản workspace cho quản trị hệ thống: đọc và lưu được ở mọi khoá học, lớp. Handler chỉ gọi khi vai
+// đang dùng trong phiên đã xác thực là SYSTEM_ADMIN; workspace gốc (giáo viên) không đổi.
+func (w *OpenDesignWorkspace) AsAdmin() *OpenDesignWorkspace {
+	scoped := *w
+	scoped.admin = true
+	return &scoped
 }
 
 func (w *OpenDesignWorkspace) Outline(ctx context.Context, teacher uuid.UUID) ([]DesignCourseOutline, error) {
 	var courses []model.Course
-	if err := w.db.WithContext(ctx).Select("id, title, status, updated_at").Where("instructor_id = ?", teacher).Order("updated_at DESC").Limit(30).Find(&courses).Error; err != nil {
+	query := w.db.WithContext(ctx).Select("id, title, status, updated_at")
+	if !w.admin {
+		query = query.Where("instructor_id = ?", teacher)
+	}
+	if err := query.Order("updated_at DESC").Limit(30).Find(&courses).Error; err != nil {
 		return nil, err
 	}
 	if len(courses) == 0 {
@@ -109,7 +128,11 @@ func (w *OpenDesignWorkspace) lessonOwned(ctx context.Context, teacher, lessonID
 		return nil, nil, nil, ErrDesignLessonNotFound
 	}
 	var course model.Course
-	if err := w.db.WithContext(ctx).Where("id = ? AND instructor_id = ?", section.CourseID, teacher).First(&course).Error; err != nil {
+	owned := w.db.WithContext(ctx).Where("id = ?", section.CourseID)
+	if !w.admin {
+		owned = owned.Where("instructor_id = ?", teacher)
+	}
+	if err := owned.First(&course).Error; err != nil {
 		return nil, nil, nil, ErrDesignLessonNotFound
 	}
 	return &lesson, &section, &course, nil
@@ -129,6 +152,7 @@ func (w *OpenDesignWorkspace) Lesson(ctx context.Context, teacher, lessonID uuid
 		return nil, err
 	}
 	budget := designToolOutputLimit
+	lessonTranscriptUsed := false // lời thoại lưu theo bài giảng chỉ gắn vào video đầu tiên
 	for _, c := range contents {
 		item := DesignLessonContentBrief{Type: c.Type}
 		if c.Title != nil {
@@ -139,6 +163,11 @@ func (w *OpenDesignWorkspace) Lesson(ctx context.Context, teacher, lessonID uuid
 			item.Text = clip(designPlainText(*c.ArticleBody), max(budget, 0))
 		case c.Type == model.LessonContentTypeQuiz && c.QuizID != nil:
 			item.Text = w.quizDigest(ctx, *c.QuizID)
+		case c.Type == model.LessonContentTypeVideo:
+			item.Text = w.videoTranscript(ctx, lesson.ID, c, max(budget, 0), !lessonTranscriptUsed)
+			lessonTranscriptUsed = true
+		case c.Type == model.LessonContentTypeExercise && c.ExerciseID != nil:
+			item.Text = w.exerciseDigest(ctx, *c.ExerciseID, max(budget, 0))
 		}
 		budget -= len([]rune(item.Text))
 		brief.Contents = append(brief.Contents, item)
@@ -173,16 +202,22 @@ type DesignSaveResult struct {
 	CourseTitle string `json:"course_title"`
 	ContentID   string `json:"content_id"`
 	QuizID      string `json:"quiz_id,omitempty"`
+	ExerciseID  string `json:"exercise_id,omitempty"`
 }
 
-// Save ghi bản nháp vào bài giảng: quiz -> Quiz + câu hỏi + nội dung bài loại quiz; slides -> nội dung bài loại
-// article (HTML đơn giản, render qua sanitize-html phía web).
+// Save ghi bản nháp vào bài giảng: quiz -> Quiz + câu hỏi + nội dung bài loại quiz; slides / dàn ý / bài đọc ->
+// nội dung bài loại article (HTML đơn giản, render qua sanitize-html phía web); bài tập lập trình -> bài tập + test
+// + nội dung bài loại exercise. Chỉ handler Save gọi hàm này, sau khi giáo viên bấm xác nhận lưu.
 func (w *OpenDesignWorkspace) Save(ctx context.Context, teacher, lessonID uuid.UUID, artifact *TeachingArtifact) (*DesignSaveResult, error) {
 	if err := ValidateTeachingArtifact(artifact); err != nil {
 		return nil, err
 	}
 	lesson, _, course, err := w.lessonOwned(ctx, teacher, lessonID)
 	if err != nil {
+		return nil, err
+	}
+	// Khoá đang chờ duyệt (hoặc bị khoá vì phí sàn) không nhận nội dung mới: từ chối trước khi ghi bất cứ bản ghi nào.
+	if err := ensureCourseEditable(ctx, course, w.admin); err != nil {
 		return nil, err
 	}
 	result := &DesignSaveResult{Kind: artifact.Kind, LessonID: lesson.ID.String(), LessonTitle: lesson.Title, CourseID: course.ID.String(), CourseTitle: course.Title}
@@ -203,13 +238,13 @@ func (w *OpenDesignWorkspace) Save(ctx context.Context, teacher, lessonID uuid.U
 			}
 			questions = append(questions, dto.CreateQuestionDTO{QuestionText: q.Question, QuestionType: "single_choice", Explanation: q.Explanation, DisplayOrder: i + 1, Answers: answers})
 		}
-		cleanup := func() { _ = w.quiz.DeleteQuiz(context.WithoutCancel(ctx), quiz.ID, teacher, false) }
-		if _, err := w.quiz.BulkCreateQuestions(ctx, quiz.ID, teacher, false, dto.BulkCreateQuestionsDTO{Questions: questions}); err != nil {
+		cleanup := func() { _ = w.quiz.DeleteQuiz(context.WithoutCancel(ctx), quiz.ID, teacher, w.admin) }
+		if _, err := w.quiz.BulkCreateQuestions(ctx, quiz.ID, teacher, w.admin, dto.BulkCreateQuestionsDTO{Questions: questions}); err != nil {
 			cleanup()
 			return nil, err
 		}
 		quizID := quiz.ID
-		content, err := w.content.CreateContent(ctx, lesson.ID, teacher, false, dto.CreateLessonContentDTO{Type: model.LessonContentTypeQuiz, Title: &title, QuizID: &quizID})
+		content, err := w.content.CreateContent(ctx, lesson.ID, teacher, w.admin, dto.CreateLessonContentDTO{Type: model.LessonContentTypeQuiz, Title: &title, QuizID: &quizID})
 		if err != nil {
 			cleanup()
 			return nil, err
@@ -217,8 +252,17 @@ func (w *OpenDesignWorkspace) Save(ctx context.Context, teacher, lessonID uuid.U
 		result.ContentID, result.QuizID = content.ID.String(), quiz.ID.String()
 		return result, nil
 	}
+	if artifact.Kind == "exercise" {
+		return w.saveExercise(ctx, teacher, lesson.ID, title, artifact.Exercise, result)
+	}
 	body := renderSlidesArticle(artifact)
-	content, err := w.content.CreateContent(ctx, lesson.ID, teacher, false, dto.CreateLessonContentDTO{Type: model.LessonContentTypeArticle, Title: &title, ArticleBody: &body})
+	switch artifact.Kind {
+	case "outline":
+		body = renderOutlineArticle(artifact.Outline)
+	case "reading":
+		body = renderReadingArticle(artifact.Reading)
+	}
+	content, err := w.content.CreateContent(ctx, lesson.ID, teacher, w.admin, dto.CreateLessonContentDTO{Type: model.LessonContentTypeArticle, Title: &title, ArticleBody: &body})
 	if err != nil {
 		return nil, err
 	}

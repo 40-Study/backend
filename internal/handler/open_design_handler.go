@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -30,11 +31,20 @@ func (h *OpenDesignHandler) WithRealtime(workspace *service.OpenDesignWorkspace,
 	return h
 }
 
-func (h *OpenDesignHandler) agentWorkspace() service.DesignWorkspace {
+// scopedWorkspace trả workspace theo vai đang dùng của phiên: quản trị hệ thống được coi như chủ mọi khoá học,
+// giáo viên chỉ thấy và lưu vào khoá học, lớp của mình. Router đã chặn mọi vai khác.
+func (h *OpenDesignHandler) scopedWorkspace(c *fiber.Ctx) *service.OpenDesignWorkspace {
+	if h.workspace != nil && c.Locals("active_role") == "SYSTEM_ADMIN" {
+		return h.workspace.AsAdmin()
+	}
+	return h.workspace
+}
+
+func (h *OpenDesignHandler) agentWorkspace(c *fiber.Ctx) service.DesignWorkspace {
 	if h.workspace == nil {
 		return nil
 	}
-	return h.workspace
+	return h.scopedWorkspace(c)
 }
 
 func (h *OpenDesignHandler) Status(c *fiber.Ctx) error {
@@ -83,7 +93,7 @@ func (h *OpenDesignHandler) Generate(c *fiber.Ctx) error {
 	if h.notifier != nil {
 		emit = func(ev service.DesignEvent) { h.notifier.SendToUser(userID, OpenDesignThinkingEvent, ev) }
 	}
-	result, err := h.service.RunAgent(c.UserContext(), userID.String(), input, h.agentWorkspace(), emit)
+	result, err := h.service.RunAgent(c.UserContext(), userID.String(), input, h.agentWorkspace(c), emit)
 	if err != nil {
 		status := fiber.StatusBadGateway
 		switch {
@@ -91,7 +101,7 @@ func (h *OpenDesignHandler) Generate(c *fiber.Ctx) error {
 			status = 400
 		case errors.Is(err, service.ErrDesignLessonNotFound):
 			status = 404
-		case errors.Is(err, service.ErrDesignNotConfigured):
+		case errors.Is(err, service.ErrDesignNotConfigured), errors.Is(err, service.ErrDesignNeedsAgent):
 			status = 503
 		case errors.Is(err, service.ErrDesignBusy):
 			status = 409
@@ -136,7 +146,7 @@ func (h *OpenDesignHandler) Context(c *fiber.Ctx) error {
 	if h.workspace == nil {
 		return c.JSON(fiber.Map{"data": []service.DesignCourseOutline{}})
 	}
-	outline, err := h.workspace.Outline(c.UserContext(), userID)
+	outline, err := h.scopedWorkspace(c).Outline(c.UserContext(), userID)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"message": "Không đọc được danh sách khoá học."})
 	}
@@ -170,15 +180,20 @@ func (h *OpenDesignHandler) Save(c *fiber.Ctx) error {
 	if service.ValidateTeachingArtifact(input.Artifact) != nil {
 		return c.Status(400).JSON(fiber.Map{"message": "Bản nháp chưa hợp lệ. Hãy kiểm tra lại nội dung trước khi lưu."})
 	}
-	result, err := h.workspace.Save(c.UserContext(), userID, lessonID, input.Artifact)
+	result, err := h.scopedWorkspace(c).Save(c.UserContext(), userID, lessonID, input.Artifact)
 	if err != nil {
 		if errors.Is(err, service.ErrDesignLessonNotFound) {
 			return c.Status(404).JSON(fiber.Map{"message": err.Error()})
 		}
+		if errors.Is(err, service.ErrCourseLockedForReview) {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"code": CourseLockedCode,
+				"message": "Khoá học đang chờ duyệt nên chưa thể lưu thêm nội dung. Hãy rút yêu cầu duyệt hoặc chờ duyệt xong rồi lưu lại."})
+		}
 		if handled, sendErr := respondIfKnownError(c, err); handled {
 			return sendErr
 		}
-		return c.Status(500).JSON(fiber.Map{"message": "Không lưu được vào bài giảng. Vui lòng thử lại."})
+		log.Printf("[ERROR] open-design save lesson=%s kind=%s: %v", lessonID, input.Artifact.Kind, err)
+		return c.Status(500).JSON(fiber.Map{"code": "ERR_STUDIO_SAVE_FAILED", "message": "Không lưu được vào bài giảng. Vui lòng thử lại."})
 	}
 	return c.JSON(fiber.Map{"data": result})
 }

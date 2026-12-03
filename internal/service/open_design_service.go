@@ -25,7 +25,7 @@ var openDesignTokens string
 var (
 	ErrDesignNotConfigured = errors.New("Chưa cấu hình VIETTEL_AI_API_KEY, VIETTEL_AI_BASE_URL và VIETTEL_AI_MODEL ở backend.")
 	ErrDesignBusy          = errors.New("Bạn đang có một yêu cầu AI đang chạy. Hãy đợi hoặc huỷ trước khi gửi tiếp.")
-	ErrDesignInput         = errors.New("Yêu cầu không hợp lệ. Chọn Slide hoặc Trắc nghiệm, số lượng phù hợp và tài liệu tối đa 60.000 ký tự.")
+	ErrDesignInput         = errors.New("Yêu cầu không hợp lệ. Chọn loại học liệu, số lượng phù hợp và tài liệu tối đa 60.000 ký tự.")
 	ErrDesignUpstream      = errors.New("Hệ thống AI chưa trả về kết quả hợp lệ. Vui lòng thử lại sau.")
 	ErrDesignRateLimit     = errors.New("Hệ thống AI đang quá tải tạm thời. Vui lòng thử lại sau.")
 	ErrDesignTruncated     = errors.New("Kết quả AI chưa hoàn chỉnh. Hãy giảm số lượng slide/câu hỏi và thử lại.")
@@ -114,6 +114,9 @@ func (s *OpenDesignService) Generate(ctx context.Context, user string, input Des
 	if err := validateDesignInput(input); err != nil {
 		return nil, err
 	}
+	if !designCountedOutput(input.Output) {
+		return nil, ErrDesignNeedsAgent
+	}
 	ctx, release, err := s.beginRun(ctx, user, input.RequestID, 90*time.Second)
 	if err != nil {
 		return nil, err
@@ -190,7 +193,7 @@ func validateDesignInput(input DesignRequest) error {
 	if _, err := designContextLessonIDs(input); err != nil {
 		return err
 	}
-	if !boundedText(input.Prompt, 1, 6000) || (input.Output != "slides" && input.Output != "quiz") || input.Count < 1 || input.Count > 30 || (input.Output == "slides" && input.Count > 20) || len(input.Documents) > 3 {
+	if !boundedText(input.Prompt, 1, 6000) || !designOutputKinds[input.Output] || input.Count < 1 || input.Count > 30 || (input.Output == "slides" && input.Count > 20) || len(input.Documents) > 3 {
 		return ErrDesignInput
 	}
 	if len(input.Skills) > 3 || len(input.History) > 10 {

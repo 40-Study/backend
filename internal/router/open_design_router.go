@@ -18,8 +18,9 @@ func SetupOpenDesignRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Clie
 		h = handler.NewOpenDesignHandler(service.NewOpenDesignService(cfg))
 	}
 	group := api.Group("/open-design", middleware.AuthMiddleware(cfg, rdb), func(c *fiber.Ctx) error {
-		if c.Locals("active_role") != "TEACHER" {
-			return c.Status(403).JSON(fiber.Map{"message": "Công cụ này chỉ dành cho giáo viên."})
+		// Giáo viên soạn cho khoá học của mình; quản trị hệ thống được coi như chủ mọi khoá học (handler chọn phạm vi).
+		if role := c.Locals("active_role"); role != "TEACHER" && role != "SYSTEM_ADMIN" {
+			return c.Status(403).JSON(fiber.Map{"message": "Công cụ này chỉ dành cho giáo viên và quản trị viên."})
 		}
 		return c.Next()
 	})
