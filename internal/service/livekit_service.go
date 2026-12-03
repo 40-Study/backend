@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"strings"
 	"time"
 
@@ -53,6 +54,9 @@ func NewLivekitService(cfg *config.Config) *LivekitService {
 		// Không dừng khởi động (phần còn lại của API vẫn dùng được) nhưng PHẢI ồn ào: mỗi lần bắt đầu/vào buổi học trực
 		// tuyến sẽ trả 503 ERR_LIVE_UNAVAILABLE cho tới khi cấu hình đủ.
 		log.Printf("[LIVEKIT] CHƯA CẤU HÌNH, thiếu: %s. Bắt đầu/vào buổi học trực tuyến sẽ trả 503 ERR_LIVE_UNAVAILABLE.", strings.Join(missing, ", "))
+	} else {
+		// Chạy nền: khởi động không chờ LiveKit, chỉ ghi cảnh báo khi địa chỉ quản trị không tới được.
+		go warnIfLivekitUnreachable(livekitAdminAddr(cfg), net.DialTimeout)
 	}
 	return s
 }

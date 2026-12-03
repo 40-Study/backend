@@ -679,9 +679,7 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 	if _, err := s.livekitSvc.CreateRoom(ctx, livekitReq); err != nil {
 		// Chưa ghi DB nên phiên vẫn "scheduled". Lỗi mạng -> 503, lỗi khác của LiveKit -> 502 (xem classifyCreateRoomError).
 		kind := classifyCreateRoomError(err)
-		if kind != ErrLivekitNotConfigured {
-			log.Printf("[LIVEKIT] tạo phòng %s thất bại: %v", session.RoomName, err)
-		}
+		logCreateRoomFailure(s.cfg, session.RoomName, kind, err)
 		return nil, fmt.Errorf("failed to create livekit room: %w", kind)
 	}
 
