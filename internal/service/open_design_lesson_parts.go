@@ -105,6 +105,21 @@ func validTeachingReading(r *TeachingReading) bool {
 	return true
 }
 
+// designExerciseLanguages: tên chuẩn của các ngôn ngữ AI Studio soạn bài tập (cùng danh sách với harness và web).
+var designExerciseLanguages = map[string]bool{"python": true, "javascript": true, "typescript": true, "c": true, "cpp": true,
+	"java": true, "go": true, "rust": true, "ruby": true, "php": true, "kotlin": true, "swift": true, "sql": true}
+
+var designLanguageAliases = map[string]string{"python3": "python", "js": "javascript", "ts": "typescript", "c++": "cpp"}
+
+// designExerciseLanguage đưa tên ngôn ngữ về dạng chuẩn (bỏ khoảng trắng, chữ thường, bí danh máy chấm như js, c++).
+func designExerciseLanguage(raw string) (string, bool) {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	if canonical, ok := designLanguageAliases[name]; ok {
+		name = canonical
+	}
+	return name, designExerciseLanguages[name]
+}
+
 // validTeachingExercise: ngôn ngữ phải là ngôn ngữ máy chấm chạy được; 1..20 test, có ít nhất một test mẫu
 // công khai (cùng quy tắc với form tạo bài tập của giáo viên). Dữ liệu test giữ nguyên khoảng trắng.
 func validTeachingExercise(e *TeachingExercise) bool {
@@ -117,13 +132,13 @@ func validTeachingExercise(e *TeachingExercise) bool {
 	if len(e.Languages) < 1 || len(e.Languages) > 5 || len(e.TestCases) < 1 || len(e.TestCases) > 20 {
 		return false
 	}
-	seen := map[int]bool{}
+	seen := map[string]bool{}
 	for _, l := range e.Languages {
-		id, ok := CodeLanguageID(l)
-		if !ok || seen[id] {
+		name, ok := designExerciseLanguage(l)
+		if !ok || seen[name] {
 			return false
 		}
-		seen[id] = true
+		seen[name] = true
 	}
 	public := false
 	for _, t := range e.TestCases {
@@ -227,8 +242,13 @@ func (w *OpenDesignWorkspace) saveExercise(ctx context.Context, teacher, lessonI
 	if len([]rune(title)) < 3 {
 		title = "Bài tập: " + title
 	}
+	languages := make([]string, 0, len(ex.Languages))
+	for _, l := range ex.Languages {
+		name, _ := designExerciseLanguage(l) // Save đã kiểm hợp lệ trước khi tới đây
+		languages = append(languages, name)
+	}
 	created, err := w.exercises.CreateExercise(ctx, teacher, dto.CreateExerciseDTO{Title: title, Description: ex.Description,
-		Difficulty: ex.Difficulty, Language: ex.Languages, StarterCode: ex.StarterCode})
+		Difficulty: ex.Difficulty, Language: languages, StarterCode: ex.StarterCode})
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +262,7 @@ func (w *OpenDesignWorkspace) saveExercise(ctx context.Context, teacher, lessonI
 		return nil, err
 	}
 	exerciseID := created.ID
-	content, err := w.content.CreateContent(ctx, lessonID, teacher, false, dto.CreateLessonContentDTO{Type: model.LessonContentTypeExercise, Title: &title, ExerciseID: &exerciseID})
+	content, err := w.content.CreateContent(ctx, lessonID, teacher, w.admin, dto.CreateLessonContentDTO{Type: model.LessonContentTypeExercise, Title: &title, ExerciseID: &exerciseID})
 	if err != nil {
 		cleanup()
 		return nil, err

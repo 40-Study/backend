@@ -683,7 +683,9 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 	}
 	if err != nil {
 		logHarness(harnessFlowStudio, err)
-		tracker.publish(DesignEvent{EventID: input.RequestID + ":harness-fallback", Phase: "drafting", EventType: "status", Status: "running", Title: "Chuyển sang chế độ soạn dự phòng"})
+		if designCountedOutput(input.Output) { // chỉ slide và trắc nghiệm có chế độ soạn dự phòng
+			tracker.publish(DesignEvent{EventID: input.RequestID + ":harness-fallback", Phase: "drafting", EventType: "status", Status: "running", Title: "Chuyển sang chế độ soạn dự phòng"})
+		}
 		return nil, false
 	}
 	message := strings.TrimSpace(out.Message)

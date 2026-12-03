@@ -27,14 +27,19 @@ Khi chạy qua AI harness, workspace có thêm hai nguồn (mã ở `internal/se
 `open_design_class_insights.go`):
 
 - `live_sessions`: tối đa 5 buổi live đã kết thúc do giáo viên chủ trì hoặc thuộc lớp họ được phân công, kèm chương
-  tóm tắt và lời giảng (người nói chỉ ghi vai trò, không ghi tên). Cần bảng `session_chapter_summaries` /
+  tóm tắt và lời giảng (người nói chỉ ghi vai trò, không ghi tên; nội dung là lời nói nguyên văn nên vẫn có thể nhắc tên ai đó). Cần bảng `session_chapter_summaries` /
   `session_transcript_chunks`; môi trường chưa có bảng thì nguồn này vắng mặt;
 - `class_insights`: số liệu tổng hợp 90 ngày của lớp giáo viên được phân công (điểm trung bình từ
-  `session_evaluations`, khái niệm trả lời sai từ `session_quiz_interventions`). Không có tên hay dữ liệu từng học sinh.
+  `session_evaluations`, khái niệm trả lời sai từ `session_quiz_interventions`). Không có tên hay dữ liệu từng học sinh;
+  số liệu của lớp hoặc buổi học có dưới 3 học sinh bị bỏ, vì trung bình của 1-2 em chính là điểm của từng em.
 
 `output` nhận `slides | quiz | outline | reading | exercise`. Ba loại sau chỉ do harness soạn; khi harness không
-sẵn sàng API trả lỗi thay vì chuyển sang chế độ dự phòng (chỉ biết slide và quiz).
+sẵn sàng API trả 503 và không phát sự kiện "chuyển sang chế độ soạn dự phòng" (chế độ đó chỉ biết slide và quiz).
 
 `POST /open-design/save` là đường duy nhất ghi bản nháp vào khoá học và chỉ được web gọi sau khi giáo viên xác
 nhận. Dàn ý và bài đọc lưu thành nội dung `article`; bài tập lập trình tạo `course_exercises` + test rồi gắn nội
-dung `exercise`. Bài giảng phải thuộc khoá của giáo viên, nếu không trả 404 và không ghi gì.
+dung `exercise` (tên ngôn ngữ được đưa về dạng chuẩn, ví dụ `c++` thành `cpp`; gắn nội dung thất bại thì bài tập vừa
+tạo bị xoá). Bài giảng phải thuộc khoá của giáo viên, nếu không trả 404 và không ghi gì.
+
+Vai được dùng AI Studio: `TEACHER` và `SYSTEM_ADMIN` (theo vai đang dùng trong phiên). Quản trị hệ thống được coi
+như chủ mọi khoá học và lớp (`OpenDesignWorkspace.AsAdmin`): đọc học liệu và lưu vào bài giảng của bất kỳ khoá nào.

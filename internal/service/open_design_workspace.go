@@ -28,16 +28,30 @@ type OpenDesignWorkspace struct {
 	// Tuỳ chọn, gắn qua WithLessonSources (open_design_lesson_sources.go).
 	exercises *ExerciseService
 	subtitles designSubtitleStore
-	tables    sync.Map // tên bảng -> có tồn tại không (schema chỉ đổi lúc khởi động)
+	tables    *sync.Map // tên bảng đã xác nhận tồn tại (chỉ lưu kết quả "có")
+	// admin: người dùng là quản trị hệ thống, được coi như chủ của mọi khoá học và lớp. Chỉ bật qua AsAdmin.
+	admin bool
 }
 
 func NewOpenDesignWorkspace(db *gorm.DB, quiz *QuizService, content *LessonContentService) *OpenDesignWorkspace {
-	return &OpenDesignWorkspace{db: db, quiz: quiz, content: content}
+	return &OpenDesignWorkspace{db: db, quiz: quiz, content: content, tables: &sync.Map{}}
+}
+
+// AsAdmin trả bản workspace cho quản trị hệ thống: đọc và lưu được ở mọi khoá học, lớp. Handler chỉ gọi khi vai
+// đang dùng trong phiên đã xác thực là SYSTEM_ADMIN; workspace gốc (giáo viên) không đổi.
+func (w *OpenDesignWorkspace) AsAdmin() *OpenDesignWorkspace {
+	scoped := *w
+	scoped.admin = true
+	return &scoped
 }
 
 func (w *OpenDesignWorkspace) Outline(ctx context.Context, teacher uuid.UUID) ([]DesignCourseOutline, error) {
 	var courses []model.Course
-	if err := w.db.WithContext(ctx).Select("id, title, status, updated_at").Where("instructor_id = ?", teacher).Order("updated_at DESC").Limit(30).Find(&courses).Error; err != nil {
+	query := w.db.WithContext(ctx).Select("id, title, status, updated_at")
+	if !w.admin {
+		query = query.Where("instructor_id = ?", teacher)
+	}
+	if err := query.Order("updated_at DESC").Limit(30).Find(&courses).Error; err != nil {
 		return nil, err
 	}
 	if len(courses) == 0 {
@@ -114,7 +128,11 @@ func (w *OpenDesignWorkspace) lessonOwned(ctx context.Context, teacher, lessonID
 		return nil, nil, nil, ErrDesignLessonNotFound
 	}
 	var course model.Course
-	if err := w.db.WithContext(ctx).Where("id = ? AND instructor_id = ?", section.CourseID, teacher).First(&course).Error; err != nil {
+	owned := w.db.WithContext(ctx).Where("id = ?", section.CourseID)
+	if !w.admin {
+		owned = owned.Where("instructor_id = ?", teacher)
+	}
+	if err := owned.First(&course).Error; err != nil {
 		return nil, nil, nil, ErrDesignLessonNotFound
 	}
 	return &lesson, &section, &course, nil
@@ -216,13 +234,13 @@ func (w *OpenDesignWorkspace) Save(ctx context.Context, teacher, lessonID uuid.U
 			}
 			questions = append(questions, dto.CreateQuestionDTO{QuestionText: q.Question, QuestionType: "single_choice", Explanation: q.Explanation, DisplayOrder: i + 1, Answers: answers})
 		}
-		cleanup := func() { _ = w.quiz.DeleteQuiz(context.WithoutCancel(ctx), quiz.ID, teacher, false) }
-		if _, err := w.quiz.BulkCreateQuestions(ctx, quiz.ID, teacher, false, dto.BulkCreateQuestionsDTO{Questions: questions}); err != nil {
+		cleanup := func() { _ = w.quiz.DeleteQuiz(context.WithoutCancel(ctx), quiz.ID, teacher, w.admin) }
+		if _, err := w.quiz.BulkCreateQuestions(ctx, quiz.ID, teacher, w.admin, dto.BulkCreateQuestionsDTO{Questions: questions}); err != nil {
 			cleanup()
 			return nil, err
 		}
 		quizID := quiz.ID
-		content, err := w.content.CreateContent(ctx, lesson.ID, teacher, false, dto.CreateLessonContentDTO{Type: model.LessonContentTypeQuiz, Title: &title, QuizID: &quizID})
+		content, err := w.content.CreateContent(ctx, lesson.ID, teacher, w.admin, dto.CreateLessonContentDTO{Type: model.LessonContentTypeQuiz, Title: &title, QuizID: &quizID})
 		if err != nil {
 			cleanup()
 			return nil, err
@@ -240,7 +258,7 @@ func (w *OpenDesignWorkspace) Save(ctx context.Context, teacher, lessonID uuid.U
 	case "reading":
 		body = renderReadingArticle(artifact.Reading)
 	}
-	content, err := w.content.CreateContent(ctx, lesson.ID, teacher, false, dto.CreateLessonContentDTO{Type: model.LessonContentTypeArticle, Title: &title, ArticleBody: &body})
+	content, err := w.content.CreateContent(ctx, lesson.ID, teacher, w.admin, dto.CreateLessonContentDTO{Type: model.LessonContentTypeArticle, Title: &title, ArticleBody: &body})
 	if err != nil {
 		return nil, err
 	}

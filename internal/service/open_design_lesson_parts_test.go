@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"study.com/v1/internal/config"
 )
 
@@ -29,15 +32,19 @@ func TestLessonPartArtifactsValidate(t *testing.T) {
 			t.Fatalf("valid artifact rejected: %s", raw[:40])
 		}
 	}
+	if err := ValidateTeachingArtifact(mustTeachingArtifact(t, strings.Replace(teachingTestExercise, `"python","cpp"`, `"JS"," python3","C++","ts"`, 1))); err != nil {
+		t.Fatalf("judge aliases rejected: %v", err)
+	}
 	invalid := map[string]string{
-		"payload of another kind":       strings.Replace(teachingTestOutline, `"kind":"outline"`, `"kind":"reading"`, 1),
-		"outline without objectives":    strings.Replace(teachingTestOutline, `["Viết được vòng lặp for"]`, `[]`, 1),
-		"reading section without body":  `{"kind":"reading","title":"x","reading":{"sections":[{"heading":"Rỗng"}]}}`,
-		"every test hidden":             strings.Replace(teachingTestExercise, `"is_hidden":false`, `"is_hidden":true`, 1),
-		"language the judge cannot run": strings.Replace(teachingTestExercise, `"python","cpp"`, `"dart"`, 1),
-		"same language twice":           strings.Replace(teachingTestExercise, `"python","cpp"`, `"cpp","c++"`, 1),
-		"empty expected output":         strings.Replace(teachingTestExercise, `"expected_output":"6"`, `"expected_output":""`, 1),
-		"slides carrying an exercise":   strings.Replace(teachingTestSlides, `"kind":"slides",`, `"kind":"slides","exercise":{"description":"x"},`, 1),
+		"payload of another kind":         strings.Replace(teachingTestOutline, `"kind":"outline"`, `"kind":"reading"`, 1),
+		"outline without objectives":      strings.Replace(teachingTestOutline, `["Viết được vòng lặp for"]`, `[]`, 1),
+		"reading section without body":    `{"kind":"reading","title":"x","reading":{"sections":[{"heading":"Rỗng"}]}}`,
+		"every test hidden":               strings.Replace(teachingTestExercise, `"is_hidden":false`, `"is_hidden":true`, 1),
+		"language the judge cannot run":   strings.Replace(teachingTestExercise, `"python","cpp"`, `"dart"`, 1),
+		"language outside the studio set": strings.Replace(teachingTestExercise, `"python","cpp"`, `"c#"`, 1),
+		"same language twice":             strings.Replace(teachingTestExercise, `"python","cpp"`, `"cpp","c++"`, 1),
+		"empty expected output":           strings.Replace(teachingTestExercise, `"expected_output":"6"`, `"expected_output":""`, 1),
+		"slides carrying an exercise":     strings.Replace(teachingTestSlides, `"kind":"slides",`, `"kind":"slides","exercise":{"description":"x"},`, 1),
 	}
 	for name, raw := range invalid {
 		if ValidateTeachingArtifact(mustTeachingArtifact(t, raw)) == nil {
@@ -93,5 +100,24 @@ func TestDesignVTTText(t *testing.T) {
 	}
 	if designVTTText("không phải phụ đề") != "" {
 		t.Fatal("non-cue text leaked")
+	}
+}
+
+// Khi trợ lý AI lỗi, dòng "chuyển sang chế độ soạn dự phòng" chỉ hiện cho loại học liệu thật sự có chế độ đó.
+func TestHarnessFailureAnnouncesFallbackOnlyForSlidesAndQuiz(t *testing.T) {
+	startHarness(t, "studio", map[string]func(http.ResponseWriter){"studio": func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: ai.result\ndata: {\"ok\":true,\"result\":{\"message\":\"\",\"artifact\":null}}\n\n")
+	}})
+	s := &OpenDesignService{}
+	for output, announced := range map[string]bool{"slides": true, "quiz": true, "outline": false, "reading": false, "exercise": false} {
+		fallback := false
+		tracker := newDesignTracker("rq-"+output, func(e DesignEvent) { fallback = fallback || strings.HasSuffix(e.EventID, ":harness-fallback") })
+		if _, ok := s.runHarnessStudio(context.Background(), uuid.NewString(), DesignRequest{RequestID: "rq-" + output, Output: output, Count: 1, Prompt: "soạn"}, nil, tracker); ok {
+			t.Fatalf("%s: empty harness reply accepted", output)
+		}
+		if fallback != announced {
+			t.Errorf("%s: fallback announced = %v, want %v", output, fallback, announced)
+		}
 	}
 }

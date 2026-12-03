@@ -17,6 +17,8 @@ const (
 	designClassLimit          = 6
 	designInsightWindow       = 90 * 24 * time.Hour
 	tableSessionInterventions = "session_quiz_interventions"
+	// designMinGroup: số học sinh tối thiểu để một số liệu tổng hợp được gửi cho AI.
+	designMinGroup = 3
 )
 
 type DesignWeakConcept struct {
@@ -57,11 +59,11 @@ func (w *OpenDesignWorkspace) ClassInsights(ctx context.Context, teacher uuid.UU
 SELECT c.id, c.name, COALESCE(co.title, '') AS course_title,
        (SELECT COUNT(*) FROM student_classes sc WHERE sc.class_id = c.id AND sc.status = 'active') AS students
   FROM classes c
-  JOIN teacher_classes tc ON tc.class_id = c.id AND tc.teacher_id = @teacher
   LEFT JOIN courses co ON co.id = c.course_id AND co.deleted_at IS NULL
  WHERE c.deleted_at IS NULL AND c.status <> 'archived'
+   AND (@admin OR EXISTS (SELECT 1 FROM teacher_classes tc WHERE tc.class_id = c.id AND tc.teacher_id = @teacher))
  ORDER BY (c.course_id IN @courses) DESC, c.updated_at DESC
- LIMIT @limit`, map[string]interface{}{"teacher": teacher, "courses": courseFilter(courseIDs), "limit": designClassLimit}).Scan(&classes).Error
+ LIMIT @limit`, map[string]interface{}{"teacher": teacher, "admin": w.admin, "courses": courseFilter(courseIDs), "limit": designClassLimit}).Scan(&classes).Error
 	if err != nil {
 		return nil, err
 	}
@@ -102,9 +104,11 @@ func (w *OpenDesignWorkspace) classScores(db *gorm.DB, classID uuid.UUID, since 
 		Comprehension  *float64
 		NeedsAttention int
 	}
+	// Nhóm dưới designMinGroup học sinh không được tổng hợp: số trung bình của 1-2 em chính là điểm của từng em.
 	if err := db.Raw(`SELECT COUNT(*) AS evaluations, AVG(overall_score) AS overall, AVG(focus_score) AS focus,
        AVG(comprehension_score) AS comprehension, COUNT(*) FILTER (WHERE performance_band = 'needs_attention') AS needs_attention
-  FROM session_evaluations WHERE class_id = ? AND session_ended_at >= ?`, classID, since).Scan(&total).Error; err != nil {
+  FROM session_evaluations WHERE class_id = ? AND session_ended_at >= ?
+HAVING COUNT(DISTINCT student_id) >= ?`, classID, since, designMinGroup).Scan(&total).Error; err != nil {
 		return err
 	}
 	insight.Evaluations, insight.NeedsAttention = total.Evaluations, total.NeedsAttention
@@ -120,7 +124,8 @@ func (w *OpenDesignWorkspace) classScores(db *gorm.DB, classID uuid.UUID, since 
 	}
 	if err := db.Raw(`SELECT session_title, COUNT(*) AS evaluations, AVG(overall_score) AS overall, AVG(comprehension_score) AS comprehension
   FROM session_evaluations WHERE class_id = ? AND session_ended_at >= ?
- GROUP BY session_title ORDER BY AVG(COALESCE(comprehension_score, overall_score)) ASC, session_title LIMIT 5`, classID, since).Scan(&sessions).Error; err != nil {
+ GROUP BY session_title HAVING COUNT(DISTINCT student_id) >= ?
+ ORDER BY AVG(COALESCE(comprehension_score, overall_score)) ASC, session_title LIMIT 5`, classID, since, designMinGroup).Scan(&sessions).Error; err != nil {
 		return err
 	}
 	for _, s := range sessions {
@@ -132,13 +137,23 @@ func (w *OpenDesignWorkspace) classScores(db *gorm.DB, classID uuid.UUID, since 
 
 // classWeakConcepts đếm khái niệm học sinh trả lời sai trong quiz kiểm tra nhanh của các buổi live thuộc lớp.
 func (w *OpenDesignWorkspace) classWeakConcepts(ctx context.Context, classID uuid.UUID, since time.Time) ([]DesignWeakConcept, error) {
-	var rows []struct{ WeakConcepts []byte }
-	err := w.db.WithContext(ctx).Raw(`SELECT qi.weak_concepts FROM `+tableSessionInterventions+` qi
+	var rows []struct {
+		UserID       uuid.UUID
+		WeakConcepts []byte
+	}
+	err := w.db.WithContext(ctx).Raw(`SELECT qi.user_id, qi.weak_concepts FROM `+tableSessionInterventions+` qi
   JOIN livestream_sessions ls ON ls.id = qi.scope_id AND ls.deleted_at IS NULL
  WHERE qi.scope_type = 'live' AND qi.status = 'submitted' AND ls.class_id = ? AND qi.issued_at >= ?
  ORDER BY qi.issued_at DESC LIMIT 500`, classID, since).Scan(&rows).Error
 	if err != nil {
 		return nil, err
+	}
+	submitters := map[uuid.UUID]bool{}
+	for _, r := range rows {
+		submitters[r.UserID] = true
+	}
+	if len(submitters) < designMinGroup { // quá ít học sinh nộp: danh sách khái niệm yếu sẽ chỉ ra từng em
+		return nil, nil
 	}
 	counts := map[string]int{}
 	display := map[string]string{}

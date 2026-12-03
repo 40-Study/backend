@@ -171,7 +171,8 @@ func TestStudioSave_CreatesLessonRecordsOnlyForCourseOwner(t *testing.T) {
 		}
 	}
 
-	res, err := e.ws.Save(ctx, e.owner.ID, e.lesson.ID, e.artifact(teachingTestExercise))
+	// Bí danh ngôn ngữ ("Python3", "c++") được lưu theo tên chuẩn.
+	res, err := e.ws.Save(ctx, e.owner.ID, e.lesson.ID, e.artifact(strings.Replace(teachingTestExercise, `"python","cpp"`, `" Python3","c++"`, 1)))
 	e.must(err)
 	var content model.LessonContent
 	e.must(e.db.First(&content, "id = ?", res.ContentID).Error)
@@ -198,7 +199,9 @@ func TestStudioSave_CreatesLessonRecordsOnlyForCourseOwner(t *testing.T) {
 	}
 }
 
-func (e *studioEnv) seedSessionAnalytics() {
+// seedSessionAnalytics ghi chương, lời giảng của buổi live và kết quả (quiz kiểm tra nhanh + đánh giá buổi học) của
+// `students` học sinh trong lớp.
+func (e *studioEnv) seedSessionAnalytics(students int) {
 	e.t.Helper()
 	e.must(e.db.Exec(`INSERT INTO session_chapter_summaries (scope_type, scope_id, chapter_index, start_sec, end_sec, title, key_points, concepts)
 		VALUES ('live', ?, 0, 0, 600, 'Cú pháp for', '["for x in ds"]', '["vòng lặp"]')`, e.session.ID).Error)
@@ -206,19 +209,29 @@ func (e *studioEnv) seedSessionAnalytics() {
 		('live', ?, 0, 10, 20, 'Hôm nay học vòng lặp for', 'teacher', 'Cô Lan'),
 		('live', ?, 1, 300, 310, 'break dùng khi nào ạ', 'student', 'Nguyễn Văn Minh')`, e.session.ID, e.session.ID).Error)
 	now := time.Now()
-	e.must(e.db.Exec(`INSERT INTO session_quiz_interventions (user_id, scope_type, scope_id, issued_at, deadline, status, weak_concepts) VALUES
-		(?, 'live', ?, ?, ?, 'submitted', '["range", "break"]'), (?, 'live', ?, ?, ?, 'submitted', '["Range"]'), (?, 'live', ?, ?, ?, 'open', '["chưa nộp"]')`,
-		e.student.ID, e.session.ID, now, now, e.other.ID, e.session.ID, now, now, e.owner.ID, e.session.ID, now, now).Error)
+	const quiz = `INSERT INTO session_quiz_interventions
+		(user_id, scope_type, scope_id, trigger_sec, window_start, window_end, questions, issued_at, deadline, status, weak_concepts)
+		VALUES (?, 'live', ?, 300, 0, 300, '[]', ?, ?, ?, ?)`
+	e.must(e.db.Exec(quiz, e.owner.ID, e.session.ID, now, now, "open", `["chưa nộp"]`).Error)
+	f := &s2Fixture{t: e.t, db: e.db}
 	comprehension := 40
-	e.must(e.db.Create(&model.SessionEvaluation{StudentID: e.student.ID, SourceType: model.SessionEvalSourceLive, SourceSessionID: e.session.ID,
-		ClassID: &e.class.ID, SessionTitle: e.session.Title, SessionStartedAt: now.Add(-25 * time.Hour), SessionEndedAt: now.Add(-24 * time.Hour),
-		OverallScore: 50, ComprehensionScore: &comprehension, PerformanceBand: model.PerformanceBandNeedsAttention, RiskLevel: "high"}).Error)
+	for i := 0; i < students; i++ {
+		student := e.student
+		weak := `["range", "break"]`
+		if i > 0 {
+			student, weak = f.user("student"), `["Range"]`
+		}
+		e.must(e.db.Exec(quiz, student.ID, e.session.ID, now, now, "submitted", weak).Error)
+		e.must(e.db.Create(&model.SessionEvaluation{StudentID: student.ID, SourceType: model.SessionEvalSourceLive, SourceSessionID: e.session.ID,
+			ClassID: &e.class.ID, SessionTitle: e.session.Title, SessionStartedAt: now.Add(-25 * time.Hour), SessionEndedAt: now.Add(-24 * time.Hour),
+			OverallScore: 50, ComprehensionScore: &comprehension, PerformanceBand: model.PerformanceBandNeedsAttention, RiskLevel: "high"}).Error)
+	}
 }
 
 func TestStudioTeachingMaterial_LiveSessionsAndClassInsightsScopedToTeacher(t *testing.T) {
 	e := newStudioEnv(t)
 	ctx := context.Background()
-	e.seedSessionAnalytics()
+	e.seedSessionAnalytics(3)
 
 	sessions, err := e.ws.LiveSessions(ctx, e.owner.ID, []uuid.UUID{e.course.ID})
 	e.must(err)
@@ -238,10 +251,10 @@ func TestStudioTeachingMaterial_LiveSessionsAndClassInsightsScopedToTeacher(t *t
 		t.Fatalf("insights = %+v", insights)
 	}
 	got := insights[0]
-	if got.Students != 1 || got.Evaluations != 1 || got.NeedsAttention != 1 || got.AvgComprehension == nil || *got.AvgComprehension != 40 {
+	if got.Students != 1 || got.Evaluations != 3 || got.NeedsAttention != 3 || got.AvgComprehension == nil || *got.AvgComprehension != 40 {
 		t.Fatalf("class scores = %+v", got)
 	}
-	if len(got.WeakConcepts) != 2 || got.WeakConcepts[0] != (DesignWeakConcept{Concept: "range", Count: 2}) || got.WeakConcepts[1].Concept != "break" {
+	if len(got.WeakConcepts) != 2 || got.WeakConcepts[0] != (DesignWeakConcept{Concept: "range", Count: 3}) || got.WeakConcepts[1].Concept != "break" {
 		t.Fatalf("weak concepts = %+v", got.WeakConcepts)
 	}
 	if len(got.WeakestSessions) != 1 || got.WeakestSessions[0].SessionTitle != e.session.Title {
@@ -272,5 +285,104 @@ func TestStudioTeachingMaterial_LiveSessionsAndClassInsightsScopedToTeacher(t *t
 	addStudioTeachingMaterial(ctx, e.ws, e.other.ID, stranger)
 	if len(stranger) != 0 {
 		t.Fatalf("stranger payload = %+v", stranger)
+	}
+}
+
+// Số liệu của nhóm dưới 3 học sinh thực chất là điểm của từng em, nên không được tổng hợp và gửi cho AI.
+func TestStudioClassInsights_SuppressGroupsSmallerThanThree(t *testing.T) {
+	e := newStudioEnv(t)
+	ctx := context.Background()
+	e.seedSessionAnalytics(2)
+
+	insights, err := e.ws.ClassInsights(ctx, e.owner.ID, []uuid.UUID{e.course.ID})
+	e.must(err)
+	if len(insights) != 0 {
+		t.Fatalf("aggregates of two students exposed: %+v", insights)
+	}
+	payload := map[string]interface{}{}
+	addStudioTeachingMaterial(ctx, e.ws, e.owner.ID, payload)
+	if payload["class_insights"] != nil {
+		t.Fatalf("class insights sent for a two-student group: %+v", payload["class_insights"])
+	}
+	// Buổi live (chương, lời giảng) không phải số liệu học sinh nên vẫn có.
+	if payload["live_sessions"] == nil {
+		t.Fatal("live session material missing")
+	}
+}
+
+// Lưu bài tập hỏng giữa chừng (tạo bài tập xong nhưng không gắn được vào bài giảng) không để lại bài tập mồ côi.
+func TestStudioSave_ExerciseRolledBackWhenLessonContentFails(t *testing.T) {
+	e := newStudioEnv(t)
+	ctx := context.Background()
+	// Khoá đang chờ duyệt: giáo viên vẫn là chủ khoá nhưng không thêm được nội dung bài giảng.
+	e.must(e.db.Model(&model.Course{}).Where("id = ?", e.course.ID).Update("status", "pending_review").Error)
+
+	if _, err := e.ws.Save(ctx, e.owner.ID, e.lesson.ID, e.artifact(teachingTestExercise)); !errors.Is(err, ErrCourseLockedForReview) {
+		t.Fatalf("save into a locked course = %v", err)
+	}
+	if n := e.count("course_exercises", "created_by = ? AND deleted_at IS NULL", e.owner.ID); n != 0 {
+		t.Fatalf("%d exercises left behind by a failed save", n)
+	}
+	if n := e.count("lesson_contents", "lesson_id = ?", e.lesson.ID); n != 0 {
+		t.Fatalf("%d lesson contents left behind by a failed save", n)
+	}
+}
+
+// Quản trị hệ thống được coi như chủ mọi khoá học và lớp; workspace thường (giáo viên) vẫn khoá theo chủ khoá.
+func TestStudioAdminWorkspace_ReadsAndSavesAcrossCourses(t *testing.T) {
+	e := newStudioEnv(t)
+	ctx := context.Background()
+	e.seedSessionAnalytics(3)
+	admin := (&s2Fixture{t: t, db: e.db}).user("admin")
+	adminWS := e.ws.AsAdmin()
+
+	if _, err := e.ws.Lesson(ctx, admin.ID, e.lesson.ID); !errors.Is(err, ErrDesignLessonNotFound) {
+		t.Fatalf("teacher-scoped workspace opened another teacher's lesson: %v", err)
+	}
+	if _, err := adminWS.Lesson(ctx, admin.ID, e.lesson.ID); err != nil {
+		t.Fatalf("admin cannot read the lesson: %v", err)
+	}
+	outline, err := adminWS.Outline(ctx, admin.ID)
+	e.must(err)
+	listed := false
+	for _, c := range outline {
+		listed = listed || c.ID == e.course.ID.String()
+	}
+	if !listed {
+		t.Fatalf("admin outline misses the course: %+v", outline)
+	}
+	if sessions, err := adminWS.LiveSessions(ctx, admin.ID, []uuid.UUID{e.course.ID}); err != nil || len(sessions) == 0 || sessions[0].ID != e.session.ID.String() {
+		t.Fatalf("admin live sessions = %+v %v", sessions, err)
+	}
+	insights, err := adminWS.ClassInsights(ctx, admin.ID, []uuid.UUID{e.course.ID})
+	e.must(err)
+	if len(insights) == 0 || insights[0].ClassID != e.class.ID.String() || insights[0].Evaluations != 3 {
+		t.Fatalf("admin class insights = %+v", insights)
+	}
+
+	for _, raw := range []string{teachingTestReading, teachingTestQuiz, teachingTestExercise} {
+		if _, err := adminWS.Save(ctx, admin.ID, e.lesson.ID, e.artifact(raw)); err != nil {
+			t.Fatalf("admin save %s: %v", raw[:24], err)
+		}
+	}
+	if n := e.count("lesson_contents", "lesson_id = ?", e.lesson.ID); n != 3 {
+		t.Fatalf("admin saves wrote %d lesson contents, want 3", n)
+	}
+	// AsAdmin không làm đổi workspace gốc.
+	if _, err := e.ws.Save(ctx, e.other.ID, e.lesson.ID, e.artifact(teachingTestReading)); !errors.Is(err, ErrDesignLessonNotFound) {
+		t.Fatalf("teacher-scoped workspace widened after AsAdmin: %v", err)
+	}
+}
+
+// Một lần kiểm tra bảng thất bại (request đã huỷ) không được ghi nhớ thành "không có bảng".
+func TestStudioWorkspace_FailedTableProbeIsNotCached(t *testing.T) {
+	e := newStudioEnv(t)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if e.ws.hasTable(cancelled, tableSessionInterventions) {
+		t.Fatal("table probe succeeded on a cancelled context")
+	}
+	if !e.ws.hasTable(context.Background(), tableSessionInterventions) {
+		t.Fatal("a failed probe hid the table from later requests")
 	}
 }

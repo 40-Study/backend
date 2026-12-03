@@ -33,6 +33,14 @@ func TestOpenDesignRoutesAuthAndConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	adminToken, _, err := utils.GenerateTokens(cfg, userID, uuid.New(), "SYSTEM_ADMIN", nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentToken, _, err := utils.GenerateTokens(cfg, userID, uuid.New(), "PARENT", nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	app := fiber.New()
 	SetupOpenDesignRoutes(app.Group("/api"), cfg, rdb, nil)
 	for _, tc := range []struct {
@@ -44,6 +52,9 @@ func TestOpenDesignRoutesAuthAndConfiguration(t *testing.T) {
 		{"POST", "/api/open-design/cancel", "{}", "", "", 401},
 		{"GET", "/api/open-design/status", "", token, "", 200},
 		{"GET", "/api/open-design/status", "", studentToken, "", 403},
+		{"GET", "/api/open-design/status", "", adminToken, "", 200},
+		{"GET", "/api/open-design/context", "", adminToken, "", 200},
+		{"GET", "/api/open-design/status", "", parentToken, "", 403},
 		{"POST", "/api/open-design/generate", "{}", studentToken, "http://localhost:3000", 403},
 		{"POST", "/api/open-design/generate", `{"request_id":"not-uuid"}`, token, "http://localhost:3000", 400},
 		{"POST", "/api/open-design/generate", `{"request_id":"` + uuid.NewString() + `","output":"slides","count":1,"prompt":"Create"}`, token, "http://localhost:3000", 503},
@@ -67,7 +78,7 @@ func TestOpenDesignRoutesAuthAndConfiguration(t *testing.T) {
 		if res.StatusCode != tc.status {
 			t.Errorf("%s %s got %d want %d: %s", tc.method, tc.path, res.StatusCode, tc.status, raw)
 		}
-		if tc.method == "GET" && tc.status == 200 {
+		if strings.HasSuffix(tc.path, "/status") && tc.status == 200 {
 			var body struct {
 				Data struct {
 					Configured bool   `json:"configured"`

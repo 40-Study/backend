@@ -3,7 +3,8 @@ package service
 // Học liệu giảng dạy cho AI Studio ngoài khung khoá học và bài đọc: lời thoại video, buổi live đã dạy (chương +
 // lời giảng) và tình hình lớp. Mọi truy vấn đều khoá theo giáo viên đang đăng nhập: buổi live phải do giáo viên
 // đó chủ trì hoặc thuộc lớp họ được phân công; số liệu lớp chỉ của lớp họ được phân công và chỉ ở dạng tổng hợp
-// (không có tên hay dữ liệu từng học sinh).
+// của nhóm từ 3 học sinh trở lên. Lời giảng không kèm tên hay id người nói, nhưng vẫn là lời nói nguyên văn nên có
+// thể nhắc tên ai đó. Quản trị hệ thống (AsAdmin) được coi như phụ trách mọi lớp.
 //
 // Bảng lời giảng / chương / quiz kiểm tra nhanh của buổi học có thể chưa tồn tại ở môi trường chưa bật lưu trữ
 // phân tích buổi học, nên từng nguồn được kiểm bằng HasTable và bỏ qua khi thiếu.
@@ -127,11 +128,15 @@ func courseFilter(courseIDs []uuid.UUID) []uuid.UUID {
 }
 
 func (w *OpenDesignWorkspace) hasTable(ctx context.Context, name string) bool {
-	if known, ok := w.tables.Load(name); ok {
-		return known.(bool)
+	if _, ok := w.tables.Load(name); ok {
+		return true
 	}
+	// HasTable trả false cả khi truy vấn lỗi (request bị huỷ, DB chập chờn), nên chỉ nhớ kết quả "có":
+	// một lần đọc hỏng không được tắt nguồn học liệu này cho tới khi khởi động lại.
 	exists := w.db.WithContext(ctx).Migrator().HasTable(name)
-	w.tables.Store(name, exists)
+	if exists {
+		w.tables.Store(name, true)
+	}
 	return exists
 }
 
@@ -163,12 +168,12 @@ SELECT ls.id, ls.title, c.name AS class_name, COALESCE(co.title, '') AS course_t
   JOIN classes c ON c.id = ls.class_id AND c.deleted_at IS NULL
   LEFT JOIN courses co ON co.id = COALESCE(ls.course_id, c.course_id) AND co.deleted_at IS NULL
  WHERE ls.deleted_at IS NULL AND ls.status = 'ended'
-   AND (ls.host_id = @teacher
+   AND (@admin OR ls.host_id = @teacher
         OR EXISTS (SELECT 1 FROM teacher_classes tc WHERE tc.class_id = ls.class_id AND tc.teacher_id = @teacher))
    AND (`+strings.Join(material, " OR ")+`)
  ORDER BY (COALESCE(ls.course_id, c.course_id) IN @courses) DESC, COALESCE(ls.ended_at, ls.started_at, ls.scheduled_at) DESC NULLS LAST
  LIMIT @limit`,
-		map[string]interface{}{"teacher": teacher, "courses": courseFilter(courseIDs), "limit": designLiveSessionLimit}).Scan(&rows).Error
+		map[string]interface{}{"teacher": teacher, "admin": w.admin, "courses": courseFilter(courseIDs), "limit": designLiveSessionLimit}).Scan(&rows).Error
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
