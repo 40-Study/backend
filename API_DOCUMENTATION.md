@@ -78,6 +78,7 @@ Mọi phản hồi lỗi (status >= 400) là JSON `{ "code", "message" }` (middl
 |--------|------|---------|-------|
 | GET | `/api/auth/oauth/:provider` | RedirectToProvider | Redirect tới OAuth provider |
 | GET | `/api/auth/oauth/:provider/callback` | ProviderCallback | Callback từ OAuth |
+| POST | `/api/auth/oauth/exchange` | ExchangeMobileCode | App mobile đổi mã một lần + PKCE lấy phiên (xem mục 04/12/2026) |
 | GET | `/api/auth/linked-accounts` | ListLinkedAccounts | Lấy linked accounts |
 | DELETE | `/api/auth/linked-accounts/:provider` | DisconnectProvider | Hủy liên kết OAuth |
 
@@ -2293,6 +2294,75 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
 
 ---
 
+### Đăng nhập Google/Facebook từ app mobile: deep link + mã một lần + PKCE (04/12/2026)
+
+Trước đây callback OAuth luôn redirect về web (`FRONTEND_URL/oauth/callback?access_token=...`), app không nhận được phiên
+đăng nhập. Nay app có luồng riêng theo OAuth 2.0 cho app native (RFC 8252) + PKCE (RFC 7636). **Luồng web không đổi.**
+
+**Cấu hình backend:** `MOBILE_OAUTH_REDIRECT_URIS` (cách nhau bằng dấu phẩy, so khớp chính xác). Mặc định
+`com.duong.fortystudy://oauth/callback`.
+
+**App bắt buộc đăng ký scheme `com.duong.fortystudy`** (hiện app mobile **chưa** đăng ký scheme nào nên deep link không mở
+được app): Android `intent-filter` với `<data android:scheme="com.duong.fortystudy" android:host="oauth" />`, iOS
+`CFBundleURLTypes` → `CFBundleURLSchemes = com.duong.fortystudy`, hoặc `callbackUrlScheme: "com.duong.fortystudy"` nếu dùng
+`flutter_web_auth_2`.
+
+**Rủi ro custom scheme:** app khác trên máy có thể đăng ký trùng scheme và nhận deep link. PKCE làm mã bị chặn trở nên vô dụng,
+nhưng khi phát hành nên chuyển sang **Android App Links / iOS Universal Links** (redirect_uri `https://` trên tên miền của
+mình, có `assetlinks.json` / `apple-app-site-association`) rồi đặt URI đó vào `MOBILE_OAUTH_REDIRECT_URIS` (RFC 8252 §7.2).
+
+**Các bước cho app:**
+
+1. Tạo `code_verifier`: chuỗi ngẫu nhiên 43-128 ký tự `[A-Za-z0-9-._~]` (ví dụ 32 byte ngẫu nhiên mã hoá base64url không
+   padding). Giữ trong bộ nhớ, không ghi log, không lưu đĩa. Tính
+   `code_challenge = base64url_không_padding(SHA-256(code_verifier))` (43 ký tự).
+2. Mở **trình duyệt hệ thống** (Custom Tabs / `ASWebAuthenticationSession`, không dùng WebView nhúng) tới:
+   `GET /api/auth/oauth/{google|facebook|github}?redirect_uri=<URL-encode của com.duong.fortystudy://oauth/callback>&code_challenge=<challenge>&code_challenge_method=S256&device_id=<UUID>&device_name=<tên máy>&os=<hệ điều hành>`
+   - `device_id` (UUID, tối đa như `/auth/login`), `device_name` (≤ 100 ký tự), `os` (≤ 50 ký tự) không bắt buộc nhưng nên gửi
+     để quản lý phiên theo thiết bị.
+   - `redirect_uri` không nằm trong allowlist: `400 { code: "ERR_OAUTH_INVALID_REDIRECT_URI" }` (hiện trong trình duyệt,
+     backend **không** redirect về URI lạ).
+   - `code_challenge_method` chỉ nhận `S256`; thiếu/sai PKCE: redirect về app với `?error=invalid_request`.
+3. Người dùng đăng nhập ở Google/Facebook; backend xử lý callback rồi redirect về:
+   - Thành công: `com.duong.fortystudy://oauth/callback?code=<mã một lần>`. **Không có token trong URL.**
+   - Lỗi: `com.duong.fortystudy://oauth/callback?error=<mã>`; chỉ có mã, không có câu lỗi. Các mã:
+     `access_denied` (người dùng huỷ), `invalid_request`, `link_unsupported`, `unsupported_provider`, `invalid_state`
+     (lượt đăng nhập hết hạn 10 phút hoặc đã dùng), `provider_error`, `account_not_verified` (email đã có tài khoản chưa xác
+     thực: đăng nhập bằng mật khẩu trước), `email_required` (tài khoản mạng xã hội không có email), `email_unverified`
+     (Google/GitHub chưa xác thực email đó), `account_disabled`, `server_error`.
+   - State hỏng/giả mạo nên backend không xác định được lượt của app: trình duyệt về trang `/login?error=...` của web như cũ;
+     app coi việc phiên trình duyệt bị đóng mà không nhận deep link là huỷ.
+4. Ngay khi nhận `code` (sống **60 giây**, dùng **một lần**), gọi:
+   `POST /api/auth/oauth/exchange` body `{ "code": "<mã>", "code_verifier": "<verifier bước 1>", "redirect_uri": "com.duong.fortystudy://oauth/callback" }`
+   - Thành công: `200 { message: "Login successful", data: <LoginResponseDto> }`, **cùng dạng `POST /api/auth/login`**, app xử
+     lý như đăng nhập mật khẩu: một vai trò → `completed=true` + `access_token`/`refresh_token`/`user`/`active_role`; nhiều vai
+     trò → `session_token` + `roles` rồi gọi `POST /api/auth/select-role`; người dùng mới chưa có vai trò →
+     `needs_role_registration=true` + `session_token` (luồng chọn vai trò như web `/login/role`). Không đặt cookie.
+   - `400 ERR_OAUTH_INVALID_GRANT`: mã sai/hết hạn/đã dùng, sai `code_verifier` hoặc sai `redirect_uri` (cùng một mã lỗi). Mã
+     bị huỷ ngay lần đổi đầu tiên kể cả khi sai verifier: bắt đầu lại từ bước 1.
+   - Phản hồi thành công có `Cache-Control: no-store`, `Pragma: no-cache`.
+   - `400 ERR_VALIDATION` (thiếu trường, `code_verifier` < 43 ký tự), `401 ACCOUNT_LOCKED`, `429` (quá 30 lần/phút/IP),
+     `500 ERR_INTERNAL`.
+
+**Liên kết tài khoản (`mode=link`):** backend chưa có luồng liên kết gắn với người dùng đã đăng nhập (route bắt đầu là điều
+hướng trình duyệt, không mang access token). Trước đây `?mode=link` bị bỏ qua và người dùng bị **đăng nhập** bằng tài khoản
+mạng xã hội; nay bị từ chối: app nhận `?error=link_unsupported`, web về `/login?error=oauth account linking is not supported`.
+Liên kết hiện chỉ xảy ra tự động khi đăng nhập bằng Google/Facebook có email trùng tài khoản đã xác thực. `mode` khác
+`login`/`link` trả `invalid_request`.
+
+**Tự liên kết theo email (đổi hành vi, cả web lẫn app):** đăng nhập mạng xã hội chỉ tự liên kết vào tài khoản có sẵn cùng
+email, hoặc tạo tài khoản mới, khi provider **đã xác thực** email đó (Google `verified_email`; GitHub email nằm trong
+`/user/emails` với `verified=true`; Facebook chỉ trả email đã xác nhận nên coi là đã xác thực). Chưa xác thực thì không đăng
+nhập: app nhận `?error=email_unverified`, web về `/login?error=your <provider> email is not verified`. Tài khoản đã liên kết
+từ trước vẫn đăng nhập bình thường.
+
+**Giới hạn tần suất:** `GET /api/auth/oauth/:provider` 30 lần/phút/IP (mỗi lần ghi một state 10 phút vào Redis), áp dụng cả
+web; `POST /api/auth/oauth/exchange` 30 lần/phút/IP. Vượt: `429`.
+
+**Ghi chú bảo mật:** redirect_uri và code_challenge lưu trong state phía server (Redis, dùng một lần bằng `GETDEL`, 10 phút),
+provider chỉ thấy chuỗi state ngẫu nhiên. Mã một lần 32 byte ngẫu nhiên, Redis chỉ lưu SHA-256 của mã; phiên/token chỉ được
+tạo khi đổi mã đúng verifier. Luồng web vẫn đặt `access_token` trong URL `/oauth/callback` (rủi ro đã biết: lịch sử trình
+duyệt, log, Referer; web đã có cookie HttpOnly nên nên bỏ tham số này trong lần sửa web sau).
 ### Nhắc lịch theo cài đặt, mã lỗi hết lượt làm quiz (04/12/2026)
 
 - **Nhắc lịch theo `PUT /api/reminders/settings`.** Trước đây bộ gửi bỏ qua cài đặt và luôn nhắc trước 15 phút. Nay mỗi

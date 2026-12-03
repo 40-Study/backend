@@ -171,8 +171,10 @@ func googleUserToOAuthInfo(gUser googleUserResponse) *OAuthUserInfo {
 	return &OAuthUserInfo{
 		ProviderUserID: gUser.ID,
 		Email:          email,
-		Name:           name,
-		AvatarURL:      avatar,
-		Username:       "",
+		// userinfo v2 trả verified_email; thiếu trường thì coi như CHƯA xác thực.
+		EmailVerified: email != nil && gUser.VerifiedEmail,
+		Name:          name,
+		AvatarURL:     avatar,
+		Username:      "",
 	}
 }

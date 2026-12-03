@@ -174,49 +174,51 @@ func (p *GitHubProvider) GetUserInfo(accessToken string) (*OAuthUserInfo, error)
 
 	// Nếu GitHub không trả về email trong response (user ẩn email)
 	// thì gọi thêm API /user/emails để lấy email chính
+	emailVerified := false
 	if ghUser.Email == nil || *ghUser.Email == "" {
 		email, err := p.getPrimaryEmail(accessToken)
 		if err != nil {
 			return nil, fmt.Errorf("get github primary email: %w", err)
 		}
 		ghUser.Email = &email
+		emailVerified = true // getPrimaryEmail chỉ trả email primary ĐÃ verified
+	} else {
+		// Email công khai trên profile: không dựa vào giả định của GitHub, đối chiếu /user/emails để biết đã verified
+		// chưa. Gọi lỗi thì coi như chưa xác thực (không tự liên kết theo email).
+		emailVerified = p.isVerifiedEmail(accessToken, *ghUser.Email)
 	}
 
 	// Chuẩn hóa thành OAuthUserInfo — struct chung cho mọi provider
 	return &OAuthUserInfo{
 		ProviderUserID: strconv.Itoa(ghUser.ID),
 		Email:          ghUser.Email,
+		EmailVerified:  emailVerified,
 		Name:           ghUser.Name,
 		AvatarURL:      ghUser.AvatarURL,
 		Username:       ghUser.Login,
 	}, nil
 }
 
+// isVerifiedEmail: email có nằm trong /user/emails với verified=true không.
+func (p *GitHubProvider) isVerifiedEmail(accessToken, email string) bool {
+	emails, err := p.listEmails(accessToken)
+	if err != nil {
+		return false
+	}
+	for _, e := range emails {
+		if e.Verified && strings.EqualFold(e.Email, email) {
+			return true
+		}
+	}
+	return false
+}
+
 // getPrimaryEmail gọi GET /user/emails để lấy email chính khi user ẩn email trên profile
 func (p *GitHubProvider) getPrimaryEmail(accessToken string) (string, error) {
-	req, err := http.NewRequest("GET", "https://api.github.com/user/emails", nil)
+	emails, err := p.listEmails(accessToken)
 	if err != nil {
-		return "", fmt.Errorf("create github emails request: %w", err)
+		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	req.Header.Set("Accept", "application/vnd.github+json")
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("request github emails endpoint: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("github emails endpoint returned status %d: %s", resp.StatusCode, string(body))
-	}
-
-	var emails []githubEmailResponse
-	if err := json.NewDecoder(resp.Body).Decode(&emails); err != nil {
-		return "", fmt.Errorf("decode github emails response: %w", err)
-	}
-
 	for _, email := range emails {
 		if email.Primary && email.Verified {
 			return email.Email, nil
@@ -224,4 +226,31 @@ func (p *GitHubProvider) getPrimaryEmail(accessToken string) (string, error) {
 	}
 
 	return "", errors.New("no verified primary email found on GitHub account")
+}
+
+// listEmails gọi GET /user/emails (cần scope user:email).
+func (p *GitHubProvider) listEmails(accessToken string) ([]githubEmailResponse, error) {
+	req, err := http.NewRequest("GET", "https://api.github.com/user/emails", nil)
+	if err != nil {
+		return nil, fmt.Errorf("create github emails request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Accept", "application/vnd.github+json")
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request github emails endpoint: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("github emails endpoint returned status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var emails []githubEmailResponse
+	if err := json.NewDecoder(resp.Body).Decode(&emails); err != nil {
+		return nil, fmt.Errorf("decode github emails response: %w", err)
+	}
+	return emails, nil
 }
