@@ -1,0 +1,194 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"study.com/v1/internal/model"
+)
+
+// Phía NGƯỜI DUYỆT đơn xin nghỉ của giảng viên (chủ lớp, giảng viên chính, quản trị tổ chức, admin). Tách khỏi các hàm
+// "của tôi" ở teacher_leave_request_repository.go vì ở đây truy vấn không lọc theo teacher_id của người gọi.
+
+// FindByID: nil khi đơn không tồn tại. Quyền xem do service kiểm theo lớp của buổi.
+func (r *TeacherLeaveRequestRepository) FindByID(ctx context.Context, id uuid.UUID) (*model.TeacherLeaveRequest, error) {
+	var req model.TeacherLeaveRequest
+	err := leaveDetails(r.db.WithContext(ctx)).First(&req, "teacher_leave_requests.id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &req, nil
+}
+
+// TeacherLeaveReviewFilter — bộ lọc danh sách đơn người duyệt thấy.
+//   - ClassIDs != nil: chỉ đơn của các lớp này. Service truyền vào tập lớp đã lọc theo ĐÚNG luật quyền duyệt từng đơn
+//     (leaveDecider, gồm cả khoá phí sàn), nên danh sách không hiện đơn mà GET/duyệt sẽ trả 404/403.
+//   - AllClasses: admin hệ thống, mọi lớp chưa xoá.
+//
+// Đơn của chính người duyệt luôn bị loại: không ai tự duyệt đơn của mình.
+type TeacherLeaveReviewFilter struct {
+	ReviewerID uuid.UUID
+	ClassIDs   []uuid.UUID
+	AllClasses bool
+	Status     string
+}
+
+// leaveReviewBase: đơn (không phải của người duyệt) nối buổi và lớp chưa xoá, lọc theo trạng thái.
+func (r *TeacherLeaveRequestRepository) leaveReviewBase(ctx context.Context, reviewerID uuid.UUID, status string) *gorm.DB {
+	q := r.db.WithContext(ctx).Model(&model.TeacherLeaveRequest{}).
+		Joins("JOIN class_sessions cs ON cs.id = teacher_leave_requests.session_id").
+		Joins("JOIN classes c ON c.id = cs.class_id AND c.deleted_at IS NULL").
+		Where("teacher_leave_requests.teacher_id <> ?", reviewerID)
+	if status != "" {
+		q = q.Where("teacher_leave_requests.status = ?", status)
+	}
+	return q
+}
+
+// ReviewCandidateClassIDs: các lớp có đơn (theo status) mà reviewerID CÓ THỂ duyệt theo vai trên lớp: người tạo lớp, giảng
+// viên chủ khoá, giảng viên chính (teacher_classes.role = primary), hoặc lớp thuộc tổ chức trong managedOrgIDs. Đây là phần
+// SQL của leaveDecider; service lọc tiếp phần không viết được bằng SQL (khoá phí sàn) trước khi liệt kê.
+func (r *TeacherLeaveRequestRepository) ReviewCandidateClassIDs(ctx context.Context, reviewerID uuid.UUID, managedOrgIDs []uuid.UUID, status string) ([]uuid.UUID, error) {
+	cond := r.db.Where("c.created_by = ?", reviewerID).
+		Or("EXISTS (SELECT 1 FROM courses co WHERE co.id = c.course_id AND co.instructor_id = ?)", reviewerID).
+		Or("EXISTS (SELECT 1 FROM teacher_classes tc WHERE tc.class_id = c.id AND tc.teacher_id = ? AND tc.role = ?)", reviewerID, TeacherRolePrimary)
+	if len(managedOrgIDs) > 0 {
+		cond = cond.Or("c.organization_id IN ?", managedOrgIDs)
+	}
+	var ids []uuid.UUID
+	err := r.leaveReviewBase(ctx, reviewerID, status).Where(cond).Distinct().Pluck("cs.class_id", &ids).Error
+	return ids, err
+}
+
+// ListForReview: mới nhất trước, cùng thứ tự với ListForTeacher. ClassIDs rỗng (không nil) = không có lớp nào.
+func (r *TeacherLeaveRequestRepository) ListForReview(ctx context.Context, f TeacherLeaveReviewFilter, page, pageSize int) ([]model.TeacherLeaveRequest, int64, error) {
+	q := r.leaveReviewBase(ctx, f.ReviewerID, f.Status)
+	if !f.AllClasses {
+		if len(f.ClassIDs) == 0 {
+			return []model.TeacherLeaveRequest{}, 0, nil
+		}
+		q = q.Where("cs.class_id IN ?", f.ClassIDs)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []model.TeacherLeaveRequest
+	err := leaveDetails(q).Order("teacher_leave_requests.created_at DESC, teacher_leave_requests.id DESC").
+		Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error
+	return rows, total, err
+}
+
+// Transaction chạy fn với một repository gắn vào transaction (duyệt đơn = đổi đơn + gán người dạy thay cho buổi, cùng thắng hoặc cùng thua).
+func (r *TeacherLeaveRequestRepository) Transaction(ctx context.Context, fn func(tx *TeacherLeaveRequestRepository) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return fn(&TeacherLeaveRequestRepository{db: tx})
+	})
+}
+
+// LockSubstitute xếp hàng các lần duyệt giao cho CÙNG một người dạy thay (khoá tư vấn tới hết transaction), để hai đơn của hai
+// buổi trùng giờ duyệt đồng thời không cùng lọt qua kiểm trùng lịch. Gọi trong Transaction.
+//
+// Phạm vi chấp nhận (04/12/2026): ngoài luồng duyệt này, trong mã chỉ seed demo ghi class_sessions.substitute_teacher_id, nên
+// khoá này phủ mọi lần GÁN người dạy thay. Các thao tác làm người đó "bận" theo đường khác (tạo/đổi giờ buổi của lớp họ dạy,
+// gán họ vào lớp) không lấy khoá này: trùng giờ do hai thao tác đó chạy đúng cùng lúc với một lần duyệt có thể lọt. Rủi ro thấp
+// (chỉ là trùng lịch, không cấp quyền sai) và các luồng đó vốn không kiểm trùng lịch giảng viên khi ghi, nên không kéo khoá sang đó.
+// Luồng mới nào ghi substitute_teacher_id phải lấy cùng khoá này.
+func (r *TeacherLeaveRequestRepository) LockSubstitute(ctx context.Context, teacherID uuid.UUID) error {
+	return r.db.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "leave-substitute|"+teacherID.String()).Error
+}
+
+// LockSession đọc buổi (chưa xoá) với FOR UPDATE: huỷ buổi, đổi người dạy thay hay duyệt đơn khác của cùng buổi phải chờ
+// transaction này xong. nil = buổi đã bị xoá. Gọi trong Transaction.
+func (r *TeacherLeaveRequestRepository) LockSession(ctx context.Context, sessionID uuid.UUID) (*model.ClassSession, error) {
+	var sess model.ClassSession
+	err := r.db.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&sess, "id = ?", sessionID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &sess, nil
+}
+
+// ClassStatusForShare đọc trạng thái lớp (chưa xoá) và giữ khoá FOR SHARE tới hết transaction: lưu trữ/xoá lớp chạy đồng thời
+// phải chờ lần duyệt xong. found=false = lớp đã xoá. Gọi trong Transaction.
+func (r *TeacherLeaveRequestRepository) ClassStatusForShare(ctx context.Context, classID uuid.UUID) (status string, found bool, err error) {
+	var rows []string
+	err = r.db.WithContext(ctx).Raw("SELECT status FROM classes WHERE id = ? AND deleted_at IS NULL FOR SHARE", classID).Scan(&rows).Error
+	if err != nil || len(rows) == 0 {
+		return "", false, err
+	}
+	return rows[0], true, nil
+}
+
+// SubstituteEligibleForShare kiểm lại người dạy thay trong transaction duyệt và giữ khoá FOR SHARE trên đúng các dòng làm họ
+// hợp lệ, nên thu hồi vai TEACHER hay rời tổ chức chạy đồng thời phải chờ lần duyệt xong (không có cửa sổ "kiểm xong rồi mới
+// bị thu hồi"). Cùng điều kiện với TeacherRepository.Exists và ClassRepository.ActiveOrgMemberExists. orgID nil = lớp cá nhân.
+func (r *TeacherLeaveRequestRepository) SubstituteEligibleForShare(ctx context.Context, teacherID uuid.UUID, orgID *uuid.UUID) (isTeacher, isMember bool, err error) {
+	var n []int
+	err = r.db.WithContext(ctx).Raw(`SELECT 1 FROM user_system_roles usr
+		JOIN system_roles sr ON sr.id = usr.system_role_id
+		JOIN users u ON u.id = usr.user_id AND u.deleted_at IS NULL
+		WHERE usr.user_id = ? AND sr.name = 'TEACHER' AND usr.status = ?
+		LIMIT 1 FOR SHARE OF usr`, teacherID, model.UserSystemRoleStatusActive).Scan(&n).Error
+	if err != nil || len(n) == 0 {
+		return false, false, err
+	}
+	if orgID == nil {
+		return true, true, nil
+	}
+	n = nil
+	err = r.db.WithContext(ctx).Raw(`SELECT 1 FROM user_organization_roles uor
+		JOIN organizations o ON o.id = uor.organization_id AND o.deleted_at IS NULL
+		WHERE uor.user_id = ? AND uor.organization_id = ? AND uor.status = ?
+		LIMIT 1 FOR SHARE OF uor`, teacherID, *orgID, model.UserOrgRoleStatusActive).Scan(&n).Error
+	return true, len(n) > 0, err
+}
+
+// SubstituteBusy: teacherID đã có buổi khác (chưa huỷ, của lớp chưa xoá) cùng ngày giao khoảng [start, end) mà họ thực sự
+// dạy: buổi họ được giao dạy thay, hoặc buổi của lớp họ được phân công mà không có người khác dạy thay và họ không có
+// đơn xin nghỉ đã duyệt cho buổi đó. excludeSessionID = chính buổi đang duyệt (người dạy thay có thể là trợ giảng của lớp).
+func (r *TeacherLeaveRequestRepository) SubstituteBusy(ctx context.Context, teacherID, excludeSessionID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).
+		Table("class_sessions AS cs").
+		Where("cs.deleted_at IS NULL AND EXISTS (SELECT 1 FROM classes c WHERE c.id = cs.class_id AND c.deleted_at IS NULL)").
+		Where("cs.id <> ? AND cs.date = ?::date AND cs.status <> ?", excludeSessionID, date.Format("2006-01-02"), model.SessionCancelled).
+		Where("cs.start_time < ?::time AND cs.end_time > ?::time", string(end), string(start)).
+		Where(`(cs.substitute_teacher_id = ? OR (cs.substitute_teacher_id IS NULL
+			AND cs.class_id IN (SELECT tc.class_id FROM teacher_classes tc WHERE tc.teacher_id = ?)
+			AND NOT EXISTS (SELECT 1 FROM teacher_leave_requests l WHERE l.session_id = cs.id AND l.teacher_id = ? AND l.status = ?)))`,
+			teacherID, teacherID, teacherID, model.TeacherLeaveApproved).
+		Count(&count).Error
+	return count > 0, err
+}
+
+// SetSessionSubstitute ghi người dạy thay của buổi (nil = xoá). Quyền truy cập lớp/điểm danh/phòng live của người dạy thay
+// đều suy ra từ cột này (substitute_access_window.go), nên không cần ghi thêm chỗ nào khác.
+func (r *TeacherLeaveRequestRepository) SetSessionSubstitute(ctx context.Context, sessionID uuid.UUID, teacherID *uuid.UUID, at time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.ClassSession{}).Where("id = ?", sessionID).
+		Updates(map[string]interface{}{"substitute_teacher_id": teacherID, "updated_at": at}).Error
+}
+
+// ReviewPending đổi đơn ĐANG pending sang approved/rejected (điều kiện trên status nằm trong câu UPDATE, nên hai người duyệt
+// cùng lúc, hoặc duyệt và rút đơn cùng lúc, chỉ một bên thắng). setSubstitute = ghi lại người dạy thay cuối cùng (duyệt).
+// false = đơn không còn pending.
+func (r *TeacherLeaveRequestRepository) ReviewPending(ctx context.Context, id uuid.UUID, status string, reviewerID uuid.UUID, note *string,
+	setSubstitute bool, substituteID *uuid.UUID, at time.Time) (bool, error) {
+	updates := map[string]interface{}{"status": status, "reviewed_by": reviewerID, "reviewed_at": at, "review_note": note, "updated_at": at}
+	if setSubstitute {
+		updates["substitute_teacher_id"] = substituteID
+	}
+	res := r.db.WithContext(ctx).Model(&model.TeacherLeaveRequest{}).
+		Where("id = ? AND status = ?", id, model.TeacherLeavePending).Updates(updates)
+	return res.RowsAffected == 1, res.Error
+}

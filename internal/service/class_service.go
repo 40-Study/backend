@@ -355,24 +355,7 @@ func (s *ClassService) GetAllClasses(ctx context.Context, actorUserID uuid.UUID,
 
 // managedOrgIDs: tổ chức mà actor quản trị lớp (cùng quyền orgClassManagePermission như orgManagesClass). authz nil = không ai.
 func (s *ClassService) managedOrgIDs(ctx context.Context, actorUserID uuid.UUID) ([]uuid.UUID, error) {
-	if s.authz == nil {
-		return nil, nil
-	}
-	orgIDs, err := s.classRepo.ActiveOrgIDsOfUser(ctx, actorUserID)
-	if err != nil {
-		return nil, err
-	}
-	var managed []uuid.UUID
-	for _, id := range orgIDs {
-		ok, err := s.authz.HasOrgRolePermission(ctx, actorUserID, id, orgClassManagePermission)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			managed = append(managed, id)
-		}
-	}
-	return managed, nil
+	return managedOrgIDsOf(ctx, s.classRepo, s.authz, actorUserID)
 }
 
 func (s *ClassService) GetOrganizationClasses(ctx context.Context, orgID uuid.UUID, page, pageSize int, keyword, classStatus string) (*dto.ClassListResponseDTO, error) {
