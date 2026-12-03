@@ -68,6 +68,8 @@ type AssignmentServiceInterface interface {
 	CanManage(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error)
 	// CanView (S3): chủ/admin, hoặc thành viên phiên/lớp của assignment ĐÃ publish.
 	CanView(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error)
+	// CanSeeAnswerKey: được thấy đáp án trắc nghiệm trong starter_code — CanManage hoặc chủ/quản trị tổ chức của lớp.
+	CanSeeAnswerKey(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error)
 }
 
 type AssignmentService struct {
@@ -320,7 +322,15 @@ func (s *AssignmentService) GetBySession(ctx context.Context, actorID uuid.UUID,
 		return nil, err
 	}
 
-	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments)
+	// Đáp án trắc nghiệm: người quản lý phiên, hoặc chủ/quản trị tổ chức của lớp chứa phiên (chỉ để xem/chấm, không
+	// mở quyền sửa). Mọi bài trong trang cùng một phiên nên chỉ tra lớp một lần.
+	seeKey := canManage
+	if !seeKey && len(assignments) > 0 {
+		if seeKey, err = s.orgManagesAssignment(ctx, assignments[0].ID, actorID); err != nil {
+			return nil, err
+		}
+	}
+	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments, !seeKey)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +364,9 @@ func (s *AssignmentService) GetByClass(ctx context.Context, actorID uuid.UUID, i
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments)
+	// Chỉ người quản lý lớp (ClassAudienceManager: GV, chủ khoá, người tạo, admin, chủ/quản trị tổ chức) thấy đáp án
+	// trắc nghiệm; học viên nhận bản đã gỡ.
+	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments, audience != ClassAudienceManager)
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +420,8 @@ func (s *AssignmentService) GetMine(ctx context.Context, actorID uuid.UUID, page
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments)
+	// "Bài của tôi" là góc nhìn học viên: luôn gỡ đáp án trắc nghiệm.
+	data, err := s.toResponseDTOsWithMySubmission(ctx, actorID, assignments, true)
 	if err != nil {
 		return nil, err
 	}
@@ -647,6 +660,35 @@ func (s *AssignmentService) CanManage(ctx context.Context, assignmentID, userID 
 	return s.repo.CanManage(ctx, assignmentID, userID)
 }
 
+// orgManagesAssignment: userID là chủ/quản trị tổ chức (orgManagesClass qua assignmentOrgAccess) của lớp chứa bài —
+// lớp gắn trực tiếp, hoặc lớp của phiên với bài theo phiên. Không có checker/lớp thì false (thất bại đóng).
+func (s *AssignmentService) orgManagesAssignment(ctx context.Context, assignmentID, userID uuid.UUID) (bool, error) {
+	if s.orgAccess == nil {
+		return false, nil
+	}
+	a, err := s.repo.GetByIDWithSession(ctx, assignmentID)
+	if err != nil || a == nil {
+		return false, err
+	}
+	classID := a.ClassID
+	if classID == nil && a.Session != nil {
+		classID = &a.Session.ClassID
+	}
+	if classID == nil {
+		return false, nil
+	}
+	return s.orgAccess.OrgManagesClass(ctx, *classID, userID)
+}
+
+// CanSeeAnswerKey: CanManage, hoặc chủ/quản trị tổ chức của lớp chứa bài (họ chấm bài của lớp tổ chức mình nên cần
+// đáp án). Chỉ dùng để quyết định gỡ đáp án khỏi bản TRẢ VỀ; không mở quyền sửa bài (vẫn theo CanManage).
+func (s *AssignmentService) CanSeeAnswerKey(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error) {
+	if ok, err := s.CanManage(ctx, assignmentID, userID, isAdmin); err != nil || ok {
+		return ok, err
+	}
+	return s.orgManagesAssignment(ctx, assignmentID, userID)
+}
+
 // isSessionMember: true khi userID là thành viên phiên theo đúng định nghĩa của chat/bảng trắng.
 // Không phải thành viên, bị kick hay phiên không còn thì là "không"; lỗi hạ tầng thì trả lỗi để
 // handler báo 500 thay vì âm thầm từ chối. Thiếu dependency thì từ chối (fail-closed).
@@ -741,10 +783,15 @@ func (s *AssignmentService) GetTestCases(ctx context.Context, assignmentID uuid.
 
 // toResponseDTOsWithMySubmission (QA5 S5-02, contract C1) dựng danh sách DTO và gắn my_submission của actor cho từng
 // bài (một truy vấn cho cả trang). submissionRepo nil (test không dựng) = không bài nào có my_submission.
-func (s *AssignmentService) toResponseDTOsWithMySubmission(ctx context.Context, actorID uuid.UUID, assignments []model.Assignment) ([]dto.AssignmentResponseDTO, error) {
+// hideAnswerKey: người gọi không quản lý được bài -> gỡ đáp án trắc nghiệm khỏi starter_code (RedactAnswerKey).
+func (s *AssignmentService) toResponseDTOsWithMySubmission(ctx context.Context, actorID uuid.UUID, assignments []model.Assignment, hideAnswerKey bool) ([]dto.AssignmentResponseDTO, error) {
 	data := make([]dto.AssignmentResponseDTO, 0, len(assignments))
 	for _, a := range assignments {
-		data = append(data, s.toResponseDTO(a))
+		d := s.toResponseDTO(a)
+		if hideAnswerKey {
+			d.StarterCode = RedactAnswerKey(d.StarterCode)
+		}
+		data = append(data, d)
 	}
 	if s.submissionRepo == nil || len(data) == 0 {
 		return data, nil

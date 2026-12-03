@@ -76,7 +76,7 @@ def call(pb, monkeypatch):
 
     servers = []
 
-    def run(history):
+    def run(history, code=CODE):
         monkeypatch.setattr(
             grpc_server, "get_mbbank_client",
             lambda: types.SimpleNamespace(
@@ -89,7 +89,7 @@ def call(pb, monkeypatch):
         with grpc.insecure_channel(f"127.0.0.1:{port}") as ch:
             stub = pb2_grpc.TransactionServiceStub(ch)
             return stub.CheckTransaction(
-                pb2.CheckTransactionRequest(payment_code=CODE, from_timestamp=1, to_timestamp=2_000_000_000),
+                pb2.CheckTransactionRequest(payment_code=code, from_timestamp=1, to_timestamp=2_000_000_000),
                 metadata=(("x-transaction-token", TOKEN),), timeout=10,
             )
 
@@ -155,6 +155,50 @@ def test_thousands_separator_credit_counts_as_credit(call):
     assert [t.transaction_id for t in resp.transactions] == ["REF-COMMA"]
 
 
+# Bug 04/12/2026: mã cũ sinh hex chữ thường (PAY...0bbe), khách gõ HOA nội dung chuyển khoản thì không khớp, đơn
+# đã trả tiền hết hạn "chưa thanh toán". So khớp giờ chuẩn hoá cả hai phía (HOA, bỏ khoảng trắng).
+LOWER_CODE = "PAY26120401234035740bbe"
+
+
+def test_ma_chu_thuong_cu_khop_noi_dung_khach_go_hoa(call):
+    resp = call([_tx("REF-UP", "100000", desc="MBVCB PAY26120401234035740BBE chuyen tien")], code=LOWER_CODE)
+    assert resp.found and [t.transaction_id for t in resp.transactions] == ["REF-UP"]
+
+
+def test_ma_hoa_moi_khop_noi_dung_chu_thuong(call):
+    resp = call([_tx("REF-LOW", "100000", desc="mbvcb pay26120401234035740bbe chuyen tien")],
+                code=LOWER_CODE.upper())
+    assert resp.found and [t.transaction_id for t in resp.transactions] == ["REF-LOW"]
+
+
+def test_noi_dung_bi_chen_khoang_trang_van_khop(call):
+    resp = call([_tx("REF-WS", "100000", desc="MBVCB PAY2612040123 4035740BBE\nchuyen tien")], code=LOWER_CODE)
+    assert [t.transaction_id for t in resp.transactions] == ["REF-WS"]
+
+
+def test_ma_hoa_thuong_trong_add_description_cung_khop(call):
+    resp = call([_tx("REF-ADD-UP", "100000", desc="chuyen tien", add_desc="ghi chu pay26120401234035740BBE")],
+                code=f"  {LOWER_CODE} ")
+    assert [t.transaction_id for t in resp.transactions] == ["REF-ADD-UP"]
+
+
+def test_ma_khac_van_khong_khop_sau_chuan_hoa(call):
+    resp = call([_tx("REF-OTHER", "100000", desc="MBVCB PAY26120401234035740BBF chuyen tien")], code=LOWER_CODE)
+    assert not resp.found and list(resp.transactions) == []
+
+
+def test_ma_rong_khong_bao_gio_khop(call):
+    resp = call([_tx("REF-ANY", "100000")], code="   ")
+    assert not resp.found and list(resp.transactions) == []
+
+
+def test_so_tien_co_dau_phay_gui_ve_go_da_bo_dau_phay(call):
+    """Go parse amount bằng decimal.NewFromString: "1,500,000" lỗi thành 0, đơn trả đủ thành "lệch tiền"."""
+    resp = call([_tx("REF-COMMA", " 1,500,000 ")])
+    assert resp.amount == "1500000"
+    assert [t.amount for t in resp.transactions] == ["1500000"]
+
+
 def test_cached_statement_serves_every_check_with_one_login(pb):
     """Có cache: nhiều lần Go hỏi chỉ đọc cache, không đăng nhập/gọi ngân hàng lại mỗi lần."""
     pb2, pb2_grpc = pb
@@ -218,3 +262,18 @@ def test_busy_bank_session_answers_error_quickly_and_health_still_works(pb):
     finally:
         session._lock.release()
         server.stop(0)
+
+
+def test_so_tien_kieu_viet_nam_dau_cham_phan_cach_nghin(call):
+    """Review 04/12/2026: "1.500.000" làm Go lỗi parse, "1.500" bị Go đọc thành 1,5 đồng."""
+    resp = call([_tx("REF-VN", "1.500.000")])
+    assert [t.amount for t in resp.transactions] == ["1500000"]
+    resp = call([_tx("REF-VN2", "1.500")])
+    assert [t.amount for t in resp.transactions] == ["1500"]
+    resp = call([_tx("REF-VN3", "1.500.000,50")])
+    assert [t.amount for t in resp.transactions] == ["1500000.50"]
+
+
+def test_so_tien_am_khong_tinh_la_tien_vao(call):
+    resp = call([_tx("REF-NEG", "-100,000")])
+    assert list(resp.transactions) == []

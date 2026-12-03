@@ -199,6 +199,15 @@ func completeOrderFulfillment(
 		}
 
 		if existing != nil && !existing.DeletedAt.Valid {
+			// Ghi danh còn bản ghi nhưng đã hết hạn: tạo đơn cho phép mua lại (rejectEnrolledCourses bỏ qua ghi danh
+			// hết hạn), nên ở đây phải gia hạn. Trước đây chỉ "continue": đơn completed, tiền đã trả mà ghi danh vẫn hết
+			// hạn, học viên không vào học được. Mua khoá là học không thời hạn (không chỗ nào cấp expires_at khi mua),
+			// nên gia hạn = bỏ expires_at; giữ nguyên tiến độ cũ. Không tăng total_students lần 2.
+			if existing.ExpiresAt != nil && !existing.ExpiresAt.After(time.Now()) {
+				if err := enrollmentRepo.RestoreAndReactivate(ctx, existing.ID, map[string]interface{}{"expires_at": nil}); err != nil {
+					return fmt.Errorf("failed to renew expired enrollment for course %s: %w", item.CourseID, err)
+				}
+			}
 			continue // Đã enroll (active) — bỏ qua, không tăng total_students lần 2.
 		}
 
@@ -808,10 +817,13 @@ func calculatePlatformFeeAmount(totalAmount, feePercent decimal.Decimal) decimal
 	return totalAmount.Mul(feePercent).Div(decimal.NewFromInt(100)).Round(2)
 }
 
+// generatePaymentCode: mã nội dung chuyển khoản của đơn hàng, viết HOA toàn bộ. Trước đây phần hex là chữ thường
+// (PAY...0bbe) mà khách/app ngân hàng hay gõ HOA, bộ đối chiếu so phân biệt hoa thường nên đơn đã trả tiền vẫn hết hạn.
+// Bộ đối chiếu (transaction/grpc_server.py) giờ cũng chuẩn hoá hai phía để mã chữ thường cũ còn mở vẫn khớp.
 func (s *PaymentService) generatePaymentCode() string {
 	randomBytes := make([]byte, 8)
 	rand.Read(randomBytes)
-	return fmt.Sprintf("PAY%s%s", time.Now().Format("060102150405"), hex.EncodeToString(randomBytes)[:8])
+	return strings.ToUpper(fmt.Sprintf("PAY%s%s", time.Now().Format("060102150405"), hex.EncodeToString(randomBytes)[:8]))
 }
 
 func (s *PaymentService) generateQRContent(order *model.Order, paymentCode string) string {

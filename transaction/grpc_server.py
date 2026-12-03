@@ -1,4 +1,5 @@
 import decimal
+import re
 import grpc
 import hmac
 import time
@@ -69,11 +70,43 @@ def _redact(err):
     return statement_cache.redact(err, (USERNAME, PASSWORD))
 
 
+def _normalize_code_text(text):
+    """Chuẩn hoá để so mã thanh toán: viết HOA và bỏ mọi khoảng trắng.
+
+    Mã cũ sinh bằng hex chữ thường (PAY...0bbe) nhưng app ngân hàng/khách hay gõ HOA nội dung chuyển khoản,
+    và ngân hàng có thể chèn khoảng trắng/xuống dòng giữa nội dung dài. So nguyên văn thì đơn đã trả tiền
+    vẫn hết hạn "chưa thanh toán" và không bật cờ hoàn tiền. Chuẩn hoá CẢ HAI phía nên đơn đang mở mang mã
+    chữ thường cũ vẫn khớp, mã mới (đã sinh HOA ở Go) cũng khớp.
+    """
+    return ''.join(str(text or '').split()).upper()
+
+
 def _mentions_payment_code(trans, payment_code):
     """Mã thanh toán có nằm trong nội dung chuyển khoản (description hoặc addDescription) không."""
-    description = getattr(trans, 'description', '') or ''
-    add_description = getattr(trans, 'addDescription', '') or ''
-    return payment_code in description or payment_code in add_description
+    code = _normalize_code_text(payment_code)
+    if not code:
+        # Mã rỗng thì "" in bất kỳ chuỗi nào cũng đúng: không bao giờ coi là khớp.
+        return False
+    description = _normalize_code_text(getattr(trans, 'description', ''))
+    add_description = _normalize_code_text(getattr(trans, 'addDescription', ''))
+    return code in description or code in add_description
+
+
+_VN_DOT_THOUSANDS = re.compile(r'^-?\d{1,3}(\.\d{3})+(,\d+)?$')
+
+
+def _normalized_credit_amount(trans):
+    """creditAmount dạng chuỗi số Go đọc được: bỏ khoảng trắng và dấu phân cách nghìn ','.
+
+    Go parse bằng decimal.NewFromString: "100,000" lỗi và bị coi là 0, đơn trả đủ tiền thành "lệch số tiền".
+    Dùng chung cho _is_credit và _to_matched_transaction để hai chỗ hiểu số tiền như nhau.
+    """
+    raw = str(getattr(trans, 'creditAmount', '') or '').strip()
+    # Kiểu Việt Nam "1.500.000" hoặc "1.500.000,50": dấu chấm là phân cách nghìn. Không đổi thì Go đọc "1.500" thành
+    # 1,5 đồng (sai tiền mà không báo lỗi) và "1.500.000" lỗi parse.
+    if _VN_DOT_THOUSANDS.match(raw):
+        return raw.replace('.', '').replace(',', '.')
+    return raw.replace(',', '')
 
 
 def _is_credit(trans):
@@ -84,7 +117,7 @@ def _is_credit(trans):
     tiền" cho chính khoản hoàn đó, và đơn không bao giờ hết cờ. Không đọc được số tiền thì GIỮ giao
     dịch lại (để Go tự đối chiếu số tiền), không giấu một khoản có thể là tiền thật.
     """
-    raw = str(getattr(trans, 'creditAmount', '') or '').strip().replace(',', '')
+    raw = _normalized_credit_amount(trans)
     if raw == '':
         return False
     try:
@@ -96,7 +129,7 @@ def _is_credit(trans):
 def _to_matched_transaction(trans):
     return transaction_pb2.MatchedTransaction(
         transaction_id=getattr(trans, 'refNo', '') or '',
-        amount=getattr(trans, 'creditAmount', '0') or '0',
+        amount=_normalized_credit_amount(trans) or '0',
         currency="VND",
         description=getattr(trans, 'description', '') or '',
         transaction_date=getattr(trans, 'transactionDate', '') or '',

@@ -54,11 +54,8 @@ func (h *CourseHandler) CreateCourse(c *fiber.Ctx) error {
 			"message": "Permission checker not configured",
 		})
 	}
-	var activeOrgID *uuid.UUID
-	if orgID, ok := c.Locals("active_org_id").(uuid.UUID); ok {
-		activeOrgID = &orgID
-	}
-	allowed, err := h.permChecker.HasPermission(c.Context(), userID, activeOrgID, "COURSES_CREATE")
+	activeRole, activeOrgID := middleware.ActorScope(c)
+	allowed, err := h.permChecker.HasPermission(c.Context(), userID, activeRole, activeOrgID, "COURSES_CREATE")
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"message": "Failed to resolve permissions",

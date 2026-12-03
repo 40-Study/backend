@@ -28,7 +28,18 @@ func (f *fakeUserSystemRoleRepoMP) FindByUserID(ctx context.Context, userID uuid
 type fakeSystemRoleRepoMP struct {
 	repository.SystemRoleRepositoryInterface
 	perms map[uuid.UUID][]string
+	names map[string]uuid.UUID
 	err   error
+}
+
+func (f *fakeSystemRoleRepoMP) GetSystemRoleByName(ctx context.Context, name string) (*model.SystemRole, error) {
+	id, ok := f.names[name]
+	if !ok {
+		return nil, nil
+	}
+	r := &model.SystemRole{Name: name}
+	r.ID = id
+	return r, nil
 }
 
 func (f *fakeSystemRoleRepoMP) GetPermissionsBySystemRoleID(ctx context.Context, roleID uuid.UUID) ([]model.Permission, error) {
@@ -42,11 +53,12 @@ func (f *fakeSystemRoleRepoMP) GetPermissionsBySystemRoleID(ctx context.Context,
 	return out, nil
 }
 
-func newMyPermsApp(pc *PermissionChecker, userID uuid.UUID) *fiber.App {
+func newMyPermsApp(pc *PermissionChecker, userID uuid.UUID, activeRole string) *fiber.App {
 	app := fiber.New()
 	app.Get("/me/permissions", func(c *fiber.Ctx) error {
 		if userID != uuid.Nil {
 			c.Locals("user_id", userID)
+			c.Locals("active_role", activeRole)
 		}
 		return c.Next()
 	}, pc.MyPermissions)
@@ -71,21 +83,27 @@ func callMyPerms(t *testing.T, app *fiber.App) (int, []string) {
 
 // Nguoi dung thuong (khong co ROLES_MANAGE_SYSTEM) phai doc duoc quyen cua CHINH minh — day la
 // dieu GET /system-roles/:id/permissions tu choi (403) va lam web xoa phien sau khi dang nhap.
+//
+// 04/12/2026: truoc day test nay ky vong GOP quyen cua moi system role (STUDENT + TEACHER). Nay quyen chi tinh
+// theo vai dang chon (active_role) — cung tap ma RequirePermissions ap dung — nen chi con quyen cua TEACHER.
 func TestMyPermissions_ReturnsCallersOwnPermissionsDedupedSorted(t *testing.T) {
 	student, teacher := uuid.New(), uuid.New()
 	pc := NewPermissionChecker(
 		&fakeUserSystemRoleRepoMP{roles: []model.UserSystemRole{{SystemRoleID: student}, {SystemRoleID: teacher}}},
-		&fakeSystemRoleRepoMP{perms: map[uuid.UUID][]string{
-			student: {"COURSE_VIEW", "QUIZ_TAKE"},
-			teacher: {"COURSE_CREATE", "COURSE_VIEW"},
-		}},
+		&fakeSystemRoleRepoMP{
+			perms: map[uuid.UUID][]string{
+				student: {"COURSE_VIEW", "QUIZ_TAKE"},
+				teacher: {"COURSE_VIEW", "COURSE_CREATE", "COURSE_VIEW"},
+			},
+			names: map[string]uuid.UUID{"STUDENT": student, "TEACHER": teacher},
+		},
 		nil, nil,
 	)
-	status, perms := callMyPerms(t, newMyPermsApp(pc, uuid.New()))
+	status, perms := callMyPerms(t, newMyPermsApp(pc, uuid.New(), "TEACHER"))
 	if status != 200 {
 		t.Fatalf("status = %d, want 200", status)
 	}
-	want := []string{"COURSE_CREATE", "COURSE_VIEW", "QUIZ_TAKE"}
+	want := []string{"COURSE_CREATE", "COURSE_VIEW"}
 	if !reflect.DeepEqual(perms, want) {
 		t.Fatalf("permissions = %v, want %v", perms, want)
 	}
@@ -93,7 +111,7 @@ func TestMyPermissions_ReturnsCallersOwnPermissionsDedupedSorted(t *testing.T) {
 
 func TestMyPermissions_NoRolesReturnsEmptyListNotNull(t *testing.T) {
 	pc := NewPermissionChecker(&fakeUserSystemRoleRepoMP{}, &fakeSystemRoleRepoMP{}, nil, nil)
-	status, perms := callMyPerms(t, newMyPermsApp(pc, uuid.New()))
+	status, perms := callMyPerms(t, newMyPermsApp(pc, uuid.New(), "STUDENT"))
 	if status != 200 || perms == nil || len(perms) != 0 {
 		t.Fatalf("status=%d perms=%v, want 200 va []", status, perms)
 	}
@@ -101,18 +119,19 @@ func TestMyPermissions_NoRolesReturnsEmptyListNotNull(t *testing.T) {
 
 func TestMyPermissions_Unauthenticated401(t *testing.T) {
 	pc := NewPermissionChecker(&fakeUserSystemRoleRepoMP{}, &fakeSystemRoleRepoMP{}, nil, nil)
-	if status, _ := callMyPerms(t, newMyPermsApp(pc, uuid.Nil)); status != 401 {
+	if status, _ := callMyPerms(t, newMyPermsApp(pc, uuid.Nil, "")); status != 401 {
 		t.Fatalf("status = %d, want 401", status)
 	}
 }
 
 func TestMyPermissions_RepoError500(t *testing.T) {
+	roleID := uuid.New()
 	pc := NewPermissionChecker(
-		&fakeUserSystemRoleRepoMP{roles: []model.UserSystemRole{{SystemRoleID: uuid.New()}}},
-		&fakeSystemRoleRepoMP{err: errors.New("db down")},
+		&fakeUserSystemRoleRepoMP{roles: []model.UserSystemRole{{SystemRoleID: roleID}}},
+		&fakeSystemRoleRepoMP{err: errors.New("db down"), names: map[string]uuid.UUID{"STUDENT": roleID}},
 		nil, nil,
 	)
-	if status, _ := callMyPerms(t, newMyPermsApp(pc, uuid.New())); status != 500 {
+	if status, _ := callMyPerms(t, newMyPermsApp(pc, uuid.New(), "STUDENT")); status != 500 {
 		t.Fatalf("status = %d, want 500", status)
 	}
 }
