@@ -315,6 +315,12 @@ func harnessToolLabel(tool string) string {
 		return "Xem cuộc thi của bạn"
 	case "get_teacher_analytics":
 		return "Xem thống kê buổi học và bài tập"
+	case "get_my_course_stats":
+		return "Xem số học sinh và doanh thu khoá học"
+	case "get_child_tuition":
+		return "Xem học phí của con"
+	case "get_my_tuition":
+		return "Xem học phí của em"
 	case "propose_action":
 		return "Đề xuất thao tác"
 	default:
