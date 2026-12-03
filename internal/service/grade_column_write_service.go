@@ -15,8 +15,8 @@ import (
 )
 
 func (s *GradeService) CreateGradeColumn(ctx context.Context, classID, actorUserID uuid.UUID, req dto.CreateGradeColumnDTO) (*dto.GradeColumnResponseDTO, error) {
-	if req.Weight <= 0 {
-		return nil, ErrGradeColumnWeightNotPositive
+	if !gradeColumnWeightValid(req.Weight) {
+		return nil, ErrGradeColumnWeightOutOfRange
 	}
 	col := &model.GradeColumn{
 		ClassID:      classID,
@@ -45,8 +45,8 @@ func (s *GradeService) CreateGradeColumn(ctx context.Context, classID, actorUser
 // UpdateGradeColumn: weight phải > 0. Đổi max_score của cột đã có điểm cần force=true (điểm đã nhập giữ nguyên số,
 // không quy đổi theo thang mới) và không được hạ dưới điểm đã nhập. Tên/loại/max/trọng số đồng bộ sang điểm gắn cột.
 func (s *GradeService) UpdateGradeColumn(ctx context.Context, classID, id, actorUserID uuid.UUID, req dto.UpdateGradeColumnDTO) (*dto.GradeColumnResponseDTO, error) {
-	if req.Weight != nil && *req.Weight <= 0 {
-		return nil, ErrGradeColumnWeightNotPositive
+	if req.Weight != nil && !gradeColumnWeightValid(*req.Weight) {
+		return nil, ErrGradeColumnWeightOutOfRange
 	}
 	var col *model.GradeColumn
 	err := s.inGradeWriteTx(ctx, classID, actorUserID, func(r repository.GradeRepositoryInterface) error {
@@ -137,3 +137,6 @@ func (s *GradeService) liveColumnOfClass(ctx context.Context, r repository.Grade
 	}
 	return col, nil
 }
+
+// gradeColumnWeightValid: trọng số cột là phân số trong (0, 1].
+func gradeColumnWeightValid(w float64) bool { return w > 0 && w <= 1 }

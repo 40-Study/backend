@@ -59,10 +59,21 @@ func gradebookErrorCode(err error) (string, int) {
 		return service.GradeColumnHasGradesCode, fiber.StatusConflict
 	case errors.Is(err, service.ErrNoGradesToFinalize):
 		return service.NoGradesToFinalizeCode, fiber.StatusConflict
-	case errors.Is(err, service.ErrGradeColumnWeightNotPositive):
+	case errors.Is(err, service.ErrGradeColumnWeightOutOfRange):
 		return service.GradeColumnWeightInvalidCode, fiber.StatusBadRequest
 	}
 	return "", 0
+}
+
+// gradeColumnValidationBody: lỗi validate của cột điểm. Trọng số sai (không thuộc (0, 1]) trả câu tiếng Việt + mã
+// GRADE_COLUMN_WEIGHT_INVALID như lỗi của service; lỗi trường khác giữ dạng "Validation failed" cũ.
+func gradeColumnValidationBody(errs []utils.ValidationError) fiber.Map {
+	for _, e := range errs {
+		if e.Field == "weight" {
+			return fiber.Map{"message": service.ErrGradeColumnWeightOutOfRange.Error(), "code": service.GradeColumnWeightInvalidCode, "errors": errs}
+		}
+	}
+	return fiber.Map{"message": "Validation failed", "errors": errs}
 }
 
 // gradeErrorBody = classErrorBody + mã lỗi sổ điểm.
@@ -103,10 +114,7 @@ func (h *GradeHandler) CreateGradeColumn(c *fiber.Ctx) error {
 	}
 
 	if errs := utils.ValidateStruct(req); errs != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Validation failed",
-			"errors":  errs,
-		})
+		return c.Status(fiber.StatusBadRequest).JSON(gradeColumnValidationBody(errs))
 	}
 
 	column, err := h.service.CreateGradeColumn(c.Context(), classID, actorUserID, req)
@@ -190,10 +198,7 @@ func (h *GradeHandler) UpdateGradeColumn(c *fiber.Ctx) error {
 	}
 
 	if errs := utils.ValidateStruct(req); errs != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Validation failed",
-			"errors":  errs,
-		})
+		return c.Status(fiber.StatusBadRequest).JSON(gradeColumnValidationBody(errs))
 	}
 
 	column, err := h.service.UpdateGradeColumn(c.Context(), classID, id, actorUserID, req)

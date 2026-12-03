@@ -32,7 +32,7 @@ func TestBulkCreateGrades_GradebookErrorsCarryStatusAndCode(t *testing.T) {
 		{service.ErrGradeColumnMaxChangeHasGrades, fiber.StatusConflict, service.GradeColumnHasGradesCode},
 		{service.ErrGradeColumnDeleteHasGrades, fiber.StatusConflict, service.GradeColumnHasGradesCode},
 		{service.ErrNoGradesToFinalize, fiber.StatusConflict, service.NoGradesToFinalizeCode},
-		{service.ErrGradeColumnWeightNotPositive, fiber.StatusBadRequest, service.GradeColumnWeightInvalidCode},
+		{service.ErrGradeColumnWeightOutOfRange, fiber.StatusBadRequest, service.GradeColumnWeightInvalidCode},
 	}
 	body := `{"grades":[{"student_id":"` + uuid.NewString() + `","column_id":"` + uuid.NewString() + `","score":8}]}`
 	for _, c := range cases {

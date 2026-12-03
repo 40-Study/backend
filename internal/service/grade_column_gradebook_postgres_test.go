@@ -180,8 +180,15 @@ func TestGradeUpdate_ValidatesAgainstCurrentColumnMax(t *testing.T) {
 		t.Fatalf("tăng max cột lên 20 với force: %v", err)
 	}
 	zero := 0.0
-	if _, err := g.gs.UpdateGradeColumn(g.ctx, g.class.ID, col.ID, g.teacher, dto.UpdateGradeColumnDTO{Weight: &zero}); !errors.Is(err, ErrGradeColumnWeightNotPositive) {
-		t.Fatalf("weight 0: err=%v, muốn ErrGradeColumnWeightNotPositive", err)
+	if _, err := g.gs.UpdateGradeColumn(g.ctx, g.class.ID, col.ID, g.teacher, dto.UpdateGradeColumnDTO{Weight: &zero}); !errors.Is(err, ErrGradeColumnWeightOutOfRange) {
+		t.Fatalf("weight 0: err=%v, muốn ErrGradeColumnWeightOutOfRange", err)
+	}
+	thirty := 30.0 // phần trăm thay vì phân số: trước đây tràn decimal(5,4) thành 500
+	if _, err := g.gs.UpdateGradeColumn(g.ctx, g.class.ID, col.ID, g.teacher, dto.UpdateGradeColumnDTO{Weight: &thirty}); !errors.Is(err, ErrGradeColumnWeightOutOfRange) {
+		t.Fatalf("weight 30: err=%v, muốn ErrGradeColumnWeightOutOfRange", err)
+	}
+	if _, err := g.gs.CreateGradeColumn(g.ctx, g.class.ID, g.teacher, dto.CreateGradeColumnDTO{Name: "Cuối kỳ", GradeType: "final", Weight: 70}); !errors.Is(err, ErrGradeColumnWeightOutOfRange) {
+		t.Fatalf("tạo cột weight 70: err=%v, muốn ErrGradeColumnWeightOutOfRange", err)
 	}
 	fifteen := 15.0
 	up, err := g.gs.UpdateGrade(g.ctx, gr.ID, g.teacher, dto.UpdateGradeDTO{Score: &fifteen})
