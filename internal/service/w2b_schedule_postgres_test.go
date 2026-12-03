@@ -183,13 +183,14 @@ func TestW2B_GenerateSessions_SkipsOverlapAndIsIdempotent(t *testing.T) {
 	e := newS4ClassEnv(t)
 	ctx := context.Background()
 	svc := newS5ScheduleSvc(e)
-	if _, err := svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, dto.CreateClassScheduleDTO{
-		DayOfWeek: 1, StartTime: "19:00", EndTime: "21:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"}); err != nil {
-		t.Fatal(err)
-	}
 	// Một buổi tay đã chiếm thứ Hai 10/03/2031.
 	manual, err := svc.CreateSession(ctx, e.class.ID, e.owner.ID, false, dto.CreateClassSessionDTO{Date: "2031-03-10", StartTime: "19:30", EndTime: "20:30"})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Lịch lặp tạo SAU các buổi tay: buổi lẻ không được tạo trùng giờ một buổi lặp tuần chưa sinh.
+	if _, err := svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, dto.CreateClassScheduleDTO{
+		DayOfWeek: 1, StartTime: "19:00", EndTime: "21:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"}); err != nil {
 		t.Fatal(err)
 	}
 

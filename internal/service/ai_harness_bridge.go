@@ -337,11 +337,11 @@ type harnessChatStream struct {
 	run      func(onEvent func(aiharness.Event)) (*aiharness.RunOutcome, error)
 	fallback func() (grpcclient.AIChatStream, error)
 
-	started     bool
-	emittedAny  bool
-	legacy      grpcclient.AIChatStream
-	items       chan harnessStreamItem
-	finished    bool
+	started    bool
+	emittedAny bool
+	legacy     grpcclient.AIChatStream
+	items      chan harnessStreamItem
+	finished   bool
 }
 
 func (s *harnessChatStream) start() {
@@ -531,7 +531,7 @@ type harnessStudioResult struct {
 	References []map[string]interface{} `json:"references"`
 }
 
-func studioWorkspacePayload(ctx context.Context, workspace DesignWorkspace, teacher uuid.UUID, lessonID, prompt string) map[string]interface{} {
+func studioWorkspacePayload(ctx context.Context, workspace DesignWorkspace, teacher uuid.UUID, lessonID, prompt string, extraLessonIDs ...string) map[string]interface{} {
 	if workspace == nil || teacher == uuid.Nil {
 		return nil
 	}
@@ -542,12 +542,21 @@ func studioWorkspacePayload(ctx context.Context, workspace DesignWorkspace, teac
 		out["outline"] = o
 	}
 	lessons := map[string]interface{}{}
-	if id, err := uuid.Parse(lessonID); err == nil {
-		if lesson, err := workspace.Lesson(ctx, teacher, id); err == nil && lesson != nil {
-			lessons[lessonID] = lesson
+	selectedIDs := append([]string{}, extraLessonIDs...)
+	if lessonID != "" {
+		selectedIDs = append(selectedIDs, lessonID)
+	}
+	out["selected_lesson_ids"] = selectedIDs
+	for _, rawID := range selectedIDs {
+		if _, exists := lessons[rawID]; exists {
+			continue
+		}
+		if id, err := uuid.Parse(rawID); err == nil {
+			if lesson, err := workspace.Lesson(ctx, teacher, id); err == nil && lesson != nil {
+				lessons[rawID] = lesson
+			}
 		}
 	}
-	// Tải sẵn tối đa 20 bài giảng ưu tiên khớp prompt để `get_lesson_brief` đọc được ngay thay vì báo lỗi lặp lại.
 	type candidate struct {
 		id    uuid.UUID
 		rawID string
@@ -652,7 +661,7 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 		"skills":           input.Skills,
 		"current_artifact": input.Current,
 	}
-	if ws := studioWorkspacePayload(ctx, workspace, teacher, input.LessonID, input.Prompt); ws != nil {
+	if ws := studioWorkspacePayload(ctx, workspace, teacher, input.LessonID, input.Prompt, input.LessonIDs...); ws != nil {
 		payload["workspace"] = ws
 	}
 	var out harnessStudioResult

@@ -124,9 +124,11 @@ func (s *ContestService) checkQuiz(ctx context.Context, quizID, ownerID uuid.UUI
 	return nil
 }
 
-// validateUpsert gom mọi kiểm tra của tạo/sửa theo thứ tự rẻ → đắt.
+// validateUpsert gom mọi kiểm tra của tạo/sửa theo thứ tự rẻ → đắt. checkPrizes=false khi sửa từng
+// phần không gửi prizes: giải đang lưu được giữ nguyên, không kiểm lại (giải voucher do admin đặt
+// hay voucher đã hết hạn không được chặn việc chủ cuộc thi sửa tiêu đề).
 func (s *ContestService) validateUpsert(ctx context.Context, actor *ContestActor, req *dto.ContestUpsertRequest,
-	ownerID uuid.UUID, selfID *uuid.UUID) error {
+	ownerID uuid.UUID, selfID *uuid.UUID, checkPrizes bool) error {
 	// QA7 backlog (#155): số mũ khổng lồ bị loại trước khi so sánh, xem utils.DecimalInClosedRange.
 	if p := req.CertificateMinPercentage; p != nil && !utils.DecimalInClosedRange(*p, decimal.Zero, decimal.NewFromInt(100)) {
 		return invalidField("certificate_min_percentage", "certificate_min_percentage must be between 0 and 100")
@@ -134,8 +136,10 @@ func (s *ContestService) validateUpsert(ctx context.Context, actor *ContestActor
 	if err := validateSchedule(req.StartTime, req.EndTime, req.DurationMinutes, s.now()); err != nil {
 		return err
 	}
-	if err := validatePrizes(req.Prizes, actor.IsAdmin); err != nil {
-		return err
+	if checkPrizes {
+		if err := validatePrizes(req.Prizes, actor.IsAdmin); err != nil {
+			return err
+		}
 	}
 	if req.CourseID != nil {
 		ok, err := s.repo.CourseExists(ctx, *req.CourseID)
@@ -158,6 +162,9 @@ func (s *ContestService) validateUpsert(ctx context.Context, actor *ContestActor
 	}
 	if err := s.checkQuiz(ctx, req.QuizID, ownerID, anyOwner, selfID); err != nil {
 		return err
+	}
+	if !checkPrizes {
+		return nil
 	}
 	return s.checkVouchers(ctx, inputVoucherIDs(req.Prizes))
 }

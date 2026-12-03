@@ -27,20 +27,24 @@ const (
 // Grade - Bang diem hoc sinh
 type Grade struct {
 	BaseModel
-	StudentID    uuid.UUID       `gorm:"type:uuid;not null;index" json:"student_id"`
-	ClassID      uuid.UUID       `gorm:"type:uuid;not null;index" json:"class_id"`
-	AssignmentID *uuid.UUID      `gorm:"type:uuid;index" json:"assignment_id,omitempty"`
-	QuizID       *uuid.UUID      `gorm:"type:uuid;index" json:"quiz_id,omitempty"`
-	SessionID    *uuid.UUID      `gorm:"type:uuid;index" json:"session_id,omitempty"` // Buoi hoc
-	GradeType    GradeType       `gorm:"type:varchar(20);not null;check:grade_type IN ('assignment','quiz','midterm','final','attendance','participation','project','other')" json:"grade_type"`
-	Title        string          `gorm:"type:varchar(255);not null" json:"title"` // Ten cot diem
-	Score        decimal.Decimal `gorm:"type:decimal(5,2);not null" json:"score"`
-	MaxScore     decimal.Decimal `gorm:"type:decimal(5,2);not null" json:"max_score"`
-	Weight       decimal.Decimal `gorm:"type:decimal(5,4);default:1.0" json:"weight"` // Trong so (VD: 0.3 = 30%)
-	GradedBy     uuid.UUID       `gorm:"type:uuid;not null" json:"graded_by"`
-	GradedAt     time.Time       `gorm:"default:CURRENT_TIMESTAMP" json:"graded_at"`
-	Feedback     *string         `gorm:"type:text" json:"feedback,omitempty"`
-	IsFinal      bool            `gorm:"default:false" json:"is_final"` // Da chot diem
+	StudentID    uuid.UUID  `gorm:"type:uuid;not null;index" json:"student_id"`
+	ClassID      uuid.UUID  `gorm:"type:uuid;not null;index" json:"class_id"`
+	AssignmentID *uuid.UUID `gorm:"type:uuid;index" json:"assignment_id,omitempty"`
+	QuizID       *uuid.UUID `gorm:"type:uuid;index" json:"quiz_id,omitempty"`
+	SessionID    *uuid.UUID `gorm:"type:uuid;index" json:"session_id,omitempty"` // Buoi hoc
+	// ColumnID: cot diem cua so diem ma diem nay thuoc ve. NULL voi diem cu chua noi duoc vao cot (xem
+	// database/grade_column_id_backfill.go) hoac diem chua co cot tuong ung. Khi co cot, ten/loai/max/trong so
+	// cua diem lay theo cot; doi ten cot khong lam "mat" diem.
+	ColumnID  *uuid.UUID      `gorm:"type:uuid;index" json:"column_id,omitempty"`
+	GradeType GradeType       `gorm:"type:varchar(20);not null;check:grade_type IN ('assignment','quiz','midterm','final','attendance','participation','project','other')" json:"grade_type"`
+	Title     string          `gorm:"type:varchar(255);not null" json:"title"` // Ten cot diem
+	Score     decimal.Decimal `gorm:"type:decimal(5,2);not null" json:"score"`
+	MaxScore  decimal.Decimal `gorm:"type:decimal(5,2);not null" json:"max_score"`
+	Weight    decimal.Decimal `gorm:"type:decimal(5,4);default:1.0" json:"weight"` // Trong so (VD: 0.3 = 30%)
+	GradedBy  uuid.UUID       `gorm:"type:uuid;not null" json:"graded_by"`
+	GradedAt  time.Time       `gorm:"default:CURRENT_TIMESTAMP" json:"graded_at"`
+	Feedback  *string         `gorm:"type:text" json:"feedback,omitempty"`
+	IsFinal   bool            `gorm:"default:false" json:"is_final"` // Da chot diem
 
 	// Relationships
 	Student    User          `gorm:"foreignKey:StudentID;constraint:OnDelete:CASCADE" json:"-"`
@@ -48,6 +52,7 @@ type Grade struct {
 	Assignment *Assignment   `gorm:"foreignKey:AssignmentID" json:"-"`
 	Quiz       *Quiz         `gorm:"foreignKey:QuizID" json:"-"`
 	Session    *ClassSession `gorm:"foreignKey:SessionID" json:"-"`
+	Column     *GradeColumn  `gorm:"foreignKey:ColumnID;constraint:OnDelete:SET NULL" json:"-"`
 	Grader     User          `gorm:"foreignKey:GradedBy" json:"-"`
 }
 
@@ -87,10 +92,10 @@ type FinalGrade struct {
 	ID              uuid.UUID        `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	StudentID       uuid.UUID        `gorm:"type:uuid;not null;uniqueIndex:idx_final_grade_student_class,priority:1" json:"student_id"`
 	ClassID         uuid.UUID        `gorm:"type:uuid;not null;index;uniqueIndex:idx_final_grade_student_class,priority:2" json:"class_id"`
-	WeightedAverage decimal.Decimal  `gorm:"type:decimal(5,2)" json:"weighted_average"` // Diem trung binh co trong so
+	WeightedAverage decimal.Decimal  `gorm:"type:decimal(5,2)" json:"weighted_average"`     // Diem trung binh co trong so
 	LetterGrade     *string          `gorm:"type:varchar(5)" json:"letter_grade,omitempty"` // A, B+, C, etc.
 	GPA             *decimal.Decimal `gorm:"type:decimal(3,2)" json:"gpa,omitempty"`        // 4.0 scale
-	Rank            *int             `json:"rank,omitempty"`                               // Xep hang trong lop
+	Rank            *int             `json:"rank,omitempty"`                                // Xep hang trong lop
 	Status          string           `gorm:"type:varchar(20);default:'in_progress';check:status IN ('in_progress','passed','failed','incomplete')" json:"status"`
 	Notes           *string          `gorm:"type:text" json:"notes,omitempty"`
 	CalculatedAt    time.Time        `json:"calculated_at"`

@@ -236,6 +236,8 @@ type TimetableEntryDTO struct {
 	EndTime     string     `json:"end_time"`
 	Room        *string    `json:"room,omitempty"`
 	Topic       *string    `json:"topic,omitempty"`
+	// Notes: ghi chú của buổi học cụ thể (mô tả, địa điểm giảng viên nhập khi thêm buổi lẻ/buổi bù); vắng ở mục lịch lặp.
+	Notes *string `json:"notes,omitempty"`
 	Status      string     `json:"status"`
 	// TeacherRole: vai của giảng viên đang gọi trên mục này (primary | assistant | substitute); chỉ có khi người gọi
 	// xem lịch với vai TEACHER. Buổi mà người gọi dạy thay luôn là substitute dù họ là trợ giảng của lớp.

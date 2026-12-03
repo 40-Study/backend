@@ -58,3 +58,7 @@ docs/client_secret_*.json
 
 # local build output and DB dumps
 tmp/
+
+# Python transaction service bytecode
+__pycache__/
+*.py[cod]
