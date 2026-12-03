@@ -2313,6 +2313,51 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
 - Sau khi chốt, tổng kết **đông cứng** (không tính lại được, 409 `GRADES_FINALIZED`): hạng là hạng tại thời điểm chốt.
   Học viên rời lớp SAU khi chốt không còn trong `GET .../final-grades` nhưng dòng đã chốt của họ giữ nguyên `rank`, nên
   hạng của người còn lại có thể có chỗ trống (vd 1, 3) — không đánh số lại để không đổi kết quả đã chốt.
+### Sửa lỗi phân quyền: lộ đáp án trắc nghiệm, quyền theo vai đang chọn (04/12/2026)
+
+- Bài tập trắc nghiệm (`starter_code` là JSON `{type:"multiple_choice", questions:[{question, answers, correctIndex}]}` hoặc
+  định dạng cũ `{answers, correctIndex}`; tên khoá so **không phân biệt hoa thường**, như lúc chấm): **đổi hành vi**, người
+  không được thấy đáp án nhận `starter_code` đã gỡ `correctIndex`/`correct_index`/`is_correct`/`answer`/`explanation`...;
+  `question`, `answers` giữ nguyên. Áp dụng cho `GET /api/assignments/:id`, `GET /api/assignments/:id/sandbox`,
+  `GET /api/assignments?session_id=`, `GET /api/classes/:classId/assignments`, `GET /api/me/assignments` (luôn gỡ). Được thấy
+  bản đầy đủ: chủ bài (host phiên, giảng viên lớp/khoá), admin, và chủ/quản trị tổ chức (org role có `ORG_MEMBERS_MANAGE`) của
+  lớp chứa bài. Chủ tổ chức chỉ được xem, không thêm quyền sửa bài. Chấm điểm dùng bản đầy đủ trong DB, không đổi. Đáp án vẫn
+  ẩn với học viên sau khi nộp (assignment chưa có cờ kiểu `show_correct_answers`); bài nộp vẫn trả điểm và số câu đúng.
+  `starter_code` không phải trắc nghiệm (mã nguồn mẫu, JSON khác) trả nguyên vẹn.
+- Cổng quyền (`RequirePermissions`, `RequireAnyPermission`, `RequireOrgPermission`, kiểm quyền trong handler như
+  `POST /api/courses`, tạo bài tập, `is_admin` của cuộc thi, quyền admin `SYSTEM_SETTINGS_MANAGE`): **đổi hành vi**, quyền
+  system role tính theo `active_role` trong token (cộng quyền org role theo `active_org_id` như cũ), không còn gộp mọi vai:
+  - `ORG_OWNER` (system role, hoặc org role chủ tổ chức của `active_org_id` mà người dùng còn giữ): quyền của **mọi** system
+    role đang giữ, như trước. Chủ tổ chức kiêm giảng viên vẫn tạo/sửa khoá học, bài học, cuộc thi mà không phải đổi vai.
+  - `ORG_TEACHER` (org role giảng viên mặc định của `active_org_id`): thêm quyền system role `TEACHER` nếu đang giữ.
+  - Org role tuỳ chỉnh (do chủ tổ chức tự đặt tên), `ORG_STUDENT`: không có quyền system role nào, chỉ quyền phạm vi tổ chức.
+  - Vai khác (`STUDENT`, `PARENT`, `TEACHER_APPLICANT`, `TEACHER`, `SYSTEM_ADMIN`...): chỉ quyền của chính vai đó. Tài khoản
+    giữ cả TEACHER và STUDENT đang ở vai STUDENT nhận `403` ở các route giáo viên; phải `switch-role` sang TEACHER.
+  - Token không có `active_role`: không có quyền system role nào. Vai đã bị thu hồi trong DB không còn quyền dù token còn
+    ghi tên vai.
+- `GET /api/auth/me/permissions`: trả quyền theo đúng luật trên (cùng tập cổng áp dụng). Client cần nạp lại sau mỗi lần đổi vai.
+- `POST /api/auth/switch-role`, `POST /api/auth/select-role`: **đổi hành vi**, vai hệ thống đã bị thu hồi (`status` khác
+  `active`) hoặc vai tổ chức đã bị gỡ / bị vô hiệu hoá không còn chọn được (lỗi như khi không có vai). Org role có tên trùng
+  **bất kỳ** system role nào (không phân biệt hoa thường, trừ `ORG_OWNER`) bị từ chối `400 ORG_ROLE_NAME_RESERVED`.
+- `POST /api/auth/refresh-token` sau khi được duyệt giáo viên (`role_changed: true`): phiên đang ở vai `STUDENT` hoặc
+  `TEACHER_APPLICANT` được chuyển sang `active_role: "TEACHER"`. Phiên ở ngữ cảnh tổ chức chỉ giữ vai nếu người dùng còn
+  giữ vai đó, không thì refresh bị từ chối (đăng nhập lại).
+### Sửa lỗi đơn hàng và đối soát chuyển khoản (04/12/2026)
+
+- `POST /api/orders` (mọi `source`: `buy_now`, `cart`, kể cả "Tạo đơn mới" từ đơn hết hạn): **đổi hành vi**, học viên đã
+  học một khoá trong đơn (ghi danh chưa xoá, chưa hết hạn) thì trả `409 ERR_ALREADY_ENROLLED` kèm `course_id`, message
+  "Bạn đã học khoá học này rồi.", không tạo đơn và không trả lại đơn mở cũ của khoá đó. Trước đây chỉ phụ huynh mua cho con
+  bị chặn; học viên tạo được đơn, trả tiền xong không được ghi danh thêm gì. Kiểm lại trong transaction tạo đơn nên ghi danh
+  xảy ra giữa chừng cũng bị chặn. Ghi danh đã hết hạn thì vẫn mua lại được; trả tiền xong ghi danh được gia hạn (bỏ
+  `expires_at`, giữ tiến độ cũ). Mã lỗi giống thêm vào giỏ và
+  `POST /api/parent/children/:id/orders` (câu thông báo của phụ huynh vẫn là "Con đã học khoá học này rồi.").
+- Mã nội dung chuyển khoản (`payment_code` của đơn hàng `PAY...`, mua xu `COIN...`, hoá đơn phí sàn `PFEE...`) nay viết
+  **HOA** toàn bộ, ví dụ `PAY26120401234035740BBE`. Đối soát ngân hàng so mã không phân biệt hoa thường và bỏ khoảng trắng
+  trong nội dung chuyển khoản, nên đơn đang mở mang mã chữ thường cũ vẫn khớp khi khách gõ HOA. Trước đây khách gõ HOA thì
+  đơn đã trả tiền vẫn hết hạn "chưa thanh toán".
+- Số tiền giao dịch service đối soát trả về backend đã bỏ dấu phân cách nghìn (`"1,500,000"` hay kiểu Việt Nam
+  `"1.500.000"` thành `"1500000"`). Trước đây
+  số tiền có dấu phẩy bị đọc thành 0 và đơn trả đủ bị coi là lệch tiền.
 
 ---
 

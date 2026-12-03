@@ -32,6 +32,17 @@ import (
 type wdFakeSystemRoleRepo struct {
 	repository.SystemRoleRepositoryInterface
 	perms map[uuid.UUID][]string
+	names map[string]uuid.UUID // tên vai (active_role trong token) -> id; PermissionChecker chỉ tính vai đang chọn
+}
+
+func (f *wdFakeSystemRoleRepo) GetSystemRoleByName(_ context.Context, name string) (*model.SystemRole, error) {
+	id, ok := f.names[name]
+	if !ok {
+		return nil, nil
+	}
+	r := &model.SystemRole{Name: name}
+	r.ID = id
+	return r, nil
 }
 
 func (f *wdFakeSystemRoleRepo) GetPermissionsBySystemRoleID(ctx context.Context, roleID uuid.UUID) ([]model.Permission, error) {
@@ -124,7 +135,7 @@ func newWithdrawalRouteEnv(t *testing.T) *wdEnv {
 
 	adminID, teacherID := uuid.New(), uuid.New()
 	adminRole, teacherRole := uuid.New(), uuid.New()
-	sysRoles := &wdFakeSystemRoleRepo{perms: map[uuid.UUID][]string{
+	sysRoles := &wdFakeSystemRoleRepo{names: map[string]uuid.UUID{"SYSTEM_ADMIN": adminRole, "TEACHER": teacherRole}, perms: map[uuid.UUID][]string{
 		adminRole:   {"WALLET_WITHDRAWALS_MANAGE"},
 		teacherRole: {"COURSES_CREATE", "COURSES_UPDATE_OWN", "LESSONS_MANAGE"}, // quyền thật của TEACHER
 	}}

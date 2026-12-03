@@ -265,9 +265,9 @@ func newAdminLiveEnv(t *testing.T) *adminLiveEnv {
 			lockedTeacherID: lockedTeacher,
 		},
 		byEmail: map[string]*model.User{
-			adminUser.Email:    adminUser,
-			viewOnlyUser.Email: viewOnlyUser,
-			targetUser.Email:   targetUser,
+			adminUser.Email:     adminUser,
+			viewOnlyUser.Email:  viewOnlyUser,
+			targetUser.Email:    targetUser,
 			lockedTeacher.Email: lockedTeacher,
 		},
 		order: []uuid.UUID{adminID, viewOnlyID, targetID, lockedTeacherID},
@@ -279,11 +279,18 @@ func newAdminLiveEnv(t *testing.T) *adminLiveEnv {
 		},
 	}
 
-	adminRoleID := uuid.New()   // vai trò cấp CẢ USERS_VIEW_ALL + USERS_BAN
+	adminRoleID := uuid.New()    // vai trò cấp CẢ USERS_VIEW_ALL + USERS_BAN
 	viewOnlyRoleID := uuid.New() // vai trò cấp CHỈ USERS_VIEW_ALL
+	// Vai có id thật: PermissionChecker chỉ tính system role trùng active_role trong token (04/12/2026), nên mỗi token
+	// phải mang đúng tên vai mà người đó giữ.
+	adminRole := &model.SystemRole{Name: "SYSTEM_ADMIN"}
+	adminRole.ID = adminRoleID
+	viewOnlyRole := &model.SystemRole{Name: "USER_VIEWER"}
+	viewOnlyRole.ID = viewOnlyRoleID
 	systemRoleRepo := &adminLiveSystemRoleRepo{
 		byName: map[string]*model.SystemRole{
-			"SYSTEM_ADMIN": {Name: "SYSTEM_ADMIN"},
+			"SYSTEM_ADMIN": adminRole,
+			"USER_VIEWER":  viewOnlyRole,
 		},
 		permsByRoleID: map[uuid.UUID][]string{
 			adminRoleID:    {"USERS_VIEW_ALL", "USERS_BAN"},
@@ -315,7 +322,7 @@ func newAdminLiveEnv(t *testing.T) *adminLiveEnv {
 	if err != nil {
 		t.Fatalf("khong sinh duoc admin token: %v", err)
 	}
-	viewToken, _, err := utils.GenerateTokens(cfg, viewOnlyID, deviceID, "SYSTEM_ADMIN", nil, userVer)
+	viewToken, _, err := utils.GenerateTokens(cfg, viewOnlyID, deviceID, "USER_VIEWER", nil, userVer)
 	if err != nil {
 		t.Fatalf("khong sinh duoc view-only token: %v", err)
 	}

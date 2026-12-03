@@ -66,7 +66,8 @@ func (w *scaleWorld) addScaleOrder(r *rand.Rand, o *scaleOrders, pu *scalePurcha
 	if pu.Voucher != nil {
 		ord.VoucherID = &pu.Voucher.Row.ID
 	}
-	code := fmt.Sprintf("PAY%s%s", pu.Created.In(seedZone).Format("060102150405"), hex.EncodeToString(id[4:8]))
+	// Mã thanh toán viết HOA như generatePaymentCode (payment_service.go).
+	code := strings.ToUpper(fmt.Sprintf("PAY%s%s", pu.Created.In(seedZone).Format("060102150405"), hex.EncodeToString(id[4:8])))
 	expires := pu.Created.Add(24 * time.Hour)
 	hist := func(from, to, reason, actor string, at time.Time) {
 		o.histories = append(o.histories, model.OrderStatusHistory{ID: scaleID("order_history", pu.Key, to), CreatedAt: at,

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+	gormtests "gorm.io/gorm/utils/tests"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
@@ -53,6 +55,16 @@ type privOrderRepo struct {
 
 func (privOrderRepo) GetExpiredHeldOrdersForUser(uuid.UUID, time.Duration) ([]model.Order, error) {
 	return nil, nil
+}
+
+// TxDB — CreateOrder kiểm "đã học khoá" (rejectEnrolledCourses) cho MỌI đơn trước khi tính tiền. DryRun trên
+// DummyDialector: không có Postgres thật nên truy vấn không trả dòng nào = chưa học, luồng đi tiếp tới WithTransaction.
+func (privOrderRepo) TxDB() *gorm.DB {
+	db, err := gorm.Open(gormtests.DummyDialector{}, &gorm.Config{})
+	if err != nil {
+		panic(err)
+	}
+	return db.Session(&gorm.Session{DryRun: true})
 }
 
 // WithTransaction — bước ghi đơn: chỉ tới được khi đã qua cổng trạng thái khoá.

@@ -58,7 +58,7 @@ func TestQAC01_ToChucMoiCoVaiMacDinh_ChuToChucThemDuocThanhVien_Postgres(t *test
 	}
 
 	// Chủ tổ chức (active_org_id = tổ chức mới) thêm giảng viên và học viên bằng API gán org role đang có.
-	if ok, err := e.checker.HasPermission(ctx, creator.ID, &created.ID, "ORG_MEMBERS_MANAGE"); err != nil || !ok {
+	if ok, err := e.checker.HasPermission(ctx, creator.ID, "ORG_OWNER", &created.ID, "ORG_MEMBERS_MANAGE"); err != nil || !ok {
 		t.Fatalf("chủ tổ chức không có ORG_MEMBERS_MANAGE: ok=%v err=%v", ok, err)
 	}
 	roleID := func(name string) uuid.UUID {
@@ -74,7 +74,7 @@ func TestQAC01_ToChucMoiCoVaiMacDinh_ChuToChucThemDuocThanhVien_Postgres(t *test
 			t.Fatalf("chủ tổ chức thêm %s: %v", role, err)
 		}
 		// Thành viên mới không được quyền quản trị tổ chức.
-		if ok, _ := e.checker.HasPermission(ctx, u.ID, &created.ID, "ORG_MEMBERS_MANAGE"); ok {
+		if ok, _ := e.checker.HasPermission(ctx, u.ID, "ORG_OWNER", &created.ID, "ORG_MEMBERS_MANAGE"); ok {
 			t.Errorf("thành viên vai %s lại có ORG_MEMBERS_MANAGE", role)
 		}
 	}
@@ -139,14 +139,14 @@ func TestQAC20_XoaToChucThiTokenCuMatQuyenToChuc_Postgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ok, _ := e.checker.HasPermission(ctx, owner.ID, &org.ID, "ORG_MEMBERS_MANAGE"); !ok {
+		if ok, _ := e.checker.HasPermission(ctx, owner.ID, "ORG_OWNER", &org.ID, "ORG_MEMBERS_MANAGE"); !ok {
 			t.Fatalf("hard=%v: chủ tổ chức chưa có quyền trước khi xoá", hard)
 		}
 		if err := orgSvc.DeleteOrganization(ctx, org.ID, hard); err != nil {
 			t.Fatalf("hard=%v: xoá: %v", hard, err)
 		}
 		for _, perm := range []string{"ORG_MEMBERS_MANAGE", "ORG_ROLES_MANAGE", "REPORTS_VIEW_ORG"} {
-			if ok, err := e.checker.HasPermission(ctx, owner.ID, &org.ID, perm); err != nil || ok {
+			if ok, err := e.checker.HasPermission(ctx, owner.ID, "ORG_OWNER", &org.ID, perm); err != nil || ok {
 				t.Errorf("hard=%v: token cũ (active_org_id = tổ chức đã xoá) vẫn có %s: ok=%v err=%v", hard, perm, ok, err)
 			}
 		}

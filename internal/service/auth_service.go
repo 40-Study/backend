@@ -112,7 +112,7 @@ func NewAuthService(
 	userOrgRoleRepo repository.UserOrganizationRoleRepositoryInterface,
 	userSystemRoleRepo repository.UserSystemRoleRepositoryInterface,
 	systemRoleRepo repository.SystemRoleRepositoryInterface,
-	userRoleRepo       repository.UserSystemRoleRepositoryInterface,
+	userRoleRepo repository.UserSystemRoleRepositoryInterface,
 	redisClient *redis.Client,
 ) *AuthService {
 	return &AuthService{
@@ -182,10 +182,10 @@ type PendingRegistration struct {
 	PasswordHash   string `json:"password_hash"`
 	UserName       string `json:"user_name"`
 	FullName       string `json:"full_name,omitempty"`
-	OTPHash        string `json:"otp_hash"`    // Hashed OTP, not plaintext
-	Attempts       int    `json:"attempts"`    // OTP verification attempts
+	OTPHash        string `json:"otp_hash"` // Hashed OTP, not plaintext
+	Attempts       int    `json:"attempts"` // OTP verification attempts
 	CreatedAt      string `json:"created_at"`
-	IsReactivation bool   `json:"is_reactivation,omitempty"` // True if reactivating a deleted account
+	IsReactivation bool   `json:"is_reactivation,omitempty"`  // True if reactivating a deleted account
 	ExistingUserID string `json:"existing_user_id,omitempty"` // UUID of existing user to reactivate
 }
 
@@ -1695,8 +1695,13 @@ func (s *AuthService) SelectRole(ctx context.Context, req dto.SelectRoleRequestD
 			return nil, fmt.Errorf("failed to check existing role: %w", err)
 		}
 
+		if existing != nil && existing.Status != model.UserSystemRoleStatusActive {
+			// Vai đã bị thu hồi/vô hiệu: không cấp token mang vai này (các cổng so chuỗi claim như open-design,
+			// lesson code, DenyActiveRole tin claim), cũng không tự kích hoạt lại thay quản trị viên.
+			return nil, errors.New("user does not have this system role")
+		}
 		if existing != nil {
-			// Đã có → dùng lại
+			// Đã có và đang ACTIVE → dùng lại
 			activeRole = dto.UnifiedRoleDto{
 				ID:          existing.ID.String(),
 				Type:        "system",
@@ -1745,7 +1750,9 @@ func (s *AuthService) SelectRole(ctx context.Context, req dto.SelectRoleRequestD
 		if err != nil {
 			return nil, fmt.Errorf("failed to check organization role: %w", err)
 		}
-		if existing == nil || existing.Role == nil || existing.Organization == nil {
+		if existing == nil || existing.Role == nil || existing.Organization == nil ||
+			existing.Status != model.UserOrgRoleStatusActive || existing.Role.Status != model.RoleStatusActive {
+			// Vai tổ chức đã bị gỡ (status khác active) hoặc role bị vô hiệu hoá thì không được thành claim active_role.
 			return nil, errors.New("user does not have this organization role")
 		}
 
@@ -1802,7 +1809,9 @@ func (s *AuthService) SwitchRole(ctx context.Context, userID uuid.UUID, deviceID
 		if err != nil {
 			return nil, fmt.Errorf("failed to check system role: %w", err)
 		}
-		if existing == nil {
+		if existing == nil || existing.Status != model.UserSystemRoleStatusActive {
+			// Vai đã bị thu hồi vẫn còn dòng user_system_roles (status khác active): không được switch vào, nếu không
+			// giáo viên bị thu hồi lấy lại các cổng chỉ so chuỗi claim (open-design, lesson code, DenyActiveRole...).
 			return nil, errors.New("user does not have this system role")
 		}
 
@@ -1825,7 +1834,9 @@ func (s *AuthService) SwitchRole(ctx context.Context, userID uuid.UUID, deviceID
 		if err != nil {
 			return nil, fmt.Errorf("failed to check organization role: %w", err)
 		}
-		if existing == nil || existing.Role == nil || existing.Organization == nil {
+		if existing == nil || existing.Role == nil || existing.Organization == nil ||
+			existing.Status != model.UserOrgRoleStatusActive || existing.Role.Status != model.RoleStatusActive {
+			// Vai tổ chức đã bị gỡ (status khác active) hoặc role bị vô hiệu hoá thì không được thành claim active_role.
 			return nil, errors.New("user does not have this organization role")
 		}
 
@@ -1880,6 +1891,18 @@ func (s *AuthService) completeLoginUnified(
 	// qua hàm này với role_type=organization.
 	if activeRole.Type == "organization" && model.OrgRoleNameBlockedForToken(activeRole.RoleName) {
 		return nil, ErrOrgRoleNameReserved
+	}
+	// Tên org role trùng một system role TUỲ CHỈNH (vd "COACH", không phân biệt hoa thường) cũng bị chặn: claim
+	// active_role chỉ mang tên, PermissionChecker tra system role theo tên nên người giữ cả hai sẽ được quyền system
+	// trong ngữ cảnh tổ chức. ORG_OWNER là org role chủ tổ chức do hệ thống tạo, được phép (xem OrgRoleNameBlockedForToken).
+	if activeRole.Type == "organization" && strings.ToUpper(strings.TrimSpace(activeRole.RoleName)) != "ORG_OWNER" {
+		taken, err := s.systemRoleRepo.SystemRoleNameTakenFold(ctx, strings.TrimSpace(activeRole.RoleName), uuid.Nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check organization role name: %w", err)
+		}
+		if taken {
+			return nil, ErrOrgRoleNameReserved
+		}
 	}
 
 	// Get/increment user version

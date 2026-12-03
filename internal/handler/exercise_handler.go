@@ -69,11 +69,8 @@ func (h *ExerciseHandler) canAuthorExercise(c *fiber.Ctx, userID uuid.UUID) bool
 	if h.permChecker == nil {
 		return false
 	}
-	var activeOrgID *uuid.UUID
-	if orgID, ok := c.Locals("active_org_id").(uuid.UUID); ok {
-		activeOrgID = &orgID
-	}
-	ok, err := h.permChecker.HasPermission(c.Context(), userID, activeOrgID, "COURSES_UPDATE_OWN")
+	activeRole, activeOrgID := middleware.ActorScope(c)
+	ok, err := h.permChecker.HasPermission(c.Context(), userID, activeRole, activeOrgID, "COURSES_UPDATE_OWN")
 	return err == nil && ok
 }
 
@@ -559,7 +556,7 @@ func (h *ExerciseHandler) UpdateContentProgress(c *fiber.Ctx) error {
 	}
 
 	var body struct {
-		LessonContentID string                    `json:"lesson_content_id" validate:"required,uuid"`
+		LessonContentID string `json:"lesson_content_id" validate:"required,uuid"`
 		dto.UpdateContentProgressDTO
 	}
 	if err := c.BodyParser(&body); err != nil {

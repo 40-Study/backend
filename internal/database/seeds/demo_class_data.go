@@ -116,10 +116,10 @@ func reactClassSpec() classSpec {
 		Assignments: []assignmentSpec{
 			{
 				Title:       "Tính tổng giỏ hàng",
-				Description: "Viết hàm cartTotal(items) nhận mảng {price, qty} và trả về tổng tiền. Bỏ qua sản phẩm có qty <= 0.",
+				Description: demoCartTotalDescription,
 				Type:        "homework", Difficulty: model.DifficultyEasy, LiveIndex: 0, DueOffsetDays: -9, Published: true,
-				StarterCode: "function cartTotal(items) {\n  // TODO\n}\n",
-				Solution:    "function cartTotal(items) {\n  return items.filter((i) => i.qty > 0).reduce((sum, i) => sum + i.price * i.qty, 0);\n}\n",
+				StarterCode: demoCartTotalStarter,
+				Solution:    demoCartTotalSolution,
 				TestCases:   [][2]string{{`[{"price":100,"qty":2}]`, "200"}, {`[]`, "0"}, {`[{"price":50,"qty":-1},{"price":30,"qty":3}]`, "90"}},
 				Results: []submissionSpec{
 					{StudentEmail: "student1@demo.com", Verdict: model.VerdictAccepted, Passed: 3, DaysBeforeDue: 2, Score: 10, Feedback: "Dùng filter + reduce rất gọn, đặt tên biến rõ ràng. Tốt!"},
@@ -128,11 +128,15 @@ func reactClassSpec() classSpec {
 			},
 			{
 				Title:       "Custom hook useDebounce",
-				Description: "Viết hook useDebounce(value, delay) trả về giá trị chỉ cập nhật sau delay ms kể từ lần thay đổi cuối. Dùng cho ô tìm kiếm khoá học.",
+				Description: demoDebounceDescription,
 				Type:        "homework", Difficulty: model.DifficultyMedium, LiveIndex: 1, DueOffsetDays: -1, Published: true,
-				StarterCode: "import { useEffect, useState } from 'react';\n\nexport function useDebounce(value, delay) {\n  // TODO\n}\n",
-				Solution:    "import { useEffect, useState } from 'react';\n\nexport function useDebounce(value, delay) {\n  const [debounced, setDebounced] = useState(value);\n  useEffect(() => {\n    const id = setTimeout(() => setDebounced(value), delay);\n    return () => clearTimeout(id);\n  }, [value, delay]);\n  return debounced;\n}\n",
-				TestCases:   [][2]string{{"react 300", "react"}, {"next 0", "next"}, {"a,ab,abc 200", "abc"}},
+				StarterCode: demoDebounceStarter,
+				Solution:    demoDebounceSolution,
+				TestCases: [][2]string{
+					{"3 300\n0 r\n100 re\n200 react", "react"},
+					{"5 0\n0 a\n0 a\n10 ab\n10 ab\n20 abc", "a\nab\nabc"},
+					{"6 200\n0 react hook\n200 react hook\n250 next\n300 nextjs\n500 nextjs\n700 vue", "react hook\nnextjs\nvue"},
+				},
 				Results: []submissionSpec{
 					{StudentEmail: "student1@demo.com", Verdict: model.VerdictAccepted, Passed: 3, DaysBeforeDue: 1, Score: 9, Feedback: "Đã nhớ clearTimeout trong cleanup. Có thể thêm test cho delay = 0."},
 				},
@@ -141,10 +145,10 @@ func reactClassSpec() classSpec {
 			// so với hôm nay nên luôn quá hạn, không trôi thành "sắp hạn").
 			{
 				Title:       "Lọc danh sách khoá học theo từ khoá",
-				Description: "Viết hàm filterCourses(courses, keyword) trả về các khoá có tiêu đề chứa keyword (không phân biệt hoa thường). Keyword rỗng trả về toàn bộ danh sách.",
+				Description: demoFilterCoursesDescription,
 				Type:        "homework", Difficulty: model.DifficultyEasy, LiveIndex: 1, DueOffsetDays: -3, Published: true,
-				StarterCode: "function filterCourses(courses, keyword) {\n  // TODO\n}\n",
-				Solution:    "function filterCourses(courses, keyword) {\n  const k = keyword.trim().toLowerCase();\n  return k ? courses.filter((c) => c.title.toLowerCase().includes(k)) : courses;\n}\n",
+				StarterCode: demoFilterCoursesStarter,
+				Solution:    demoFilterCoursesSolution,
 				TestCases:   [][2]string{{`["React","Next"] re`, `["React"]`}, {`["React"] ""`, `["React"]`}, {`["Git"] GIT`, `["Git"]`}},
 				Results: []submissionSpec{
 					{StudentEmail: "student1@demo.com", Verdict: model.VerdictWrongAnswer, Passed: 1, DaysBeforeDue: 1},
@@ -152,22 +156,32 @@ func reactClassSpec() classSpec {
 			},
 			{
 				Title:       "Mini project: Trang danh sách khoá học",
-				Description: "Xây trang /courses bằng Next.js App Router: lấy danh sách khoá học từ API, có ô tìm kiếm dùng useDebounce và phân trang.",
+				Description: demoCoursesPageDescription,
 				Type:        "project", Difficulty: model.DifficultyHard, LiveIndex: 1, DueOffsetDays: 6, Published: true,
-				StarterCode: "export default async function CoursesPage() {\n  // TODO: fetch và render danh sách khoá học\n}\n",
-				Solution:    "export default async function CoursesPage({ searchParams }) {\n  const res = await fetch(`${process.env.API_URL}/courses?page=${searchParams.page ?? 1}`);\n  const { data } = await res.json();\n  return <CourseList courses={data} />;\n}\n",
-				TestCases:   [][2]string{{"page=1", "200 OK"}, {"page=2", "200 OK"}, {"q=react", "có kết quả"}},
+				StarterCode: demoCoursesPageStarter,
+				Solution:    demoCoursesPageSolution,
+				TestCases: [][2]string{
+					{"1 2\nreact\n4\nReact cơ bản\nNext.js nâng cao\nReact Native\nRedux Toolkit với React", "Trang 1/2\nReact cơ bản\nReact Native"},
+					{"2 2\n  REACT \n4\nReact cơ bản\nNext.js nâng cao\nReact Native\nRedux Toolkit với React", "Trang 2/2\nRedux Toolkit với React"},
+					{"1 3\nvue\n2\nReact cơ bản\nNext.js nâng cao", "Trang 1/1\nKhông có khoá học"},
+					{"2 2\n\n5\nHTML & CSS\nJavaScript ES6\nTypeScript\nNode.js API\nGit cơ bản", "Trang 2/3\nTypeScript\nNode.js API"},
+				},
 				Results: []submissionSpec{
 					{StudentEmail: "student1@demo.com", Verdict: model.VerdictPending, Passed: 0, DaysBeforeDue: 4},
 				},
 			},
 			{
 				Title:       "Form đăng ký có kiểm tra dữ liệu",
-				Description: "Làm form đăng ký học thử với React Hook Form: kiểm tra email, số điện thoại Việt Nam và hiển thị lỗi ngay dưới ô nhập.",
+				Description: demoSignupDescription,
 				Type:        "homework", Difficulty: model.DifficultyMedium, LiveIndex: 2, DueOffsetDays: 10, Published: false,
-				StarterCode: "export function SignupForm() {\n  // TODO\n}\n",
-				Solution:    "export function SignupForm() {\n  return null;\n}\n",
-				TestCases:   [][2]string{{"email=abc", "Email không hợp lệ"}, {"phone=0912345678", "hợp lệ"}, {"phone=123", "Số điện thoại không hợp lệ"}},
+				StarterCode: demoSignupStarter,
+				Solution:    demoSignupSolution,
+				TestCases: [][2]string{
+					{"3\nemail=an.nguyen@40study.vn\nemail=abc\nphone=0912345678", "OK\nEmail không hợp lệ\nOK"},
+					{"3\nphone=123\nphone=+84987654321\nemail=a@b", "Số điện thoại không hợp lệ\nOK\nEmail không hợp lệ"},
+					{"5\nemail=hoc vien@gmail.com\nemail=hv@gmail..com\nemail=Thu.Tran+demo@mail.edu.vn\nphone=0212345678\nphone=09123456789",
+						"Email không hợp lệ\nEmail không hợp lệ\nOK\nSố điện thoại không hợp lệ\nSố điện thoại không hợp lệ"},
+				},
 			},
 		},
 		ExtraGrades: []extraGradeSpec{

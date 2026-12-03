@@ -257,9 +257,11 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		livestreamSvc,
 	)
 	// Admin hệ thống (cùng quyền isAdminActor của handler livestream) giám sát được bảng trắng, kể cả khi bảng khoá.
+	// Callback này không có token (active_role) trong tay nên dùng IsSystemAdmin (mọi system role đang giữ) —
+	// giữ nguyên hành vi trước khi HasPermission bắt buộc active_role.
 	if permChecker != nil {
 		whiteboardSvc.SetAdminCheck(func(ctx context.Context, userID uuid.UUID) bool {
-			ok, err := permChecker.HasPermission(ctx, userID, nil, "SYSTEM_SETTINGS_MANAGE")
+			ok, err := permChecker.IsSystemAdmin(ctx, userID)
 			return err == nil && ok
 		})
 	}
