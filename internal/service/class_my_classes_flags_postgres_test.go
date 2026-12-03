@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -132,7 +133,7 @@ func substituteSession(t *testing.T, f *s2Fixture, classID, sub uuid.UUID, dayOf
 		Status: status, SubstituteTeacherID: &sub})
 }
 
-func TestGetMyClasses_IncludesOpenWindowSubstituteClassesWithoutWriteFlags_Postgres(t *testing.T) {
+func TestGetMyClasses_SubstituteClassesOpenFullUpcomingMinimal_Postgres(t *testing.T) {
 	f := newS2Fixture(t)
 	ctx := context.Background()
 	owner, sub := f.user("sub-owner"), f.user("sub-teacher")
@@ -144,10 +145,18 @@ func TestGetMyClasses_IncludesOpenWindowSubstituteClassesWithoutWriteFlags_Postg
 	}
 	// Tạo lớp được gán TRƯỚC lớp dạy thay: danh sách gộp vẫn mới tạo trước, lớp dạy thay không bị dồn xuống cuối.
 	own := newClass("own")
-	openNow, upcoming, closed, cancelled := newClass("today"), newClass("in three days"), newClass("three days ago"), newClass("cancelled")
+	openNow := newClass("today")
+	course := f.course(owner)
+	desc, start := "mô tả nội bộ", time.Now()
+	upcoming := model.Class{Name: "QA sub in three days", Status: "active", CreatedBy: &owner.ID, CourseID: &course.ID,
+		Description: &desc, StartDate: &start, EndDate: &start}
+	mustCreate(t, f.db, &upcoming)
+	mustCreate(t, f.db, &model.StudentClass{StudentID: f.user("sub-student").ID, ClassID: upcoming.ID, Status: "active"})
+	closed, cancelled := newClass("three days ago"), newClass("cancelled")
 	substituteSession(t, f, openNow.ID, sub.ID, 0, model.SessionScheduled)
 	substituteSession(t, f, openNow.ID, sub.ID, 1, model.SessionScheduled)  // hai buổi cùng lớp: vẫn một dòng
 	substituteSession(t, f, upcoming.ID, sub.ID, 3, model.SessionScheduled) // cửa sổ chưa mở (mở 24h trước giờ học)
+	substituteSession(t, f, upcoming.ID, sub.ID, 5, model.SessionScheduled) // buổi sau nữa: lúc mở lấy buổi sớm nhất
 	substituteSession(t, f, closed.ID, sub.ID, -3, model.SessionCompleted)  // cửa sổ đã đóng (48h sau giờ kết thúc)
 	substituteSession(t, f, cancelled.ID, sub.ID, 0, model.SessionCancelled)
 	// Lớp người đó đã được gán: giữ vai trong teacher_classes, không nhân đôi thành dòng dạy thay.
@@ -159,8 +168,8 @@ func TestGetMyClasses_IncludesOpenWindowSubstituteClassesWithoutWriteFlags_Postg
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantOrder := []uuid.UUID{openNow.ID, own.ID}
-	wantRole := map[uuid.UUID]string{openNow.ID: "substitute", own.ID: "assistant"}
+	wantOrder := []uuid.UUID{upcoming.ID, openNow.ID, own.ID}
+	wantRole := map[uuid.UUID]string{upcoming.ID: "substitute", openNow.ID: "substitute", own.ID: "assistant"}
 	if len(rows) != len(wantOrder) {
 		t.Fatalf("có %d dòng, muốn %d (%v)", len(rows), len(wantOrder), rows)
 	}
@@ -175,18 +184,47 @@ func TestGetMyClasses_IncludesOpenWindowSubstituteClassesWithoutWriteFlags_Postg
 		if row.TeacherRole != role || row.CanManage != wantManage || row.CanAssignTeachers {
 			t.Errorf("lớp %s: role=%q manage=%v assign=%v, muốn %q %v false", row.Name, row.TeacherRole, row.CanManage, row.CanAssignTeachers, role, wantManage)
 		}
+		if (row.AccessOpensAt != nil) != (id == upcoming.ID) {
+			t.Errorf("lớp %s: access_opens_at=%v, chỉ lớp dạy thay chưa mở cửa sổ mới có", row.Name, row.AccessOpensAt)
+		}
 	}
-	assertMyClassFlagsMatchDetail(t, ctx, svc, "người dạy thay", sub.ID, false, rows)
 
-	// Danh sách = những gì chi tiết cho xem: mọi dòng mở được GET /classes/:id (không có quyền ghi nhờ dạy thay), còn lớp
-	// dạy thay ngoài cửa sổ (chưa tới, đã qua, buổi huỷ) không có trong danh sách và chi tiết cũng 404.
-	for _, row := range rows {
+	// Dòng cửa sổ đang mở (và lớp được gán) mở được GET /classes/:id, cờ khớp chi tiết.
+	for _, row := range rows[1:] {
 		detail, err := svc.GetClassByID(ctx, row.ID, sub.ID, false)
 		if err != nil || detail.CanManage != row.CanManage || detail.CanAssignTeachers != row.CanAssignTeachers {
 			t.Errorf("chi tiết lớp %s: %+v err=%v, muốn xem được và cờ khớp danh sách", row.Name, detail, err)
 		}
 	}
-	for _, c := range []model.Class{upcoming, closed, cancelled} {
+
+	// Dòng chưa mở cửa sổ: chi tiết còn 404, nên JSON chỉ có các trường tối giản (không mô tả, ngày, sĩ số), hai cờ false
+	// và lúc cửa sổ mở = buổi sớm nhất (hôm nay + 3, 08:00 giờ VN) trừ 24h.
+	if _, err := svc.GetClassByID(ctx, upcoming.ID, sub.ID, false); !errors.Is(err, ErrClassNotFound) {
+		t.Errorf("chi tiết lớp dạy thay chưa mở cửa sổ: err=%v, muốn ErrClassNotFound", err)
+	}
+	raw, err := json.Marshal(rows[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().In(sessionDayZone).AddDate(0, 0, 2)
+	wantOpens := time.Date(day.Year(), day.Month(), day.Day(), 8, 0, 0, 0, sessionDayZone).Format(time.RFC3339)
+	want := map[string]any{"id": upcoming.ID.String(), "name": upcoming.Name, "course_id": course.ID.String(), "course_name": course.Title,
+		"teacher_role": "substitute", "can_manage": false, "can_assign_teachers": false, "access_opens_at": wantOpens}
+	if len(got) != len(want) {
+		t.Errorf("dòng tối giản có trường %v, muốn đúng %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("dòng tối giản %s=%v, muốn %v", k, got[k], v)
+		}
+	}
+
+	// Lớp có buổi đã qua cửa sổ hoặc buổi huỷ: không có trong danh sách và chi tiết cũng 404.
+	for _, c := range []model.Class{closed, cancelled} {
 		if myClassRow(t, rows, c.ID) != nil {
 			t.Errorf("lớp %s không được có trong /classes/me", c.Name)
 		}

@@ -372,7 +372,7 @@ Xoá: bản ghi xoá trước, object MinIO xoá sau; lỗi xoá object chỉ gh
 |--------|------|---------|-------|
 | POST | `/api/classes` | CreateClass | Tạo class |
 | GET | `/api/classes` | GetAllClasses | Lấy classes (public) |
-| GET | `/api/classes/me` | GetMyClasses | Lớp tôi được phân công + lớp có buổi tôi dạy thay đang trong cửa sổ truy cập (cùng luật xem lớp của `GET /api/classes/:id`), mới tạo trước. Mỗi dòng có `teacher_role` (`primary`/`assistant`/`substitute`), `can_manage`, `can_assign_teachers` (cùng luật với `GET /api/classes/:id`; người dạy thay không có quyền ghi) |
+| GET | `/api/classes/me` | GetMyClasses | Lớp tôi được phân công + lớp có buổi tôi dạy thay chưa qua cửa sổ truy cập, mới tạo trước. Lớp dạy thay đang trong cửa sổ (cùng luật xem lớp của `GET /api/classes/:id`) là dòng đủ; cửa sổ chưa mở là dòng tối giản `{id, name, course_id, course_name, teacher_role:"substitute", can_manage:false, can_assign_teachers:false, access_opens_at}` (chi tiết lớp còn 404 tới `access_opens_at`). Mỗi dòng có `teacher_role` (`primary`/`assistant`/`substitute`), `can_manage`, `can_assign_teachers` (cùng luật với `GET /api/classes/:id`; người dạy thay không có quyền ghi) |
 | GET | `/api/classes/:id` | GetClassByID | Lấy class theo ID |
 | PUT | `/api/classes/:id` | UpdateClass | Cập nhật class |
 | DELETE | `/api/classes/:id` | DeleteClass | Xóa class |

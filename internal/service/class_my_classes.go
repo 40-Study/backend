@@ -13,15 +13,16 @@ import (
 )
 
 // GetMyClasses: GET /classes/me. Gồm lớp người gọi được phân công (teacher_classes) và lớp người đó chỉ dạy thay một buổi
-// mà cửa sổ truy cập của buổi ĐANG MỞ (cùng luật substituteWindowOpen với GET /classes/:id), nên mọi dòng đều mở được
-// trang chi tiết và danh sách không lộ lớp mà chi tiết còn giấu. Buổi dạy thay sắp tới vẫn hiện qua /me/timetable.
-// Mỗi dòng có teacher_role và can_manage / can_assign_teachers tính theo lô (không N+1) bằng cùng luật với GET /classes/:id.
+// chưa qua cửa sổ truy cập, để mọi buổi /me/timetable có lớp tương ứng. Lớp dạy thay mà cửa sổ đang mở (cùng luật
+// substituteWindowOpen với GET /classes/:id) là dòng đủ; cửa sổ chưa mở là dòng tối giản kèm access_opens_at (chi tiết lớp
+// còn 404 tới lúc đó, nên dòng không lộ mô tả, ngày, sĩ số). Mỗi dòng có teacher_role và can_manage / can_assign_teachers
+// tính theo lô (không N+1) bằng cùng luật với GET /classes/:id. Thứ tự: mới tạo trước.
 func (s *ClassService) GetMyClasses(ctx context.Context, teacherID uuid.UUID, isAdmin bool) ([]dto.ClassResponseDTO, error) {
 	classes, err := s.classRepo.GetClassesByTeacher(ctx, teacherID)
 	if err != nil {
 		return nil, err
 	}
-	substituteClasses, err := s.substituteOnlyClasses(ctx, teacherID, time.Now())
+	substituteClasses, opensAt, err := s.substituteOnlyClasses(ctx, teacherID, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +49,14 @@ func (s *ClassService) GetMyClasses(ctx context.Context, teacherID uuid.UUID, is
 	for i := range classes {
 		c := &classes[i]
 		f := facts[c.ID]
+		if at, pending := opensAt[c.ID]; pending {
+			opens := at.In(sessionDayZone).Format(time.RFC3339)
+			result[i] = dto.ClassResponseDTO{ID: c.ID, Name: c.Name, CourseID: c.CourseID, CourseName: f.CourseName,
+				TeacherRole: sessionRoleSubstitute, AccessOpensAt: &opens}
+			continue
+		}
 		out := s.toClassResponseDTO(ctx, c)
+		out.CourseName = f.CourseName
 		if _, ok := substituteIDs[c.ID]; ok {
 			out.TeacherRole = sessionRoleSubstitute
 		} else if f.TeacherRole != nil {
@@ -104,23 +112,46 @@ func (s *ClassService) orgManagesClassCached(ctx context.Context, userID uuid.UU
 }
 
 // substituteOnlyClasses: lớp (không thuộc teacher_classes của userID) có ít nhất một buổi userID dạy thay mà cửa sổ truy
-// cập đang mở tại now (substituteWindowOpen, đúng luật hasOpenSubstituteInClass của GET /classes/:id). Buổi chưa tới
-// cửa sổ hoặc đã qua cửa sổ không kéo lớp vào danh sách vì khi đó người dạy thay không xem được lớp (chi tiết trả 404).
-func (s *ClassService) substituteOnlyClasses(ctx context.Context, userID uuid.UUID, now time.Time) ([]model.Class, error) {
-	from, to := substituteQueryRange(now)
-	sessions, err := s.classRepo.ListSubstituteOnlySessions(ctx, userID, from, to)
+// cập chưa đóng tại now. opensAt chứa lớp CHƯA có buổi nào đang mở cửa sổ, với lúc mở sớm nhất (giờ bắt đầu buổi sắp tới
+// trừ substituteAccessLead); lớp có buổi đang mở (substituteWindowOpen) không có trong opensAt. Buổi huỷ, buổi đã qua cửa
+// sổ không kéo lớp vào danh sách.
+func (s *ClassService) substituteOnlyClasses(ctx context.Context, userID uuid.UUID, now time.Time) ([]model.Class, map[uuid.UUID]time.Time, error) {
+	from, _ := substituteQueryRange(now)
+	sessions, err := s.classRepo.ListSubstituteOnlySessionsSince(ctx, userID, from)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	seen := map[uuid.UUID]struct{}{}
+	open := map[uuid.UUID]bool{}
+	opensAt := map[uuid.UUID]time.Time{}
 	var ids []uuid.UUID
 	for i := range sessions {
 		sess := &sessions[i]
-		if _, dup := seen[sess.ClassID]; dup || !substituteWindowOpen(sess, now) {
+		if sess.Status == model.SessionCancelled {
 			continue
 		}
-		seen[sess.ClassID] = struct{}{}
-		ids = append(ids, sess.ClassID)
+		start, startErr := sess.StartTime.On(sess.Date, sessionDayZone)
+		end, endErr := sess.EndTime.On(sess.Date, sessionDayZone)
+		if startErr != nil || endErr != nil || !now.Before(end.Add(substituteAccessGrace)) {
+			continue // giờ hỏng (đóng khi lỗi) hoặc cửa sổ đã đóng
+		}
+		if _, seen := open[sess.ClassID]; !seen {
+			ids = append(ids, sess.ClassID)
+			open[sess.ClassID] = false
+		}
+		if substituteWindowOpen(sess, now) {
+			open[sess.ClassID] = true
+			continue
+		}
+		at := start.Add(-substituteAccessLead)
+		if cur, ok := opensAt[sess.ClassID]; !ok || at.Before(cur) {
+			opensAt[sess.ClassID] = at
+		}
 	}
-	return s.classRepo.GetByIDs(ctx, ids)
+	for id, isOpen := range open {
+		if isOpen {
+			delete(opensAt, id)
+		}
+	}
+	classes, err := s.classRepo.GetByIDs(ctx, ids)
+	return classes, opensAt, err
 }
