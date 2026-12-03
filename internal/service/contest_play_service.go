@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -203,6 +206,7 @@ func (s *ContestService) Start(ctx context.Context, id uuid.UUID, actor *Contest
 	now := s.now()
 	var attemptID uuid.UUID
 	var startedAt time.Time
+	var draft []byte
 	err = s.repo.Transaction(ctx, func(tx *gorm.DB) error {
 		p, err := s.repo.LockParticipantTx(tx, id, actor.UserID)
 		if err != nil {
@@ -223,6 +227,7 @@ func (s *ContestService) Start(ctx context.Context, id uuid.UUID, actor *Contest
 				return ErrContestDeadlinePassed
 			}
 			attemptID, startedAt = a.ID, a.StartedAt // reload trang: trả lại ĐÚNG attempt cũ
+			draft = p.DraftAnswers
 			return nil
 		}
 		if c.Phase(now) != model.ContestPhaseActive {
@@ -250,7 +255,93 @@ func (s *ContestService) Start(ctx context.Context, id uuid.UUID, actor *Contest
 		return nil, err
 	}
 	return &dto.ContestStartResponseDTO{AttemptID: attemptID, DeadlineAt: contestDeadline(c, startedAt),
-		ServerTime: now, DurationMinutes: derefInt(c.DurationMinutes), Questions: questions}, nil
+		ServerTime: now, DurationMinutes: derefInt(c.DurationMinutes), Questions: questions, SavedAnswers: decodeContestDraft(draft)}, nil
+}
+
+// decodeContestDraft: nháp đã lưu, [] khi chưa có hoặc hỏng (nháp chỉ để khôi phục giao diện, không chặn việc làm bài).
+func decodeContestDraft(raw []byte) []dto.SubmitAnswerDTO {
+	out := []dto.SubmitAnswerDTO{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+			return []dto.SubmitAnswerDTO{}
+		}
+	}
+	return out
+}
+
+// Giới hạn kích thước nháp: đủ cho bài thi thật, chặn client ghi khối dữ liệu tuỳ ý vào DB.
+const (
+	contestDraftMaxAnswers   = 500
+	contestDraftMaxSelected  = 50
+	contestDraftMaxTextRunes = 10000
+	contestDraftMaxBytes     = 512 << 10 // tổng JSON nháp lưu vào DB
+)
+
+// ErrContestDraftTooLarge: nháp vượt giới hạn trên.
+var ErrContestDraftTooLarge = cerr(413, "CONTEST_DRAFT_TOO_LARGE", "Bản nháp bài làm quá lớn")
+
+// SaveDraft — PUT /contests/:id/draft: lưu đáp án đang làm của bài thi QUIZ (ghi đè cả bộ) để mở lại bài sau khi đóng app
+// hoặc đổi thiết bị vẫn còn (Discord bug-report: bài thi cuộc thi không khôi phục được đáp án). Cùng điều kiện với Submit:
+// đúng attempt của mình, chưa nộp, chưa hết giờ. Nháp không được chấm; chỉ POST /submit chấm bài.
+func (s *ContestService) SaveDraft(ctx context.Context, id uuid.UUID, actor *ContestActor, req *dto.ContestSubmitRequest) (*dto.ContestDraftResponseDTO, error) {
+	if len(req.Answers) > contestDraftMaxAnswers {
+		return nil, ErrContestDraftTooLarge
+	}
+	for _, a := range req.Answers {
+		if len(a.SelectedAnswerIDs) > contestDraftMaxSelected || utf8.RuneCountInString(a.TextAnswer) > contestDraftMaxTextRunes {
+			return nil, ErrContestDraftTooLarge
+		}
+	}
+	c, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil || c.Status != model.ContestStatusPublished || c.QuizID == nil {
+		return nil, ErrContestNotFound
+	}
+	if !actor.isStudent() {
+		return nil, ErrContestRoleNotAllowed
+	}
+	p, err := s.repo.GetParticipant(ctx, id, actor.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, ErrContestNotJoined
+	}
+	if p.AttemptID == nil || *p.AttemptID != req.AttemptID {
+		return nil, ErrContestAttemptMismatch
+	}
+	a, err := s.repo.GetAttemptTx(s.repo.DB(ctx), req.AttemptID)
+	if err != nil || a == nil {
+		return nil, fmt.Errorf("contest draft: load attempt: %w", err)
+	}
+	now := s.now()
+	switch attemptStatus(c, &a.ID, &a.StartedAt, a.CompletedAt, now) {
+	case model.ContestAttemptSubmitted:
+		return nil, ErrContestAlreadySubmitted
+	case model.ContestAttemptExpired:
+		return nil, ErrContestDeadlinePassed
+	}
+	answers := req.Answers
+	if answers == nil {
+		answers = []dto.SubmitAnswerDTO{}
+	}
+	raw, err := json.Marshal(answers)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > contestDraftMaxBytes {
+		return nil, ErrContestDraftTooLarge
+	}
+	n, err := s.repo.SaveDraftAnswers(ctx, p.ID, a.ID, raw, now)
+	if err != nil {
+		return nil, err
+	}
+	if n != 1 { // attempt đã khớp ở trên: 0 dòng nghĩa là vừa nộp xong giữa chừng
+		return nil, ErrContestAlreadySubmitted
+	}
+	return &dto.ContestDraftResponseDTO{AttemptID: a.ID, SavedAt: now, AnswerCount: len(answers)}, nil
 }
 
 func derefInt(p *int) int {
@@ -298,6 +389,10 @@ func (s *ContestService) Submit(ctx context.Context, id uuid.UUID, actor *Contes
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Bài đã chấm: nháp hết tác dụng. Lỗi chỉ log, bài đã nộp xong.
+	if err := s.repo.ClearDraftAnswers(ctx, p.ID); err != nil {
+		log.Printf("[contest] không xoá được nháp đáp án của thí sinh %s: %v", p.ID, err)
 	}
 	return &dto.ContestSubmitResponseDTO{AttemptID: a.ID, Score: res.Score, TotalPoints: res.TotalPoints,
 		Percentage: res.Percentage, TimeSpentSeconds: res.TimeSpentSecs, SubmittedAt: res.CompletedAt}, nil

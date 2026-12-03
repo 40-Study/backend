@@ -62,6 +62,8 @@ func SetupContestRoutes(api fiber.Router, cfg *config.Config, h *handler.Contest
 	api.Post("/contests/:id/join", auth, contestUserRateLimit(rdb, "rl:contest:join", 20), h.JoinContest)
 	api.Post("/contests/:id/start", auth, contestUserRateLimit(rdb, "rl:contest:start", 10), h.StartContest)
 	api.Post("/contests/:id/submit", auth, contestUserRateLimit(rdb, "rl:contest:submit", 10), h.SubmitContest)
+	// Lưu nháp tự động (client gọi khi đổi đáp án, nên giới hạn rộng hơn submit).
+	api.Put("/contests/:id/draft", auth, contestUserRateLimit(rdb, "rl:contest:draft", 60), h.SaveContestDraft)
 	api.Get("/contests/:id/my-result", auth, h.MyResult)
 	api.Get("/contests/:id/leaderboard", optional, h.Leaderboard)
 	api.Get("/contests/:id/certificate", auth, h.Certificate)

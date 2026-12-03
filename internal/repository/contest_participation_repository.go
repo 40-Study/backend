@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"study.com/v1/internal/model"
@@ -137,6 +138,22 @@ func (r *ContestRepository) SetParticipantAttemptTx(tx *gorm.DB, participantID, 
 	res := tx.Model(&model.ContestParticipant{}).Where("id = ? AND attempt_id IS NULL", participantID).
 		Update("attempt_id", attemptID)
 	return res.RowsAffected, res.Error
+}
+
+// SaveDraftAnswers ghi nháp đáp án vào dòng thí sinh, chỉ khi dòng vẫn gắn đúng attemptID VÀ attempt chưa nộp (kiểm trong
+// cùng câu UPDATE: lần lưu nháp chạy song song với /submit không ghi được nháp lên bài đã nộp). Trả số dòng đã ghi (0 = không ghi).
+func (r *ContestRepository) SaveDraftAnswers(ctx context.Context, participantID, attemptID uuid.UUID, answers []byte, at time.Time) (int64, error) {
+	res := r.db.WithContext(ctx).Model(&model.ContestParticipant{}).
+		Where("id = ? AND attempt_id = ? AND EXISTS (SELECT 1 FROM quiz_attempts qa WHERE qa.id = ? AND qa.completed_at IS NULL)",
+			participantID, attemptID, attemptID).
+		Updates(map[string]any{"draft_answers": datatypes.JSON(answers), "draft_saved_at": at})
+	return res.RowsAffected, res.Error
+}
+
+// ClearDraftAnswers xoá nháp đáp án sau khi nộp bài.
+func (r *ContestRepository) ClearDraftAnswers(ctx context.Context, participantID uuid.UUID) error {
+	return r.db.WithContext(ctx).Model(&model.ContestParticipant{}).Where("id = ?", participantID).
+		Updates(map[string]any{"draft_answers": nil, "draft_saved_at": nil}).Error
 }
 
 func (r *ContestRepository) GetParticipant(ctx context.Context, contestID, userID uuid.UUID) (*model.ContestParticipant, error) {
