@@ -115,9 +115,11 @@ func (h *OrderHandler) CreateOrder(c *fiber.Ctx) error {
 		// B4 (QA vòng 2 N17): đã có đơn còn hạn cho khoá này — 409 để web dẫn user sang
 		// "Đơn hàng của tôi" thay vì báo lỗi chung chung.
 		if errors.Is(err, service.ErrOrderInProgress) {
+			// Đơn đang mở do phụ huynh đặt: cùng mã, thêm created_by_parent để web nói rõ chỉ phụ huynh huỷ được.
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
-				"code":    "ERR_ORDER_IN_PROGRESS",
-				"message": err.Error(),
+				"code":              "ERR_ORDER_IN_PROGRESS",
+				"message":           err.Error(),
+				"created_by_parent": errors.Is(err, service.ErrParentOrderPending),
 			})
 		}
 		// Chọn lớp: lớp đã đầy / không còn mở -> 409 CLASS_FULL / 400 CLASS_NOT_OPEN kèm course_id, class_id để web chỉ đúng mục;
@@ -243,6 +245,10 @@ func (h *OrderHandler) CancelOrder(c *fiber.Ctx) error {
 				"code":    "ERR_NOT_FOUND",
 				"message": "Order not found",
 			})
+		}
+		// Đơn phụ huynh tạo cho con: 403 ERR_ORDER_CREATED_BY_PARENT (con không huỷ, phụ huynh huỷ ở route phụ huynh).
+		if errors.Is(err, service.ErrParentCreatedOrder) {
+			return RespondServiceError(c, err, internalErrorMessage)
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"code":    "ERR_CANCEL_ORDER",

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 )
@@ -37,6 +38,29 @@ type ScheduleRepositoryInterface interface {
 	GetSessionsByClassIDsAndDateRange(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
 	GetCancelledScheduledSessions(ctx context.Context, classIDs []uuid.UUID, startDate, endDate string) ([]model.ClassSession, error)
 	HasOverlappingSession(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay, excludeID *uuid.UUID) (bool, error)
+
+	// Lịch theo khung chương trình (schedule_repository_plan.go).
+	RunInClassSessionLock(ctx context.Context, classID uuid.UUID, fn func(txCtx context.Context) error) error
+	CourseLessonsInOrder(ctx context.Context, courseID uuid.UUID) ([]CourseLessonRef, error)
+	LessonRefs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]CourseLessonRef, error)
+	LessonCourseIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error)
+	ClassHasSchedulePlan(ctx context.Context, classID uuid.UUID, from time.Time) (bool, error)
+	CreateScheduleInTx(ctx context.Context, schedule *model.ClassSchedule) error
+	CreateNumberedSessionInTx(ctx context.Context, session *model.ClassSession) error
+	LockSessionForUpdate(ctx context.Context, sessionID uuid.UUID) (*model.ClassSession, error)
+	HasMakeupFor(ctx context.Context, sessionID uuid.UUID) (bool, error)
+	SessionSubstitutes(ctx context.Context, sessionIDs []uuid.UUID) ([]uuid.UUID, error)
+	ActiveParentsOf(ctx context.Context, studentIDs []uuid.UUID) ([]ParentChild, error)
+	MaterializedSchedules(ctx context.Context, classIDs []uuid.UUID) ([]model.ClassSchedule, error)
+	ActiveSessionDatesBySchedule(ctx context.Context, scheduleIDs []uuid.UUID, from, to string) (map[uuid.UUID]map[string]bool, error)
+	SetSessionLesson(ctx context.Context, sessionID uuid.UUID, lessonID, sectionID *uuid.UUID) error
+	LessonSessionsAfter(ctx context.Context, classID uuid.UUID, date time.Time, start model.TimeOfDay, excludeID uuid.UUID) ([]model.ClassSession, error)
+	LastActiveSession(ctx context.Context, classID uuid.UUID) (*model.ClassSession, error)
+	CancelledSlotOnDate(ctx context.Context, classID, scheduleID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error)
+	ExtendClassPlanTo(ctx context.Context, classID uuid.UUID, date time.Time) error
+	SetClassDates(ctx context.Context, classID uuid.UUID, start, end time.Time) error
+	ClassAudience(ctx context.Context, classID uuid.UUID) (teachers, students []uuid.UUID, err error)
+	TeacherHasOverlappingSession(ctx context.Context, teacherID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error)
 
 	// SessionAttendance
 	CreateAttendance(ctx context.Context, attendance *model.SessionAttendance) error
@@ -242,7 +266,9 @@ func (r *ScheduleRepository) UpdateSession(ctx context.Context, session *model.C
 		return errors.New("UpdateSession: no columns to update")
 	}
 	session.UpdatedAt = time.Now()
-	return r.db.WithContext(ctx).Model(session).Select(append(columns, "updated_at")).Updates(session).Error
+	// r.conn: chạy trong transaction của ctx nếu có (vd. huỷ buổi dưới khoá của lớp), không thì r.db.
+	cols := append(append([]string{}, columns...), "updated_at")
+	return r.conn(ctx).Model(session).Select(cols).Omit(clause.Associations).Updates(session).Error
 }
 
 func (r *ScheduleRepository) DeleteSession(ctx context.Context, id uuid.UUID) error {

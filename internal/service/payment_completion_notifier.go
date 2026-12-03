@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"time"
@@ -51,6 +52,8 @@ type PaymentCompleted struct {
 	// Title/Content của thông báo in-app.
 	Title   string
 	Content string
+	// Data: dữ liệu kèm thông báo in-app (vd child_id để phụ huynh mở đúng trang của con). Rỗng = không có.
+	Data json.RawMessage
 }
 
 // paymentStatusPusher — phần của socket.Notifier dùng ở đây (test thay bằng bản ghi lại).
@@ -105,7 +108,7 @@ func (n *PaymentCompletionNotifier) Notify(ev PaymentCompleted) {
 		refID := ev.ReferenceID
 		if err := n.notifications.SendNotification(dto.CreateNotificationDTO{
 			Title: ev.Title, Content: ev.Content, NotificationType: "payment_success",
-			ReferenceType: &refType, ReferenceID: &refID, UserIDs: recipients,
+			ReferenceType: &refType, ReferenceID: &refID, UserIDs: recipients, Data: ev.Data,
 		}); err != nil {
 			log.Printf("[PAYMENT-NOTIFY] %s %s: tạo thông báo lỗi: %v", ev.Kind, ev.ReferenceID, err)
 		}

@@ -28,6 +28,10 @@ func SetupScheduleRoutes(
 		classSchedules.Delete("/:id", scheduleHandler.DeleteSchedule)
 	}
 
+	// Lịch theo khung chương trình: đề xuất (không lưu) và xác nhận (lưu lịch tuần + sinh buổi một lần).
+	api.Post("/schedule-proposals", auth, scheduleHandler.ProposeSchedule)
+	api.Post("/classes/:classId/schedule-plan", auth, scheduleHandler.ConfirmSchedulePlan)
+
 	// Timetable
 	api.Get("/classes/:classId/timetable", auth, scheduleHandler.GetClassTimetable)
 

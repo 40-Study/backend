@@ -81,9 +81,14 @@ func (h *StudyAssistHandler) Generate(c *fiber.Ctx) error {
 	if c.BodyParser(&in) != nil {
 		return aiBadBody(c)
 	}
-	key, _, _, err := h.authorize(c, in.StudyScope, true)
+	key, _, teacher, err := h.authorize(c, in.StudyScope, true)
 	if err != nil {
 		return studyError(c, err)
+	}
+	// Generate ghi bản chép lời + học liệu dùng chung cho cả lớp (SaveContext), nên chỉ giáo viên phụ trách
+	// (hoặc admin) được gọi, giống SaveContext. Học sinh không ghi được ngữ cảnh của người khác.
+	if !teacher {
+		return studyError(c, apperr.ForbiddenCode("STUDY_TEACHER_ONLY", "Chỉ giáo viên phụ trách được tạo câu hỏi từ nội dung bài giảng."))
 	}
 	pool, err := h.svc.Generate(c.Context(), key, in)
 	if err != nil {
@@ -163,7 +168,7 @@ func (h *StudyAssistHandler) Report(c *fiber.Ctx) error {
 	if err != nil {
 		return studyError(c, err)
 	}
-	report, err := h.svc.Report(c.Context(), key, user, teacher)
+	report, truncated, err := h.svc.ReportWithTruncation(c.Context(), key, user, teacher)
 	if err != nil {
 		return studyError(c, err)
 	}
@@ -177,7 +182,9 @@ func (h *StudyAssistHandler) Report(c *fiber.Ctx) error {
 			report[i].UserName = names[report[i].UserID]
 		}
 	}
-	return c.JSON(fiber.Map{"data": report})
+	// truncated (chỉ có ý nghĩa với giáo viên): true khi danh sách học sinh bị cắt ở giới hạn đọc. Trường thêm vào cạnh
+	// "data" nên client cũ đọc "data" như trước.
+	return c.JSON(fiber.Map{"data": report, "truncated": truncated})
 }
 
 func (h *StudyAssistHandler) Observe(c *fiber.Ctx) error {

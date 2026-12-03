@@ -14,6 +14,7 @@ func wirePaymentCompletion(s *Services, notifier *socket.Notifier) {
 	}
 	s.PaymentCompletion = completion
 	s.Payment.SetCompletionNotifier(completion)
+	s.Order.SetCompletionNotifier(completion) // đơn 0đ phụ huynh mua cho con
 	s.Coin.SetCompletionNotifier(completion)
 	s.Payment.SetCoinSweep(s.Coin.ReconcilePendingPurchases)
 }

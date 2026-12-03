@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
@@ -115,20 +116,22 @@ func livestreamJoinedKey(sessionID uuid.UUID) string {
 	return fmt.Sprintf("livestream:%s:joined", sessionID.String())
 }
 
+// Các sentinel uỷ quyền bên dưới là *apperr.KnownError dùng chung toàn tiến trình. Đừng gọi WithFields hay sửa
+// trường của chúng: làm vậy sẽ đổi lỗi cho mọi request. Muốn thêm chi tiết, tạo một KnownError mới từ sentinel.
 // ErrNotSessionMember: nguoi goi khong co quan he that voi phien livestream — khong phai host,
 // khong phai GV lop/instructor khoa, cung khong phai hoc sinh da enroll lop/khoa cua phien. La
 // loi UY QUYEN (403), dung sentinel de tang handler phan loai bang errors.Is thay vi so chuoi.
-var ErrNotSessionMember = errors.New("forbidden: not a member of this session")
+var ErrNotSessionMember = apperr.ForbiddenCode("NOT_SESSION_MEMBER", "forbidden: not a member of this session")
 
 // ErrCannotKickHost (V3-7, issue #58): chan da chinh host ra khoi phong — host la nguoi duy nhat
 // con quyen quan tri phien, da host di thi phien khong con ai quan tri duoc nua. La loi UY QUYEN
 // (403) chu khong phai loi du lieu (400).
-var ErrCannotKickHost = errors.New("forbidden: cannot kick the host of this session")
+var ErrCannotKickHost = apperr.ForbiddenCode("CANNOT_KICK_HOST", "forbidden: cannot kick the host of this session")
 
 // ErrParticipantKicked (F-5, issue #58 review vong 2): nguoi da bi kick khoi phien co goi lai
 // POST /:id/join — truoc day khong co gi ngan lai vi quan he DB (GV lop/hoc sinh lop) khong doi,
 // nen resolveJoinRole van cho qua va cap token moi.
-var ErrParticipantKicked = errors.New("forbidden: kicked from this session")
+var ErrParticipantKicked = apperr.ForbiddenCode("KICKED", "forbidden: kicked from this session")
 
 // ErrSessionNotFound (S4): EnsureSessionMember trả sentinel này khi phiên không tồn tại, để nơi gọi
 // (AssignmentService.isSessionMember) phân biệt bằng errors.Is thay vì so chuỗi thông điệp — đổi câu
@@ -138,7 +141,7 @@ var ErrSessionNotFound = errors.New("session not found")
 // ErrWhiteboardLocked (F-4, issue #58 review vong 2): bang trang dang bi khoa va nguoi goi khong
 // phai nguoi quan tri phien — dung cho SaveSnapshot (truoc day khong kiem khoa bang, hoc sinh ghi
 // de duoc snapshot ca khi GV da khoa).
-var ErrWhiteboardLocked = errors.New("forbidden: whiteboard is locked")
+var ErrWhiteboardLocked = apperr.ForbiddenCode("WHITEBOARD_LOCKED", "forbidden: whiteboard is locked")
 
 // ErrLivestreamInvalidInput / ErrLivestreamStateConflict (QA hồi quy B-10, B-21): lỗi đầu vào (400) và
 // thao tác sai trạng thái (409). Trước đây Create nuốt lỗi parse giờ và End/Start trả errors.New thô,

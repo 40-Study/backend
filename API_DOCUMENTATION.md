@@ -1328,10 +1328,11 @@ mức mua tối thiểu và phương thức thanh toán không nằm trong `elig
 
 Cả hai lỗi trả `{ "code": ..., "message": <câu tiếng Việt> }`.
 
-### Học phí phụ huynh: trả hộ đơn của con (Discord #8)
+### Học phí phụ huynh: mua cho con và trả hộ đơn của con (Discord #8)
 
-Phụ huynh **không tạo đơn** và vẫn bị `403 ERR_PARENT_CANNOT_PURCHASE` ở mọi route `/api/orders` (C6). Con tạo đơn như
-thường; phụ huynh xem và thanh toán hộ qua các route dưới (prefix `/api/parent/children/:id/orders`, cần đăng nhập). Không
+Phụ huynh vẫn bị `403 ERR_PARENT_CANNOT_PURCHASE` ở mọi route `/api/orders`, `/api/cart` (C6): không tự mua cho mình.
+Phụ huynh mua cho con bằng `POST /api/parent/children/:id/orders` (dưới), hoặc trả hộ đơn con tự tạo. Phụ huynh xem và
+thanh toán qua các route dưới (prefix `/api/parent/children/:id/orders`, cần đăng nhập). Không
 có luồng thanh toán riêng: các route gọi đúng logic `/orders/:id/payment-intent|payment-status|check-payment` với chủ đơn là
 con, nên mã chuyển khoản, hạn giữ đơn, đối soát ngân hàng và cấp quyền học khi khớp tiền giữ nguyên.
 
@@ -1341,6 +1342,7 @@ Envelope thành công `{ "message": "success", "data": ... }`. Thứ tự kiểm
 
 | Method | Path | Mô tả |
 |---|---|---|
+| POST | `/` | **Mua ngay cho con.** Header **`Idempotency-Key` bắt buộc**. Body `{ "course_ids": ["<uuid>"] (1–10), "class_selections"?: [{ "course_id", "class_id" }], "coupon_code"?, "note"? }`. `201`, `data` như chi tiết đơn + `payment_state`. Đơn 0đ hoàn tất ngay (con được ghi danh). Thanh toán tiếp bằng `/:orderId/payment-intent` |
 | GET | `/` `?status=&page=&limit=` | Đơn của con, mới nhất trước (`limit` tối đa 50). `data` cùng dạng `GET /orders/me` (`orders[]`, `total_count`, `page`, `limit`, `total_pages`), mỗi đơn thêm `payment_state` |
 | GET | `/:orderId` | Chi tiết đơn (như `GET /orders/:id`) + `payment_state` |
 | POST | `/:orderId/payment-intent` | Header **`Idempotency-Key` bắt buộc**; body `{ "payment_method": "qr_transfer" \| "bank_transfer" }`; `data` như `POST /orders/:id/payment-intent` (`payment_code`, `qr_content`, `bank_transfer_info`, `amount`, `expired_at`) |
@@ -1348,7 +1350,38 @@ Envelope thành công `{ "message": "success", "data": ... }`. Thứ tự kiểm
 | POST | `/:orderId/check-payment` | Phụ huynh bấm "Tôi đã chuyển khoản" (ghi nhận `transfer_reported_at` như chủ đơn) + `payment_state` |
 | GET | `/:orderId/receipt` | Biên lai PDF (`application/pdf`, `Content-Disposition: attachment; filename="bien-lai-<order_number>.pdf"`). Đơn chưa `completed` (kể cả đã hoàn tiền): `409 ERR_RECEIPT_NOT_AVAILABLE` |
 
-Biên lai chỉ ghi **Người thanh toán: <tên> (phụ huynh)** khi hệ thống đã ghi nhận một phụ huynh là người trả đơn: phụ huynh đó cấp mã chuyển khoản (gọi payment-intent lúc đơn còn pending) hoặc bấm check-payment. Ghi nhận lưu ở order_status_histories (	o_status = 'parent_payer', ctor = id phụ huynh). Không có ghi nhận (con tự cấp mã và tự trả) thì biên lai chỉ in **Người tải biên lai: <tên>**, không khẳng định ai đã trả.
+Biên lai chỉ ghi **Người thanh toán: <tên> (phụ huynh)** khi hệ thống đã ghi nhận một phụ huynh là người trả đơn (kể cả đơn phụ huynh mua cho con: người đặt đơn chưa chắc là người trả): phụ huynh đó cấp mã chuyển khoản (gọi payment-intent lúc đơn còn pending) hoặc bấm check-payment. Ghi nhận lưu ở order_status_histories (	o_status = 'parent_payer', ctor = id phụ huynh). Không có ghi nhận (con tự cấp mã và tự trả) thì biên lai chỉ in **Người tải biên lai: <tên>**, không khẳng định ai đã trả.
+
+**Mua cho con (`POST /`).** Đơn thuộc về con: `user_id = beneficiary_user_id = con`, cột `orders.buyer_id` = phụ huynh
+đặt đơn (đơn tự mua: `buyer_id = beneficiary_user_id = user_id`; cột NOT NULL, CHECK `beneficiary_user_id = user_id`). Vì
+vậy đơn hiện ở "Đơn hàng của tôi" của con, ghi danh và xếp lớp cho con, voucher xét theo con (đơn đầu tiên, lượt mỗi
+người), đối soát ngân hàng như đơn thường. Đơn trả về thêm `purchaser_id` (= `orders.buyer_id`, người đặt),
+`beneficiary_user_id`, `purchased_by_parent: true`; chi tiết đơn thêm `purchased_by { id, full_name, email }` (người
+đặt). Lưu ý: `buyer` (tên cũ) là **chủ đơn = người học**, không phải người đặt.
+Kiểm theo thứ tự: liên kết + `can_make_payments` (403 như trên); khoá theo lớp chưa chọn lớp `400 ERR_CLASS_REQUIRED`
+(`course_id`); lớp đầy/chưa mở `409 CLASS_FULL`/`CLASS_NOT_OPEN` như `/orders`; rồi trong transaction tạo đơn (khoá theo
+con): con đã học khoá `409 ERR_ALREADY_ENROLLED` (`course_id`); con đang có đơn chưa thanh toán chứa khoá
+`409 ERR_CHILD_ORDER_OPEN` (`order_id`, trả đơn đó thay vì tạo đơn mới) hoặc `409 ERR_PAYMENT_VERIFYING`; lớp trùng giờ
+(lịch lặp tuần hoặc buổi cụ thể từ hôm nay) với lớp con đang học, lớp đã chọn ở đơn mở khác của con, hoặc lớp khác trong
+cùng đơn `409 ERR_SCHEDULE_CONFLICT` (`course_id`, `class_id`, `conflict_class_id`, `conflict_class_name`); voucher:
+`400 ERR_COUPON_INVALID`, `400 ERR_VOUCHER_USAGE_LIMIT` (con hết lượt), voucher đơn đầu tiên như `/orders`. Gửi lại cùng
+`Idempotency-Key` trả lại đúng đơn đã tạo; key quá 128 ký tự `400 IDEMPOTENCY_KEY_INVALID`. Liên kết được kiểm lại khi cấp
+mã chuyển khoản (`403`) và khi ghi danh: tiền đã về mà liên kết đã gỡ thì con **vẫn được ghi danh** (không giữ tiền
+treo), đơn có dòng `order_status_histories.to_status = 'buyer_link_inactive'` để admin xử lý.
+
+Đơn phụ huynh tạo: con xem và thanh toán được (`/orders/:id/payment-intent`) nhưng **không huỷ** (`POST /orders/:id/cancel`
+của con: `403 ERR_ORDER_CREATED_BY_PARENT`) và không đổi giá (con mua lại cùng khoá mà không trả lại nguyên đơn được, vd giá đã đổi: `409
+ERR_ORDER_IN_PROGRESS` kèm `"created_by_parent": true`, message "Đơn này do phụ huynh tạo, nhờ phụ huynh huỷ nếu muốn
+tự mua.", đơn giữ nguyên). Phụ huynh **đã đặt đơn** huỷ bằng `POST /:orderId/cancel` (body tuỳ chọn
+`{ "reason" }`): `200 { order_id, status: "cancelled" }`; đơn con tự tạo hoặc phụ huynh khác đặt `403
+ERR_NOT_ORDER_PURCHASER`; đơn không phải của con `404`; đơn đã trả/đang đối chiếu như huỷ đơn thường (`409`), đơn không còn
+huỷ được `409 ERR_ORDER_NOT_CANCELLABLE`.
+
+Thông báo khi đơn hoàn tất (sau commit, qua cùng kênh socket `payment_status` + thông báo in-app `payment_success`,
+`reference_type = order`; mỗi người đúng một thông báo): đơn tự mua: chủ đơn + phụ huynh đã cấp mã trả hộ. Đơn phụ huynh
+mua: con nhận "Phụ huynh đã mua khoá học cho bạn"; phụ huynh đặt đơn và phụ huynh đã cấp mã (nếu khác) nhận "Thanh toán
+thành công", `data { order_id, child_id, parent_id }`. Đơn 0đ phụ huynh mua cũng báo như vậy ngay khi tạo.
+`GET /api/orders/admin`: đơn phụ huynh mua thêm `purchased_by_parent`, `purchaser_id`, `purchaser_email`.
 
 `payment_state`: `pending` (chưa thanh toán / đang chờ chuyển khoản), `success` (đã thanh toán; đơn hoàn tiền sau đó vẫn
 `success`, xem `status`), `failed` (huỷ, hết hạn, thất bại), `unknown` (chưa đối soát được: ở danh sách/chi tiết là đơn
@@ -1531,6 +1564,13 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 **Cửa sổ truy cập của người dạy thay**: mọi quyền cấp qua việc dạy thay chỉ có hiệu lực từ 24 giờ trước giờ bắt đầu tới 48 giờ sau giờ kết thúc của buổi mình dạy (giờ Việt Nam; hằng số `substituteAccessLead`/`substituteAccessGrace`), buổi đã huỷ không cấp gì; ngoài cửa sổ họ như người ngoài (404 ở lớp, `403 ATTENDANCE_READ_FORBIDDEN` ở điểm danh). Trong cửa sổ họ mở được chi tiết buổi, đọc/ghi điểm danh buổi đó, `GET /classes/:id` của lớp ở chế độ chỉ đọc (`can_manage=false`) và phòng livestream gắn với buổi (vào bằng vai `teacher`). Với phiên live gắn với buổi của mình họ có quyền điều hành như host RIÊNG phiên đó: `POST /livestream/:id/start` (chỉ từ 30 phút trước giờ hẹn, sớm hơn `409`), kết thúc, mute/kick, khoá bảng, duyệt chia sẻ màn hình, kiểm duyệt chat, token phòng có quyền quản trị; không sửa/xoá phiên, không quản trị lớp, không đụng phiên khác của lớp. Họ không được thêm vào `teacher_classes`. Duyệt/từ chối đơn xin nghỉ và chỉ định người dạy thay từ đơn chưa có API (backlog).
 
 **Trạng thái buổi cho phụ huynh**: lịch sắp tới và danh sách buổi của con dùng cùng trạng thái tính từ giờ như giảng viên (buổi hôm nay đã qua giờ kết thúc không còn nằm trong lịch sắp tới).
+
+### Lịch lớp theo khung chương trình (đề xuất, xác nhận, huỷ buổi dồn bài)
+
+- **Đề xuất lịch** `POST /api/schedule-proposals` (không lưu gì): `{ "class_id"?: uuid, "course_id"?: uuid, "start_date": "YYYY-MM-DD", "slots": [{ "day_of_week": 0..6 (0 = Chủ nhật), "start_time": "HH:MM", "end_time": "HH:MM", "room"?: string }], "lessons_per_session"?: 1 }` (chỉ hỗ trợ 1: mỗi buổi lưu một bài; gửi >1 thì `400 LESSONS_PER_SESSION_UNSUPPORTED`). Gửi đúng một trong `class_id` (lớp đã có; quyền người quản lý lớp) hoặc `course_id` (đang tạo lớp; chủ khoá hoặc admin). Bài của khoá xếp theo `display_order` của chương rồi của bài; số buổi = số bài; buổi N dạy bài N; các buổi xếp theo lịch tuần kể từ `start_date` (gồm cả ngày đó); không trừ ngày lễ. `200 { data: { course_id, class_id?, start_date, end_date, lesson_count, lessons_per_session, session_count, slots[], sessions: [{ session_number, date, day_of_week, start_time, end_time, room?, lesson_id, lesson_title, section_id, lessons: [{ id, title, section_id, section_title }], conflict }] } }`. `conflict`: trùng giờ một buổi chưa huỷ (của lớp chưa xoá) của lớp hoặc của giảng viên lớp khi gửi `class_id`; của chính người gọi (người sẽ tạo và dạy lớp) khi gửi `course_id`. Lỗi: `400 SCHEDULE_PROPOSAL_TARGET` (gửi cả hai hoặc không gửi id nào), `400 SCHEDULE_DATE_IN_PAST` (trước hôm nay giờ Việt Nam), `400 WEEKLY_SLOTS_OVERLAP` (hai khung cùng thứ giao nhau), `400 INVALID_DAY_OF_WEEK`, `400` giờ kết thúc không sau giờ bắt đầu, `400 Validation failed` (thiếu `slots`, quá 14 khung), `403` không phải chủ khoá / không quản lý lớp, `404` lớp không xem được, `422 COURSE_NOT_COHORT` (khoá tự học không có lớp), `422 COURSE_HAS_NO_LESSONS`, `422 CLASS_WITHOUT_COURSE`.
+- **Xác nhận lịch** `POST /api/classes/:classId/schedule-plan` (người quản lý lớp: giảng viên lớp, chủ khoá, người tạo lớp, admin): `{ "start_date", "slots": [...như trên], "sessions": [{ "date", "start_time", "end_time", "lesson_id"?: uuid, "room"?: string }] (1..500) }`, thường là `sessions` của bản đề xuất mà giảng viên đã sửa ngày, giờ hoặc bài. Trong MỘT transaction (dưới khoá tạo buổi của lớp): tạo lịch tuần từ `slots` với `materialized: true` (mọi buổi đã sinh sẵn: thời khoá biểu `GET /me/timetable?sessions_from&sessions_to` báo mọi ngày lặp không có buổi chưa huỷ của lịch đó, như buổi đã dời ngày/giờ hay khung bị bỏ qua khi tìm buổi bù, trong `cancelled_occurrences`, nên lịch không vẽ buổi "ma"; buổi kế tiếp của lớp cũng không suy từ lịch này) (`effective_from = start_date`, `effective_until` = ngày buổi cuối), tạo các buổi theo thứ tự thời gian với `session_number` 1..N, buổi đúng thứ + giờ của một khung thì mang `schedule_id` của khung đó, gắn `lesson_id`/`section_id`; đặt `start_date`/`end_date` của lớp theo buổi đầu/cuối. Bất kỳ lỗi nào thì không lưu gì. `201 { data: { class_id, start_date, end_date, session_count, schedules: [lịch tuần], sessions: [buổi] } }`. Lỗi của một buổi có thêm `index` (vị trí trong `sessions[]` của request) để client tô đúng dòng: `409 SESSION_OVERLAP` (trùng giờ với buổi của lớp, của giảng viên lớp, hoặc hai buổi trong chính bản xác nhận), `400 LESSON_NOT_IN_COURSE` (bài không thuộc khoá của lớp), `400 DUPLICATE_SESSION_LESSON` (một bài gắn hai buổi), `400 SCHEDULE_DATE_IN_PAST` (buổi trước lúc này theo giờ Việt Nam, kể cả hôm nay đã qua giờ bắt đầu, hoặc trước `start_date`), `400 SESSION_TIME_ORDER`, `400 INVALID_DATE`. Lỗi khác: `409 CLASS_SCHEDULE_EXISTS` (lớp đã có lịch tuần đang hoạt động còn hiệu lực từ hôm nay, lịch đã hết hạn không tính, hoặc buổi chưa huỷ từ hôm nay), `422 COURSE_NOT_COHORT`, `403`/`404` như các route ghi khác của lớp, `409 CLASS_ARCHIVED`.
+- **Buổi gắn bài**: `class_sessions.lesson_id`, `class_sessions.section_id` (null được, khoá ngoại tới `lessons`/`sections`, `ON DELETE SET NULL`), `class_sessions.makeup_for_session_id` (buổi bù cho buổi đã huỷ đó), `class_schedules.materialized`. `GET /api/classes/:classId/sessions[/:id]`, phản hồi tạo/sửa buổi: thêm `lesson_id`, `lesson_title`, `section_id` (theo chương hiện tại của bài), `makeup_for_session_id` (không có khi trống). Lịch tuần trả thêm `materialized`. `POST /api/classes/:classId/schedules` (tạo lịch tuần tay) chạy dưới cùng khoá của lớp với "Xác nhận lịch".
+- **Huỷ buổi có bài** (`DELETE /api/classes/:classId/sessions/:id` hoặc `PUT` với `status: "cancelled"`, cùng luật R4): trong một transaction dưới khoá của lớp, buổi được đọc lại `FOR UPDATE` (đã huỷ, do huỷ đồng thời hay bấm hai lần, thì không làm gì thêm) và chỉ các cột đổi được ghi. Bài của buổi huỷ và của các buổi có bài phía sau lùi sang buổi có bài kế tiếp; buổi huỷ không giữ bài (`lesson_id` null); bài cuối sang một **buổi bù** thêm ở cuối lịch: khung giờ tuần đầu tiên còn trống, không trước lúc này (giờ Việt Nam), sau buổi chưa huỷ muộn nhất, không trùng buổi của lớp hay của giảng viên lớp và không rơi vào khung đã huỷ có chủ ý (buổi huỷ của lịch đó, hoặc buổi huỷ bất kỳ của lớp giao giờ cùng ngày); lớp không có lịch tuần thì cùng thứ, cùng giờ với buổi cuối ở các tuần sau. Buổi bù có `notes` "Buổi bù cho buổi N ngày dd/mm/yyyy"; `end_date` của lớp và `effective_until` của lịch tuần lùi tới ngày buổi bù. Sau khi lưu: thông báo in-app `lesson_reminder` "Buổi học đã huỷ" cho giảng viên lớp và giảng viên dạy thay của buổi huỷ và các buổi nhận bài mới (`reference_type: "teacher_schedule"`), học viên đang học (`reference_type: "student_schedule"`), và phụ huynh đã liên kết (status active) của học viên (`reference_type: "child_schedule"`, `reference_id` = id học viên), trừ người vừa huỷ. `DELETE` trả thêm `data: { cancelled_session_id, shifted_sessions, makeup_session?, class_end_date? }`; body `{ "cancel_reason" }` không bắt buộc (DELETE không body, không Content-Type được nhận; trước đây trả `400 Invalid request body`). Không tìm được khung trống trong 6 tháng: `409 MAKEUP_SLOT_NOT_FOUND`, buổi chưa bị huỷ. Huỷ buổi không gắn bài: như cũ (không dồn, không buổi bù). Sau khi lưu, phòng live theo buổi được đồng bộ cho buổi huỷ (đóng phòng), các buổi nhận bài mới và buổi bù. Huỷ lại buổi đã huỷ (kể cả buổi đã qua giờ) trả `200` và không dồn bài lần nữa. Mở lại (`PUT status` khác `cancelled`) buổi đã huỷ có buổi bù: `409 SESSION_LESSONS_SHIFTED` (bài đã lùi sang buổi khác; thêm buổi mới thay vì mở lại).
 
 ### QA5 contract notes (backend-qa5)
 

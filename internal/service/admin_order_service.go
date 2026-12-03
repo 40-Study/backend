@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -83,6 +84,7 @@ func (s *AdminOrderService) ListOrders(ctx context.Context, filter repository.Ad
 
 	// Một truy vấn cho cả trang (không N+1): các khoản tiền về muộn của mọi đơn trong trang.
 	lateSummaries := lateRefundSummaries(s.orderRepo.TxDB(), orders)
+	purchasers := purchaserEmails(s.orderRepo.TxDB(), orders)
 	items := make([]dto.AdminOrderListItem, 0, len(orders))
 	for _, order := range orders {
 		itemBriefs := make([]dto.AdminOrderItemBrief, 0, len(order.Items))
@@ -111,6 +113,11 @@ func (s *AdminOrderService) ListOrders(ctx context.Context, filter repository.Ad
 			LateRefundedAt: lateRefundedAt,
 			LateRefunds:    lateRefundDTO(lateSummary),
 		})
+		if order.BoughtForSomeoneElse() {
+			last := &items[len(items)-1]
+			buyerID := order.BuyerID
+			last.PurchasedByParent, last.PurchaserID, last.PurchaserEmail = true, &buyerID, purchasers[buyerID]
+		}
 	}
 
 	totalPages := int(total) / limit
@@ -468,4 +475,31 @@ func calculateSuccessRate(completed, failed, cancelled, expired int64) float64 {
 		return 0
 	}
 	return float64(completed) / float64(denom) * 100
+}
+
+// purchaserEmails: email người đặt của các đơn phụ huynh mua cho con trong trang (một truy vấn, không N+1). Lỗi chỉ
+// làm thiếu email, không làm hỏng danh sách.
+func purchaserEmails(db *gorm.DB, orders []model.Order) map[uuid.UUID]string {
+	out := map[uuid.UUID]string{}
+	var ids []uuid.UUID
+	for _, o := range orders {
+		if o.BoughtForSomeoneElse() {
+			ids = append(ids, o.BuyerID)
+		}
+	}
+	if len(ids) == 0 || db == nil {
+		return out
+	}
+	var rows []struct {
+		ID    uuid.UUID
+		Email string
+	}
+	if err := db.Unscoped().Model(&model.User{}).Select("id", "email").Where("id IN ?", ids).Scan(&rows).Error; err != nil {
+		log.Printf("[AdminOrder] đọc email người đặt: %v", err)
+		return out
+	}
+	for _, r := range rows {
+		out[r.ID] = r.Email
+	}
+	return out
 }
