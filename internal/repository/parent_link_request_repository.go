@@ -187,6 +187,11 @@ func (r *ParentLinkRequestRepository) SaveRelation(ctx context.Context, rel *mod
 	return r.db.WithContext(ctx).Save(rel).Error
 }
 
+// UpdateRelationViewPermissions ghi các cờ can_view_* được truyền vào (chỉ những cột có trong map).
+func (r *ParentLinkRequestRepository) UpdateRelationViewPermissions(ctx context.Context, id uuid.UUID, flags map[string]interface{}) error {
+	return r.db.WithContext(ctx).Model(&model.ParentStudentRelation{}).Where("id = ?", id).Updates(flags).Error
+}
+
 // RevokeRelation đặt quan hệ về 'revoked', ghi ai huỷ và lúc nào.
 func (r *ParentLinkRequestRepository) RevokeRelation(ctx context.Context, id uuid.UUID, by string, at time.Time) error {
 	return r.db.WithContext(ctx).Model(&model.ParentStudentRelation{}).Where("id = ?", id).

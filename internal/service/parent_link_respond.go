@@ -110,13 +110,74 @@ func (s *ParentLinkService) ListLinkedParents(ctx context.Context, studentID uui
 		if rel.Parent == nil {
 			continue
 		}
-		out = append(out, dto.LinkedParentDto{
-			LinkUserDto:  toLinkUserDto(rel.Parent),
-			Relationship: rel.Relationship,
-			LinkedAt:     utils.FormatTimestampPtr(rel.ConfirmedAt),
-		})
+		out = append(out, toLinkedParentDto(&rel, rel.Parent))
 	}
 	return out, nil
+}
+
+func toLinkedParentDto(rel *model.ParentStudentRelation, parent *model.User) dto.LinkedParentDto {
+	return dto.LinkedParentDto{
+		LinkUserDto:       toLinkUserDto(parent),
+		Relationship:      rel.Relationship,
+		LinkedAt:          utils.FormatTimestampPtr(rel.ConfirmedAt),
+		CanViewProgress:   rel.CanViewProgress,
+		CanViewGrades:     rel.CanViewGrades,
+		CanViewAttendance: rel.CanViewAttendance,
+	}
+}
+
+// UpdateParentPermissions — học sinh bật/tắt quyền xem (tiến độ, điểm số, chuyên cần) của MỘT phụ
+// huynh đang liên kết với mình. Quan hệ được tra theo cặp (parentID, studentID = người gọi), nên
+// chỉ chính học sinh của liên kết mới đổi được: phụ huynh hay học sinh khác gọi sẽ không khớp cặp
+// nào và nhận 404 như thể liên kết không tồn tại. Liên kết chưa/không còn active cũng 404.
+// Trường nil trong req giữ nguyên giá trị cũ.
+func (s *ParentLinkService) UpdateParentPermissions(ctx context.Context, studentID, parentID uuid.UUID, req dto.UpdateParentPermissionsDto) (*dto.LinkedParentDto, error) {
+	if req.IsEmpty() {
+		return nil, errLinkNoPermissionGiven
+	}
+	var out dto.LinkedParentDto
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		r := s.repo(tx)
+		if err := r.LockKey(ctx, pairLockKey(parentID, studentID)); err != nil {
+			return err
+		}
+		rel, err := r.FindRelationForUpdate(ctx, parentID, studentID)
+		if err != nil {
+			return err
+		}
+		if rel == nil || rel.Status != model.ParentStudentStatusActive {
+			return errLinkNotFound
+		}
+		parent, err := r.FindUserByID(ctx, parentID)
+		if err != nil {
+			return err
+		}
+		if parent == nil {
+			return errLinkNotFound
+		}
+		flags := map[string]interface{}{}
+		if req.CanViewProgress != nil {
+			rel.CanViewProgress = *req.CanViewProgress
+			flags["can_view_progress"] = rel.CanViewProgress
+		}
+		if req.CanViewGrades != nil {
+			rel.CanViewGrades = *req.CanViewGrades
+			flags["can_view_grades"] = rel.CanViewGrades
+		}
+		if req.CanViewAttendance != nil {
+			rel.CanViewAttendance = *req.CanViewAttendance
+			flags["can_view_attendance"] = rel.CanViewAttendance
+		}
+		if err := r.UpdateRelationViewPermissions(ctx, rel.ID, flags); err != nil {
+			return err
+		}
+		out = toLinkedParentDto(rel, parent)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // UnlinkByParent — phụ huynh huỷ liên kết với con. Sau lệnh này verifyParentChildRelation của

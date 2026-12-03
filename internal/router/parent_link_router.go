@@ -40,4 +40,5 @@ func SetupParentLinkRoutes(api fiber.Router, cfg *config.Config, h *handler.Pare
 	family.Post("/link-requests/:id/respond", h.Respond)
 	family.Get("/parents", h.ListLinkedParents)
 	family.Delete("/parents/:id", h.UnlinkParent)
+	family.Patch("/parents/:id/permissions", h.UpdateParentPermissions)
 }

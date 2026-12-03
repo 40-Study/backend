@@ -39,9 +39,26 @@ type ParentLinkRequestDto struct {
 	Student      *LinkUserDto `json:"student,omitempty"`
 }
 
-// LinkedParentDto — phụ huynh đang liên kết với học sinh (để học sinh xem và huỷ liên kết).
+// LinkedParentDto — phụ huynh đang liên kết với học sinh (để học sinh xem, bật/tắt quyền xem và huỷ
+// liên kết). Ba cờ can_view_* là quyền xem hiện tại của phụ huynh đó với dữ liệu của học sinh.
 type LinkedParentDto struct {
 	LinkUserDto
-	Relationship string  `json:"relationship"`
-	LinkedAt     *string `json:"linked_at,omitempty"`
+	Relationship      string  `json:"relationship"`
+	LinkedAt          *string `json:"linked_at,omitempty"`
+	CanViewProgress   bool    `json:"can_view_progress"`
+	CanViewGrades     bool    `json:"can_view_grades"`
+	CanViewAttendance bool    `json:"can_view_attendance"`
+}
+
+// UpdateParentPermissionsDto — body PATCH /family/parents/:id/permissions (học sinh bật/tắt quyền
+// xem của một phụ huynh). Trường bỏ trống giữ nguyên giá trị cũ; phải có ít nhất một trường.
+type UpdateParentPermissionsDto struct {
+	CanViewProgress   *bool `json:"can_view_progress,omitempty"`
+	CanViewGrades     *bool `json:"can_view_grades,omitempty"`
+	CanViewAttendance *bool `json:"can_view_attendance,omitempty"`
+}
+
+// IsEmpty: body không đổi quyền nào.
+func (d UpdateParentPermissionsDto) IsEmpty() bool {
+	return d.CanViewProgress == nil && d.CanViewGrades == nil && d.CanViewAttendance == nil
 }
