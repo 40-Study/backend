@@ -61,7 +61,9 @@ type LivestreamServiceInterface interface {
 }
 
 type LivestreamService struct {
-	repo            repository.LivestreamRepositoryInterface
+	repo repository.LivestreamRepositoryInterface
+	// classRooms: job phòng buổi học (SetClassSessionRooms); nil = không gắn buổi học.
+	classRooms      classSessionRoomBinder
 	participantRepo repository.ParticipantRepositoryInterface
 	analyticsRepo   repository.AnalyticsRepositoryInterface
 	classRepo       repository.ClassRepositoryInterface
@@ -414,6 +416,12 @@ func (s *LivestreamService) Create(ctx context.Context, hostID uuid.UUID, req dt
 		session.Location = &req.Location
 	}
 
+	// Live của lớp trùng một buổi học (chỉ định qua class_session_id, hoặc trùng giờ): dùng phòng của buổi học, không mở
+	// phòng thứ hai. Job phòng buổi học mở phòng ở T-15 và gửi thông báo "phòng đã mở", nên không xếp nhắc riêng.
+	if bound, handled, err := s.bindToClassSession(ctx, classID, req.ClassSessionID, session); err != nil || handled {
+		return bound, err
+	}
+
 	if err := s.repo.Create(ctx, session); err != nil {
 		return nil, err
 	}
@@ -623,6 +631,10 @@ func (s *LivestreamService) Start(ctx context.Context, userID uuid.UUID, isAdmin
 	if err != nil {
 		return nil, err
 	}
+	// Buổi có lịch chỉ bắt đầu được trong khung phòng [T - 15 phút, E + 15 phút), cho mọi vai trò.
+	if err := checkRoomWindow(session, time.Now()); err != nil {
+		return nil, err
+	}
 	// Người dạy thay chỉ bắt đầu được trong khung giờ vào sớm của host (checkJoinable); host/quản trị giữ nguyên như trước.
 	if viaSubstitute {
 		if err := s.checkSubstituteStartWindow(ctx, session, userID, time.Now()); err != nil {
@@ -659,6 +671,10 @@ func (s *LivestreamService) startAsSystemAt(ctx context.Context, id uuid.UUID, n
 	if session.ScheduledAt != nil && now.Before(session.ScheduledAt.Add(-asynq_queue.AutoOpenRoomBefore)) {
 		return session, nil
 	}
+	// Task/lượt quét cũ chạy sau mốc đóng phòng không bao giờ mở lại phòng.
+	if session.RoomClosed(now) {
+		return session, nil
+	}
 	return s.startSession(ctx, session)
 }
 
@@ -689,7 +705,16 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 		return nil, err
 	}
 
-	return s.repo.GetByID(ctx, session.ID)
+	started, err := s.repo.GetByID(ctx, session.ID)
+	if err != nil {
+		return nil, err
+	}
+	// StartSession chỉ đổi hàng còn "scheduled": buổi vừa bị kết thúc/huỷ/xoá giữa chừng thì không để lại phòng mồ côi.
+	if started == nil || started.Status != model.LivestreamStatusLive {
+		_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+		return nil, fmt.Errorf("%w: buổi học đã kết thúc hoặc bị huỷ", ErrLivestreamStateConflict)
+	}
+	return started, nil
 }
 
 func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin bool, id uuid.UUID) (*model.LivestreamSession, error) {
@@ -959,8 +984,15 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		}
 	}
 
-	// Phiên đã kết thúc/huỷ không cấp token; chưa live chỉ vào sớm trong khung giờ (host 30 phút, người khác 10 phút).
-	if err := checkJoinable(session, userID == session.HostID, time.Now()); err != nil {
+	// Phiên đã kết thúc/huỷ không cấp token; chưa live chỉ vào được từ 15 phút trước giờ hẹn (mọi vai trò).
+	now := time.Now()
+	if err := checkJoinable(session, userID == session.HostID, now); err != nil {
+		return nil, err
+	}
+	// Buổi lẻ (không gắn buổi học) đóng cứng ở E + 15 phút kể cả khi job đóng phòng chạy trễ; token cấp ra hết hạn đúng
+	// mốc đó. Buổi gắn buổi học do job của buổi học quản (có hoãn đóng khi host còn trong phòng).
+	tokenTTL, err := s.oneOffJoinTTL(ctx, session, now)
+	if err != nil {
 		return nil, err
 	}
 
@@ -1005,6 +1037,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 			CanPublish:     ptrBool(canPublish),
 			CanSubscribe:   ptrBool(canSubscribe),
 			CanPublishData: ptrBool(canPublishData),
+			ValidFor:       tokenTTL,
 		})
 		if err != nil {
 			return nil, err
@@ -1038,6 +1071,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		CanPublish:     ptrBool(canPublish),
 		CanSubscribe:   ptrBool(canSubscribe),
 		CanPublishData: ptrBool(canPublishData),
+		ValidFor:       tokenTTL,
 	})
 	if err != nil {
 		return nil, err
@@ -1285,11 +1319,9 @@ func (s *LivestreamService) StopScreenShare(ctx context.Context, actorID uuid.UU
 // buổi (host) — họ vẫn Start được nên giữ "scheduled", và is_overdue=true ở cả hai để UI đánh dấu quá giờ. Giữ khớp với
 // bộ lọc ?status= ở repository (livestreamStatusCondition).
 func (s *LivestreamService) responseFor(session model.LivestreamSession, viewerID uuid.UUID) dto.LivestreamResponseDTO {
-	out := s.toResponseDTO(session)
-	if out.IsOverdue && session.HostID == viewerID {
-		out.Status = string(session.Status)
-	}
-	return out
+	// Chủ buổi KHÔNG còn được giữ "scheduled" sau mốc đóng phòng: buổi không bắt đầu được nữa (xem EffectiveStatus).
+	_ = viewerID
+	return s.toResponseDTO(session)
 }
 
 func (s *LivestreamService) toResponseDTO(session model.LivestreamSession) dto.LivestreamResponseDTO {

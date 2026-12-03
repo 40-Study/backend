@@ -71,6 +71,9 @@ func TestOneOffClassSessionGetsAutoRoomAndStudentJoins_Postgres(t *testing.T) {
 			if e.LivestreamSessionID == nil || *e.LivestreamSessionID != live.ID || e.LivestreamStatus == nil || *e.LivestreamStatus != "live" {
 				t.Fatalf("mục lịch của học viên phải có phòng live: %+v", e)
 			}
+			if e.Notes == nil || *e.Notes != "Buổi bù" {
+				t.Fatalf("mục lịch mang ghi chú của buổi (địa điểm/mô tả giảng viên nhập): %v", e.Notes)
+			}
 		}
 	}
 	if !found {

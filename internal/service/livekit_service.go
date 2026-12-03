@@ -46,7 +46,8 @@ func NewLivekitService(cfg *config.Config) *LivekitService {
 	s := &LivekitService{
 		apiKey:    cfg.LivekitAPIKey,
 		apiSecret: cfg.LivekitAPISecret,
-		host:      fmt.Sprintf("http://%s:%s", cfg.LivekitNodeIP, cfg.LivekitNodePort),
+		// Cùng địa chỉ với phép thử lúc khởi động (bỏ khoảng trắng thừa, IPv6 trong ngoặc vuông).
+		host: "http://" + livekitAdminAddr(cfg),
 	}
 	missing := livekitMissingConfig(cfg)
 	s.configured = len(missing) == 0
@@ -180,7 +181,11 @@ func (s *LivekitService) CreateJoinToken(ctx context.Context, roomName string, r
 	// F-5 (issue #58 review vòng 2): 24h cũ là dư thừa so với một buổi học và làm token của
 	// người bị kick sống quá lâu — RemoveParticipant chỉ ngắt kết nối, không thu hồi được JWT đã
 	// ký, nên hạ TTL xuống độ dài một buổi học là lớp phòng thủ duy nhất còn lại phía server.
-	at.SetValidFor(4 * time.Hour)
+	validFor := 4 * time.Hour
+	if req.ValidFor > 0 && req.ValidFor < validFor {
+		validFor = req.ValidFor
+	}
+	at.SetValidFor(validFor)
 	at.SetVideoGrant(grant)
 	return at.ToJWT()
 }

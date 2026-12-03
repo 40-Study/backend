@@ -789,6 +789,24 @@ Khi `MINIO_PUBLIC_ENDPOINT` được cấu hình, host trong `url` là endpoint 
 - `started_at` - Giờ thực tế bắt đầu
 - `ended_at` - Giờ kết thúc
 
+**Khung phòng và vòng đời tự động (12/2026).** Buổi có `scheduled_at` (T) có khung phòng `[T - 15 phút, E + 15 phút)`, E =
+`scheduled_end_at` hoặc T + 1 giờ, tính lại từ lịch đang lưu mỗi lần:
+- `POST /:id/start` ngoài khung trả `409` (trước T-15: chưa tới giờ mở phòng; từ E+15: phòng đã đóng), mọi vai trò kể cả
+  host. `POST /:id/join` chỉ từ T-15 cho mọi vai trò (trước đây host 30 phút). Buổi lẻ (không gắn buổi học) từ E+15 trả
+  `409 SESSION_ENDED` dù job chưa chạy, và token cấp ra hết hạn đúng E+15 (token cũ không vào lại được sau khi đóng).
+- Job `one_off_livestream_lifecycle_sweep` (30 giây, chạy được nhiều instance) cho buổi lẻ: đóng trước — `scheduled`/`live`
+  tới E+15 thành `ended` (đóng cứng, dừng ghi hình, xoá phòng LiveKit, ngắt mọi người); dọn phòng LiveKit thất bại thì thử
+  lại (cột `room_closed_at`); rồi mở — `scheduled` trong khung được mở phòng (một `room_name` cố định), LiveKit lỗi thì lượt
+  sau thử lại. Buổi đã kết thúc/huỷ không bao giờ mở lại. Phiên gắn buổi học vẫn do job phòng buổi học quản.
+- Sau E+15 `status` trả ra là `ended` (kèm `is_overdue=true` nếu chưa từng bắt đầu) cho MỌI người xem, kể cả chủ buổi
+  (trước đây chủ buổi vẫn thấy `scheduled`); bộ lọc `?status=` cùng định nghĩa.
+
+**`POST /api/livestream` nhận `class_session_id` (uuid, tuỳ chọn).** Có thì buổi live là phòng của buổi học đó: buổi phải
+thuộc `class_id` (`400` nếu không), chưa huỷ/kết thúc và chưa quá giờ kết thúc + 15 phút (`409`), không tồn tại `404`.
+Buổi đã có phòng thì trả lại phòng đó (không tạo phiên thứ hai); chưa có thì tạo phiên theo giờ của buổi và gắn vào buổi,
+job phòng buổi học mở phòng ở T-15 và gửi một thông báo "phòng đã mở". Không có `class_session_id` mà giờ live trùng một
+buổi sắp/đang diễn ra của lớp thì cũng gắn vào buổi đó như trên.
+
 **Bảo mật (issue #58, vá 2026-09-15):** danh tính người gọi cho MỌI endpoint ở trên lấy từ
 access token (`extractUserID`), không bao giờ từ body/URL. Các trường sau đã bị XÓA khỏi
 request body và bị Fiber bỏ qua lặng lẽ nếu client vẫn gửi — **không phải lỗi, không đổi status
@@ -1561,7 +1579,7 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 
 **Một giảng viên chính mỗi lớp**: `teacher_classes.role = 'primary'` tối đa một dòng mỗi lớp (service kiểm + unique index một phần `uq_teacher_classes_one_primary`; lúc migrate nếu dữ liệu cũ còn lớp có nhiều giảng viên chính thì bỏ qua index và ghi log, không sửa dòng nào). `POST /classes/:id/teachers` không nêu `role`: `primary` nếu lớp chưa có, ngược lại `assistant` (trước đây luôn `primary`). `role: primary` khi lớp đã có: `409 PRIMARY_TEACHER_EXISTS` (lớp cá nhân: `409 PERSONAL_CLASS_ASSISTANT_ONLY`; lớp cá nhân chỉ thêm trợ giảng). Đổi giảng viên chính: `PUT /api/classes/:id/teachers/:teacherId` `{ "role": "primary" }` hoán vai với giảng viên chính cũ trong một transaction (lớp cá nhân `409 PERSONAL_CLASS_ASSISTANT_ONLY`; hạ người chính duy nhất xuống `assistant`, hay gỡ người đó khi lớp còn giảng viên khác: `409 PRIMARY_TEACHER_REQUIRED`). Luồng đơn/duyệt phân công lớp tổ chức chưa có.
 
-**Cửa sổ truy cập của người dạy thay**: mọi quyền cấp qua việc dạy thay chỉ có hiệu lực từ 24 giờ trước giờ bắt đầu tới 48 giờ sau giờ kết thúc của buổi mình dạy (giờ Việt Nam; hằng số `substituteAccessLead`/`substituteAccessGrace`), buổi đã huỷ không cấp gì; ngoài cửa sổ họ như người ngoài (404 ở lớp, `403 ATTENDANCE_READ_FORBIDDEN` ở điểm danh). Trong cửa sổ họ mở được chi tiết buổi, đọc/ghi điểm danh buổi đó, `GET /classes/:id` của lớp ở chế độ chỉ đọc (`can_manage=false`) và phòng livestream gắn với buổi (vào bằng vai `teacher`). Với phiên live gắn với buổi của mình họ có quyền điều hành như host RIÊNG phiên đó: `POST /livestream/:id/start` (chỉ từ 30 phút trước giờ hẹn, sớm hơn `409`), kết thúc, mute/kick, khoá bảng, duyệt chia sẻ màn hình, kiểm duyệt chat, token phòng có quyền quản trị; không sửa/xoá phiên, không quản trị lớp, không đụng phiên khác của lớp. Họ không được thêm vào `teacher_classes`. Duyệt/từ chối đơn xin nghỉ và chỉ định người dạy thay từ đơn chưa có API (backlog).
+**Cửa sổ truy cập của người dạy thay**: mọi quyền cấp qua việc dạy thay chỉ có hiệu lực từ 24 giờ trước giờ bắt đầu tới 48 giờ sau giờ kết thúc của buổi mình dạy (giờ Việt Nam; hằng số `substituteAccessLead`/`substituteAccessGrace`), buổi đã huỷ không cấp gì; ngoài cửa sổ họ như người ngoài (404 ở lớp, `403 ATTENDANCE_READ_FORBIDDEN` ở điểm danh). Trong cửa sổ họ mở được chi tiết buổi, đọc/ghi điểm danh buổi đó, `GET /classes/:id` của lớp ở chế độ chỉ đọc (`can_manage=false`) và phòng livestream gắn với buổi (vào bằng vai `teacher`). Với phiên live gắn với buổi của mình họ có quyền điều hành như host RIÊNG phiên đó: `POST /livestream/:id/start` (chỉ từ 15 phút trước giờ hẹn, sớm hơn `409`), kết thúc, mute/kick, khoá bảng, duyệt chia sẻ màn hình, kiểm duyệt chat, token phòng có quyền quản trị; không sửa/xoá phiên, không quản trị lớp, không đụng phiên khác của lớp. Họ không được thêm vào `teacher_classes`. Duyệt/từ chối đơn xin nghỉ và chỉ định người dạy thay từ đơn chưa có API (backlog).
 
 **Trạng thái buổi cho phụ huynh**: lịch sắp tới và danh sách buổi của con dùng cùng trạng thái tính từ giờ như giảng viên (buổi hôm nay đã qua giờ kết thúc không còn nằm trong lịch sắp tới).
 
@@ -1594,6 +1612,8 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
   - **Dời/huỷ buổi** (`PUT` / `DELETE` buổi học) khi buổi đã có phòng (chỉ khi đổi ngày/giờ/trạng thái; sửa ghi chú, chủ đề thì không đụng phòng, và chỉ ghi đúng các cột được sửa nên không xoá phòng đã gắn): dời mà giờ mới vẫn trong khung mở thì phòng dời theo; dời ra ngoài khung thì phòng cũ đóng (`ended`) + bỏ gắn, job tạo phòng mới lúc T-15 của giờ mới; huỷ buổi thì phòng đóng (`ended`), không gửi thêm thông báo nào; phòng đã đóng mà buổi vừa mở lại sau huỷ hoặc thật sự dời giờ (chưa hết giờ) thì bỏ gắn để job tạo phòng mới; buổi chốt `completed` hay sửa trạng thái khác giữ phòng đã đóng (còn trỏ tới bản ghi).
   - Phiên live tạo tay cũng tự mở lúc **T-15** (trước là T-5); học viên vào phòng chưa live từ **15 phút** trước giờ hẹn (trước là 10).
 - Mục **buổi cụ thể** của `GET /api/me/timetable?sessions_from=&sessions_to=` thêm `livestream_session_id` (phiên live gắn với buổi) và `livestream_status` (trạng thái hiệu lực của phiên: `scheduled` | `live` | `ended` | `cancelled`). Buổi chưa có phiên (hoặc phiên đã xoá) và mục lịch lặp: cả hai vắng.
+- Mục **buổi cụ thể** của thời khoá biểu còn có `notes` (ghi chú của buổi: mô tả, "Địa điểm: ..." giảng viên nhập khi thêm buổi lẻ/buổi bù); vắng khi không có và ở mục lịch lặp.
+- Tạo buổi lẻ/buổi bù (`POST /api/classes/:classId/sessions`) và dời buổi (`PUT .../sessions/:id`) còn trả `409` trùng giờ khi giao giờ với một buổi của lịch lặp tuần CHƯA sinh thành buổi (lịch đang bật, chưa "Xác nhận lịch", đúng thứ và trong hiệu lực, ngày đó chưa có buổi của lịch kể cả buổi đã huỷ), cùng phạm vi lớp/giảng viên như buổi đã sinh. Sinh buổi từ chính lịch lặp không bị ảnh hưởng.
 - **R4** `DELETE /api/classes/:id/sessions/:sessionId`: buổi đã tới giờ bắt đầu (`date` + `start_time`, giờ Việt Nam) trả `422 { "code": "ERR_SESSION_ALREADY_STARTED", "message": "Buổi học đã bắt đầu hoặc đã diễn ra nên không thể huỷ." }`, buổi không đổi trạng thái.
 
 ### QA6 contract notes (backend-qa6)
