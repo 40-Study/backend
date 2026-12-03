@@ -55,6 +55,7 @@ const (
 	OAuthErrProvider            = "provider_error"
 	OAuthErrAccountNotVerified  = "account_not_verified"
 	OAuthErrEmailRequired       = "email_required"
+	OAuthErrEmailUnverified     = "email_unverified"
 	OAuthErrAccountDisabled     = "account_disabled"
 	OAuthErrServer              = "server_error"
 )

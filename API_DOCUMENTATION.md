@@ -2300,8 +2300,16 @@ Trước đây callback OAuth luôn redirect về web (`FRONTEND_URL/oauth/callb
 đăng nhập. Nay app có luồng riêng theo OAuth 2.0 cho app native (RFC 8252) + PKCE (RFC 7636). **Luồng web không đổi.**
 
 **Cấu hình backend:** `MOBILE_OAUTH_REDIRECT_URIS` (cách nhau bằng dấu phẩy, so khớp chính xác). Mặc định
-`com.duong.fortystudy://oauth/callback`. App phải đăng ký scheme này (Android intent-filter / iOS `CFBundleURLTypes`, hoặc
-`callbackUrlScheme: "com.duong.fortystudy"` nếu dùng `flutter_web_auth_2`).
+`com.duong.fortystudy://oauth/callback`.
+
+**App bắt buộc đăng ký scheme `com.duong.fortystudy`** (hiện app mobile **chưa** đăng ký scheme nào nên deep link không mở
+được app): Android `intent-filter` với `<data android:scheme="com.duong.fortystudy" android:host="oauth" />`, iOS
+`CFBundleURLTypes` → `CFBundleURLSchemes = com.duong.fortystudy`, hoặc `callbackUrlScheme: "com.duong.fortystudy"` nếu dùng
+`flutter_web_auth_2`.
+
+**Rủi ro custom scheme:** app khác trên máy có thể đăng ký trùng scheme và nhận deep link. PKCE làm mã bị chặn trở nên vô dụng,
+nhưng khi phát hành nên chuyển sang **Android App Links / iOS Universal Links** (redirect_uri `https://` trên tên miền của
+mình, có `assetlinks.json` / `apple-app-site-association`) rồi đặt URI đó vào `MOBILE_OAUTH_REDIRECT_URIS` (RFC 8252 §7.2).
 
 **Các bước cho app:**
 
@@ -2320,8 +2328,8 @@ Trước đây callback OAuth luôn redirect về web (`FRONTEND_URL/oauth/callb
    - Lỗi: `com.duong.fortystudy://oauth/callback?error=<mã>`; chỉ có mã, không có câu lỗi. Các mã:
      `access_denied` (người dùng huỷ), `invalid_request`, `link_unsupported`, `unsupported_provider`, `invalid_state`
      (lượt đăng nhập hết hạn 10 phút hoặc đã dùng), `provider_error`, `account_not_verified` (email đã có tài khoản chưa xác
-     thực: đăng nhập bằng mật khẩu trước), `email_required` (tài khoản mạng xã hội không có email), `account_disabled`,
-     `server_error`.
+     thực: đăng nhập bằng mật khẩu trước), `email_required` (tài khoản mạng xã hội không có email), `email_unverified`
+     (Google/GitHub chưa xác thực email đó), `account_disabled`, `server_error`.
    - State hỏng/giả mạo nên backend không xác định được lượt của app: trình duyệt về trang `/login?error=...` của web như cũ;
      app coi việc phiên trình duyệt bị đóng mà không nhận deep link là huỷ.
 4. Ngay khi nhận `code` (sống **60 giây**, dùng **một lần**), gọi:
@@ -2332,7 +2340,8 @@ Trước đây callback OAuth luôn redirect về web (`FRONTEND_URL/oauth/callb
      `needs_role_registration=true` + `session_token` (luồng chọn vai trò như web `/login/role`). Không đặt cookie.
    - `400 ERR_OAUTH_INVALID_GRANT`: mã sai/hết hạn/đã dùng, sai `code_verifier` hoặc sai `redirect_uri` (cùng một mã lỗi). Mã
      bị huỷ ngay lần đổi đầu tiên kể cả khi sai verifier: bắt đầu lại từ bước 1.
-   - `400 ERR_VALIDATION` (thiếu trường, `code_verifier` < 43 ký tự), `401 ACCOUNT_LOCKED`, `429` (quá 10 lần/phút/IP),
+   - Phản hồi thành công có `Cache-Control: no-store`, `Pragma: no-cache`.
+   - `400 ERR_VALIDATION` (thiếu trường, `code_verifier` < 43 ký tự), `401 ACCOUNT_LOCKED`, `429` (quá 30 lần/phút/IP),
      `500 ERR_INTERNAL`.
 
 **Liên kết tài khoản (`mode=link`):** backend chưa có luồng liên kết gắn với người dùng đã đăng nhập (route bắt đầu là điều
@@ -2340,6 +2349,15 @@ hướng trình duyệt, không mang access token). Trước đây `?mode=link` 
 mạng xã hội; nay bị từ chối: app nhận `?error=link_unsupported`, web về `/login?error=oauth account linking is not supported`.
 Liên kết hiện chỉ xảy ra tự động khi đăng nhập bằng Google/Facebook có email trùng tài khoản đã xác thực. `mode` khác
 `login`/`link` trả `invalid_request`.
+
+**Tự liên kết theo email (đổi hành vi, cả web lẫn app):** đăng nhập mạng xã hội chỉ tự liên kết vào tài khoản có sẵn cùng
+email, hoặc tạo tài khoản mới, khi provider **đã xác thực** email đó (Google `verified_email`; GitHub email nằm trong
+`/user/emails` với `verified=true`; Facebook chỉ trả email đã xác nhận nên coi là đã xác thực). Chưa xác thực thì không đăng
+nhập: app nhận `?error=email_unverified`, web về `/login?error=your <provider> email is not verified`. Tài khoản đã liên kết
+từ trước vẫn đăng nhập bình thường.
+
+**Giới hạn tần suất:** `GET /api/auth/oauth/:provider` 30 lần/phút/IP (mỗi lần ghi một state 10 phút vào Redis), áp dụng cả
+web; `POST /api/auth/oauth/exchange` 30 lần/phút/IP. Vượt: `429`.
 
 **Ghi chú bảo mật:** redirect_uri và code_challenge lưu trong state phía server (Redis, dùng một lần bằng `GETDEL`, 10 phút),
 provider chỉ thấy chuỗi state ngẫu nhiên. Mã một lần 32 byte ngẫu nhiên, Redis chỉ lưu SHA-256 của mã; phiên/token chỉ được

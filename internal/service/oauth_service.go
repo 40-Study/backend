@@ -271,6 +271,12 @@ func (s *OAuthService) findOrCreateUser(
 	// Case B: Chưa link provider — kiểm tra xem có user nào trùng email không
 	// Nếu đã có user với email này rồi thì sẽ liên kết tài khoản provider với user đó
 	if userInfo.Email != nil && *userInfo.Email != "" {
+		// Email chưa được provider xác thực: KHÔNG tự liên kết vào tài khoản có sẵn (chiếm tài khoản) và cũng không
+		// tạo tài khoản mới đánh dấu IsVerified (giữ chỗ email của người khác). Không đăng nhập.
+		if !userInfo.EmailVerified {
+			return nil, newOAuthError(OAuthErrEmailUnverified, fmt.Sprintf("your %s email is not verified", providerName))
+		}
+
 		existingUser, err := s.userRepo.FindUserByEmail(ctx, *userInfo.Email)
 		if err != nil {
 			return nil, fmt.Errorf("find user by email: %w", err)

@@ -233,6 +233,9 @@ func (h *OAuthHandler) ExchangeMobileCode(c *fiber.Ctx) error {
 	if err != nil {
 		return RespondServiceError(c, err, internalErrorMessage)
 	}
+	// Phản hồi chứa access/refresh token: cấm mọi cache (proxy, HTTP cache của client) lưu lại.
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	c.Set(fiber.HeaderPragma, "no-cache")
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Login successful",
 		"data":    response,
