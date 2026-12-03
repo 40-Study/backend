@@ -6,6 +6,7 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -148,5 +149,50 @@ func TestParentLinkRoutes_UpdateParentPermissions(t *testing.T) {
 	got := svc.permissionCalls[0]
 	if got.CanViewGrades == nil || *got.CanViewGrades || got.CanViewProgress != nil || got.CanViewAttendance != nil {
 		t.Fatalf("service nhận sai các trường: %+v", got)
+	}
+}
+
+// Mọi route /family có :id: id không phải UUID dừng ở handler với 400 INVALID_ID, KHÔNG gọi service.
+// plFakeService không cài các method này (embedded interface nil), nên handler chạy tiếp là panic ngay.
+func TestParentLinkRoutes_InvalidIDStopsBeforeService(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	cfg := &config.Config{JWTSecret: "parent-link-route-test-secret", JWTAccessExpiration: 15 * time.Minute, JWTRefreshExpiration: time.Hour}
+	userID := uuid.New()
+	if err := rdb.Set(context.Background(), constants.KeyUserVersion(userID.String()), int64(1), 0).Err(); err != nil {
+		t.Fatalf("seed user_version: %v", err)
+	}
+	tok, _, err := utils.GenerateTokens(cfg, userID, uuid.New(), "STUDENT", nil, 1)
+	if err != nil {
+		t.Fatalf("GenerateTokens: %v", err)
+	}
+	app := fiber.New()
+	SetupParentLinkRoutes(app.Group("/api"), cfg, handler.NewParentLinkHandler(&plFakeService{}), rdb)
+
+	cases := []struct{ name, method, path, body string }{
+		{"phụ huynh rút yêu cầu", "POST", "/api/family/link-requests/not-a-uuid/cancel", ""},
+		{"học sinh trả lời yêu cầu", "POST", "/api/family/link-requests/not-a-uuid/respond", `{"action":"accept"}`},
+		{"phụ huynh huỷ liên kết con", "DELETE", "/api/family/children/not-a-uuid", ""},
+		{"học sinh huỷ liên kết phụ huynh", "DELETE", "/api/family/parents/not-a-uuid", ""},
+		{"học sinh đổi quyền xem", "PATCH", "/api/family/parents/not-a-uuid/permissions", `{"can_view_grades":false}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := app.Test(req, -1)
+			if err != nil {
+				t.Fatalf("%s %s: %v", tc.method, tc.path, err)
+			}
+			var body struct{ Code, Message string }
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatalf("đọc body: %v", err)
+			}
+			if resp.StatusCode != fiber.StatusBadRequest || body.Code != "INVALID_ID" || body.Message == "" {
+				t.Fatalf("muốn 400 INVALID_ID kèm message, nhận %d %+v", resp.StatusCode, body)
+			}
+		})
 	}
 }
