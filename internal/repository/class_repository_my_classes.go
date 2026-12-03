@@ -14,6 +14,7 @@ import (
 type ClassAccessFacts struct {
 	ClassID          uuid.UUID
 	TeacherRole      *string // nil = không thuộc teacher_classes của lớp
+	CourseName       *string // tên khoá chưa xoá của lớp
 	CourseInstructor bool
 	OrgLive          bool
 }
@@ -29,6 +30,7 @@ func (r *ClassRepository) ClassAccessFactsForUser(ctx context.Context, userID uu
 SELECT c.id AS class_id,
        tc.role AS teacher_role,
        COALESCE(co.instructor_id = ?, false) AS course_instructor,
+       co.title AS course_name,
        (o.id IS NOT NULL) AS org_live
 FROM classes c
 LEFT JOIN teacher_classes tc ON tc.class_id = c.id AND tc.teacher_id = ?
@@ -44,14 +46,13 @@ WHERE c.id IN ? AND c.deleted_at IS NULL`, userID, userID, classIDs).Scan(&rows)
 	return out, nil
 }
 
-// ListSubstituteOnlySessions: các buổi CHƯA HUỶ, ngày trong [from, to], của lớp chưa xoá mà userID dạy thay và userID
-// KHÔNG thuộc teacher_classes của lớp đó (lớp đã có trong /classes/me thì không cần thêm). Người gọi lọc tiếp theo giờ
-// chính xác (cửa sổ truy cập); khoảng ngày chỉ để danh sách ngắn.
-func (r *ClassRepository) ListSubstituteOnlySessions(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]model.ClassSession, error) {
+// ListSubstituteOnlySessionsSince: các buổi CHƯA HUỶ, ngày >= from, của lớp chưa xoá mà userID dạy thay và userID KHÔNG
+// thuộc teacher_classes của lớp đó (lớp đã có trong /classes/me thì không cần thêm). Người gọi lọc tiếp theo giờ chính xác.
+func (r *ClassRepository) ListSubstituteOnlySessionsSince(ctx context.Context, userID uuid.UUID, from time.Time) ([]model.ClassSession, error) {
 	var sessions []model.ClassSession
 	err := r.db.WithContext(ctx).
 		Where("substitute_teacher_id = ? AND status <> ?", userID, model.SessionCancelled).
-		Where("date BETWEEN ?::date AND ?::date", from.Format(dateLayout), to.Format(dateLayout)).
+		Where("date >= ?::date", from.Format(dateLayout)).
 		Where("EXISTS (SELECT 1 FROM classes c WHERE c.id = class_sessions.class_id AND c.deleted_at IS NULL)").
 		Where("NOT EXISTS (SELECT 1 FROM teacher_classes tc WHERE tc.class_id = class_sessions.class_id AND tc.teacher_id = ?)", userID).
 		Find(&sessions).Error
