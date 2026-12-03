@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -21,6 +22,9 @@ const (
 	aiLessonContentMaxRunes = 6000
 	aiLessonQueryMaxRunes   = 3500
 	aiLessonVideoMaxRunes   = 4000
+	// Phụ đề: tối đa 3 video đầu của bài và 8 s cho tất cả, để tool trả lời trong hạn 12 s mà harness chờ.
+	aiLessonMaxSubtitles   = 3
+	aiLessonSubtitleBudget = 8 * time.Second
 )
 
 // teachesActiveClassOfLesson: giảng viên được phân công một lớp ĐANG HOẠT ĐỘNG (status active, chưa qua ngày kết thúc)
@@ -110,6 +114,9 @@ func (s *AIPlatformToolService) toolLessonContent(ctx context.Context, actor AIA
 func (s *AIPlatformToolService) lessonText(ctx context.Context, lesson *dto.LessonResponseDTO) ([]map[string]interface{}, string) {
 	items := make([]map[string]interface{}, 0, len(lesson.Contents))
 	var body strings.Builder
+	subtitleCtx, cancel := context.WithTimeout(ctx, aiLessonSubtitleBudget)
+	defer cancel()
+	subtitlesTried := 0
 	for _, c := range lesson.Contents {
 		title := aiStrPtr(c.Title)
 		item := map[string]interface{}{"type": c.Type}
@@ -126,8 +133,9 @@ func (s *AIPlatformToolService) lessonText(ctx context.Context, lesson *dto.Less
 				item["duration_seconds"] = c.Duration
 			}
 			transcript := ""
-			if s.d.SubtitleText != nil && aiStrPtr(c.SubtitleURL) != "" {
-				if text, err := s.d.SubtitleText(ctx, *c.SubtitleURL); err == nil {
+			if s.d.SubtitleText != nil && aiStrPtr(c.SubtitleURL) != "" && subtitlesTried < aiLessonMaxSubtitles && subtitleCtx.Err() == nil {
+				subtitlesTried++
+				if text, err := s.d.SubtitleText(subtitleCtx, *c.SubtitleURL); err == nil {
 					transcript = aiClip(text, aiLessonVideoMaxRunes)
 				}
 			}

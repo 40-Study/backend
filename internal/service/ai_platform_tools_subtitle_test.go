@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/minio/minio-go/v7"
+	"study.com/v1/internal/dto"
 	"study.com/v1/internal/hlsauth"
 )
 
@@ -75,5 +76,36 @@ func TestAISubtitleFetcher_OnlyVTTInConfiguredBucket(t *testing.T) {
 	}
 	if NewAISubtitleFetcher(nil) != nil {
 		t.Fatalf("không có kho tệp thì không có bộ đọc phụ đề")
+	}
+}
+
+// Bài có nhiều video: chỉ đọc phụ đề của 3 video đầu, và khi hết quỹ thời gian chung thì dừng hẳn, các video còn lại
+// chỉ góp tiêu đề.
+func TestAITools_LessonText_CapsSubtitleFetches(t *testing.T) {
+	sub := "s.vtt"
+	lesson := &dto.LessonResponseDTO{Title: "Bài nhiều video"}
+	for i := 0; i < 5; i++ {
+		lesson.Contents = append(lesson.Contents, dto.LessonContentResponseDTO{Type: "video", SubtitleURL: &sub})
+	}
+	calls := 0
+	svc := &AIPlatformToolService{d: AIPlatformToolDeps{SubtitleText: func(ctx context.Context, _ string) (string, error) {
+		calls++
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			t.Errorf("lời gọi đọc phụ đề phải mang hạn thời gian chung")
+		}
+		return "lời giảng", nil
+	}}}
+	items, body := svc.lessonText(context.Background(), lesson)
+	if calls != aiLessonMaxSubtitles || len(items) != 5 || strings.Count(body, "lời giảng") != aiLessonMaxSubtitles ||
+		items[2]["has_transcript"] != true || items[3]["has_transcript"] != false {
+		t.Fatalf("chỉ 3 video đầu được đọc phụ đề, nhận %d lời gọi, items=%s", calls, aiToolJSON(items))
+	}
+
+	// Ngữ cảnh đã bị huỷ (hết quỹ thời gian): không gọi kho tệp nữa.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls = 0
+	if items, body = svc.lessonText(cancelled, lesson); calls != 0 || body != "" || len(items) != 5 {
+		t.Fatalf("hết thời gian thì không đọc phụ đề nào, nhận %d lời gọi", calls)
 	}
 }
