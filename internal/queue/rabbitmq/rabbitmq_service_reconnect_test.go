@@ -24,6 +24,16 @@ import (
 	"study.com/v1/internal/testutil/pgtest"
 )
 
+// requireMgmtURL: thiếu RABBITMQ_MGMT_URL thì SKIP ở local nhưng FAIL khi CI=true (CI có management API), cùng quy ước
+// pgtest.MissingDBAction, để CI không bao giờ "xanh" nhờ bỏ qua ca broker cắt kết nối.
+func requireMgmtURL(t *testing.T) {
+	t.Helper()
+	if pgtest.MissingDBAction(os.Getenv("CI")) == "fail" {
+		t.Fatal("CI=true nhưng RABBITMQ_MGMT_URL chưa đặt: cần management API để broker cắt kết nối")
+	}
+	t.Skip("RABBITMQ_MGMT_URL chưa đặt: bỏ qua ca broker cắt kết nối")
+}
+
 func newReconnectTestService(t *testing.T) *RabbitMQService {
 	t.Helper()
 	cfg := testRabbitConfig()
@@ -135,7 +145,7 @@ func closeAllBrokerConnections(t *testing.T, mgmtURL string) int {
 func TestRabbitMQService_BrokerForcedCloseReconnectsRepeatedlyWithoutPanic(t *testing.T) {
 	mgmtURL := os.Getenv("RABBITMQ_MGMT_URL")
 	if mgmtURL == "" {
-		t.Skip("RABBITMQ_MGMT_URL chưa đặt: bỏ qua ca broker cắt kết nối")
+		requireMgmtURL(t)
 	}
 	svc := newReconnectTestService(t)
 
@@ -161,7 +171,7 @@ func TestRabbitMQService_BrokerForcedCloseReconnectsRepeatedlyWithoutPanic(t *te
 func TestRabbitMQService_ConsumerKeepsReceivingAfterBrokerForcedReconnect(t *testing.T) {
 	mgmtURL := os.Getenv("RABBITMQ_MGMT_URL")
 	if mgmtURL == "" {
-		t.Skip("RABBITMQ_MGMT_URL chưa đặt: bỏ qua ca broker cắt kết nối")
+		requireMgmtURL(t)
 	}
 	svc := newReconnectTestService(t)
 

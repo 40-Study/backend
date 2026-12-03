@@ -35,6 +35,7 @@ jobs:
           RABBITMQ_DEFAULT_PASS: study_ci_only
         ports:
           - 5672:5672
+          - 15672:15672
         options: >-
           --health-cmd "rabbitmq-diagnostics -q ping"
           --health-interval 10s
@@ -54,6 +55,8 @@ jobs:
       RABBITMQ_USER: study_ci
       RABBITMQ_PASSWORD: study_ci_only
       RABBITMQ_VHOST: /
+      # Management API: test reconnect dùng để broker cắt kết nối (thiếu thì FAIL khi CI=true, không SKIP).
+      RABBITMQ_MGMT_URL: http://localhost:15672
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
