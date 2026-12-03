@@ -47,7 +47,7 @@ func (s *LivestreamService) updateRoomMetadataMerged(ctx context.Context, roomNa
 	if s.redis != nil {
 		lock, owner := "livestream:room-metadata-lock:"+roomName, uuid.NewString()
 		for attempt := 0; ; attempt++ {
-			ok, err := s.redis.SetNX(ctx, lock, owner, 5*time.Second).Result()
+			ok, err := s.redis.SetNX(ctx, lock, owner, 15*time.Second).Result()
 			if err != nil {
 				return nil, err
 			}

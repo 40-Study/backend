@@ -193,7 +193,13 @@ func TestStudyAssist_ChaptersTriggerAtEachFiveMinuteBoundary(t *testing.T) {
 		t.Fatalf("chapter triggered before the 300 s boundary")
 	}
 	for step, boundary := range []float64{300, 600, 900} {
+		// Vừa chạm ranh giới chưa đủ: chương chỉ chạy sau khoảng chờ đoạn tới muộn.
 		save(boundary-1, boundary)
+		time.Sleep(150 * time.Millisecond)
+		if h.totalCalls() != step {
+			t.Fatalf("at %.0f s: chapter %d summarized inside the grace period", boundary, step)
+		}
+		save(boundary+studyChapterGraceSeconds-1, boundary+studyChapterGraceSeconds)
 		want := step + 1
 		waitFor(t, fmt.Sprintf("%d chapters", want), func() bool { return len(chapters()) == want })
 		if h.totalCalls() != want {
@@ -227,7 +233,7 @@ func TestStudyAssist_ChaptersTriggerAtEachFiveMinuteBoundary(t *testing.T) {
 		t.Fatalf("segment speaker fields missing in payload: %+v", first)
 	}
 	// Lưu lại cùng nội dung không chạy lại chương đã có.
-	save(899, 900)
+	save(929, 930)
 	time.Sleep(150 * time.Millisecond)
 	if h.totalCalls() != 3 {
 		t.Fatalf("finished chapters were summarized again: %d calls", h.totalCalls())
@@ -238,7 +244,7 @@ func TestStudyAssist_ChapterNoDuplicateRunUnderConcurrency(t *testing.T) {
 	h := startChapterHarness(t, 150*time.Millisecond, okChapter)
 	svc, _ := studyTestService(t)
 	key, scope := liveKey(t)
-	segs := []StudySegment{{Start: 0, End: 300, Text: "a"}, {Start: 300, End: 600, Text: "b"}}
+	segs := []StudySegment{{Start: 0, End: 300, Text: "a"}, {Start: 300, End: 630, Text: "b"}}
 	var wg sync.WaitGroup
 	for i := 0; i < 12; i++ {
 		wg.Add(1)
@@ -268,7 +274,7 @@ func TestStudyAssist_ChapterInvalidHarnessOutputIsNotStored(t *testing.T) {
 	})
 	svc, _ := studyTestService(t)
 	key, scope := liveKey(t)
-	if _, err := svc.SaveContext(context.Background(), key, StudyContextUpdate{StudyScope: scope, Append: true, Segments: []StudySegment{{Start: 0, End: 300, Text: "a"}}}); err != nil {
+	if _, err := svc.SaveContext(context.Background(), key, StudyContextUpdate{StudyScope: scope, Append: true, Segments: []StudySegment{{Start: 0, End: 330, Text: "a"}}}); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -290,7 +296,7 @@ func TestStudyAssist_ChapterFallsBackToViettelWhenHarnessOff(t *testing.T) {
 	svc, _ := studyTestService(t)
 	svc.llm = NewOpenDesignService(&config.Config{ViettelAIBaseURL: server.URL + "/v1", ViettelAIAPIKey: "k", ViettelAIModel: "m"})
 	key, scope := liveKey(t)
-	if _, err := svc.SaveContext(context.Background(), key, StudyContextUpdate{StudyScope: scope, Append: true, Segments: []StudySegment{{Start: 0, End: 300, Text: "Đệ quy cần base case."}}}); err != nil {
+	if _, err := svc.SaveContext(context.Background(), key, StudyContextUpdate{StudyScope: scope, Append: true, Segments: []StudySegment{{Start: 0, End: 330, Text: "Đệ quy cần base case."}}}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "viettel chapter", func() bool { lec, _ := svc.LoadContext(context.Background(), key); return len(lec.Chapters) == 1 })
@@ -319,13 +325,19 @@ func TestStudyAssist_ChapterSkippedCleanlyWithoutAnySummarizer(t *testing.T) {
 }
 
 func TestDueChapterIndexes(t *testing.T) {
-	cases := map[float64]int{0: 0, 299.9: 0, 300: 1, 600: 2, 900: 3, 1199: 3, 1200: 4}
-	for end, want := range cases {
-		if got := dueChapterIndexes(end); len(got) != want {
+	// Chốt buổi (grace 0): chương đến hạn ngay tại ranh giới.
+	for end, want := range map[float64]int{0: 0, 299.9: 0, 300: 1, 600: 2, 900: 3, 1199: 3, 1200: 4} {
+		if got := dueChapterIndexes(end, 0); len(got) != want {
 			t.Fatalf("lastEnd %.1f: %v want %d chapters", end, got, want)
 		}
 	}
-	if got := dueChapterIndexes(300 * 100); len(got) != studyChapterMaxPerTrigger || got[len(got)-1] != 99 {
+	// Buổi còn chạy: phải vượt ranh giới đủ khoảng chờ. Mốc nhỏ hơn khoảng chờ không được làm chỉ số âm.
+	for end, want := range map[float64]int{0: 0, 10: 0, 300: 0, 329.9: 0, 330: 1, 629: 1, 630: 2} {
+		if got := dueChapterIndexes(end, studyChapterGraceSeconds); len(got) != want {
+			t.Fatalf("with grace, lastEnd %.1f: %v want %d chapters", end, got, want)
+		}
+	}
+	if got := dueChapterIndexes(300*100, 0); len(got) != studyChapterMaxPerTrigger || got[len(got)-1] != 99 {
 		t.Fatalf("cap/newest: %v", got)
 	}
 }
@@ -410,5 +422,40 @@ func TestStudyAssist_FinalizeWithoutTranscriptOrSummarizerIsANoop(t *testing.T) 
 	}
 	if err := svc.FinalizeLectureChapters(context.Background(), scope2); err != nil {
 		t.Fatalf("no summarizer: %v", err)
+	}
+}
+
+func TestStudyAssist_FinalChapterKeepsHarnessEndButRollingDoesNot(t *testing.T) {
+	startChapterHarness(t, 0, func(idx int) interface{} {
+		r := okChapter(idx).(map[string]interface{})
+		c := r["chapter"].(map[string]interface{})
+		c["end"] = 440.0 // harness kết thúc chương ở đoạn cuối thật; với chương cuộn giá trị này phải bị bỏ qua
+		if idx == 0 {
+			c["end"] = 123.0
+		}
+		return r
+	})
+	svc, _ := studyTestService(t)
+	key, scope := liveKey(t)
+	if _, err := svc.SaveContext(context.Background(), key, StudyContextUpdate{StudyScope: scope, Append: true, Segments: []StudySegment{{Start: 0, End: 300, Text: "a"}, {Start: 300, End: 450, Text: "b"}}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "rolling chapter", func() bool { lec, _ := svc.LoadContext(context.Background(), key); return len(lec.Chapters) == 1 })
+	if err := svc.FinalizeLectureChapters(context.Background(), scope); err != nil {
+		t.Fatal(err)
+	}
+	lec, _ := svc.LoadContext(context.Background(), key)
+	if len(lec.Chapters) != 2 || lec.Chapters[0].End != 300 || lec.Chapters[1].End != 440 {
+		t.Fatalf("rolling must keep the window end, final must keep the harness end: %+v", lec.Chapters)
+	}
+	// Chương final kết thúc sớm hơn mốc cuối không bị tạo lại ở lần finalize sau.
+	h := startChapterHarness(t, 0, okChapter)
+	if err := svc.FinalizeLectureChapters(context.Background(), scope); err != nil || h.totalCalls() != 0 {
+		t.Fatalf("repeat finalize regenerated: err=%v calls=%d", err, h.totalCalls())
+	}
+	// Giá trị end không hợp lệ (ngoài cửa sổ) quay về window_end.
+	bad, _ := normalizeChapter(StudyChapterSummary{Title: "t", KeyPoints: []string{"k"}, End: 9999}, 1, 300, 450, true)
+	if bad.End != 450 {
+		t.Fatalf("out-of-window end: %+v", bad)
 	}
 }

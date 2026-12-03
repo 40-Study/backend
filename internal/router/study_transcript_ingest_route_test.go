@@ -119,8 +119,12 @@ func TestStudyTranscriptIngest_RejectsBadSignatureStaleTimestampAndMissingSecret
 	f := newIngestFixture(t, ingestSecret)
 	body := f.body(seg("t-1", 0, 10, "x"))
 	ts, sig := aiharness.Sign(ingestSecret, body, time.Now())
+	flipped := sig[:len(sig)-1] + "0"
+	if flipped == sig { // đảm bảo chữ ký thật sự bị đổi (ký tự cuối có thể đã là '0')
+		flipped = sig[:len(sig)-1] + "1"
+	}
 	for name, tc := range map[string]struct{ ts, sig string }{
-		"bad signature":     {ts, sig[:len(sig)-1] + "0"},
+		"bad signature":     {ts, flipped},
 		"missing signature": {ts, ""},
 		"missing timestamp": {"", sig},
 		"garbage timestamp": {"abc", sig},

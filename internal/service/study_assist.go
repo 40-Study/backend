@@ -592,20 +592,22 @@ func (s *StudyAssistService) Observe(ctx context.Context, key, user string, in S
 	if math.IsNaN(in.Position) || math.IsInf(in.Position, 0) || in.Position < 0 || in.Position > 86400 || math.IsNaN(in.Seconds) || math.IsInf(in.Seconds, 0) || math.IsNaN(in.OnTab) || math.IsInf(in.OnTab, 0) || in.Seconds < 0 || in.Seconds > 60 || in.OnTab < 0 || in.OnTab > in.Seconds || in.Pauses < 0 || in.Pauses > 100 || in.Rewinds < 0 || in.Rewinds > 100 {
 		return aiInvalid("Lô quan sát không hợp lệ.")
 	}
-	// Bin mở rộng: ghi trước phần cũ. Recorder idempotent theo bin_start_sec nên client retry khi phần cũ lỗi vẫn an toàn;
-	// ngược lại, nếu ghi sau, lô đã đánh dấu "thấy rồi" sẽ làm bin bị mất khi retry.
+	// Bin mở rộng: ghi trước phần cũ. Recorder lỗi (ví dụ DB chập chờn) không được làm hỏng timeline cũ: phần cũ vẫn chạy,
+	// rồi lỗi của recorder mới được trả về để client gửi lại. Gửi lại an toàn ở cả hai phía: recorder idempotent theo
+	// bin_start_sec, phần cũ khử trùng theo ID lô.
+	var binErr error
 	if in.studyAttentionExt.present() {
 		bin, err := in.studyAttentionExt.bin(in.OnTab)
 		if err != nil {
 			return err
 		}
 		if s.attention != nil {
-			if err := s.attention.RecordAttentionBin(ctx, user, in.StudyScope, bin); err != nil {
-				return err
+			if binErr = s.attention.RecordAttentionBin(ctx, user, in.StudyScope, bin); binErr != nil {
+				log.Printf("[StudyAssist] attention bin not recorded: %v", binErr)
 			}
 		}
 	}
-	return s.WithLearner(ctx, key, user, func() error {
+	err := s.WithLearner(ctx, key, user, func() error {
 		l, err := s.learner(ctx, key, user)
 		if err != nil {
 			return err
@@ -631,6 +633,10 @@ func (s *StudyAssistService) Observe(ctx context.Context, key, user string, in S
 		l.Timeline[binID] = bin
 		return s.saveLearner(ctx, key, user, l)
 	})
+	if err != nil {
+		return err
+	}
+	return binErr
 }
 
 func (s *StudyAssistService) Status(ctx context.Context, key, user string) (*StudyPool, *StudyTicket, error) {

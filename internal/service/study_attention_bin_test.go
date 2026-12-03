@@ -122,8 +122,15 @@ func TestStudyObserve_RecorderFailureIsRetryable(t *testing.T) {
 	if err := svc.Observe(context.Background(), key, user, obs); err == nil {
 		t.Fatal("recorder error swallowed")
 	}
+	// Recorder hỏng không được kéo theo timeline cũ: lô vẫn được ghi nhận.
+	if r, _ := svc.Report(context.Background(), key, user, false); len(r) != 1 || r[0].ObservedSeconds != 30 {
+		t.Fatalf("legacy timeline lost while the recorder was down: %+v", r)
+	}
 	rec.err = nil
 	if err := svc.Observe(context.Background(), key, user, obs); err != nil || len(rec.calls) != 2 {
 		t.Fatalf("retry of the same batch must reach the recorder again: err=%v calls=%d", err, len(rec.calls))
+	}
+	if r, _ := svc.Report(context.Background(), key, user, false); r[0].ObservedSeconds != 30 {
+		t.Fatalf("retry counted the batch twice in the legacy timeline: %+v", r[0])
 	}
 }

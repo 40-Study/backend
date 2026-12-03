@@ -117,10 +117,27 @@ func validateStudySegments(segments []StudySegment) ([]StudySegment, error) {
 	return cleaned, nil
 }
 
-// normalizeStudySpeaker chuẩn hóa (cắt khoảng trắng, role viết thường) và kiểm trường người nói; trường trống là hợp lệ.
+// singleLineText bỏ ký tự điều khiển/định dạng ẩn và gộp mọi khoảng trắng (kể cả xuống dòng) thành một dấu cách. Dùng cho
+// chuỗi do người dùng hoặc model đặt mà sau đó được chép vào prompt theo từng dòng: không cho chúng tự mở dòng mới để giả
+// làm mục "[Học liệu…]" hay mốc thời gian "[00:00 - …]".
+func singleLineText(v string) string {
+	v = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r), r == '\u2028', r == '\u2029':
+			return ' '
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r):
+			return -1
+		}
+		return r
+	}, v)
+	return strings.Join(strings.Fields(v), " ")
+}
+
+// normalizeStudySpeaker chuẩn hóa (một dòng, không ký tự điều khiển, role viết thường) và kiểm trường người nói; trường
+// trống là hợp lệ. Tên hiển thị do người tham gia tự đặt nên không được tin.
 func normalizeStudySpeaker(seg *StudySegment) bool {
-	seg.SpeakerID = strings.TrimSpace(seg.SpeakerID)
-	seg.SpeakerName = strings.TrimSpace(seg.SpeakerName)
+	seg.SpeakerID = singleLineText(seg.SpeakerID)
+	seg.SpeakerName = singleLineText(seg.SpeakerName)
 	seg.SpeakerRole = strings.ToLower(strings.TrimSpace(seg.SpeakerRole))
 	return utf8.RuneCountInString(seg.SpeakerID) <= 100 && utf8.RuneCountInString(seg.SpeakerName) <= 100 &&
 		(seg.SpeakerRole == "" || seg.SpeakerRole == "teacher" || seg.SpeakerRole == "student")
@@ -215,17 +232,20 @@ func (s *StudyAssistService) saveContextLocked(ctx context.Context, key string, 
 		}
 	}
 
-	seen := make(map[string]bool, len(current.Segments)+len(segments))
+	seen := make(map[string]int, len(current.Segments)+len(segments))
 	merged := make([]StudySegment, 0, len(current.Segments)+len(segments))
 	addSeg := func(seg StudySegment) {
 		sig := fmt.Sprintf("%.2f:%.2f:%s", seg.Start, seg.End, seg.Text)
-		if seg.SpeakerID != "" { // đoạn có người nói: trùng theo (người nói, start, end), text có thể được chỉnh lại
+		if seg.SpeakerID != "" {
+			// Đoạn có người nói: trùng theo (người nói, start, end). Bản gửi sau thắng, để lời được note-taker chỉnh lại
+			// thay cho bản cũ thay vì bị bỏ qua; nó không được tính là đoạn mới.
 			sig = fmt.Sprintf("%s:%.2f:%.2f", seg.SpeakerID, seg.Start, seg.End)
 		}
-		if seen[sig] {
+		if at, dup := seen[sig]; dup {
+			merged[at] = seg
 			return
 		}
-		seen[sig] = true
+		seen[sig] = len(merged)
 		merged = append(merged, seg)
 	}
 	for _, seg := range current.Segments {
@@ -273,6 +293,12 @@ func (s *StudyAssistService) saveContextLocked(ctx context.Context, key string, 
 	}
 	if err := s.rdb.Set(ctx, cKey, raw, 24*time.Hour).Err(); err != nil {
 		return StudyContextInfo{}, 0, ErrAIUnavailable
+	}
+	if !in.Append {
+		// Bản chép lời vừa bị thay: chương tóm tắt từ nội dung cũ không được sống tiếp (chương còn khớp thì giữ).
+		if err := s.dropStaleChapters(ctx, key, merged); err != nil {
+			log.Printf("[StudyAssist] stale chapters not cleared: %v", err)
+		}
 	}
 	s.triggerChapters(key, current)
 	return contextInfoFrom(&current), added, nil
@@ -641,7 +667,7 @@ func (s *StudyAssistService) OpenAskStream(
 			RequestContext: aiharness.RequestContext{UserID: userID.String(), ActiveRole: normalizeHarnessRole(role), ScopedPermissions: []string{}},
 			RuntimeInputs:  map[string]string{"workspace_items": workspaceText},
 			Bundle: map[string]any{
-				"chapters":             layers.Chapters,
+				"chapters":             capChaptersForBundle(layers.Chapters, studyAskBundleChapterBudget),
 				"segments":             selected,
 				"transcript_materials": materials,
 			},

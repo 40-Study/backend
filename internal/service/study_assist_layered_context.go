@@ -5,6 +5,7 @@ package service
 // ngân sách cũ (studyAskContextBudget cho lời giảng, studyAskMaterialBudget cho học liệu).
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -18,6 +19,8 @@ const (
 	studyAskKeywordTopK   = 8
 	studyAskChapterBudget = 6000
 	studyAskMaxChapters   = 288 // 24 giờ / 5 phút
+	// Trần ký tự (JSON) cho danh sách chương gửi kèm bundle của harness; rộng hơn lớp 1 dạng chữ vì giữ cả hỏi-đáp của học sinh.
+	studyAskBundleChapterBudget = 12000
 )
 
 type studyAskLayers struct {
@@ -149,6 +152,34 @@ func formatChapters(chapters []StudyChapterSummary) string {
 		lines = lines[1:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// capChaptersForBundle giữ danh sách chương có cấu trúc trong trần ký tự, cùng thứ tự ưu tiên với formatChapters: vượt
+// trần thì chương cũ nhất rút còn mốc thời gian + tiêu đề, rồi bị bỏ hẳn. Không sửa slice đầu vào.
+func capChaptersForBundle(chapters []StudyChapterSummary, budget int) []StudyChapterSummary {
+	cost := func(c StudyChapterSummary) int {
+		raw, _ := json.Marshal(c)
+		return utf8.RuneCount(raw) + 1
+	}
+	out := append([]StudyChapterSummary{}, chapters...)
+	costs := make([]int, len(out))
+	total := 0
+	for i, c := range out {
+		costs[i] = cost(c)
+		total += costs[i]
+	}
+	for i := 0; i < len(out) && total > budget; i++ {
+		c := out[i]
+		out[i] = StudyChapterSummary{Index: c.Index, Start: c.Start, End: c.End, Title: c.Title, KeyPoints: []string{}, StudentQAs: []StudyChapterQA{}, Concepts: []string{}}
+		short := cost(out[i])
+		total -= costs[i] - short
+		costs[i] = short
+	}
+	for len(out) > 0 && total > budget {
+		total -= costs[0]
+		out, costs = out[1:], costs[1:]
+	}
+	return out
 }
 
 func formatLectureWorkspace(l studyAskLayers, summary []string) string {

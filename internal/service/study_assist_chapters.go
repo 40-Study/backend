@@ -21,7 +21,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/aiharness"
 )
 
@@ -29,9 +28,10 @@ const (
 	harnessFlowLectureChapter = "lecture-chapter"
 
 	studyChapterSeconds       = 300.0
-	studyChapterMaxPerTrigger = 24 // chỉ xử lý 24 chương thiếu mới nhất mỗi lần kích hoạt
-	studyChapterLockTTL       = 3 * time.Minute
-	studyChapterTimeout       = 90 * time.Second
+	studyChapterMaxPerTrigger = 24               // chỉ xử lý 24 chương thiếu mới nhất mỗi lần kích hoạt
+	studyChapterTimeout       = 90 * time.Second // trần cho MỖI bộ tóm tắt (harness, rồi Viettel dự phòng)
+	studyChapterRunTimeout    = 2*studyChapterTimeout + 30*time.Second
+	studyChapterLockTTL       = studyChapterRunTimeout + 30*time.Second // phải dài hơn một lượt chạy để lock không hết hạn giữa chừng
 	studyChapterTTL           = 24 * time.Hour
 	studyChapterInputRunes    = 24000
 )
@@ -85,9 +85,13 @@ func lastSegmentEnd(segments []StudySegment) float64 {
 	return end
 }
 
-// dueChapterIndexes: chỉ số các chương đã khép (cửa sổ [i*300, (i+1)*300] nằm trọn trước mốc cuối), tối đa studyChapterMaxPerTrigger mới nhất.
-func dueChapterIndexes(lastEnd float64) []int {
-	done := int(math.Floor(lastEnd / studyChapterSeconds))
+// dueChapterIndexes: chỉ số các chương đã khép (cửa sổ [i*300, (i+1)*300] nằm trước mốc cuối ít nhất grace giây), tối đa
+// studyChapterMaxPerTrigger mới nhất. grace > 0 khi buổi còn chạy (chờ đoạn tới muộn), 0 khi chốt buổi.
+func dueChapterIndexes(lastEnd, grace float64) []int {
+	done := int(math.Floor((lastEnd - grace) / studyChapterSeconds))
+	if done <= 0 {
+		return nil
+	}
 	from := 0
 	if done > studyChapterMaxPerTrigger {
 		from = done - studyChapterMaxPerTrigger
@@ -103,10 +107,11 @@ func (s *StudyAssistService) chapterSummarizerAvailable() bool {
 	return aiharness.ForFlow(harnessFlowLectureChapter) != nil || (s.llm != nil && s.llm.Configured())
 }
 
-// triggerChapters chạy nền: tóm tắt các chương đã khép mà chưa có. Redis lock theo (buổi, chương) chặn chạy trùng giữa
-// các request và giữa các tiến trình; lock giữ nguyên sau lỗi để cùng chương không bị gọi lại dồn dập (hết TTL mới thử lại).
+// triggerChapters chạy nền: tóm tắt các chương đã khép mà chưa có, và tạo lại chương đã có khi cửa sổ của nó nhận thêm
+// đoạn tới muộn. Redis lock theo (buổi, chương) chặn chạy trùng giữa các request và giữa các tiến trình; lock giữ nguyên
+// sau lỗi để cùng chương không bị gọi lại dồn dập (hết TTL mới thử lại).
 func (s *StudyAssistService) triggerChapters(key string, lec StudyLectureContext) {
-	due := dueChapterIndexes(lastSegmentEnd(lec.Segments))
+	due := dueChapterIndexes(lastSegmentEnd(lec.Segments), studyChapterGraceSeconds)
 	if s.rdb == nil || len(due) == 0 {
 		return
 	}
@@ -142,7 +147,7 @@ func (s *StudyAssistService) FinalizeLectureChapters(ctx context.Context, scope 
 		return nil
 	}
 	lastEnd := lastSegmentEnd(lec.Segments)
-	for _, idx := range dueChapterIndexes(lastEnd) {
+	for _, idx := range dueChapterIndexes(lastEnd, 0) {
 		s.summarizeChapter(ctx, key, idx, float64(idx+1)*studyChapterSeconds, false, *lec)
 	}
 	if idx := int(math.Floor(lastEnd / studyChapterSeconds)); lastEnd > float64(idx)*studyChapterSeconds {
@@ -151,23 +156,20 @@ func (s *StudyAssistService) FinalizeLectureChapters(ctx context.Context, scope 
 	return nil
 }
 
-// summarizeChapter tạo chương idx phủ [idx*300, end]. Bỏ qua khi chương đã lưu phủ tới end (chương cuối dở dang được tạo
-// lại nếu transcript dài thêm). Chương cuối (final) nhả lock khi xong để gọi lại được ngay; chương cuộn giữ lock sau lỗi.
+// summarizeChapter tạo chương idx phủ [idx*300, end]. Bỏ qua khi lần tóm tắt đã lưu còn khớp cửa sổ hiện tại; tạo lại khi
+// transcript dài thêm (chương cuối dở dang) hoặc cửa sổ nhận thêm/đổi đoạn. Lock được nhả khi thành công để đoạn tới muộn
+// kế tiếp được xử lý ngay; chương cuộn giữ lock sau lỗi (và giữ lâu hơn khi lỗi lặp lại), chương final luôn nhả.
 func (s *StudyAssistService) summarizeChapter(parent context.Context, key string, idx int, end float64, final bool, lec StudyLectureContext) {
-	ctx, cancel := context.WithTimeout(parent, studyChapterTimeout+30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, studyChapterRunTimeout)
 	defer cancel()
 	hkey, field := studyChaptersKey(key), strconv.Itoa(idx)
 	start := float64(idx) * studyChapterSeconds
-	if raw, err := s.rdb.HGet(ctx, hkey, field).Bytes(); err == nil {
-		var have StudyChapterSummary
-		if json.Unmarshal(raw, &have) == nil && have.End >= end {
-			return
-		}
-	} else if err != redis.Nil {
-		return
-	}
 	window := chapterWindowSegments(lec.Segments, start, end)
 	if len(window) == 0 {
+		return
+	}
+	coverage := coverageOf(window, end)
+	if done, err := s.chapterCovered(ctx, key, field, coverage); err != nil || done {
 		return
 	}
 	lock, owner := hkey+":lock:"+field, uuid.NewString()
@@ -178,18 +180,31 @@ func (s *StudyAssistService) summarizeChapter(parent context.Context, key string
 	if err != nil || !ok {
 		return
 	}
-	if final {
-		defer s.rdb.Del(context.Background(), lock)
+	release := func() { s.rdb.Del(context.Background(), lock) }
+	// Lượt chạy khác có thể vừa lưu xong chương này trong lúc chờ lock.
+	if done, err := s.chapterCovered(ctx, key, field, coverage); err != nil || done {
+		release()
+		return
 	}
 	chapter, err := s.generateChapter(ctx, idx, start, end, final, window, lec.Materials)
 	if err != nil {
 		log.Printf("[StudyAssist] chapter %d summary failed: %v", idx, err)
+		if final {
+			release()
+		} else {
+			s.noteChapterFailure(key, idx, lock)
+		}
 		return
 	}
+	defer release()
 	raw, _ := json.Marshal(chapter)
+	covered, _ := json.Marshal(coverage)
 	pipe := s.rdb.TxPipeline()
 	pipe.HSet(ctx, hkey, field, raw)
 	pipe.Expire(ctx, hkey, studyChapterTTL)
+	pipe.HSet(ctx, studyChaptersCoveredKey(key), field, covered)
+	pipe.Expire(ctx, studyChaptersCoveredKey(key), studyChapterTTL)
+	pipe.Del(ctx, studyChapterFailuresKey(key, idx))
 	if _, err := pipe.Exec(ctx); err != nil {
 		log.Printf("[StudyAssist] chapter %d not stored: %v", idx, err)
 	}
@@ -224,7 +239,7 @@ func (s *StudyAssistService) generateChapter(ctx context.Context, idx int, start
 		defer cancel()
 		if err := client.FlowWithProfile(fctx, harnessFlowLectureChapter, "FAST", systemContext, payload, &out); err != nil {
 			logHarness(harnessFlowLectureChapter, err)
-		} else if chapter, err := normalizeChapter(out.Chapter, idx, start, end); err != nil {
+		} else if chapter, err := normalizeChapter(out.Chapter, idx, start, end, final); err != nil {
 			logHarness(harnessFlowLectureChapter, err)
 		} else {
 			return chapter, nil
@@ -233,10 +248,10 @@ func (s *StudyAssistService) generateChapter(ctx context.Context, idx int, start
 	if s.llm == nil || !s.llm.Configured() {
 		return nil, fmt.Errorf("no summarizer available")
 	}
-	return s.viettelChapter(ctx, idx, start, end, window, materials)
+	return s.viettelChapter(ctx, idx, start, end, final, window, materials)
 }
 
-func (s *StudyAssistService) viettelChapter(ctx context.Context, idx int, start, end float64, window []StudySegment, materials string) (*StudyChapterSummary, error) {
+func (s *StudyAssistService) viettelChapter(ctx context.Context, idx int, start, end float64, final bool, window []StudySegment, materials string) (*StudyChapterSummary, error) {
 	// speaker_id là mã nội bộ, không đưa vào prompt (tên + vai trò đã đủ cho model).
 	visible := make([]StudySegment, len(window))
 	for i, seg := range window {
@@ -286,23 +301,27 @@ func (s *StudyAssistService) viettelChapter(ctx context.Context, idx int, start,
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		return nil, fmt.Errorf("viettel chapter json: %w", err)
 	}
-	return normalizeChapter(out.Chapter, idx, start, end)
+	return normalizeChapter(out.Chapter, idx, start, end, final)
 }
 
 func cleanList(in []string, max, maxRunes int) []string {
 	out := []string{}
 	for _, v := range in {
-		if v = strings.TrimSpace(v); v != "" && utf8.RuneCountInString(v) <= maxRunes && len(out) < max {
+		if v = singleLineText(v); v != "" && utf8.RuneCountInString(v) <= maxRunes && len(out) < max {
 			out = append(out, v)
 		}
 	}
 	return out
 }
 
-// normalizeChapter kiểm kết quả do model sinh. Backend là nguồn thật của index/start/end (ghi đè), model chỉ cho nội dung.
-func normalizeChapter(c StudyChapterSummary, idx int, start, end float64) (*StudyChapterSummary, error) {
-	c.Index, c.Start, c.End = idx, start, end
-	c.Title = strings.TrimSpace(c.Title)
+// normalizeChapter kiểm kết quả do model sinh; mọi chuỗi được ép về một dòng vì chúng được chép lại vào ngữ cảnh hỏi đáp. Backend là nguồn thật của index/start (ghi đè) và của end cho chương cuộn;
+// với chương final, end do harness trả (chỗ bản chép lời thật sự dừng) được giữ nếu nằm trong (start, window_end].
+func normalizeChapter(c StudyChapterSummary, idx int, start, end float64, final bool) (*StudyChapterSummary, error) {
+	c.Index, c.Start = idx, start
+	if !final || math.IsNaN(c.End) || c.End <= start || c.End > end {
+		c.End = end
+	}
+	c.Title = singleLineText(c.Title)
 	if !boundedText(c.Title, 1, 200) {
 		return nil, fmt.Errorf("chapter title invalid")
 	}
@@ -313,7 +332,7 @@ func normalizeChapter(c StudyChapterSummary, idx int, start, end float64) (*Stud
 	c.Concepts = cleanList(c.Concepts, 10, 100)
 	qas := []StudyChapterQA{}
 	for _, qa := range c.StudentQAs {
-		qa.Question, qa.Answer = strings.TrimSpace(qa.Question), strings.TrimSpace(qa.Answer)
+		qa.Question, qa.Answer = singleLineText(qa.Question), singleLineText(qa.Answer)
 		if boundedText(qa.Question, 1, 600) && boundedText(qa.Answer, 1, 1200) && !math.IsNaN(qa.TS) && qa.TS >= start && qa.TS <= end && len(qas) < 10 {
 			qas = append(qas, qa)
 		}
