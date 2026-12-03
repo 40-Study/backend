@@ -46,11 +46,14 @@ type ClassResponseDTO struct {
 	// IsEnded (QA-B-12): lớp "active" đã qua end_date (theo ngày giờ VN), tính lúc đọc, không có cột lưu. Status giữ
 	// nguyên giá trị đã lưu (draft/active/archived) để bộ lọc và luồng lưu trữ không đổi nghĩa.
 	IsEnded bool `json:"is_ended"`
-	// CanManage / CanAssignTeachers (B-12): chỉ có ở GET /classes/:id, tính theo ĐÚNG luật quyền của các thao tác
-	// ghi (ensureClassManage, ensureClassOwner) để UI ẩn nút khi không có quyền. omitempty: vắng = không có quyền
-	// (hoặc không phải endpoint chi tiết), UI không được suy ra quyền từ vai trò.
+	// CanManage / CanAssignTeachers (B-12): có ở GET /classes/:id và GET /classes/me, tính theo ĐÚNG luật quyền của các
+	// thao tác ghi (ensureClassManageWrite, ensureClassOwner) để UI ẩn nút khi không có quyền. omitempty: vắng = không
+	// có quyền (hoặc endpoint không tính cờ), UI không được suy ra quyền từ vai trò.
 	CanManage         bool `json:"can_manage,omitempty"`
 	CanAssignTeachers bool `json:"can_assign_teachers,omitempty"`
+	// TeacherRole: chỉ GET /classes/me. Vai của người gọi trong lớp: primary/assistant (teacher_classes) hoặc
+	// "substitute" (chỉ dạy thay một buổi đang trong cửa sổ truy cập, xem substitute_access_window.go; không có quyền quản lý lớp).
+	TeacherRole string `json:"teacher_role,omitempty"`
 }
 
 // EnrollableStudentDTO (B-12): một dòng ở ô chọn học viên để ghi danh. Không có email (xem StudentRepository.SearchEnrollable).
