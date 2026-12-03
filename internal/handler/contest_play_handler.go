@@ -69,6 +69,21 @@ func (h *ContestHandler) SubmitContest(c *fiber.Ctx) error {
 	})
 }
 
+// SaveContestDraft — PUT /contests/:id/draft: lưu nháp đáp án bài thi QUIZ (body như /submit).
+func (h *ContestHandler) SaveContestDraft(c *fiber.Ctx) error {
+	return h.withActorID(c, func(id uuid.UUID, actor *serviceActor) error {
+		var req dto.ContestSubmitRequest
+		if okBody, resp := parseContestBody(c, &req); !okBody {
+			return resp
+		}
+		res, err := h.svc.SaveDraft(c.Context(), id, actor, &req)
+		if err != nil {
+			return respondContestError(c, err)
+		}
+		return contestOK(c, "Draft saved", res)
+	})
+}
+
 // MyResult — #15 GET /contests/:id/my-result.
 func (h *ContestHandler) MyResult(c *fiber.Ctx) error {
 	return h.withActorID(c, func(id uuid.UUID, actor *serviceActor) error {

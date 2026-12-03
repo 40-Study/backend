@@ -148,6 +148,10 @@ type ContestParticipant struct {
 	Rank       *int       `json:"rank,omitempty"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	// DraftAnswers: đáp án thí sinh đang làm (PUT /contests/:id/draft), dạng []dto.SubmitAnswerDTO, để mở lại bài (đóng app,
+	// đổi thiết bị) không mất đáp án. Xoá khi nộp. Không bao giờ dùng để chấm.
+	DraftAnswers datatypes.JSON `gorm:"type:jsonb" json:"-"`
+	DraftSavedAt *time.Time     `json:"-"`
 
 	Contest Contest      `gorm:"foreignKey:ContestID;constraint:OnDelete:CASCADE" json:"-"`
 	User    User         `gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE" json:"-"`
