@@ -169,6 +169,9 @@ func New() (*App, error) {
 	// H-02 (audit 260909): trước đây không có recover middleware nên bất kỳ panic nào
 	// (vd nil pointer dereference ở H-01) đều làm sập kết nối thay vì trả 500 có log.
 	// Phải đứng TRƯỚC mọi route khác.
+	// Mọi lỗi (kể cả panic đã recover và 404 route) ra cùng dạng {code, message} tiếng Việt, không lộ chuỗi Go/SQL/validator
+	// (middleware/error_response_format.go). Đứng ngoài recover để bao được lỗi mà recover trả về.
+	fiberApp.Use(middleware.ErrorResponseFormat())
 	fiberApp.Use(recover.New(recover.Config{EnableStackTrace: true}))
 
 	// N4 (review vong 2, 260915): default va canh bao "*" gio nam mot noi duy nhat
