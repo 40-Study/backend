@@ -34,11 +34,15 @@ func aiTimetableView(tt *dto.TimetableResponseDTO) (sessions, weekly []map[strin
 			row["teacher_name"] = e.TeacherName
 		}
 		if e.Date == nil {
-			row["day_of_week"] = e.DayOfWeek // 0 = Chủ nhật
+			row["day_of_week"], row["weekday"] = e.DayOfWeek, aiWeekdayVN(e.DayOfWeek) // 0 = Chủ nhật
 			weekly = append(weekly, row)
 			continue
 		}
 		row["date"], row["status"] = *e.Date, e.Status
+		aiAddWeekday(row, *e.Date)
+		if e.SubstituteTeacherID != nil {
+			row["substitute_teacher_id"] = *e.SubstituteTeacherID
+		}
 		if e.SessionID != nil {
 			row["session_id"] = *e.SessionID
 		}
@@ -77,8 +81,9 @@ func (s *AIPlatformToolService) toolMySchedule(ctx context.Context, actor AIActo
 		return nil, err
 	}
 	sessions, weekly := aiTimetableView(tt)
+	s.nameSubstituteTeachers(ctx, sessions)
 	return map[string]interface{}{
-		"today": today.Format(aiToolDateLayout), "from": from.Format(aiToolDateLayout), "to": to.Format(aiToolDateLayout),
+		"today": today.Format(aiToolDateLayout), "today_weekday": aiWeekdayVN(int(today.Weekday())), "from": from.Format(aiToolDateLayout), "to": to.Format(aiToolDateLayout),
 		"sessions": sessions, "weekly_schedule": weekly, "live_sessions": s.myLiveSessions(ctx, actor, tt, from, to.AddDate(0, 0, 1)),
 	}, nil
 }
@@ -100,6 +105,7 @@ func aiEvaluationRows(list *dto.SessionEvaluationListResponseDTO, since time.Tim
 		row := map[string]interface{}{
 			"title": it.SessionTitle, "context": it.ContextTitle, "kind": it.SourceType,
 			"ended_at":         it.SessionEndedAt.In(vnZone).Format("2006-01-02 15:04"),
+			"weekday":          aiWeekdayVN(int(it.SessionEndedAt.In(vnZone).Weekday())),
 			"duration_minutes": it.DurationSeconds / 60, "active_minutes": it.ActiveSeconds / 60,
 			"headline": aiClip(it.Headline, 200), "summary": aiClip(it.Summary, 500),
 		}
@@ -143,6 +149,7 @@ func (s *AIPlatformToolService) toolMyRecentLearning(ctx context.Context, actor 
 	if s.d.Schedule != nil {
 		if tt, err := s.timetable(ctx, actor, since, today); err == nil {
 			sessions, _ := aiTimetableView(tt)
+			s.nameSubstituteTeachers(ctx, sessions)
 			s.markClassSessions(ctx, actor.UserID, sessions, actor.Role != "TEACHER")
 			out["class_sessions"] = sessions
 		}

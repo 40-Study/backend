@@ -105,17 +105,19 @@ func (s *AIPlatformToolService) toolChildSchedule(ctx context.Context, actor AIA
 		if u.Topic != "" {
 			row["topic"] = aiClip(u.Topic, 200)
 		}
+		row["weekday"] = aiWeekdayVN(int(u.Date.Weekday()))
 		classes[u.ClassID].addTo(row)
 		upcoming = append(upcoming, row)
 	}
 	weekly := make([]map[string]interface{}, 0, len(sched.WeeklySchedule))
 	for _, w := range sched.WeeklySchedule {
 		row := map[string]interface{}{"class_id": w.ClassID, "class_name": w.ClassName, "day_of_week": w.DayOfWeek,
-			"start_time": w.StartTime, "end_time": w.EndTime}
+			"weekday": aiWeekdayVN(w.DayOfWeek), "start_time": w.StartTime, "end_time": w.EndTime}
 		classes[w.ClassID].addTo(row)
 		weekly = append(weekly, row)
 	}
-	return map[string]interface{}{"child_id": childID, "today": today.Format(aiToolDateLayout), "days_ahead": ahead,
+	return map[string]interface{}{"child_id": childID, "today": today.Format(aiToolDateLayout),
+		"today_weekday": aiWeekdayVN(int(today.Weekday())), "days_ahead": ahead,
 		"upcoming_sessions": upcoming, "weekly_schedule": weekly}, nil
 }
 
@@ -196,7 +198,7 @@ func (s *AIPlatformToolService) toolChildAttendance(ctx context.Context, actor A
 	records := make([]map[string]interface{}, 0, len(out.Records))
 	for _, r := range out.Records {
 		row := map[string]interface{}{"class_id": r.ClassID, "class_name": r.ClassName, "session_number": r.SessionNum,
-			"date": r.Date.Format(aiToolDateLayout), "status": r.Status}
+			"date": r.Date.Format(aiToolDateLayout), "weekday": aiWeekdayVN(int(r.Date.Weekday())), "status": r.Status}
 		if r.LateMinutes > 0 {
 			row["late_minutes"] = r.LateMinutes
 		}

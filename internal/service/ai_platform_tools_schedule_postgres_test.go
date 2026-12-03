@@ -68,7 +68,11 @@ func TestAITools_ChildOverviewAndSchedule_CarryCourseAndTeacherPerClass(t *testi
 		t.Fatalf("tổng quan chỉ liệt kê lớp con đang học, nhận %s", aiToolJSON(classes))
 	}
 	schedule := w.wantOK(w.call("PARENT", w.parent, "get_child_schedule", args))
-	check("lịch sắp tới", schedule["upcoming_sessions"].([]map[string]interface{}))
+	upcoming := schedule["upcoming_sessions"].([]map[string]interface{})
+	check("lịch sắp tới", upcoming)
+	if want := aiWeekdayVN(int(tomorrow.Weekday())); upcoming[0]["weekday"] != want || schedule["today_weekday"] == "" {
+		t.Fatalf("buổi sắp tới phải kèm thứ tiếng Việt %q, nhận %s", want, aiToolJSON(upcoming[0]))
+	}
 	w.wantNoLeak(overview, "40study.test")
 	w.wantNoLeak(schedule, "40study.test")
 
@@ -90,7 +94,7 @@ func TestAITools_ChildRecentLearning_IncludesClassSessions(t *testing.T) {
 
 	out := w.wantOK(w.call("PARENT", w.parent, "get_child_recent_learning", args))
 	rows := out["class_sessions"].([]map[string]interface{})
-	if len(rows) != 1 || rows[0]["date"] != "2026-11-24" || rows[0]["teacher_id"] != w.teacher.ID || rows[0]["course_title"] != course.Title {
+	if len(rows) != 1 || rows[0]["date"] != "2026-11-24" || rows[0]["weekday"] != "Thứ Ba" || rows[0]["teacher_id"] != w.teacher.ID || rows[0]["course_title"] != course.Title {
 		t.Fatalf("phải có đúng buổi lớp trong 7 ngày kèm khoá và giảng viên, nhận %s", aiToolJSON(out))
 	}
 	note, _ := out["ghi_chu"].(string)
@@ -135,7 +139,7 @@ func TestAITools_MySchedule_IncludesLiveSessionsOfOwnClasses(t *testing.T) {
 		out := w.wantOK(w.call(role, user, "get_my_schedule", map[string]interface{}{"days_ahead": 7}))
 		var got []string
 		for _, row := range out["live_sessions"].([]map[string]interface{}) {
-			if row["live_session_id"] == inWindow.ID && (row["class_name"] != class.Name || row["teacher_id"] != w.teacher.ID || row["date"] != "2026-11-27") {
+			if row["live_session_id"] == inWindow.ID && (row["class_name"] != class.Name || row["teacher_id"] != w.teacher.ID || row["date"] != "2026-11-27" || row["weekday"] != "Thứ Sáu") {
 				t.Fatalf("buổi live phải kèm lớp, giảng viên và ngày giờ Việt Nam, nhận %s", aiToolJSON(row))
 			}
 			got = append(got, row["title"].(string))
@@ -162,6 +166,7 @@ func TestAITools_MyRecentLearning_StatesSessionStatusAndAttendanceExplicitly(t *
 	attended := w.session(class, 1, ictDay(11, 23), model.AttendancePresent)
 	missed := w.session(class, 2, ictDay(11, 24), model.AttendanceAbsent)
 	unmarked := w.session(class, 3, ictDay(11, 22), "")
+	w.must(w.db.Model(&model.ClassSession{}).Where("id = ?", missed.ID).Update("substitute_teacher_id", w.other.ID).Error)
 	cancelled := model.ClassSession{ClassID: class.ID, SessionNumber: 4, Date: ictDay(11, 25), StartTime: "19:00", EndTime: "20:30", Status: model.SessionCancelled}
 	w.must(w.db.Create(&cancelled).Error)
 
@@ -172,6 +177,11 @@ func TestAITools_MyRecentLearning_StatesSessionStatusAndAttendanceExplicitly(t *
 			t.Fatalf("trạng thái buổi phải nằm ở session_status, không ở status chung chung: %s", aiToolJSON(row))
 		}
 		byID[row["session_id"].(uuid.UUID)] = row
+	}
+	// 22/11/2026 là Chủ nhật, 23/11 là Thứ Hai; buổi có người dạy thay kèm tên người đó.
+	if byID[unmarked.ID]["weekday"] != "Chủ nhật" || byID[attended.ID]["weekday"] != "Thứ Hai" ||
+		byID[missed.ID]["substitute_teacher_name"] != w.other.UserName || byID[attended.ID]["substitute_teacher_name"] != nil {
+		t.Fatalf("buổi lớp phải kèm thứ tiếng Việt và tên người dạy thay, nhận %s", aiToolJSON(out["class_sessions"]))
 	}
 	if byID[cancelled.ID] != nil || len(byID) != 3 {
 		t.Fatalf("buổi đã huỷ không nằm trong các buổi đã học, nhận %s", aiToolJSON(out["class_sessions"]))

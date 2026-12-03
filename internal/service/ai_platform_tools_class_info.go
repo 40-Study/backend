@@ -107,6 +107,7 @@ func (s *AIPlatformToolService) childClassSessions(ctx context.Context, childID 
 		return nil, false
 	}
 	sessions, _ := aiTimetableView(tt)
+	s.nameSubstituteTeachers(ctx, sessions)
 	classIDs := make([]string, 0, len(sessions))
 	for _, row := range sessions {
 		classIDs = append(classIDs, row["class_id"].(uuid.UUID).String())

@@ -55,7 +55,7 @@ func (s *AIPlatformToolService) myLiveSessions(ctx context.Context, actor AIActo
 	for _, live := range picked {
 		start := starts[live.ID].In(vnZone)
 		row := map[string]interface{}{"live_session_id": live.ID, "title": aiClip(live.Title, 200), "status": live.Status,
-			"date": start.Format(aiToolDateLayout), "start_time": start.Format("15:04"), "class_id": live.ClassID}
+			"date": start.Format(aiToolDateLayout), "weekday": aiWeekdayVN(int(start.Weekday())), "start_time": start.Format("15:04"), "class_id": live.ClassID}
 		if end, err := time.Parse(time.RFC3339, aiStrPtr(live.ScheduledEndAt)); err == nil {
 			row["end_time"] = end.In(vnZone).Format("15:04")
 		}
