@@ -1,5 +1,7 @@
 package service
 
+import "regexp"
+
 // Tên hiển thị của từng bước công cụ trong dòng thời gian "AI đang làm gì" của AI Studio. Giáo viên không bao giờ
 // thấy tên kỹ thuật của công cụ: công cụ chưa có nhãn hiện câu chung.
 var designToolTitles = map[string]string{
@@ -30,4 +32,22 @@ func designToolTitle(tool string) string {
 		return title
 	}
 	return designToolFallbackTitle
+}
+
+// Mã nội bộ của engine ("max_correction_turns", "summarize,trim"...): chữ thường không dấu nối bằng gạch dưới hoặc dấu phẩy.
+var designInternalToken = regexp.MustCompile(`^[a-z0-9]+([_,][a-z0-9]+)+$`)
+
+// designThinkingText: tiêu đề và chi tiết của một bước suy nghĩ hiện cho giáo viên. Bước engine buộc kết thúc sớm
+// (hết lượt sửa, hết thời gian) hiện "Đang hoàn thiện câu trả lời"; chi tiết là mã nội bộ thì bỏ.
+func designThinkingText(phase, title, detail string) (string, string) {
+	if phase == "forced_finish" {
+		return "Đang hoàn thiện câu trả lời", ""
+	}
+	if title == "" || designInternalToken.MatchString(title) {
+		title = designToolFallbackTitle
+	}
+	if designInternalToken.MatchString(detail) {
+		detail = ""
+	}
+	return title, detail
 }

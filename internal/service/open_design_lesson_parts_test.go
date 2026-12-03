@@ -135,3 +135,27 @@ func TestStudioToolStepsNeverShowToolNames(t *testing.T) {
 		t.Errorf("fallback title = %q", got)
 	}
 }
+
+// Bước suy nghĩ không bao giờ hiện mã nội bộ của engine như "max_correction_turns".
+func TestStudioThinkingStepsHideEngineTokens(t *testing.T) {
+	thinking := func(data map[string]interface{}) DesignEvent {
+		ev, ok := harnessStudioEvent("rq", aiharness.Event{Type: "ai.thinking", Sequence: 1, Data: data})
+		if !ok {
+			t.Fatalf("thinking event dropped: %v", data)
+		}
+		return ev
+	}
+	forced := thinking(map[string]interface{}{"phase": "forced_finish", "title": "Tổng hợp câu trả lời", "detail": "max_correction_turns"})
+	if forced.Title != "Đang hoàn thiện câu trả lời" || forced.Detail != "" {
+		t.Errorf("forced finish = %q / %q", forced.Title, forced.Detail)
+	}
+	if compaction := thinking(map[string]interface{}{"phase": "compaction", "title": "Rút gọn ngữ cảnh", "detail": "summarize,trim"}); compaction.Title != "Rút gọn ngữ cảnh" || compaction.Detail != "" {
+		t.Errorf("compaction = %q / %q", compaction.Title, compaction.Detail)
+	}
+	if plain := thinking(map[string]interface{}{"phase": "planning", "title": "Lập kế hoạch xử lý", "detail": "Đọc 2 bài giảng"}); plain.Title != "Lập kế hoạch xử lý" || plain.Detail != "Đọc 2 bài giảng" {
+		t.Errorf("readable step changed: %q / %q", plain.Title, plain.Detail)
+	}
+	if bare := thinking(map[string]interface{}{"phase": "planning", "title": "max_wall_clock"}); bare.Title != "Đang xử lý" {
+		t.Errorf("token title shown: %q", bare.Title)
+	}
+}
