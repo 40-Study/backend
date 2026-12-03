@@ -81,7 +81,9 @@ func (s *Seeder) seedDemoAssignments(spec classSpec, class model.Class, teacher 
 			assignment.StartTime = live.ScheduledAt // hẹn giờ publish vào buổi live
 		}
 		// QA4 N-13: hạn nộp tương đối với hôm nay, ghi lại mỗi lần seed (xem upsertDemoLivestreams).
-		schedule := map[string]interface{}{"end_time": assignment.EndTime, "published_at": assignment.PublishedAt, "start_time": assignment.StartTime}
+		// Đề, ngôn ngữ và code mẫu cũng ghi lại: DB đã seed từ bản cũ (test case mô tả, đề cần pandas) nhận đề chấm được khi seed lại.
+		schedule := map[string]interface{}{"end_time": assignment.EndTime, "published_at": assignment.PublishedAt, "start_time": assignment.StartTime,
+			"description": assignment.Description, "language": assignment.Language, "starter_code": assignment.StarterCode}
 		if err := s.db.Where("class_id = ? AND title = ?", class.ID, as.Title).
 			Attrs(assignment).Assign(schedule).FirstOrCreate(&assignment).Error; err != nil {
 			return fmt.Errorf("failed to seed assignment %q: %w", as.Title, err)
@@ -126,14 +128,20 @@ func (s *Seeder) seedDemoAssignments(spec classSpec, class model.Class, teacher 
 	return nil
 }
 
-// upsertDemoTestCases: khoá assignment + display_order; test cuối cùng là test ẩn.
+// upsertDemoTestCases: khoá assignment + display_order; test cuối cùng là test ẩn. Nội dung ghi lại mỗi lần seed và test thừa
+// (display_order lớn hơn số test của spec) bị xoá, để DB seed từ bản cũ có đúng bộ test hiện tại.
 func (s *Seeder) upsertDemoTestCases(assignment model.Assignment, cases [][2]string) error {
 	for i, tc := range cases {
 		row := model.TestCase{AssignmentID: assignment.ID, Input: tc[0], ExpectedOutput: tc[1], IsHidden: i == len(cases)-1, DisplayOrder: i + 1}
+		content := map[string]interface{}{"input": row.Input, "expected_output": row.ExpectedOutput, "is_hidden": row.IsHidden}
 		if err := s.db.Where("assignment_id = ? AND display_order = ?", assignment.ID, i+1).
-			Attrs(row).FirstOrCreate(&row).Error; err != nil {
+			Attrs(row).Assign(content).FirstOrCreate(&row).Error; err != nil {
 			return fmt.Errorf("failed to seed test case: %w", err)
 		}
+	}
+	if err := s.db.Unscoped().Where("assignment_id = ? AND display_order > ?", assignment.ID, len(cases)).
+		Delete(&model.TestCase{}).Error; err != nil {
+		return fmt.Errorf("failed to prune test cases of %q: %w", assignment.Title, err)
 	}
 	return nil
 }
@@ -157,8 +165,10 @@ func (s *Seeder) upsertDemoSubmission(spec classSpec, as assignmentSpec, assignm
 	// Hạn nộp trượt theo hôm nay nên giờ nộp cũng phải trượt theo (Assign), và không bao giờ ở tương lai: bài nộp của
 	// bài còn hạn 6 ngày, "nộp sớm 4 ngày" là nộp 2 ngày nữa, vô lý (QA4 N-13: "chờ chấm 40 ngày").
 	row.CreatedAt = notAfterNow(due.AddDate(0, 0, -sub.DaysBeforeDue).Add(-3 * time.Hour))
+	// Code và số test đi theo spec hiện tại (bài nộp demo cũ còn code pandas hoặc tổng test của bộ test mô tả).
+	sync := map[string]interface{}{"created_at": row.CreatedAt, "code": row.Code, "total_test_cases": row.TotalTestCases}
 	if err := s.db.Where("assignment_id = ? AND user_id = ?", assignment.ID, student.ID).
-		Attrs(row).Assign(map[string]interface{}{"created_at": row.CreatedAt}).FirstOrCreate(&row).Error; err != nil {
+		Attrs(row).Assign(sync).FirstOrCreate(&row).Error; err != nil {
 		return fmt.Errorf("failed to seed submission: %w", err)
 	}
 	return nil

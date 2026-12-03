@@ -3,6 +3,7 @@ package seeds
 import (
 	"fmt"
 	"math/rand"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -135,8 +136,57 @@ func (w *scaleWorld) insertScaleAssignments(t *scaleTx) error {
 		func() error { return scaleInsert(t, "test_cases", rows.tests) },
 		func() error { return scaleInsert(t, "submissions", rows.submissions) },
 		func() error { return scaleInsert(t, "grades", rows.grades) },
+		func() error { return syncScaleAssignmentContent(t, rows) },
 	} {
 		if err := step(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncScaleAssignmentContent ghi lại đề, code mẫu, test case và code bài nộp của các dòng do seed sinh (theo UUID suy ra),
+// vì INSERT ... DO NOTHING không sửa DB đã seed từ ngân hàng bài cũ (test mô tả, Bash phụ thuộc file/ngày). Gom theo nội dung
+// nên mỗi nhóm một câu UPDATE, và chỉ ghi dòng khác nội dung nên chạy lại là no-op. Dòng giáo viên/học viên tự tạo không bị đụng.
+func syncScaleAssignmentContent(t *scaleTx, rows *scaleAssignmentRows) error {
+	type assignmentContent struct{ desc, lang, starter string }
+	assignments := map[assignmentContent][]uuid.UUID{}
+	langs := map[string]pq.StringArray{}
+	for _, a := range rows.assignments {
+		k := assignmentContent{a.Description, strings.Join(a.Language, ","), a.StarterCode}
+		assignments[k] = append(assignments[k], a.ID)
+		langs[k.lang] = a.Language
+	}
+	for k, ids := range assignments {
+		if err := scaleExec(t, "sync_assignment_content", `UPDATE assignments SET description = ?, language = ?, starter_code = ?
+			WHERE id IN ? AND (description IS DISTINCT FROM ? OR language IS DISTINCT FROM ? OR starter_code IS DISTINCT FROM ?)`,
+			k.desc, langs[k.lang], k.starter, ids, k.desc, langs[k.lang], k.starter); err != nil {
+			return err
+		}
+	}
+	type testContent struct {
+		input, expected string
+		hidden          bool
+	}
+	tests := map[testContent][]uuid.UUID{}
+	for _, tc := range rows.tests {
+		k := testContent{tc.Input, tc.ExpectedOutput, tc.IsHidden}
+		tests[k] = append(tests[k], tc.ID)
+	}
+	for k, ids := range tests {
+		if err := scaleExec(t, "sync_test_case_content", `UPDATE test_cases SET input = ?, expected_output = ?, is_hidden = ?
+			WHERE id IN ? AND (input IS DISTINCT FROM ? OR expected_output IS DISTINCT FROM ? OR is_hidden IS DISTINCT FROM ?)`,
+			k.input, k.expected, k.hidden, ids, k.input, k.expected, k.hidden); err != nil {
+			return err
+		}
+	}
+	codes := map[string][]uuid.UUID{}
+	for _, sub := range rows.submissions {
+		codes[sub.Code] = append(codes[sub.Code], sub.ID)
+	}
+	for code, ids := range codes {
+		if err := scaleExec(t, "sync_submission_code", `UPDATE submissions SET code = ? WHERE id IN ? AND code IS DISTINCT FROM ?`,
+			code, ids, code); err != nil {
 			return err
 		}
 	}
