@@ -301,6 +301,20 @@ func harnessToolLabel(tool string) string {
 		return "Xem các lớp đang dạy"
 	case "get_class_insights":
 		return "Xem tình hình lớp học"
+	case "get_class_students":
+		return "Xem học sinh trong lớp"
+	case "get_teacher_assignments":
+		return "Xem bài tập và bài cần chấm"
+	case "get_class_sessions":
+		return "Xem các buổi học của lớp"
+	case "get_absence_requests":
+		return "Xem đơn xin nghỉ"
+	case "get_my_wallet":
+		return "Xem ví và phí sàn"
+	case "get_my_contests":
+		return "Xem cuộc thi của bạn"
+	case "get_teacher_analytics":
+		return "Xem thống kê buổi học và bài tập"
 	case "propose_action":
 		return "Đề xuất thao tác"
 	default:
@@ -762,6 +776,9 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 		"history":          input.History,
 		"skills":           input.Skills,
 		"current_artifact": input.Current,
+	}
+	if token := studioPlatformActor(client.Secret(), teacher, studioCallerIsAdmin(workspace), input.RequestID, time.Now()); token != "" {
+		payload["platform_actor"] = token // công cụ quản lý lớp của giảng viên gọi ngược cổng tool (ai_platform_tools_teacher_manage.go)
 	}
 	if ws := studioWorkspacePayload(ctx, workspace, teacher, input.LessonID, input.Prompt, input.LessonIDs...); ws != nil {
 		addStudioTeachingMaterial(ctx, workspace, teacher, ws) // buổi live đã dạy + tình hình lớp (open_design_material.go)

@@ -242,7 +242,7 @@ func TestHarnessStudioStreamsEventsAndValidatesArtifact(t *testing.T) {
 		fmt.Fprint(w, "event: ai.tool_end\ndata: {\"type\":\"ai.tool_end\",\"sequence\":2,\"data\":{\"tool\":\"generate_quiz_artifact\",\"call_id\":\"c1\",\"status\":\"completed\",\"latency_ms\":12}}\n\n")
 		fmt.Fprintf(w, "event: ai.result\ndata: %s\n\n", result)
 	}
-	startHarness(t, "studio", map[string]func(http.ResponseWriter){"studio": sse})
+	f := startHarness(t, "studio", map[string]func(http.ResponseWriter){"studio": sse})
 	var events []DesignEvent
 	s := &OpenDesignService{}
 	res, ok := s.runHarnessStudio(context.Background(), uuid.NewString(), DesignRequest{RequestID: "rq", Output: "quiz", Count: 1, Prompt: "1 câu"}, nil, newDesignTracker("rq", func(e DesignEvent) { events = append(events, e) }))
@@ -251,6 +251,12 @@ func TestHarnessStudioStreamsEventsAndValidatesArtifact(t *testing.T) {
 	}
 	if len(res.Steps) < 2 || events[0].Tool != "generate_quiz_artifact" {
 		t.Fatalf("events %+v", events)
+	}
+	// The run carries an actor token (teacher) so the studio tools can call the platform gateway back.
+	payload, _ := f.payloads["studio"]["payload"].(map[string]interface{})
+	actor, err := VerifyAIActorToken("secret", fmt.Sprint(payload["platform_actor"]), time.Now())
+	if err != nil || actor.Role != "TEACHER" {
+		t.Fatalf("studio payload must carry a teacher actor token: %v %+v", err, actor)
 	}
 	// Kind mismatch is rejected -> legacy loop runs.
 	if _, ok := s.runHarnessStudio(context.Background(), uuid.NewString(), DesignRequest{RequestID: "rq2", Output: "slides", Count: 1}, nil, newDesignTracker("rq2", nil)); ok {
