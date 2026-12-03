@@ -1688,8 +1688,10 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 ### Livestream chưa cấu hình LiveKit (Q3-13)
 
 `POST /api/livestream/:id/start` và `POST /api/livestream/:id/join` khi thiếu `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`,
-`LIVEKIT_NODE_IP` hoặc `LIVEKIT_NODE_PORT` trả `503` với `{ "code": "ERR_LIVE_UNAVAILABLE", "message": "Dịch vụ học trực tuyến hiện chưa sẵn sàng. ..." }`
-(không còn `500` "missing API key"). Khởi động API ghi log `[LIVEKIT] CHƯA CẤU HÌNH, thiếu: ...`.
+`LIVEKIT_NODE_IP` hoặc `LIVEKIT_NODE_PORT` trả `503` với `{ "code": "ERR_LIVE_UNAVAILABLE", "reason": "LIVEKIT_NOT_CONFIGURED", "message": "Dịch vụ học trực tuyến hiện chưa sẵn sàng. ..." }`
+(không còn `500` "missing API key"). Khởi động API ghi log `[LIVEKIT] CHƯA CẤU HÌNH, thiếu: ...`. Đã cấu hình đủ thì lúc khởi động
+API thử kết nối TCP tới `LIVEKIT_NODE_IP:LIVEKIT_NODE_PORT` (chạy nền, không chặn khởi động) và ghi
+`[LIVEKIT] CẢNH BÁO: không kết nối được LiveKit tại <host:port> ...` khi không tới được.
 
 `POST /api/livestream/:id/start` khi LiveKit đã cấu hình nhưng tạo phòng lỗi (trước: `500`; buổi luôn giữ `scheduled`):
 
@@ -1697,6 +1699,9 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
   LiveKit chưa chạy): `503` `{ "code": "ERR_LIVE_UNAVAILABLE", "reason": "LIVEKIT_UNREACHABLE", "message": ... }`.
 - LiveKit trả lời nhưng từ chối (sai khoá/secret, request không hợp lệ) hoặc request bị huỷ: `502`
   `{ "code": "ERR_LIVE_ROOM_FAILED", "reason": "LIVEKIT_REQUEST_FAILED", "message": ... }`.
+
+Mọi lần tạo phòng lỗi đều ghi log phía server `[LIVEKIT] mở phòng <room> thất bại: ...` kèm lỗi gốc và địa chỉ quản trị
+LiveKit (chỉ host:port, không bao giờ có khoá/secret).
 
 Dev cục bộ: xem `docs/livekit-local-development.md`.
 
