@@ -87,6 +87,9 @@ func (s *Seeder) seedDemoAssignments(spec classSpec, class model.Class, teacher 
 			return fmt.Errorf("failed to seed assignment %q: %w", as.Title, err)
 		}
 
+		if err := s.migrateLegacyDemoAssignment(assignment, as); err != nil {
+			return err
+		}
 		if err := s.upsertDemoTestCases(assignment, as.TestCases); err != nil {
 			return err
 		}
@@ -126,7 +129,42 @@ func (s *Seeder) seedDemoAssignments(spec classSpec, class model.Class, teacher 
 	return nil
 }
 
-// upsertDemoTestCases: khoá assignment + display_order; test cuối cùng là test ẩn.
+// migrateLegacyDemoAssignment nâng DB đã seed từ bản cũ (test case mô tả, đề cần pandas, code không đọc stdin) lên đề hiện tại.
+// Chỉ ghi những gì còn Y NGUYÊN giá trị seed cũ (legacyDemoClassExercises): đề + code mẫu khi cả hai chưa bị sửa, từng test case
+// khi đúng vị trí và đúng input/expected cũ. Test cũ không còn trong spec bị xoá mềm. Bài giáo viên đã sửa, test case họ thêm và
+// bài nộp không bị đụng; chạy lại là no-op vì nội dung cũ không còn khớp.
+func (s *Seeder) migrateLegacyDemoAssignment(assignment model.Assignment, as assignmentSpec) error {
+	old, ok := legacyDemoClassExercises[as.Title]
+	if !ok {
+		return nil
+	}
+	if old.Description != as.Description || old.StarterCode != as.StarterCode {
+		if err := s.db.Model(&model.Assignment{}).
+			Where("id = ? AND description = ? AND starter_code = ?", assignment.ID, old.Description, old.StarterCode).
+			Updates(map[string]interface{}{"description": as.Description, "starter_code": as.StarterCode}).Error; err != nil {
+			return fmt.Errorf("failed to migrate assignment %q: %w", as.Title, err)
+		}
+	}
+	for i, tc := range old.Tests {
+		if i < len(as.TestCases) && as.TestCases[i] == tc {
+			continue
+		}
+		legacy := s.db.Where("assignment_id = ? AND display_order = ? AND input = ? AND expected_output = ?", assignment.ID, i+1, tc[0], tc[1])
+		var err error
+		if i < len(as.TestCases) {
+			err = legacy.Model(&model.TestCase{}).Updates(map[string]interface{}{
+				"input": as.TestCases[i][0], "expected_output": as.TestCases[i][1], "is_hidden": i == len(as.TestCases)-1}).Error
+		} else {
+			err = legacy.Delete(&model.TestCase{}).Error
+		}
+		if err != nil {
+			return fmt.Errorf("failed to migrate test case %d of %q: %w", i+1, as.Title, err)
+		}
+	}
+	return nil
+}
+
+// upsertDemoTestCases: khoá assignment + display_order; test cuối cùng là test ẩn. Chỉ tạo khi chưa có, không ghi đè.
 func (s *Seeder) upsertDemoTestCases(assignment model.Assignment, cases [][2]string) error {
 	for i, tc := range cases {
 		row := model.TestCase{AssignmentID: assignment.ID, Input: tc[0], ExpectedOutput: tc[1], IsHidden: i == len(cases)-1, DisplayOrder: i + 1}
