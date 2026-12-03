@@ -1830,9 +1830,22 @@ can_view_grades, can_view_attendance }` (ba cờ là quyền hiện tại; liên
   phải boolean hoặc body không phải JSON: `400 INVALID_BODY`. `:id` không phải UUID: `400 INVALID_ID`.
 - Chỉ liên kết **đang hoạt động** của chính người gọi (vai học sinh trong liên kết) mới đổi được. Phụ huynh, học sinh
   khác, liên kết còn chờ hoặc đã huỷ: `404 LINK_NOT_FOUND` (không phân biệt để không dò được liên kết của người khác).
-- Có hiệu lực ngay ở mọi route `/api/parent/children/:id/*`: mục bị tắt trả `403 ERR_CHILD_PERMISSION_DENIED` (xem
-  **C17**), hoặc mảng rỗng / số 0 / `null` ở các màn gộp (mục dưới). Thông báo hoạt động của con gửi cho phụ huynh cũng
-  theo các cờ này.
+- Có hiệu lực ngay với request kế tiếp của phụ huynh. Mỗi cờ chặn đúng các route sau (prefix
+  `/api/parent/children/:id`); "chặn" = `403 ERR_CHILD_PERMISSION_DENIED`, "ẩn" = route vẫn `200` nhưng phần dữ liệu đó
+  là mảng rỗng / số 0 / `null`:
+
+| Cờ | Chặn (403) | Ẩn trong response |
+|---|---|---|
+| `can_view_progress` | `/courses`, `/assignments`, `/assignments/:assignmentId`, `/classes`, `/classes/:classId`, `/insights`, `/recommended-courses`, `/focus`, `/ai-report`, `/session-evaluations` và mọi route con của nó | |
+| `can_view_grades` | `/grades` | điểm trong `/assignments/:assignmentId`, `/classes/:classId`, `/insights`, `/session-evaluations` (danh sách và chi tiết) |
+| `can_view_attendance` | `/attendance`, `/timetable` | điểm danh trong `/classes/:classId` (kể cả trạng thái từng buổi), `/insights`, `/ai-report` |
+
+- **Không** phụ thuộc cờ nào, chỉ cần liên kết đang hoạt động: `/overview` (trả kèm ba cờ để web biết mục nào bị tắt),
+  `/schedule` (lịch tuần + buổi học sắp tới), `/live-sessions`, `/absence-requests`, `/orders`. Lưu ý `/timetable`
+  (thời khoá biểu tuần mà tab "Lịch học" của web đọc) lại bị chặn theo `can_view_attendance`, trong khi `/schedule`
+  thì không.
+- Thông báo hoạt động của con gửi cho phụ huynh cũng theo các cờ này: điểm danh cần `can_view_attendance`, nộp bài và
+  kết quả cần `can_view_progress`, điểm số chỉ kèm khi có `can_view_grades`.
 
 ### Phụ huynh xem lớp, bài tập, insight, gợi ý khoá (QA Discord 29/11: #7, #10-#14)
 
