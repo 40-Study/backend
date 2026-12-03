@@ -42,7 +42,9 @@ type ClassServiceInterface interface {
 	EnrollStudentToClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, req dto.EnrollStudentDTO) (*dto.StudentClassResponseDTO, error)
 	RemoveStudentFromClass(ctx context.Context, classID, studentID, actorUserID uuid.UUID, isAdmin bool) error
 	GetStudentsByClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, page, pageSize int) (*dto.StudentClassListResponseDTO, error)
-	GetMyClasses(ctx context.Context, teacherID uuid.UUID) ([]dto.ClassResponseDTO, error)
+	// GetMyClasses: lớp người gọi dạy (teacher_classes) và lớp có buổi người đó dạy thay chưa hết cửa sổ truy cập, mỗi
+	// dòng kèm teacher_role và cờ quyền tính theo lô (xem class_my_classes.go).
+	GetMyClasses(ctx context.Context, teacherID uuid.UUID, isAdmin bool) ([]dto.ClassResponseDTO, error)
 }
 
 // requireClassTeacherOrAdmin (H-11, audit 260909 vòng 2): UpdateClass/DeleteClass/
@@ -980,18 +982,6 @@ func (s *ClassService) GetStudentsByClass(ctx context.Context, classID, actorUse
 		Page:     page,
 		PageSize: pageSize,
 	}, nil
-}
-
-func (s *ClassService) GetMyClasses(ctx context.Context, teacherID uuid.UUID) ([]dto.ClassResponseDTO, error) {
-	classes, err := s.classRepo.GetClassesByTeacher(ctx, teacherID)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]dto.ClassResponseDTO, len(classes))
-	for i, c := range classes {
-		result[i] = *s.toClassResponseDTO(ctx, &c)
-	}
-	return result, nil
 }
 
 func (s *ClassService) GetClassesByCourseID(ctx context.Context, courseID uuid.UUID) ([]dto.ClassResponseDTO, error) {

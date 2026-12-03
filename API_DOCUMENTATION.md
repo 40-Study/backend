@@ -372,7 +372,7 @@ Xoá: bản ghi xoá trước, object MinIO xoá sau; lỗi xoá object chỉ gh
 |--------|------|---------|-------|
 | POST | `/api/classes` | CreateClass | Tạo class |
 | GET | `/api/classes` | GetAllClasses | Lấy classes (public) |
-| GET | `/api/classes/me` | GetMyClasses | Lấy classes của tôi |
+| GET | `/api/classes/me` | GetMyClasses | Lớp tôi được phân công + lớp có buổi tôi dạy thay chưa hết cửa sổ truy cập. Mỗi dòng có `teacher_role` (`primary`/`assistant`/`substitute`), `can_manage`, `can_assign_teachers` (cùng luật với `GET /api/classes/:id`; người dạy thay không có quyền ghi) |
 | GET | `/api/classes/:id` | GetClassByID | Lấy class theo ID |
 | PUT | `/api/classes/:id` | UpdateClass | Cập nhật class |
 | DELETE | `/api/classes/:id` | DeleteClass | Xóa class |
@@ -1574,7 +1574,7 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 
 ### QA5 contract notes (backend-qa5)
 
-- **C1** `GET /api/assignments?session_id=` và `GET /api/classes/:classId/assignments`: mỗi bài có `my_submission: null | { id, status, score, max_score, submitted_at }` (bài nộp mới nhất của người gọi). `status` = `graded` khi đã có điểm (`score`/`max_score` là số), `submitted` khi đã nộp mà chưa chấm (`score`/`max_score` null).
+- **C1** `GET /api/assignments?session_id=` và `GET /api/classes/:classId/assignments`: mỗi bài có `my_submission: null | { id, status, score, max_score, submitted_at }` (bài nộp mới nhất của người gọi). `status` = `graded` khi đã có điểm (`score`/`max_score` là số), `submitted` khi đã nộp mà chưa chấm (`score`/`max_score` null). Riêng `GET /api/classes/:classId/assignments` với người quản lý lớp: mỗi bài thêm `student_count` (học viên đang học), `submitted_count` (học viên đang học đã nộp), `needs_grading_count` (đã nộp mà chưa có điểm của bài trong sổ điểm lớp); học viên không nhận ba trường này.
 - **C2** `POST /api/orders` → `409 ERR_PAYMENT_VERIFYING` kèm `retry_after_at` (RFC3339) khi chỉ có đơn đã huỷ chặn mua lại: hết chặn 30 phút sau lúc huỷ. Đơn `processing` đang đối chiếu không có `retry_after_at`.
 - **C3** `GET /api/parent/children/:id/attendance`: `stats` tính trên toàn bộ bản ghi của con; `records` vẫn phân trang (`total`, `page`, `page_size`).
 - `GET /api/parent/children/:id/schedule`: `upcoming_sessions` sắp theo ngày + giờ, tối đa 20. `GET /api/parent/children/:id/assignments`: `stats` thêm `pending_review` (bài nộp tốt nhất còn `pending`) và `needs_retry` (đã nộp chưa đạt); `pending_review + needs_retry = in_progress`.

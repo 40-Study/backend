@@ -354,7 +354,32 @@ func (s *AssignmentService) GetByClass(ctx context.Context, actorID uuid.UUID, i
 	if err != nil {
 		return nil, err
 	}
+	if audience == ClassAudienceManager {
+		if err := s.fillClassAssignmentCounts(ctx, classID, data); err != nil {
+			return nil, err
+		}
+	}
 	return &dto.AssignmentListDTO{Data: data, Total: total, Page: page, PageSize: pageSize}, nil
+}
+
+// fillClassAssignmentCounts gắn sĩ số / đã nộp / cần chấm vào từng dòng của trang, một truy vấn gộp cho cả trang.
+func (s *AssignmentService) fillClassAssignmentCounts(ctx context.Context, classID uuid.UUID, data []dto.AssignmentResponseDTO) error {
+	if len(data) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(data))
+	for i := range data {
+		ids[i] = data[i].ID
+	}
+	counts, err := s.repo.ClassAssignmentCounts(ctx, classID, ids)
+	if err != nil {
+		return err
+	}
+	for i := range data {
+		c := counts[data[i].ID]
+		data[i].StudentCount, data[i].SubmittedCount, data[i].NeedsGradingCount = &c.StudentCount, &c.SubmittedCount, &c.NeedsGradingCount
+	}
+	return nil
 }
 
 func (s *AssignmentService) GetMine(ctx context.Context, actorID uuid.UUID, page, pageSize int) (*dto.AssignmentListDTO, error) {

@@ -34,6 +34,8 @@ type AssignmentRepositoryInterface interface {
 	Unpublish(ctx context.Context, id uuid.UUID) error
 	CanManage(ctx context.Context, assignmentID, userID uuid.UUID) (bool, error)
 	CanManageTarget(ctx context.Context, sessionID, classID *uuid.UUID, userID uuid.UUID) (bool, error)
+	// ClassAssignmentCounts: sĩ số / đã nộp / cần chấm của nhiều bài trong lớp, một truy vấn (assignment_repository_class_counts.go).
+	ClassAssignmentCounts(ctx context.Context, classID uuid.UUID, assignmentIDs []uuid.UUID) (map[uuid.UUID]AssignmentClassCounts, error)
 }
 
 type AssignmentRepository struct {
