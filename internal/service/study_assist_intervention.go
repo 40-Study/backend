@@ -170,6 +170,9 @@ func (s *StudySessionAnalyticsService) TriggerIntervention(ctx context.Context, 
 		return nil, nil
 	}
 	raw, _ := json.Marshal(questions)
+	// The 2 minutes start when the learner can see the questions, not when generation began, so slow AI never eats
+	// into the learner's time. The client runs its timer from deadline - issued_at.
+	now = s.now().UTC()
 	row := model.SessionQuizIntervention{UserID: userID, ScopeType: sc.Type, ScopeID: sc.ID, TriggerSec: req.TriggerSec, Reason: reason,
 		IssuedAt: now, Deadline: now.Add(interventionTTL), WindowStart: windowStart, WindowEnd: windowEnd,
 		Questions: datatypes.JSON(raw), Status: model.InterventionStatusOpen, Total: len(questions)}

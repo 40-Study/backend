@@ -274,3 +274,28 @@ func TestIntervention_SubmitRejectsUnknownQuestionBadChoiceAndForeignSet(t *test
 	_, err = w.svc.SubmitIntervention(context.Background(), w.child.ID, InterventionSubmitRequest{QuizSetID: uuid.NewString()})
 	wantKnown(t, err, 404, "")
 }
+
+func TestIntervention_TwoMinutesStartAfterSlowGeneration(t *testing.T) {
+	w := newInterventionWorld(t)
+	w.seedLecture(w.child.ID, w.scope, 300, 600, 30, nil)
+	reply := jsonReply(quizReplyBody(1, 320))
+	// The fake harness takes 45 s of (fake) time to answer.
+	startHarness(t, studyFlowDistractionQuiz, map[string]func(http.ResponseWriter){studyFlowDistractionQuiz: func(rw http.ResponseWriter) {
+		w.advance(45 * time.Second)
+		reply(rw)
+	}})
+	started := w.clock
+	set, err := w.trigger(w.child.ID, 600)
+	if err != nil || set == nil {
+		t.Fatalf("trigger: %v %v", set, err)
+	}
+	if !set.IssuedAt.Equal(started.Add(45*time.Second)) || set.Deadline.Sub(set.IssuedAt) != 120*time.Second {
+		t.Fatalf("the 2 minutes must start after generation: issued=%v deadline=%v started=%v", set.IssuedAt, set.Deadline, started)
+	}
+	// A submit right at 0 (inside the network grace) is not late; well after it is.
+	w.advance(120*time.Second + 4*time.Second)
+	res, err := w.svc.SubmitIntervention(context.Background(), w.child.ID, InterventionSubmitRequest{QuizSetID: set.ID})
+	if err != nil || res.TimedOut {
+		t.Fatalf("submit within the grace after the deadline: %+v %v", res, err)
+	}
+}

@@ -7,13 +7,14 @@ package service
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/google/uuid"
 )
 
 // StudyEvidence is flattened into sessionEvalPromptPayload. It is always present so the coach can tell "no attention
 // data" (empty bins, camera off) apart from a payload that predates these fields: camera_mode is "off" and
-// camera_active_seconds 0 unless a bin was recorded with the camera on.
+// camera_active_seconds 0 unless the camera produced gaze data (the coach's gaze gate reads both).
 type StudyEvidence struct {
 	AttentionBins       []AnalyticsBin          `json:"attention_bins"`
 	QuizInterventions   []AnalyticsIntervention `json:"quiz_interventions"`
@@ -40,18 +41,24 @@ func (s *SessionEvaluationService) studyEvidence(ctx context.Context, scope Stud
 	}
 	ev := &StudyEvidence{AttentionBins: a.AttentionBins, QuizInterventions: a.QuizInterventions, Chapters: a.Chapters, CameraMode: "off"}
 	for _, b := range a.AttentionBins {
-		if b.CameraMode == "on" {
-			ev.CameraMode = "on"
-			ev.CameraActiveSeconds += attentionBinSeconds
-		}
+		ev.CameraActiveSeconds += cameraSeconds(b)
+	}
+	if ev.CameraActiveSeconds > 0 {
+		ev.CameraMode = "on"
 	}
 	return ev
 }
 
-// archiveStudyContext stores the transcript and chapters of the scope in Postgres when its session ends.
-func (s *SessionEvaluationService) archiveStudyContext(ctx context.Context, scope StudyScope, user uuid.UUID) {
+// archiveStudyContext closes the lecture's last chapter, then stores the transcript and chapters of the scope in Postgres
+// when its session ends. It runs on its own timeout so a slow chapter summary cannot starve the evaluation that follows.
+func (s *SessionEvaluationService) archiveStudyContext(scope StudyScope, user uuid.UUID) {
 	if s.studyAssist == nil {
 		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if err := s.studyAssist.FinalizeLectureChapters(ctx, scope); err != nil {
+		log.Printf("[SessionEvaluation] finalize lecture chapters: %v", err)
 	}
 	if _, _, err := s.studyAnalytics().ArchiveContext(ctx, scope, user); err != nil {
 		log.Printf("[SessionEvaluation] archive study context: %v", err)

@@ -104,11 +104,11 @@ func (s *SessionEvaluationService) TriggerVideoSessionAsync(sessionID uuid.UUID)
 		return
 	}
 	utils.SafeGo(func() {
+		if sess, err := s.learningRepo.GetByID(context.Background(), sessionID); err == nil && sess != nil {
+			s.archiveStudyContext(StudyScope{LessonID: sess.LessonID.String()}, sess.UserID)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		if sess, err := s.learningRepo.GetByID(ctx, sessionID); err == nil && sess != nil {
-			s.archiveStudyContext(ctx, StudyScope{LessonID: sess.LessonID.String()}, sess.UserID)
-		}
 		if _, err := s.EvaluateVideoSession(ctx, sessionID, false, true); err != nil {
 			log.Printf("[SessionEvaluation] async video evaluation failed for session %s: %v", sessionID, err)
 		}
@@ -121,9 +121,9 @@ func (s *SessionEvaluationService) TriggerLiveSessionAsync(liveSessionID uuid.UU
 		return
 	}
 	utils.SafeGo(func() {
+		s.archiveStudyContext(StudyScope{SessionID: liveSessionID.String()}, uuid.Nil)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		s.archiveStudyContext(ctx, StudyScope{SessionID: liveSessionID.String()}, uuid.Nil)
 		if _, err := s.EvaluateLiveSessionAll(ctx, liveSessionID, false); err != nil {
 			log.Printf("[SessionEvaluation] async live evaluation failed for session %s: %v", liveSessionID, err)
 		}

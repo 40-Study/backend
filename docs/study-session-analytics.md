@@ -7,7 +7,7 @@ Bổ sung cho `study-assist.md`. Mọi route dưới `/api/study-assist`, có au
 | Bảng | Nội dung |
 | --- | --- |
 | `session_attention_bins` | bin 30 giây: `on_tab_seconds`, `gaze_aligned_seconds` (null khi tắt camera), ghi chú, lệch hướng, vắng mặt, buồn ngủ, `interaction_count`, `focus_score`, `state`, `camera_mode`, `calibration_quality`. Unique `(user_id, scope_type, scope_id, bin_start_sec)`: gửi lại cùng bin thì ghi đè, không cộng đôi. Không lưu ảnh/video. |
-| `session_quiz_interventions` | bộ 1..3 câu, đáp án + giải thích (chỉ ở server tới khi nộp), `deadline = issued_at + 120s`, kết quả chấm, `weak_concepts`, `post_quiz_recovery_score`. Index unique một phần: tối đa một bộ `open` cho mỗi học sinh và scope. |
+| `session_quiz_interventions` | bộ 1..3 câu, đáp án + giải thích (chỉ ở server tới khi nộp), `deadline = issued_at + 120s` (`issued_at` đặt sau khi AI sinh xong câu hỏi, nên AI chậm không làm mất thời gian của học sinh; client đếm theo `deadline - issued_at`), kết quả chấm, `weak_concepts`, `post_quiz_recovery_score`. Index unique một phần: tối đa một bộ `open` cho mỗi học sinh và scope. |
 | `session_transcript_chunks`, `session_chapter_summaries` | lưu từ Redis khi buổi kết thúc: lời giảng (thời điểm + người nói, không có âm thanh) và chương 5 phút (hash `<context>:chapters`). |
 
 `scope_type` là `vod` (scope_id = lesson) hoặc `live` (scope_id = phòng).
@@ -22,17 +22,17 @@ Bổ sung cho `study-assist.md`. Mọi route dưới `/api/study-assist`, có au
 
 Chế độ thi: học sinh có `quiz_attempts` ở chế độ `official` chưa hoàn thành trong 6 giờ gần nhất (gồm lượt làm bài cuộc thi) thì không bị chen quiz.
 
-`post_quiz_recovery_score` là điểm tập trung trung bình của các bin đến trong 2 phút sau khi nộp. Tính lười khi đọc analytics sau khi hết cửa sổ (+30 giây chờ client gửi bin), rồi giữ nguyên. `recovery_rate` là tỉ lệ bộ quiz có điểm này từ 55 trở lên. `focus_score` KPI là trung bình bin; `on_tab_pct` và `gaze_aligned_pct` tính trên 30 giây mỗi bin (gaze chỉ trên bin bật camera, null nếu không có).
+`post_quiz_recovery_score` là điểm tập trung trung bình của các bin đến trong 2 phút sau khi nộp. Tính lười khi đọc analytics sau khi hết cửa sổ (+30 giây chờ client gửi bin), rồi giữ nguyên. `recovery_rate` là tỉ lệ bộ quiz có điểm này từ 55 trở lên. `focus_score` KPI là trung bình bin; `on_tab_pct` tính trên 30 giây mỗi bin; `gaze_aligned_pct` tính trên thời gian camera thật sự có dữ liệu (gaze + ghi chú + lệch hướng + vắng mặt của bin bật camera, cùng định nghĩa `camera_active_seconds` của coach), null nếu không có.
 
 ## Nối với Observe
 
-`StudySessionAnalyticsService.RecordAttentionBin(ctx, userID string, scope, StudyAttentionBin)` implement `AttentionBinRecorder` của `study_attention_bin.go`. Khi Observe nhận trường bin mở rộng, `StudyAssistService.WithAttentionRecorder(analytics)` gọi nó. Tắt camera thì giá trị gaze bị bỏ, không lưu.
+`StudySessionAnalyticsService.RecordAttentionBin(ctx, userID string, scope, StudyAttentionBin)` implement `AttentionBinRecorder` của `study_attention_bin.go`. Khi Observe nhận trường bin mở rộng, recorder được gắn bằng `StudyAssistService.WithAttentionRecorder(analytics)` (nối trong `app/study_intervention_routes.go`). Tắt camera thì giá trị gaze bị bỏ, không lưu.
 
 ## Báo cáo AI sau buổi (UC-G8) và lưu trữ khi kết thúc buổi
 
 Dùng lại `SessionEvaluationService` có sẵn (hook `SetOnSessionEnded` của phiên video và phòng live, bảng `session_evaluations`, thông báo phụ huynh). Phần thêm:
 
 - Payload của đánh giá (`bundle.session` của flow harness `session-evaluation`, cũng là đầu vào của đường Viettel/luật dự phòng) có thêm `attention_bins`, `quiz_interventions`, `chapters`, `camera_mode` và `camera_active_seconds` của học sinh (`study_session_analytics_evidence.go`). Không có dữ liệu thì các mảng rỗng, `camera_mode="off"`, `camera_active_seconds=0` để AI biết là chưa có tín hiệu camera.
-- Khi buổi kết thúc, hook lưu transcript và chương từ Redis vào `session_transcript_chunks` / `session_chapter_summaries`, trước khi đánh giá. Nhiều học sinh cùng kết thúc một bài chỉ ghi lại archive một lần cho mỗi phiên bản của ngữ cảnh. Context Redis đã hết hạn thì giữ nguyên bản đã lưu.
+- Khi buổi kết thúc, hook gọi `FinalizeLectureChapters` (chương cuối `is_final`), rồi lưu transcript và chương từ Redis vào `session_transcript_chunks` / `session_chapter_summaries`, trước khi đánh giá. Nhiều học sinh cùng kết thúc một bài chỉ ghi lại archive một lần cho mỗi phiên bản của ngữ cảnh. Context Redis đã hết hạn thì giữ nguyên bản đã lưu.
 
-Flow `distraction-quiz` gọi qua harness; harness tắt hoặc kết quả không qua kiểm tra (đáp án, 4 lựa chọn khác nhau, `concept_tag`, nguồn nằm trong cửa sổ) thì dùng Viettel AI trực tiếp với cùng bộ kiểm tra.
+Flow `distraction-quiz` gọi qua harness với reasoning profile `FAST`; harness tắt hoặc kết quả không qua kiểm tra (đáp án, 4 lựa chọn khác nhau, `concept_tag`, nguồn nằm trong cửa sổ) thì dùng Viettel AI trực tiếp với cùng bộ kiểm tra.
