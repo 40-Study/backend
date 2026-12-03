@@ -133,13 +133,15 @@ func (s *qa7CourseSvc) UpdateCourse(context.Context, uuid.UUID, uuid.UUID, bool,
 
 func qa7CourseApp(svc *qa7CourseSvc) *fiber.App {
 	teacher, role := uuid.New(), uuid.New()
-	sysRoles := &asFakeSystemRoleRepo{perms: map[uuid.UUID][]string{role: {"COURSES_CREATE"}}}
+	sysRoles := &asFakeSystemRoleRepo{names: map[string]uuid.UUID{"TEACHER": role}, perms: map[uuid.UUID][]string{role: {"COURSES_CREATE"}}}
 	userRoles := &asFakeUserSystemRoleRepo{byUser: map[uuid.UUID][]model.UserSystemRole{
 		teacher: {{UserID: teacher, SystemRoleID: role, Status: model.UserSystemRoleStatusActive}},
 	}}
 	h := handler.NewCourseHandler(svc, middleware.NewPermissionChecker(userRoles, sysRoles, nil, nil))
 	app := fiber.New()
 	app.Use(qa7AsUser(teacher))
+	// Quyền chỉ tính theo vai đang chọn (active_role trong token) nên giả lập token của giảng viên đang ở vai TEACHER.
+	app.Use(func(c *fiber.Ctx) error { c.Locals("active_role", "TEACHER"); return c.Next() })
 	app.Post("/courses", h.CreateCourse)
 	app.Put("/courses/:id", h.UpdateCourse)
 	app.Get("/courses/:id", h.GetCourseByID)

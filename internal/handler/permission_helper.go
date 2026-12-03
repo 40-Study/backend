@@ -25,11 +25,8 @@ func actorHasPermission(c *fiber.Ctx, permChecker *middleware.PermissionChecker,
 	if permChecker == nil {
 		return false
 	}
-	var activeOrgID *uuid.UUID
-	if orgID, ok := c.Locals("active_org_id").(uuid.UUID); ok {
-		activeOrgID = &orgID
-	}
-	has, err := permChecker.HasPermission(c.Context(), userID, activeOrgID, permission)
+	activeRole, activeOrgID := middleware.ActorScope(c)
+	has, err := permChecker.HasPermission(c.Context(), userID, activeRole, activeOrgID, permission)
 	if err != nil {
 		return false
 	}

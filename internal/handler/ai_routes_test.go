@@ -89,7 +89,7 @@ func newAIEnv(t *testing.T, backend service.AIBackend) *aiEnv {
 
 	studentID, teacherID := uuid.New(), uuid.New()
 	studentRole, teacherRole := uuid.New(), uuid.New()
-	sysRoles := &asFakeSystemRoleRepo{perms: map[uuid.UUID][]string{
+	sysRoles := &asFakeSystemRoleRepo{names: map[string]uuid.UUID{"STUDENT": studentRole, "TEACHER": teacherRole}, perms: map[uuid.UUID][]string{
 		studentRole: {"COURSES_VIEW"},
 		teacherRole: {"COURSES_CREATE", "COURSES_UPDATE_OWN"},
 	}}

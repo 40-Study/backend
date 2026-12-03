@@ -66,7 +66,7 @@ func TestLeaderboardRoute_OptionalAuthDungVoiMoiLoaiNguoiXem(t *testing.T) {
 	roleRepo := &apvSystemRoleRepo{perms: map[uuid.UUID][]string{
 		student.ID: {"COURSES_VIEW"},
 		admin.ID:   {"SYSTEM_SETTINGS_MANAGE"},
-	}}
+	}, byName: map[string]*model.SystemRole{student.Name: student, admin.Name: admin}}
 	token := func(role *model.SystemRole) (uuid.UUID, string) {
 		id := uuid.New()
 		userRoles.roles[id] = []*model.SystemRole{role}

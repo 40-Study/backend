@@ -38,6 +38,17 @@ import (
 type asFakeSystemRoleRepo struct {
 	repository.SystemRoleRepositoryInterface
 	perms map[uuid.UUID][]string
+	names map[string]uuid.UUID // tên vai (active_role trong token) -> id; PermissionChecker chỉ tính vai đang chọn
+}
+
+func (f *asFakeSystemRoleRepo) GetSystemRoleByName(_ context.Context, name string) (*model.SystemRole, error) {
+	id, ok := f.names[name]
+	if !ok {
+		return nil, nil
+	}
+	r := &model.SystemRole{Name: name}
+	r.ID = id
+	return r, nil
 }
 
 func (f *asFakeSystemRoleRepo) GetPermissionsBySystemRoleID(_ context.Context, roleID uuid.UUID) ([]model.Permission, error) {
@@ -82,7 +93,7 @@ func newAdminSettingsEnv(t *testing.T, svc service.PlatformSettingServiceInterfa
 
 	adminID, teacherID := uuid.New(), uuid.New()
 	adminRole, teacherRole := uuid.New(), uuid.New()
-	sysRoles := &asFakeSystemRoleRepo{perms: map[uuid.UUID][]string{
+	sysRoles := &asFakeSystemRoleRepo{names: map[string]uuid.UUID{"SYSTEM_ADMIN": adminRole, "TEACHER": teacherRole}, perms: map[uuid.UUID][]string{
 		adminRole:   {"SYSTEM_SETTINGS_MANAGE"},
 		teacherRole: {"COURSES_CREATE", "COURSES_UPDATE_OWN", "LESSONS_MANAGE"}, // quyền thật của TEACHER
 	}}
