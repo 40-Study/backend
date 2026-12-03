@@ -85,8 +85,17 @@ func (r *ContestRepository) SlugExists(ctx context.Context, slug string) (bool, 
 }
 
 func (r *ContestRepository) CreateTx(tx *gorm.DB, c *model.Contest, prizes []model.ContestPrize) error {
+	// is_public has `default:true`: GORM omits a false bool on INSERT and reads the DB default back
+	// into c, so a private contest would become public. Remember the requested value and write it.
+	private := !c.IsPublic
 	if err := tx.Create(c).Error; err != nil {
 		return err
+	}
+	if private {
+		c.IsPublic = false
+		if err := tx.Model(c).Update("is_public", false).Error; err != nil {
+			return err
+		}
 	}
 	return r.ReplacePrizesTx(tx, c.ID, prizes)
 }

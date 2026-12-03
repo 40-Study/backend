@@ -52,6 +52,7 @@ func (s *ContestService) transitionErr(ctx context.Context, id uuid.UUID) error 
 
 // Create — #8.
 func (s *ContestService) Create(ctx context.Context, actor *ContestActor, req *dto.ContestUpsertRequest) (*dto.ContestManageDTO, error) {
+	clearBlankOptionalText(req)
 	if err := s.validateUpsert(ctx, actor, req, actor.UserID, nil); err != nil {
 		return nil, err
 	}
@@ -86,7 +87,8 @@ func (s *ContestService) Create(ctx context.Context, actor *ContestActor, req *d
 	return s.reloadManage(ctx, c.ID)
 }
 
-// Update — #9: thay toàn bộ nội dung + giải khi DRAFT/REJECTED.
+// Update — #9: thay toàn bộ nội dung + giải khi DRAFT/REJECTED. HTTP đi qua UpdatePartial, hàm này
+// nhận request ĐÃ gộp đủ mọi trường.
 func (s *ContestService) Update(ctx context.Context, id uuid.UUID, actor *ContestActor, req *dto.ContestUpsertRequest) (*dto.ContestManageDTO, error) {
 	c, err := s.loadForManage(ctx, id, actor, false)
 	if err != nil {
