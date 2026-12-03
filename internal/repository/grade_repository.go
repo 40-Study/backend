@@ -37,6 +37,19 @@ type GradeRepositoryInterface interface {
 	UpdateFinalGrade(ctx context.Context, fg *model.FinalGrade) error
 	GetFinalGradeByStudentAndClass(ctx context.Context, studentID, classID uuid.UUID) (*model.FinalGrade, error)
 	FinalizeFinalGrades(ctx context.Context, classID, finalizedBy uuid.UUID) error
+
+	// Gradebook theo cột + khoá lớp + khoá sau khi chốt (grade_repository_gradebook.go)
+	WithClassLock(ctx context.Context, classID uuid.UUID, fn func(tx GradeRepositoryInterface) error) error
+	GetActiveClassStudents(ctx context.Context, classID uuid.UUID) ([]model.User, error)
+	GetMembershipStatuses(ctx context.Context, classID uuid.UUID, studentIDs []uuid.UUID) (map[uuid.UUID]string, error)
+	CountGradesInColumn(ctx context.Context, columnID uuid.UUID) (int64, error)
+	UpsertGradesByColumn(ctx context.Context, grades []model.Grade) error
+	GetGradeByStudentAndColumn(ctx context.Context, studentID, columnID uuid.UUID) (*model.Grade, error)
+	FindLiveGradeColumnsByNameAndType(ctx context.Context, classID uuid.UUID, name string, gradeType model.GradeType) ([]model.GradeColumn, error)
+	GradeExistsForStudentInColumn(ctx context.Context, studentID, columnID uuid.UUID, excludeGradeID *uuid.UUID) (bool, error)
+	MaxScoreInColumn(ctx context.Context, columnID uuid.UUID) (*float64, error)
+	UpdateGradeColumnAndLinkedGrades(ctx context.Context, col *model.GradeColumn) error
+	IsClassGradesFinalized(ctx context.Context, classID uuid.UUID) (bool, error)
 }
 
 type GradeRepository struct {
@@ -177,15 +190,17 @@ func (r *GradeRepository) CreateFinalGrade(ctx context.Context, fg *model.FinalG
 }
 
 func (r *GradeRepository) UpsertFinalGrade(ctx context.Context, fg *model.FinalGrade) error {
+	// Assign bằng map (không phải struct): struct bỏ qua giá trị rỗng, nên học viên chuyển sang "incomplete" sẽ
+	// giữ lại hạng/điểm chữ cũ.
 	return r.db.WithContext(ctx).
 		Where("student_id = ? AND class_id = ?", fg.StudentID, fg.ClassID).
-		Assign(model.FinalGrade{
-			WeightedAverage: fg.WeightedAverage,
-			LetterGrade:     fg.LetterGrade,
-			GPA:             fg.GPA,
-			Rank:            fg.Rank,
-			Status:          fg.Status,
-			CalculatedAt:    fg.CalculatedAt,
+		Assign(map[string]interface{}{
+			"weighted_average": fg.WeightedAverage,
+			"letter_grade":     fg.LetterGrade,
+			"gpa":              fg.GPA,
+			"rank":             fg.Rank,
+			"status":           fg.Status,
+			"calculated_at":    fg.CalculatedAt,
 		}).
 		FirstOrCreate(fg).Error
 }
@@ -232,6 +247,8 @@ func (r *GradeRepository) GetFinalGradeByStudentAndClass(ctx context.Context, st
 	return &fg, nil
 }
 
+// FinalizeFinalGrades chỉ ghi dấu chốt. Không đụng status: trước đây chốt ghi đè status = 'passed' cho MỌI học
+// viên, kể cả người "failed"/"incomplete" theo kết quả tính tổng kết.
 func (r *GradeRepository) FinalizeFinalGrades(ctx context.Context, classID, finalizedBy uuid.UUID) error {
 	return r.db.WithContext(ctx).
 		Model(&model.FinalGrade{}).
@@ -239,6 +256,5 @@ func (r *GradeRepository) FinalizeFinalGrades(ctx context.Context, classID, fina
 		Updates(map[string]interface{}{
 			"finalized_at": gorm.Expr("NOW()"),
 			"finalized_by": finalizedBy,
-			"status":       "passed",
 		}).Error
 }

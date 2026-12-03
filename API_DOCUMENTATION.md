@@ -2319,6 +2319,16 @@ LessonProgress (update hoặc tạo mới)
 | POST | `/api/classes/:id/grades/calculate-final` | Tính điểm tổng kết |
 | POST | `/api/classes/:id/grades/export` | Xuất bảng điểm |
 
+**Sổ điểm theo cột (hợp đồng hiện tại):**
+
+- Điểm gắn cột qua `column_id` (FK `grade_columns`). POST `/classes/:id/grades`, POST `/classes/:id/grades/bulk`, PUT `/grades/:id` nhận `column_id`; điểm gắn cột lấy tên/loại/`max_score`/`weight` theo cột. Thiếu `column_id` (client cũ): nối theo `title` + `grade_type` vào đúng một cột còn sống (nhiều cột trùng: 400 `GRADE_COLUMN_AMBIGUOUS`; không cột nào: điểm rời, `column_id: null`).
+- Một điểm còn sống mỗi (học viên, cột), unique index `uq_grades_student_column`. POST đơn lẻ trùng: 409 `GRADE_ALREADY_IN_COLUMN` (dùng PUT). POST bulk: ghi đè điểm đang có của cột (upsert; `feedback` không gửi thì giữ cũ); hai dòng cùng (học viên, cột) trong một lô: 409.
+- PUT `/grades/:id` của điểm gắn cột kiểm theo `max_score` HIỆN TẠI của cột; `max_score`/`weight` gửi kèm bị bỏ qua.
+- Cột: `weight` phải > 0 (400 `GRADE_COLUMN_WEIGHT_INVALID`). Đổi `max_score` của cột đã có điểm: 409 `GRADE_COLUMN_HAS_GRADES` trừ khi gửi `"force": true`; điểm đã nhập GIỮ NGUYÊN số (8/10 thành 8/20), không quy đổi; không bao giờ hạ dưới điểm đã nhập (400 `GRADE_COLUMN_MAX_BELOW_SCORES`). Xoá cột còn điểm: 409 `GRADE_COLUMN_HAS_GRADES`.
+- GET `/classes/:id/grades`: `is_finalized`; mỗi học viên đang học một dòng (`grades: []` khi chưa có điểm, `membership_status: "active"`), sau đó người đã nghỉ/hoàn thành/bị gỡ còn điểm (`membership_status` = trạng thái `student_classes` hoặc `"removed"`).
+- Điểm tổng kết (thang 10): mỗi cột một điểm (mới nhất), chuẩn hoá theo max của cột, nhân `weight` của cột. Lớp có cột: điểm rời không khớp cột nào gộp thành MỘT thành phần "khác" (trung bình đều), trọng số `max(0, 1 − Σ weight cột)`; tổng weight cột ≥ 1 thì không tính. Lớp không có cột: trung bình đều mọi điểm. `grade_type` chỉ là nhãn. Học viên không có thành phần nào: `incomplete`, không xếp hạng.
+- Chốt (`POST /classes/:id/final-grades/finalize`): tính lại rồi đóng dấu trong cùng transaction khoá lớp; lớp chưa ai có điểm: 409 `NO_GRADES_TO_FINALIZE`. Sau khi chốt, mọi thao tác ghi điểm/cột/tổng kết (kể cả tính lại, chốt lại): 409 `GRADES_FINALIZED`. Không có đường mở khoá.
+
 ---
 
 ### 8. TIMEZONE SUPPORT
