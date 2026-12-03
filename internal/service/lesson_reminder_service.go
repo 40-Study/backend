@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,10 +22,19 @@ import (
 type LessonReminderService struct {
 	db       *gorm.DB
 	notifier *socket.Notifier
+
+	// Bộ nhớ đệm tập phút nhắc đang được cấu hình (xem cachedReminderOffsets). loadOffsets mặc định đọc DB; test thay
+	// bằng hàm đếm số lần gọi.
+	offsetsMu       sync.Mutex
+	offsetsCache    []int
+	offsetsLoadedAt time.Time
+	loadOffsets     func(ctx context.Context) ([]int, error)
 }
 
 func NewLessonReminderService(db *gorm.DB, notifier *socket.Notifier) *LessonReminderService {
-	return &LessonReminderService{db: db, notifier: notifier}
+	s := &LessonReminderService{db: db, notifier: notifier}
+	s.loadOffsets = s.configuredReminderOffsets
+	return s
 }
 
 type reminderOccurrence struct {
@@ -41,9 +51,15 @@ const (
 	// reminderGrace: nhắc chỉ phát trong 2 phút sau mốc (T−offset hoặc giờ bắt đầu). Worker chạy mỗi 30 giây nên đủ bù
 	// một lần lỡ nhịp, mà không bắn một loạt nhắc muộn khi worker sống lại sau thời gian dài.
 	reminderGrace = 2 * time.Minute
-	// reminderMaxOffsetMinutes: phút nhắc trước lớn nhất được xét (7 ngày). Cửa sổ quét = offset lớn nhất đang được cấu
-	// hình, nên phải có trần để một giá trị vô lý (PUT không giới hạn) không bắt mỗi lượt quét đọc lịch nhiều tháng.
-	reminderMaxOffsetMinutes = 7 * 24 * 60
+	// reminderMaxOffsetMinutes: phút nhắc trước lớn nhất (1 ngày), khớp validate max=1440 của PUT /reminders/settings
+	// (UpdateReminderSettingDTO). Cửa sổ quét = offset lớn nhất đang được cấu hình cho MỌI người, nên trần thấp giữ mỗi
+	// lượt quét (30 giây) chỉ đọc lịch của tối đa 1 ngày tới. Mobile hiện chỉ cho chọn 10/15/30/60, web chưa có màn này.
+	// Dòng cũ có phút vượt trần thì phút đó bị bỏ qua.
+	reminderMaxOffsetMinutes = 24 * 60
+	// reminderOffsetsTTL: thời gian giữ tập phút nhắc trong bộ nhớ thay vì đọc reminder_settings mỗi 30 giây. Phải nhỏ
+	// hơn reminderGrace trừ một nhịp quét (2 phút − 30 giây): người vừa lưu một mốc mới mà mốc đó tới hạn ngay thì lượt
+	// nạp lại kế tiếp vẫn còn trong 2 phút ân hạn, không lỡ nhắc.
+	reminderOffsetsTTL = time.Minute
 )
 
 // reminderPref: cấu hình nhắc HIỆU LỰC của một người cho một loại sự kiện.
@@ -65,7 +81,13 @@ func effectiveReminderPref(row *model.ReminderSetting) reminderPref {
 	if !row.IsEnabled {
 		return reminderPref{}
 	}
-	return reminderPref{enabled: true, offsets: validReminderOffsets(row.RemindBeforeMinutes)}
+	offsets := validReminderOffsets(row.RemindBeforeMinutes)
+	if len(offsets) == 0 {
+		// Dòng bật nhưng danh sách phút rỗng/toàn giá trị không hợp lệ (dòng lưu trước khi PUT có validate): dùng mặc
+		// định 15 phút thay vì im lặng không nhắc, vì người dùng vẫn đang BẬT nhắc.
+		return effectiveReminderPref(nil)
+	}
+	return reminderPref{enabled: true, offsets: offsets}
 }
 
 // validReminderOffsets bỏ phút <= 0 (giờ bắt đầu đã có nhắc "Đến giờ vào học" riêng) và phút vượt trần, gộp trùng.
@@ -121,8 +143,24 @@ func reminderLeadText(minutes int) string {
 }
 
 // configuredReminderOffsets: mọi phút nhắc trước có thể đến hạn của ai đó (mặc định 15 + phút của mọi cấu hình
-// class/livestream đang bật), tăng dần. Bảng reminder_settings nhỏ (tối đa 4 dòng/người) nên đọc mỗi lượt quét là rẻ;
-// nhờ vậy cửa sổ quét co theo offset lớn nhất thật sự được dùng thay vì luôn quét 7 ngày.
+// class/livestream đang bật), tăng dần. Cửa sổ quét co theo offset lớn nhất thật sự được dùng thay vì luôn quét tới
+// trần. Sweep gọi qua cachedReminderOffsets để không đọc cả bảng mỗi 30 giây.
+// cachedReminderOffsets: configuredReminderOffsets có bộ nhớ đệm reminderOffsetsTTL (theo đồng hồ của lượt quét). Lỗi
+// đọc DB thì trả lỗi và không ghi đè bản đệm cũ.
+func (s *LessonReminderService) cachedReminderOffsets(ctx context.Context, now time.Time) ([]int, error) {
+	s.offsetsMu.Lock()
+	defer s.offsetsMu.Unlock()
+	if s.offsetsCache != nil && !now.Before(s.offsetsLoadedAt) && now.Sub(s.offsetsLoadedAt) < reminderOffsetsTTL {
+		return s.offsetsCache, nil
+	}
+	offsets, err := s.loadOffsets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.offsetsCache, s.offsetsLoadedAt = offsets, now
+	return offsets, nil
+}
+
 func (s *LessonReminderService) configuredReminderOffsets(ctx context.Context) ([]int, error) {
 	var configured []int32
 	if err := s.db.WithContext(ctx).Raw(`SELECT DISTINCT m FROM reminder_settings rs, unnest(rs.remind_before_minutes) m
@@ -147,16 +185,46 @@ func (s *LessonReminderService) configuredReminderOffsets(ctx context.Context) (
 // "Đến giờ vào học"); đã lưu phút khác (vd [60] hoặc [15, 1440]) thì nhắc đúng các mốc đó. Trước đây Sweep bỏ qua
 // reminder_settings và luôn nhắc T−15 nên tắt nhắc hay đổi phút đều không có tác dụng.
 func (s *LessonReminderService) Sweep(ctx context.Context, now time.Time) error {
-	offsets, err := s.configuredReminderOffsets(ctx)
+	offsets, err := s.cachedReminderOffsets(ctx, now)
 	if err != nil {
 		return err
 	}
+	occurrences, err := s.dueOccurrences(ctx, now, offsets)
+	if err != nil {
+		return err
+	}
+	for _, occurrence := range occurrences {
+		// Mốc nhắc của lịch: 0 = "Đến giờ vào học" (đã tới giờ bắt đầu), >0 = các phút nhắc trước vừa tới hạn của
+		// ai đó. Người nhận nào thật sự nhận mốc nào do deliver lọc theo cấu hình của chính họ.
+		var phases []int
+		if !now.Before(occurrence.StartsAt) {
+			phases = []int{0}
+		} else {
+			phases = dueReminderOffsets(occurrence.StartsAt, now, offsets)
+		}
+		if len(phases) == 0 {
+			continue
+		}
+		// Phí sàn: lớp của đối tác đang hết hạn không nhắc giờ học (lớp đang tạm khoá).
+		if classPartnerLocked(ctx, occurrence.ClassID) {
+			continue
+		}
+		if err := s.deliver(ctx, occurrence, phases, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dueOccurrences: lịch (live lẻ, buổi học, lịch tuần chưa sinh buổi) có giờ bắt đầu hoặc mốc T−offset (offsets tăng
+// dần, khác rỗng) vừa tới trong reminderGrace.
+func (s *LessonReminderService) dueOccurrences(ctx context.Context, now time.Time, offsets []int) ([]reminderOccurrence, error) {
 	// Cửa sổ quét: từ 2 phút trước (bù worker lỡ nhịp) tới offset lớn nhất đang được cấu hình; điều kiện EXISTS cuối câu
 	// chỉ giữ lịch có mốc nhắc (giờ bắt đầu hoặc T−offset nào đó) vừa tới, nên lịch xa không kéo về Go mỗi 30 giây.
 	// Mọi giờ trong lịch là giờ Việt Nam.
 	from, to := now.Add(-reminderGrace), now.Add(time.Duration(offsets[len(offsets)-1])*time.Minute)
 	var occurrences []reminderOccurrence
-	err = s.db.WithContext(ctx).Raw(`
+	err := s.db.WithContext(ctx).Raw(`
  WITH occurrences AS (
   SELECT l.id, l.class_id, l.host_id, l.title, l.scheduled_at AS starts_at, 'livestream' AS reference_type, l.status
   FROM livestream_sessions l JOIN classes c ON c.id = l.class_id
@@ -187,29 +255,9 @@ func (s *LessonReminderService) Sweep(ctx context.Context, now time.Time) error 
   WHERE o.starts_at - make_interval(mins => m) BETWEEN @from AND @now)`,
 		map[string]interface{}{"from": from, "to": to, "now": now, "offsets": reminderOffsetsArray(offsets)}).Scan(&occurrences).Error
 	if err != nil {
-		return fmt.Errorf("read lesson reminders: %w", err)
+		return nil, fmt.Errorf("read lesson reminders: %w", err)
 	}
-	for _, occurrence := range occurrences {
-		// Mốc nhắc của lịch: 0 = "Đến giờ vào học" (đã tới giờ bắt đầu), >0 = các phút nhắc trước vừa tới hạn của
-		// ai đó. Người nhận nào thật sự nhận mốc nào do deliver lọc theo cấu hình của chính họ.
-		var phases []int
-		if !now.Before(occurrence.StartsAt) {
-			phases = []int{0}
-		} else {
-			phases = dueReminderOffsets(occurrence.StartsAt, now, offsets)
-		}
-		if len(phases) == 0 {
-			continue
-		}
-		// Phí sàn: lớp của đối tác đang hết hạn không nhắc giờ học (lớp đang tạm khoá).
-		if classPartnerLocked(ctx, occurrence.ClassID) {
-			continue
-		}
-		if err := s.deliver(ctx, occurrence, phases, now); err != nil {
-			return err
-		}
-	}
-	return nil
+	return occurrences, nil
 }
 
 // reminderOffsetsArray đổi phút nhắc sang int[] của Postgres.

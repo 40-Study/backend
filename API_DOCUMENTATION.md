@@ -2301,8 +2301,13 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
   - Chưa lưu cấu hình: như mặc định `GET` trả về (bật, nhắc trước 15 phút).
   - `is_enabled: false`: không nhận nhắc nào của loại đó, kể cả "Đến giờ vào học" lúc bắt đầu.
   - `remind_before_minutes`: nhắc đúng các mốc đã chọn, mỗi mốc một thông báo (vd `[15, 1440]` nhắc trước 1 ngày và trước
-    15 phút). Tiêu đề: "Lớp học bắt đầu sau 15 phút" / "... sau 1 giờ" / "... sau 1 ngày". Mốc `<= 0` hoặc lớn hơn `10080`
-    (7 ngày) bị bỏ qua. Lúc bắt đầu vẫn có "Đến giờ vào học" nếu loại đang bật.
+    15 phút). Tiêu đề: "Lớp học bắt đầu sau 15 phút" / "... sau 1 giờ" / "... sau 1 ngày". Lúc bắt đầu vẫn có "Đến giờ
+    vào học" nếu loại đang bật.
+  - `PUT` nay kiểm `remind_before_minutes`: ít nhất 1 mốc, mỗi mốc từ `1` đến `1440` (1 ngày), sai thì `400 Validation
+    failed`. Mobile hiện chỉ gửi 10/15/30/60. Dòng đã lưu từ trước có mốc ngoài khoảng này thì mốc đó bị bỏ qua; dòng
+    đang bật mà không còn mốc hợp lệ nào (vd `[]`) được nhắc theo mặc định 15 phút.
+  - Bộ gửi giữ tập mốc đang dùng trong bộ nhớ tối đa 1 phút, nên mốc mới lưu có hiệu lực trong khoảng 1 phút (vẫn kịp
+    trong 2 phút ân hạn của mốc).
   - Phụ huynh nhận theo cài đặt của chính phụ huynh. Người đã nhận "Phòng học đã mở" của buổi không nhận thêm nhắc trước giờ
     của buổi đó (như cũ).
   - Mỗi (lịch, người nhận, mốc) chỉ một thông báo. Đổi mốc sau khi mốc cũ đã gửi thì mốc mới vẫn được gửi khi tới hạn. Mốc
