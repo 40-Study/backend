@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -43,10 +44,25 @@ type leaveReviewEnv struct {
 	notifier *leaveNotifierSpy
 }
 
+// grantLeaveTeachers cấp system role TEACHER active thật: transaction duyệt kiểm lại người dạy thay bằng SQL trên
+// user_system_roles (SubstituteEligibleForShare), không qua leaveTeacherSet giả.
+func grantLeaveTeachers(t *testing.T, db *gorm.DB, users ...model.User) {
+	t.Helper()
+	role := model.SystemRole{Name: "TEACHER", Status: "active"}
+	if err := db.Where("name = ?", "TEACHER").FirstOrCreate(&role).Error; err != nil {
+		t.Fatalf("system role TEACHER: %v", err)
+	}
+	for _, u := range users {
+		mustCreate(t, db, &model.UserSystemRole{UserID: u.ID, SystemRoleID: role.ID, Status: model.UserSystemRoleStatusActive})
+	}
+}
+
 func newLeaveReviewEnv(t *testing.T, authz ClassAuthorizer) *leaveReviewEnv {
 	e := &leaveReviewEnv{teacherScheduleEnv: newTeacherScheduleEnv(t), notifier: &leaveNotifierSpy{}}
 	e.leave = newLeaveService(e.teacherScheduleEnv)
+	// stranger có trong tập giả nhưng KHÔNG có vai TEACHER thật: dùng để chứng minh transaction kiểm lại người dạy thay.
 	teachers := leaveTeacherSet{e.coTeacher.ID: true, e.assistant.ID: true, e.substitute.ID: true, e.newTeacher.ID: true, e.stranger.ID: true}
+	grantLeaveTeachers(t, e.f.db, e.coTeacher, e.assistant, e.substitute, e.newTeacher)
 	e.review = NewTeacherLeaveReviewService(repository.NewTeacherLeaveRequestRepository(e.f.db), repository.NewClassRepository(e.f.db),
 		repository.NewCourseRepository(e.f.db), teachers, authz, e.notifier)
 	return e
@@ -506,6 +522,7 @@ func TestTeacherLeaveReview_QuanTriToChucDuyetLopCuaToChuc(t *testing.T) {
 	e := &leaveReviewEnv{teacherScheduleEnv: base, notifier: &leaveNotifierSpy{}}
 	e.leave = newLeaveService(base)
 	teachers := leaveTeacherSet{e.coTeacher.ID: true, e.assistant.ID: true, e.substitute.ID: true, e.newTeacher.ID: true}
+	grantLeaveTeachers(t, e.f.db, e.coTeacher, e.assistant, e.substitute, e.newTeacher)
 	mk := func(authz ClassAuthorizer) *TeacherLeaveReviewService {
 		return NewTeacherLeaveReviewService(repository.NewTeacherLeaveRequestRepository(e.f.db), repository.NewClassRepository(e.f.db),
 			repository.NewCourseRepository(e.f.db), teachers, authz, e.notifier)
@@ -535,5 +552,94 @@ func TestTeacherLeaveReview_QuanTriToChucDuyetLopCuaToChuc(t *testing.T) {
 	}
 	if sub := e.sessionSubstitute(t, sess.ID); sub == nil || *sub != e.substitute.ID {
 		t.Fatalf("buổi giao cho %v", sub)
+	}
+}
+
+// Danh sách dùng đúng luật leaveDecider: lớp khoá phí sàn không hiện (GET/duyệt trên lớp đó bị từ chối), lớp đã lưu trữ vẫn hiện
+// (xem và từ chối được).
+func TestTeacherLeaveReview_DanhSachBoLopKhoaPhiSanGiuLopLuuTru(t *testing.T) {
+	e := newLeaveReviewEnv(t, nil)
+	locked := e.request(t, e.assistant, e.session(t, ictDateOffset(2), "08:00", "09:00", nil), nil)
+
+	archivedClass := model.Class{Name: "QA leave archived", Status: "active", CreatedBy: &e.creator.ID}
+	mustCreate(t, e.f.db, &archivedClass)
+	mustCreate(t, e.f.db, &model.TeacherClass{TeacherID: e.assistant.ID, ClassID: archivedClass.ID, Role: "assistant"})
+	archSess := model.ClassSession{ClassID: archivedClass.ID, SessionNumber: 1, Date: ictDateOffset(3), StartTime: "08:00", EndTime: "09:00", Status: model.SessionScheduled}
+	mustCreate(t, e.f.db, &archSess)
+	archived := e.request(t, e.assistant, archSess, nil)
+	e.f.db.Model(&model.Class{}).Where("id = ?", archivedClass.ID).Update("status", "archived")
+
+	ctx := WithPartnerGate(context.Background(), lockedClassGate{class: e.class.ID})
+	list, err := e.review.List(ctx, e.creator.ID, false, nil, "pending", 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Total != 1 || len(list.Items) != 1 || list.Items[0].ID != archived.ID {
+		t.Fatalf("danh sách = %+v, muốn chỉ đơn của lớp lưu trữ (bỏ lớp khoá phí sàn)", list)
+	}
+	if _, err := e.review.Get(ctx, e.creator.ID, false, archived.ID); err != nil {
+		t.Fatalf("xem đơn của lớp lưu trữ: %v", err)
+	}
+	if _, err := e.review.Get(ctx, e.creator.ID, false, locked.ID); err == nil {
+		t.Fatal("xem được đơn của lớp khoá phí sàn")
+	}
+	// Admin không bị khoá phí sàn: thấy cả hai.
+	if l, err := e.review.List(ctx, e.admin.ID, true, nil, "pending", 1, 20); err != nil || l.Total < 2 {
+		t.Fatalf("danh sách admin: %+v err=%v", l, err)
+	}
+	// Không có lớp nào duyệt được: danh sách rỗng, không lỗi.
+	if l, err := e.review.List(ctx, e.stranger.ID, false, nil, "", 1, 20); err != nil || l.Total != 0 || l.Items == nil {
+		t.Fatalf("danh sách người ngoài: %+v err=%v", l, err)
+	}
+}
+
+// Kiểm ngoài transaction đọc tập giáo viên giả (nói stranger là giảng viên), nhưng transaction kiểm lại trên DB dưới khoá và
+// từ chối: chứng minh lần kiểm thứ hai có thật, và buổi/đơn không đổi.
+func TestTeacherLeaveReview_TransactionKiemLaiNguoiDayThay(t *testing.T) {
+	e := newLeaveReviewEnv(t, nil)
+	ctx := context.Background()
+	sess := e.session(t, ictDateOffset(2), "08:00", "09:00", nil)
+	created := e.request(t, e.assistant, sess, nil)
+	_, err := e.review.Approve(ctx, e.coTeacher.ID, false, created.ID, dto.ReviewTeacherLeaveRequestDTO{SubstituteTeacherID: strPtr(e.stranger.ID.String())})
+	wantLeaveErr(t, "người dạy thay mất vai TEACHER trước khi ghi", err, 400, ErrTeacherLeaveSubstituteCode)
+	if sub := e.sessionSubstitute(t, sess.ID); sub != nil {
+		t.Fatalf("buổi bị gán %v", sub)
+	}
+	if r := e.leaveRow(t, created.ID); r.Status != model.TeacherLeavePending {
+		t.Fatalf("đơn bị đổi sang %s", r.Status)
+	}
+
+	// Vai TEACHER bị thu hồi (status khác active) cũng bị từ chối.
+	e.f.db.Model(&model.UserSystemRole{}).Where("user_id = ?", e.newTeacher.ID).Update("status", "revoked")
+	_, err = e.review.Approve(ctx, e.coTeacher.ID, false, created.ID, dto.ReviewTeacherLeaveRequestDTO{SubstituteTeacherID: strPtr(e.newTeacher.ID.String())})
+	wantLeaveErr(t, "người dạy thay bị thu hồi vai", err, 400, ErrTeacherLeaveSubstituteCode)
+}
+
+func TestTeacherLeaveReviewRepo_KhoaDocLaiTrongTransaction(t *testing.T) {
+	e := newLeaveReviewEnv(t, nil)
+	ctx := context.Background()
+	repo := repository.NewTeacherLeaveRequestRepository(e.f.db)
+	org := model.Organization{Name: "QA leave repo org " + uuid.NewString()[:8]}
+	mustCreate(t, e.f.db, &org)
+	err := repo.Transaction(ctx, func(tx *repository.TeacherLeaveRequestRepository) error {
+		if status, found, err := tx.ClassStatusForShare(ctx, e.class.ID); err != nil || !found || status != "active" {
+			t.Errorf("trạng thái lớp = %q found=%v err=%v", status, found, err)
+		}
+		if _, found, err := tx.ClassStatusForShare(ctx, uuid.New()); err != nil || found {
+			t.Errorf("lớp không tồn tại found=%v err=%v", found, err)
+		}
+		if teacher, member, err := tx.SubstituteEligibleForShare(ctx, e.substitute.ID, nil); err != nil || !teacher || !member {
+			t.Errorf("giảng viên, lớp cá nhân: teacher=%v member=%v err=%v", teacher, member, err)
+		}
+		if teacher, member, err := tx.SubstituteEligibleForShare(ctx, e.substitute.ID, &org.ID); err != nil || !teacher || member {
+			t.Errorf("giảng viên ngoài tổ chức: teacher=%v member=%v err=%v", teacher, member, err)
+		}
+		if teacher, _, err := tx.SubstituteEligibleForShare(ctx, e.student.ID, nil); err != nil || teacher {
+			t.Errorf("học viên: teacher=%v err=%v", teacher, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

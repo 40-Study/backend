@@ -80,3 +80,15 @@ func TestTeacherLeaveTxErr_GiuLoiNghiepVuBocLoiHaTang(t *testing.T) {
 		t.Fatalf("lỗi hạ tầng = %v", got)
 	}
 }
+
+func TestAbsencePaging_KepTrangQuaTranDeOffsetKhongTran(t *testing.T) {
+	if page, size := absencePaging(1<<62, 50); page != maxListPage || size != 50 {
+		t.Fatalf("page=%d size=%d, muốn kẹp về %d", page, size, maxListPage)
+	}
+	if page, _ := absencePaging(-3, 20); page != 1 {
+		t.Fatalf("page âm = %d, muốn 1", page)
+	}
+	if page, _ := absencePaging(7, 20); page != 7 {
+		t.Fatalf("page hợp lệ bị đổi thành %d", page)
+	}
+}
