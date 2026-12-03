@@ -41,6 +41,14 @@ func linkUserID(c *fiber.Ctx) (uuid.UUID, bool) {
 	return id, ok && id != uuid.Nil
 }
 
+// linkParamError: response 400 đã được ghi thì trả nil cho Fiber, lỗi ghi response thì trả nguyên.
+func linkParamError(err error) error {
+	if errors.Is(err, errLinkInvalidID) {
+		return nil
+	}
+	return err
+}
+
 func (h *ParentLinkHandler) withUser(c *fiber.Ctx, fn func(userID uuid.UUID) error) error {
 	userID, ok := linkUserID(c)
 	if !ok {
@@ -49,10 +57,18 @@ func (h *ParentLinkHandler) withUser(c *fiber.Ctx, fn func(userID uuid.UUID) err
 	return fn(userID)
 }
 
+// errLinkInvalidID báo cho handler dừng lại: parseLinkParamID đã ghi sẵn response 400 INVALID_ID.
+// (linkFail trả nil khi ghi response thành công, nên không dùng được giá trị trả về của nó làm tín
+// hiệu dừng: handler sẽ chạy tiếp với uuid.Nil.)
+var errLinkInvalidID = errors.New("invalid link id")
+
 func parseLinkParamID(c *fiber.Ctx, name string) (uuid.UUID, error) {
 	id, err := uuid.Parse(c.Params(name))
 	if err != nil {
-		return uuid.Nil, linkFail(c, fiber.StatusBadRequest, "INVALID_ID", "Mã không hợp lệ.")
+		if werr := linkFail(c, fiber.StatusBadRequest, "INVALID_ID", "Mã không hợp lệ."); werr != nil {
+			return uuid.Nil, werr
+		}
+		return uuid.Nil, errLinkInvalidID
 	}
 	return id, nil
 }
@@ -95,7 +111,7 @@ func (h *ParentLinkHandler) Cancel(c *fiber.Ctx) error {
 	return h.withUser(c, func(userID uuid.UUID) error {
 		id, err := parseLinkParamID(c, "id")
 		if err != nil {
-			return err
+			return linkParamError(err)
 		}
 		if err := h.svc.Cancel(c.Context(), userID, id); err != nil {
 			return linkServiceError(c, "cancel", err)
@@ -120,7 +136,7 @@ func (h *ParentLinkHandler) Respond(c *fiber.Ctx) error {
 	return h.withUser(c, func(userID uuid.UUID) error {
 		id, err := parseLinkParamID(c, "id")
 		if err != nil {
-			return err
+			return linkParamError(err)
 		}
 		var req dto.RespondParentLinkRequestDto
 		if err := c.BodyParser(&req); err != nil {
@@ -156,7 +172,7 @@ func (h *ParentLinkHandler) UnlinkChild(c *fiber.Ctx) error {
 	return h.withUser(c, func(userID uuid.UUID) error {
 		childID, err := parseLinkParamID(c, "id")
 		if err != nil {
-			return err
+			return linkParamError(err)
 		}
 		if err := h.svc.UnlinkByParent(c.Context(), userID, childID); err != nil {
 			return linkServiceError(c, "unlink child", err)
@@ -170,11 +186,31 @@ func (h *ParentLinkHandler) UnlinkParent(c *fiber.Ctx) error {
 	return h.withUser(c, func(userID uuid.UUID) error {
 		parentID, err := parseLinkParamID(c, "id")
 		if err != nil {
-			return err
+			return linkParamError(err)
 		}
 		if err := h.svc.UnlinkByStudent(c.Context(), userID, parentID); err != nil {
 			return linkServiceError(c, "unlink parent", err)
 		}
 		return c.JSON(fiber.Map{"message": "Đã huỷ liên kết."})
+	})
+}
+
+// UpdateParentPermissions PATCH /family/parents/:id/permissions — học sinh bật/tắt quyền xem
+// (tiến độ, điểm số, chuyên cần) của một phụ huynh đang liên kết. :id là id tài khoản phụ huynh.
+func (h *ParentLinkHandler) UpdateParentPermissions(c *fiber.Ctx) error {
+	return h.withUser(c, func(userID uuid.UUID) error {
+		parentID, err := parseLinkParamID(c, "id")
+		if err != nil {
+			return linkParamError(err)
+		}
+		var req dto.UpdateParentPermissionsDto
+		if err := c.BodyParser(&req); err != nil {
+			return linkFail(c, fiber.StatusBadRequest, "INVALID_BODY", "Dữ liệu gửi lên không hợp lệ.")
+		}
+		out, err := h.svc.UpdateParentPermissions(c.Context(), userID, parentID, req)
+		if err != nil {
+			return linkServiceError(c, "update parent permissions", err)
+		}
+		return c.JSON(fiber.Map{"message": "Đã cập nhật quyền xem của phụ huynh.", "data": out})
 	})
 }

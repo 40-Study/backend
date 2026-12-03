@@ -66,11 +66,13 @@ var (
 	errLinkPendingExists = linkErr(http.StatusConflict, "LINK_REQUEST_PENDING", "Bạn đã gửi yêu cầu tới email này, vui lòng chờ con xác nhận.")
 	errLinkDailyLimit    = linkErr(http.StatusTooManyRequests, "LINK_REQUEST_DAILY_LIMIT",
 		fmt.Sprintf("Bạn đã gửi tối đa %d yêu cầu liên kết trong 24 giờ. Vui lòng thử lại sau.", ParentLinkDailyLimit))
-	errLinkRequestNotFound = linkErr(http.StatusNotFound, "LINK_REQUEST_NOT_FOUND", "Không tìm thấy yêu cầu liên kết.")
-	errLinkNotPending      = linkErr(http.StatusConflict, "LINK_REQUEST_NOT_PENDING", "Yêu cầu này đã được xử lý trước đó.")
-	errLinkNotFound        = linkErr(http.StatusNotFound, "LINK_NOT_FOUND", "Không tìm thấy liên kết đang hoạt động.")
-	errLinkInvalidAction   = linkErr(http.StatusBadRequest, "INVALID_ACTION", "Hành động không hợp lệ, chỉ nhận 'accept' hoặc 'reject'.")
-	errLinkParentNoLonger  = linkErr(http.StatusConflict, "PARENT_ROLE_REVOKED", "Tài khoản gửi yêu cầu không còn là tài khoản phụ huynh, không thể xác nhận.")
+	errLinkRequestNotFound   = linkErr(http.StatusNotFound, "LINK_REQUEST_NOT_FOUND", "Không tìm thấy yêu cầu liên kết.")
+	errLinkNotPending        = linkErr(http.StatusConflict, "LINK_REQUEST_NOT_PENDING", "Yêu cầu này đã được xử lý trước đó.")
+	errLinkNotFound          = linkErr(http.StatusNotFound, "LINK_NOT_FOUND", "Không tìm thấy liên kết đang hoạt động.")
+	errLinkNoPermissionGiven = linkErr(http.StatusBadRequest, "VALIDATION_FAILED",
+		"Cần gửi ít nhất một quyền để thay đổi: can_view_progress, can_view_grades hoặc can_view_attendance.")
+	errLinkInvalidAction  = linkErr(http.StatusBadRequest, "INVALID_ACTION", "Hành động không hợp lệ, chỉ nhận 'accept' hoặc 'reject'.")
+	errLinkParentNoLonger = linkErr(http.StatusConflict, "PARENT_ROLE_REVOKED", "Tài khoản gửi yêu cầu không còn là tài khoản phụ huynh, không thể xác nhận.")
 )
 
 type ParentLinkServiceInterface interface {
@@ -82,6 +84,7 @@ type ParentLinkServiceInterface interface {
 	ListLinkedParents(ctx context.Context, studentID uuid.UUID) ([]dto.LinkedParentDto, error)
 	UnlinkByParent(ctx context.Context, parentID, childID uuid.UUID) error
 	UnlinkByStudent(ctx context.Context, studentID, parentID uuid.UUID) error
+	UpdateParentPermissions(ctx context.Context, studentID, parentID uuid.UUID, req dto.UpdateParentPermissionsDto) (*dto.LinkedParentDto, error)
 }
 
 type ParentLinkService struct {

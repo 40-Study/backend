@@ -1813,6 +1813,27 @@ Các endpoint livestream khác trả "không có buổi" (`ErrSessionNotFound`) 
 
 `type`: `message_pinned` | `message_unpinned` | `message_deleted`.
 
+### Học sinh bật/tắt quyền xem của từng phụ huynh
+
+Học sinh tự quyết định mỗi phụ huynh đang liên kết được xem gì. Cả hai route cần đăng nhập; lỗi theo envelope
+`{ "code", "message" }` tiếng Việt.
+
+| Method | Path | Ai gọi | Body | Thành công |
+|---|---|---|---|---|
+| GET | `/api/family/parents` | Học sinh | | `200 { "message": "success", "data": [LinkedParent] }` |
+| PATCH | `/api/family/parents/:id/permissions` | Học sinh của liên kết (`:id` = id tài khoản phụ huynh) | `{ "can_view_progress"?: bool, "can_view_grades"?: bool, "can_view_attendance"?: bool }` | `200 { "message": "Đã cập nhật quyền xem của phụ huynh.", "data": LinkedParent }` |
+
+`LinkedParent`: `{ id, username, full_name?, avatar_url?, email, relationship, linked_at?, can_view_progress,
+can_view_grades, can_view_attendance }` (ba cờ là quyền hiện tại; liên kết mới mặc định bật cả ba).
+
+- Trường bỏ trống giữ nguyên giá trị cũ; phải gửi ít nhất một trường, nếu không `400 VALIDATION_FAILED`. Giá trị không
+  phải boolean hoặc body không phải JSON: `400 INVALID_BODY`. `:id` không phải UUID: `400 INVALID_ID`.
+- Chỉ liên kết **đang hoạt động** của chính người gọi (vai học sinh trong liên kết) mới đổi được. Phụ huynh, học sinh
+  khác, liên kết còn chờ hoặc đã huỷ: `404 LINK_NOT_FOUND` (không phân biệt để không dò được liên kết của người khác).
+- Có hiệu lực ngay ở mọi route `/api/parent/children/:id/*`: mục bị tắt trả `403 ERR_CHILD_PERMISSION_DENIED` (xem
+  **C17**), hoặc mảng rỗng / số 0 / `null` ở các màn gộp (mục dưới). Thông báo hoạt động của con gửi cho phụ huynh cũng
+  theo các cờ này.
+
 ### Phụ huynh xem lớp, bài tập, insight, gợi ý khoá (QA Discord 29/11: #7, #10-#14)
 
 Chung cho 6 route dưới (prefix `/api/parent/children/:id`, cần đăng nhập): envelope `{ "message": "success", "data": ... }`;
