@@ -798,6 +798,8 @@ Khi `MINIO_PUBLIC_ENDPOINT` được cấu hình, host trong `url` là endpoint 
   tới E+15 thành `ended` (đóng cứng, dừng ghi hình, xoá phòng LiveKit, ngắt mọi người); dọn phòng LiveKit thất bại thì thử
   lại (cột `room_closed_at`); rồi mở — `scheduled` trong khung được mở phòng (một `room_name` cố định), LiveKit lỗi thì lượt
   sau thử lại. Buổi đã kết thúc/huỷ không bao giờ mở lại. Phiên gắn buổi học vẫn do job phòng buổi học quản.
+  Phiên mở tay không có lịch (không `scheduled_at`/`scheduled_end_at`) đang `live` tự đóng sau `started_at` + 4 giờ
+  (`OneOffUnscheduledMaxDuration`); phiên chưa từng bắt đầu thì không tự đóng.
 - Sau E+15 `status` trả ra là `ended` (kèm `is_overdue=true` nếu chưa từng bắt đầu) cho MỌI người xem, kể cả chủ buổi
   (trước đây chủ buổi vẫn thấy `scheduled`); bộ lọc `?status=` cùng định nghĩa.
 

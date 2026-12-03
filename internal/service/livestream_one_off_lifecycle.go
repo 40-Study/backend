@@ -15,7 +15,7 @@ import (
 
 // OneOffLivestreamLifecycleService: vòng đời tự động của buổi live LẺ có lịch (tạo qua POST /livestream, KHÔNG gắn buổi
 // học — buổi gắn buổi học do ClassSessionLiveRoomService quản). Quét theo DB mỗi 30 giây, chạy được trên nhiều instance:
-//   - đóng trước: buổi scheduled/live đã tới E + 15 phút -> "ended" (cập nhật có điều kiện, chỉ một worker thắng), dừng
+//   - đóng trước: buổi scheduled/live đã tới E + 15 phút (phiên mở tay không lịch: started_at + 4 giờ) -> "ended" (cập nhật có điều kiện, chỉ một worker thắng), dừng
 //     ghi hình, xoá phòng LiveKit (ngắt mọi người). Đóng cứng, không hoãn khi host còn trong phòng;
 //   - dọn phòng: buổi đã kết thúc/huỷ/xoá mà phòng chưa xoá được (LiveKit lỗi) thì thử lại độc lập, và trong khung giờ
 //     còn lại xoá tiếp phòng mỗi lượt (token cũ còn hạn có thể tạo lại phòng trống khi LiveKit bật auto_create);
@@ -34,6 +34,17 @@ func NewOneOffLivestreamLifecycleService(db *gorm.DB, live *LivestreamService) *
 
 // oneOffLivestreamSQL: phiên không gắn buổi học còn hiệu lực (alias l).
 const oneOffLivestreamSQL = "NOT EXISTS (SELECT 1 FROM class_sessions cs WHERE cs.livestream_session_id = l.id AND cs.deleted_at IS NULL)"
+
+// OneOffUnscheduledMaxDuration: phiên mở tay KHÔNG có lịch (không scheduled_at lẫn scheduled_end_at) mà đang live thì tự
+// đóng sau chừng này kể từ started_at — trước đây phiên như vậy "Đang phát" mãi khi giảng viên quên bấm kết thúc.
+const OneOffUnscheduledMaxDuration = 4 * time.Hour
+
+// oneOffCloseAtSQL: mốc đóng của phiên lẻ (alias l). Có lịch: COALESCE(scheduled_end_at, scheduled_at + 1 giờ) + 15 phút.
+// Không có lịch: started_at + OneOffUnscheduledMaxDuration (phiên chưa từng bắt đầu thì NULL: không tự đóng).
+var oneOffCloseAtSQL = fmt.Sprintf(`(CASE WHEN l.scheduled_at IS NOT NULL OR l.scheduled_end_at IS NOT NULL
+   THEN COALESCE(l.scheduled_end_at, l.scheduled_at + interval '%d seconds') + interval '%d seconds'
+   ELSE l.started_at + interval '%d seconds' END)`,
+	int(model.LivestreamDefaultDuration.Seconds()), int(model.LivestreamRoomCloseAfter.Seconds()), int(OneOffUnscheduledMaxDuration.Seconds()))
 
 // oneOffSweepBatch: trần số buổi mỗi bước của một lượt (tồn đọng lớn được xử lý dần qua các lượt sau).
 const oneOffSweepBatch = 200
@@ -54,9 +65,9 @@ func (s *OneOffLivestreamLifecycleService) Sweep(ctx context.Context, now time.T
 func (s *OneOffLivestreamLifecycleService) closeDue(ctx context.Context, now time.Time) error {
 	var ids []uuid.UUID
 	err := s.db.WithContext(ctx).Raw(`SELECT l.id FROM livestream_sessions l
-  WHERE l.deleted_at IS NULL AND l.status IN ('scheduled','live') AND l.scheduled_at IS NOT NULL
-   AND `+model.LivestreamCloseAtSQL+` <= ? AND `+oneOffLivestreamSQL+`
-  ORDER BY `+model.LivestreamCloseAtSQL+`, l.id LIMIT ?`, now, oneOffSweepBatch).Scan(&ids).Error
+  WHERE l.deleted_at IS NULL AND l.status IN ('scheduled','live')
+   AND `+oneOffCloseAtSQL+` <= ? AND `+oneOffLivestreamSQL+`
+  ORDER BY `+oneOffCloseAtSQL+`, l.id LIMIT ?`, now, oneOffSweepBatch).Scan(&ids).Error
 	if err != nil {
 		return fmt.Errorf("read one-off livestreams to close: %w", err)
 	}
@@ -76,8 +87,8 @@ func (s *OneOffLivestreamLifecycleService) closeOne(ctx context.Context, id uuid
 		return
 	}
 	res := s.db.WithContext(ctx).Exec(`UPDATE livestream_sessions l SET status = 'ended', ended_at = ?, updated_at = ?
-  WHERE l.id = ? AND l.deleted_at IS NULL AND l.status IN ('scheduled','live') AND l.scheduled_at IS NOT NULL
-   AND `+model.LivestreamCloseAtSQL+` <= ? AND `+oneOffLivestreamSQL, now, now, id, now)
+  WHERE l.id = ? AND l.deleted_at IS NULL AND l.status IN ('scheduled','live')
+   AND `+oneOffCloseAtSQL+` <= ? AND `+oneOffLivestreamSQL, now, now, id, now)
 	if res.Error != nil {
 		log.Printf("[LIVE-ONEOFF] đóng buổi %s thất bại, thử lại lượt sau: %v", id, res.Error)
 		return

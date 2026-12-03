@@ -407,3 +407,42 @@ func isJoinCode(err error, code string) bool {
 	var known *apperr.KnownError
 	return errors.As(err, &known) && known.Code == code
 }
+
+// Phiên live tạo tay không gắn buổi học, quên kết thúc từ nhiều ngày trước (QA: "[QA] Livestream test mobile" live từ 30/11,
+// có scheduled_end_at): lượt quét chốt ended. Phiên mở tay không có lịch đóng sau started_at + 4 giờ; chưa từng bắt đầu thì
+// không tự đóng.
+func TestOneOffLifecycle_StaleManualLiveSessionsEnded_Postgres(t *testing.T) {
+	f, lk, svc := newOneOffFixture(t)
+	threeDaysAgo := liveRoomNow.AddDate(0, 0, -3)
+	withEnd := f.oneOff(model.LivestreamStatusLive, threeDaysAgo, timePtr(threeDaysAgo.Add(2*time.Hour)))
+	mk := func(startedAgo time.Duration) model.LivestreamSession {
+		at := liveRoomNow.Add(-startedAgo)
+		s := model.LivestreamSession{Title: "Mở tay", HostID: f.host, ClassID: f.classID, RoomName: uuid.NewString(),
+			Status: model.LivestreamStatusLive, MaxViewers: 100, StartedAt: &at}
+		mustCreate(t, f.db, &s)
+		return s
+	}
+	oldUnscheduled := mk(72 * time.Hour)
+	edge := mk(OneOffUnscheduledMaxDuration)
+	recent := mk(OneOffUnscheduledMaxDuration - time.Second)
+	idle := model.LivestreamSession{Title: "Chưa bắt đầu", HostID: f.host, ClassID: f.classID, RoomName: uuid.NewString(),
+		Status: model.LivestreamStatusScheduled, MaxViewers: 100}
+	mustCreate(t, f.db, &idle)
+
+	sweepAt(t, svc, liveRoomNow)
+	for name, id := range map[string]uuid.UUID{"có giờ kết thúc, 3 ngày trước": withEnd.ID, "không lịch, 3 ngày trước": oldUnscheduled.ID, "không lịch, đúng 4 giờ": edge.ID} {
+		got := f.liveRow(id)
+		if got.Status != model.LivestreamStatusEnded || got.EndedAt == nil {
+			t.Errorf("%s: phải ended, có %s", name, got.Status)
+		}
+	}
+	if _, d := lk.counts(withEnd.RoomName); d != 1 {
+		t.Errorf("đóng phiên cũ thì xoá phòng, xoá %d", d)
+	}
+	if f.liveRow(recent.ID).Status != model.LivestreamStatusLive {
+		t.Error("không lịch, chưa tới 4 giờ: còn live")
+	}
+	if f.liveRow(idle.ID).Status != model.LivestreamStatusScheduled {
+		t.Error("không lịch, chưa từng bắt đầu: không tự đóng")
+	}
+}
