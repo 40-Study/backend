@@ -35,13 +35,14 @@ func NewOneOffLivestreamLifecycleService(db *gorm.DB, live *LivestreamService) *
 // oneOffLivestreamSQL: phiên không gắn buổi học còn hiệu lực (alias l).
 const oneOffLivestreamSQL = "NOT EXISTS (SELECT 1 FROM class_sessions cs WHERE cs.livestream_session_id = l.id AND cs.deleted_at IS NULL)"
 
-// OneOffUnscheduledMaxDuration: phiên mở tay KHÔNG có lịch (không scheduled_at lẫn scheduled_end_at) mà đang live thì tự
+// OneOffUnscheduledMaxDuration: phiên mở tay KHÔNG có scheduled_at mà đang live thì tự
 // đóng sau chừng này kể từ started_at — trước đây phiên như vậy "Đang phát" mãi khi giảng viên quên bấm kết thúc.
 const OneOffUnscheduledMaxDuration = 4 * time.Hour
 
-// oneOffCloseAtSQL: mốc đóng của phiên lẻ (alias l). Có lịch: COALESCE(scheduled_end_at, scheduled_at + 1 giờ) + 15 phút.
-// Không có lịch: started_at + OneOffUnscheduledMaxDuration (phiên chưa từng bắt đầu thì NULL: không tự đóng).
-var oneOffCloseAtSQL = fmt.Sprintf(`(CASE WHEN l.scheduled_at IS NOT NULL OR l.scheduled_end_at IS NOT NULL
+// oneOffCloseAtSQL: mốc đóng của phiên lẻ (alias l). Có scheduled_at: COALESCE(scheduled_end_at, scheduled_at + 1 giờ) + 15
+// phút — cùng điều kiện với model.LivestreamSession.RoomWindow nên Go (Start/Join) và SQL không lệch. Không có scheduled_at
+// (kể cả chỉ có scheduled_end_at): started_at + OneOffUnscheduledMaxDuration; chưa từng bắt đầu thì NULL, không tự đóng.
+var oneOffCloseAtSQL = fmt.Sprintf(`(CASE WHEN l.scheduled_at IS NOT NULL
    THEN COALESCE(l.scheduled_end_at, l.scheduled_at + interval '%d seconds') + interval '%d seconds'
    ELSE l.started_at + interval '%d seconds' END)`,
 	int(model.LivestreamDefaultDuration.Seconds()), int(model.LivestreamRoomCloseAfter.Seconds()), int(OneOffUnscheduledMaxDuration.Seconds()))

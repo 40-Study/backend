@@ -56,6 +56,8 @@ func (s *LivestreamService) attachedToClassSession(ctx context.Context, id uuid.
 	return attached
 }
 
+const oneOffMinJoinTTL = 30 * time.Second
+
 // oneOffJoinTTL: với buổi lẻ có lịch, từ chối vào sau mốc đóng phòng (kể cả khi job chạy trễ) và trả thời hạn token đúng
 // tới mốc đó, để token cũ không kết nối (và không tạo lại phòng) sau khi buổi đóng. 0 = thời hạn mặc định.
 func (s *LivestreamService) oneOffJoinTTL(ctx context.Context, session *model.LivestreamSession, now time.Time) (time.Duration, error) {
@@ -63,7 +65,9 @@ func (s *LivestreamService) oneOffJoinTTL(ctx context.Context, session *model.Li
 	if !ok || s.attachedToClassSession(ctx, session.ID) {
 		return 0, nil
 	}
-	if !now.Before(closeAt) {
+	// Còn dưới oneOffMinJoinTTL tới lúc đóng thì coi như đã đóng: token hạn vài giây (JWT tính theo giây) hết hạn ngay khi
+	// kết nối và người dùng nhận lỗi xác thực LiveKit khó hiểu thay vì "buổi học đã kết thúc".
+	if closeAt.Sub(now) < oneOffMinJoinTTL {
 		return 0, joinConflict(JoinCodeSessionEnded, "Buổi học đã kết thúc.", "session has ended")
 	}
 	return closeAt.Sub(now), nil

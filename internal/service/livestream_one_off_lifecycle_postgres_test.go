@@ -425,6 +425,12 @@ func TestOneOffLifecycle_StaleManualLiveSessionsEnded_Postgres(t *testing.T) {
 	oldUnscheduled := mk(72 * time.Hour)
 	edge := mk(OneOffUnscheduledMaxDuration)
 	recent := mk(OneOffUnscheduledMaxDuration - time.Second)
+	// Chỉ có scheduled_end_at (không scheduled_at): Go không giới hạn Start/Join nên SQL cũng không đóng theo lịch, chỉ theo
+	// started_at + 4 giờ.
+	endOnly := mk(time.Hour)
+	if err := f.db.Model(&model.LivestreamSession{}).Where("id = ?", endOnly.ID).Update("scheduled_end_at", threeDaysAgo).Error; err != nil {
+		t.Fatal(err)
+	}
 	idle := model.LivestreamSession{Title: "Chưa bắt đầu", HostID: f.host, ClassID: f.classID, RoomName: uuid.NewString(),
 		Status: model.LivestreamStatusScheduled, MaxViewers: 100}
 	mustCreate(t, f.db, &idle)
@@ -441,6 +447,9 @@ func TestOneOffLifecycle_StaleManualLiveSessionsEnded_Postgres(t *testing.T) {
 	}
 	if f.liveRow(recent.ID).Status != model.LivestreamStatusLive {
 		t.Error("không lịch, chưa tới 4 giờ: còn live")
+	}
+	if f.liveRow(endOnly.ID).Status != model.LivestreamStatusLive {
+		t.Error("chỉ có scheduled_end_at, bắt đầu 1 giờ trước: còn live (cùng quy tắc với Start/Join)")
 	}
 	if f.liveRow(idle.ID).Status != model.LivestreamStatusScheduled {
 		t.Error("không lịch, chưa từng bắt đầu: không tự đóng")

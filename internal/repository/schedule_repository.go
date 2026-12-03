@@ -325,7 +325,9 @@ func (r *ScheduleRepository) HasOverlappingWeeklyOccurrence(ctx context.Context,
 	err := r.conn(ctx).
 		Table("class_schedules AS s").
 		Where("s.deleted_at IS NULL AND s.is_active AND NOT s.materialized").
-		Where("EXISTS (SELECT 1 FROM classes c WHERE c.id = s.class_id AND c.deleted_at IS NULL)").
+		// Chỉ lớp đang hoạt động và ngày nằm trong khoảng học của lớp: lịch của lớp nháp/lưu trữ/đã kết thúc không còn buổi ma.
+		Where(`EXISTS (SELECT 1 FROM classes c WHERE c.id = s.class_id AND c.deleted_at IS NULL AND c.status = 'active'
+			AND (c.start_date IS NULL OR c.start_date <= ?::date) AND (c.end_date IS NULL OR c.end_date >= ?::date))`, day, day).
 		Where("s.day_of_week = ? AND s.effective_from <= ?::date AND (s.effective_until IS NULL OR s.effective_until >= ?::date)", int(date.Weekday()), day, day).
 		Where("s.start_time < ?::time AND s.end_time > ?::time", string(end), string(start)).
 		Where("NOT EXISTS (SELECT 1 FROM class_sessions cs WHERE cs.schedule_id = s.id AND cs.date = ?::date AND cs.deleted_at IS NULL)", day).
