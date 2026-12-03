@@ -1669,7 +1669,7 @@ Thông báo (`notification_type` mới): `absence_request_created` cho giảng v
 
 Chỉ thêm trường mới, không đổi trường đang dùng.
 
-**Đơn xin nghỉ của giảng viên** (`teacher_leave_requests`): giảng viên xin nghỉ MỘT buổi của lớp mình được phân công (hoặc buổi mình được chỉ định dạy thay), có thể đề xuất người dạy thay. Chỉ thấy/rút đơn của chính mình. Trạng thái `pending`, `approved`, `rejected`, `cancelled`; đơn mới luôn `pending` (duyệt/từ chối chưa có API).
+**Đơn xin nghỉ của giảng viên** (`teacher_leave_requests`): giảng viên xin nghỉ MỘT buổi của lớp mình được phân công (hoặc buổi mình được chỉ định dạy thay), có thể đề xuất người dạy thay. Chỉ thấy/rút đơn của chính mình. Trạng thái `pending`, `approved`, `rejected`, `cancelled`; đơn mới luôn `pending`; duyệt/từ chối xem mục "Duyệt đơn xin nghỉ của giảng viên" (04/12/2026). Một đơn thêm `teacher_name` (người xin nghỉ).
 
 | Method | Path | Body / query | Thành công |
 |---|---|---|---|
@@ -1687,11 +1687,11 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 
 **Quyền điểm danh theo buổi** (`GET/POST /sessions/:sessionId/attendances`, `/bulk`, `PUT /:id`): đọc = giảng viên chính, trợ giảng, người dạy thay đúng buổi đó, admin, chủ/quản trị tổ chức của lớp, người tạo lớp/chủ khoá; ghi = giảng viên chính, người dạy thay của buổi, admin, chủ/quản trị tổ chức của lớp (kể cả bổ sung sau khi buổi kết thúc; ghi trước GIỜ BẮT ĐẦU của buổi, giờ Việt Nam, `422 ERR_SESSION_NOT_STARTED`). Trợ giảng, người tạo lớp và chủ khoá không được phân công chỉ xem. Người không có quan hệ nào `403 ATTENDANCE_READ_FORBIDDEN` (trước đây 404); chỉ có quyền xem mà ghi `403 ATTENDANCE_WRITE_FORBIDDEN`. Chi tiết và danh sách buổi trả thêm `viewer: { teacher_role: primary|assistant|substitute|admin|manager, can_read_attendance, can_mark_attendance }` (`can_mark_attendance=false` khi lớp đã lưu trữ, khớp `409 CLASS_ARCHIVED`; chưa tới giờ bắt đầu vẫn `true` nhưng ghi nhận `422`) để mobile mở màn chỉ xem.
 
-**Người dạy thay**: `class_sessions.substitute_teacher_id` (nullable, trả ở buổi và mục timetable). `/me/timetable` của giảng viên thêm `teacher_role` (`primary|assistant|substitute`, buổi dạy thay luôn là `substitute`) và gồm cả buổi mình dạy thay dù lớp không thuộc `teacher_classes`; người dạy thay mở được chi tiết buổi và đọc/ghi điểm danh đúng buổi đó trong cửa sổ truy cập (bên dưới). Chưa có API gán người dạy thay (dữ liệu demo seed sẵn cho `teacher2@demo.com`).
+**Người dạy thay**: `class_sessions.substitute_teacher_id` (nullable, trả ở buổi và mục timetable). `/me/timetable` của giảng viên thêm `teacher_role` (`primary|assistant|substitute`, buổi dạy thay luôn là `substitute`) và gồm cả buổi mình dạy thay dù lớp không thuộc `teacher_classes`; người dạy thay mở được chi tiết buổi và đọc/ghi điểm danh đúng buổi đó trong cửa sổ truy cập (bên dưới). Người dạy thay được gán khi duyệt đơn xin nghỉ (`POST /api/leave-requests/:requestId/approve`, 04/12/2026); dữ liệu demo vẫn seed sẵn cho `teacher2@demo.com`.
 
 **Một giảng viên chính mỗi lớp**: `teacher_classes.role = 'primary'` tối đa một dòng mỗi lớp (service kiểm + unique index một phần `uq_teacher_classes_one_primary`; lúc migrate nếu dữ liệu cũ còn lớp có nhiều giảng viên chính thì bỏ qua index và ghi log, không sửa dòng nào). `POST /classes/:id/teachers` không nêu `role`: `primary` nếu lớp chưa có, ngược lại `assistant` (trước đây luôn `primary`). `role: primary` khi lớp đã có: `409 PRIMARY_TEACHER_EXISTS` (lớp cá nhân: `409 PERSONAL_CLASS_ASSISTANT_ONLY`; lớp cá nhân chỉ thêm trợ giảng). Đổi giảng viên chính: `PUT /api/classes/:id/teachers/:teacherId` `{ "role": "primary" }` hoán vai với giảng viên chính cũ trong một transaction (lớp cá nhân `409 PERSONAL_CLASS_ASSISTANT_ONLY`; hạ người chính duy nhất xuống `assistant`, hay gỡ người đó khi lớp còn giảng viên khác: `409 PRIMARY_TEACHER_REQUIRED`). Luồng đơn/duyệt phân công lớp tổ chức chưa có.
 
-**Cửa sổ truy cập của người dạy thay**: mọi quyền cấp qua việc dạy thay chỉ có hiệu lực từ 24 giờ trước giờ bắt đầu tới 48 giờ sau giờ kết thúc của buổi mình dạy (giờ Việt Nam; hằng số `substituteAccessLead`/`substituteAccessGrace`), buổi đã huỷ không cấp gì; ngoài cửa sổ họ như người ngoài (404 ở lớp, `403 ATTENDANCE_READ_FORBIDDEN` ở điểm danh). Trong cửa sổ họ mở được chi tiết buổi, đọc/ghi điểm danh buổi đó, `GET /classes/:id` của lớp ở chế độ chỉ đọc (`can_manage=false`) và phòng livestream gắn với buổi (vào bằng vai `teacher`). Với phiên live gắn với buổi của mình họ có quyền điều hành như host RIÊNG phiên đó: `POST /livestream/:id/start` (chỉ từ 15 phút trước giờ hẹn, sớm hơn `409`), kết thúc, mute/kick, khoá bảng, duyệt chia sẻ màn hình, kiểm duyệt chat, token phòng có quyền quản trị; không sửa/xoá phiên, không quản trị lớp, không đụng phiên khác của lớp. Họ không được thêm vào `teacher_classes`. Duyệt/từ chối đơn xin nghỉ và chỉ định người dạy thay từ đơn chưa có API (backlog).
+**Cửa sổ truy cập của người dạy thay**: mọi quyền cấp qua việc dạy thay chỉ có hiệu lực từ 24 giờ trước giờ bắt đầu tới 48 giờ sau giờ kết thúc của buổi mình dạy (giờ Việt Nam; hằng số `substituteAccessLead`/`substituteAccessGrace`), buổi đã huỷ không cấp gì; ngoài cửa sổ họ như người ngoài (404 ở lớp, `403 ATTENDANCE_READ_FORBIDDEN` ở điểm danh). Trong cửa sổ họ mở được chi tiết buổi, đọc/ghi điểm danh buổi đó, `GET /classes/:id` của lớp ở chế độ chỉ đọc (`can_manage=false`) và phòng livestream gắn với buổi (vào bằng vai `teacher`). Với phiên live gắn với buổi của mình họ có quyền điều hành như host RIÊNG phiên đó: `POST /livestream/:id/start` (chỉ từ 15 phút trước giờ hẹn, sớm hơn `409`), kết thúc, mute/kick, khoá bảng, duyệt chia sẻ màn hình, kiểm duyệt chat, token phòng có quyền quản trị; không sửa/xoá phiên, không quản trị lớp, không đụng phiên khác của lớp. Họ không được thêm vào `teacher_classes`. Người dạy thay được chỉ định khi duyệt đơn xin nghỉ (mục "Duyệt đơn xin nghỉ của giảng viên", 04/12/2026).
 
 **Trạng thái buổi cho phụ huynh**: lịch sắp tới và danh sách buổi của con dùng cùng trạng thái tính từ giờ như giảng viên (buổi hôm nay đã qua giờ kết thúc không còn nằm trong lịch sắp tới).
 
@@ -2290,6 +2290,74 @@ Mọi thay đổi là bổ sung (thêm field/mã lỗi), trừ hai chỗ đổi 
   dấu thông báo này đã đọc.
 - Điểm danh: giáo viên sửa trạng thái khỏi `absent`/`late` thì thông báo `child_absent`/`child_late` của buổi đó bị xoá khỏi
   danh sách thông báo của phụ huynh; đổi giữa vắng và muộn thì thông báo cũ bị thay bằng thông báo mới.
+
+---
+
+### Duyệt đơn xin nghỉ của giảng viên (04/12/2026)
+
+Trước đây đơn xin nghỉ (`/api/me/leave-requests`) nằm `pending` mãi vì không có API duyệt. Thêm nhóm route cho **người duyệt**
+(cùng dáng `/api/absence-requests`). Cần đăng nhập; mọi phản hồi thành công `200 { message: "success", data }`.
+
+**Ai được duyệt một đơn** (xét theo lớp của buổi trong đơn): admin hệ thống; chủ lớp (người tạo lớp hoặc giảng viên chủ khoá);
+giảng viên **chính** của lớp (`teacher_classes.role = primary`); chủ/quản trị tổ chức sở hữu lớp (vai tổ chức có
+`ORG_MEMBERS_MANAGE`). Trợ giảng không duyệt được. **Người xin nghỉ không bao giờ tự duyệt đơn của mình**, kể cả khi là admin
+hay chủ lớp. Lớp của đối tác hết hạn phí sàn: chỉ admin hệ thống duyệt được.
+
+| Method | Path | Body / query | Thành công |
+|---|---|---|---|
+| GET | `/api/leave-requests` | `?class_id=&status=&page=&page_size=` (page_size tối đa 50; `status` rỗng = mọi trạng thái, màn chờ duyệt gửi `status=pending`) | `data: { items[], total, page, page_size }` |
+| GET | `/api/leave-requests/:requestId` | | `data` = đơn |
+| POST | `/api/leave-requests/:requestId/approve` | `{ "substitute_teacher_id"?: "<uuid>", "note"?: "..." }` (body tuỳ chọn; note ≤ 1000) | `data` = đơn (`status: approved`) |
+| POST | `/api/leave-requests/:requestId/reject` | `{ "note": "lý do" }` (bắt buộc, ≤ 1000) | `data` = đơn (`status: rejected`) |
+
+- **Danh sách**: không gửi `class_id` = đơn của mọi lớp người gọi duyệt được (admin: mọi lớp chưa xoá); gửi `class_id` = chỉ lớp
+  đó (lớp không tồn tại hoặc người gọi không duyệt được: `404 ERR_NOT_FOUND`). Đơn của chính người gọi không bao giờ có trong
+  danh sách. Mới nhất trước.
+- **Một đơn**: như `/api/me/leave-requests` (`{ id, teacher_id, teacher_name, session_id, class_id, class_name, session_number,
+  session_date, start_time, end_time, reason, status, substitute_teacher_id?, substitute_teacher_name?, review_note?,
+  reviewed_by?, reviewed_at?, created_at, updated_at }`).
+- **Duyệt**: người dạy thay = `substitute_teacher_id` gửi lên (chọn hoặc đổi người giảng viên đề xuất), không gửi thì giữ người đã
+  đề xuất trong đơn, có thể không có ai. Trong một transaction: đơn sang `approved` (chỉ khi còn `pending`), `review_note`,
+  `reviewed_by`, `reviewed_at`, `substitute_teacher_id` của đơn = người dạy thay cuối cùng, và
+  `class_sessions.substitute_teacher_id` của buổi = người đó. Từ đó người dạy thay có các quyền sẵn có của người dạy thay
+  (buổi trong `/me/timetable`, lớp trong `/classes/me`, chi tiết buổi, điểm danh, phòng live của buổi, trong cửa sổ truy cập
+  24 giờ trước tới 48 giờ sau buổi). Nếu người xin nghỉ chính là người dạy thay của buổi và duyệt không chọn ai, họ bị gỡ khỏi
+  buổi (`substitute_teacher_id = null`, buổi về giảng viên của lớp). Duyệt không có người dạy thay với giảng viên của lớp thì buổi
+  giữ nguyên.
+- **Người dạy thay hợp lệ** (kiểm lại cả người đã đề xuất, vì có thể đã đổi từ lúc gửi): khác người xin nghỉ, đang có vai giảng
+  viên (system role TEACHER active), với lớp tổ chức phải là thành viên active của tổ chức (không miễn cho admin), và không có
+  buổi khác chưa huỷ trùng giờ mà họ đang dạy (buổi họ dạy thay, hoặc buổi của lớp họ được phân công mà không có người khác dạy
+  thay và họ không có đơn nghỉ đã duyệt). Hai lần duyệt giao cùng một người cho hai buổi trùng giờ được xếp hàng, chỉ một lần lọt.
+- **Từ chối**: đơn sang `rejected` kèm lý do; được cả khi lớp đã lưu trữ hoặc buổi đã huỷ/kết thúc (chỉ đóng đơn). Người dạy thay
+  đề xuất trong đơn giữ nguyên để tra cứu, buổi không đổi.
+- **Đồng thời**: đổi trạng thái là UPDATE có điều kiện `status = 'pending'`, nên duyệt hai lần, duyệt và từ chối, hay duyệt và
+  giảng viên rút đơn cùng lúc thì chỉ một thao tác thắng, thao tác còn lại `409 ERR_LEAVE_REQUEST_NOT_PENDING` và (với duyệt)
+  không gán người dạy thay. Dòng buổi được khoá `FOR UPDATE` trong lúc duyệt.
+
+Lỗi:
+
+| Mã | Khi nào |
+|---|---|
+| `400 ERR_INVALID_ID` | id đơn / `class_id` / `substitute_teacher_id` không phải UUID |
+| `400 ERR_INVALID_REQUEST` | body không đọc được |
+| `400 ERR_VALIDATION` | `note` quá 1000 ký tự; từ chối mà không có lý do |
+| `400 ERR_INVALID_STATUS` | `status` lọc không thuộc `pending, approved, rejected, cancelled` |
+| `400 ERR_INVALID_SUBSTITUTE` | người dạy thay là người xin nghỉ, không phải giảng viên, hoặc không thuộc tổ chức của lớp |
+| `401 ERR_UNAUTHORIZED` | chưa đăng nhập |
+| `403 ERR_LEAVE_SELF_REVIEW` | người xin nghỉ xem/duyệt/từ chối đơn của chính mình qua `/api/leave-requests` |
+| `403 ERR_FORBIDDEN` | thành viên lớp (trợ giảng, học viên...) không có quyền duyệt |
+| `404 ERR_NOT_FOUND` | đơn không tồn tại, lớp đã xoá, hoặc người gọi không liên quan tới lớp |
+| `409 ERR_LEAVE_REQUEST_NOT_PENDING` | đơn đã duyệt / từ chối / rút |
+| `409 ERR_CLASS_ARCHIVED` | duyệt đơn của lớp đã lưu trữ (từ chối vẫn được) |
+| `409 ERR_SESSION_CANCELLED` | duyệt khi buổi đã huỷ hoặc bị xoá (hãy từ chối) |
+| `409 ERR_SESSION_ALREADY_ENDED` | duyệt khi buổi đã qua giờ kết thúc (giờ Việt Nam) |
+| `409 ERR_SESSION_HAS_SUBSTITUTE` | buổi đã có người khác (không phải người xin nghỉ) dạy thay, và người được chọn khác người đó |
+| `409 ERR_SUBSTITUTE_BUSY` | người dạy thay có buổi khác trùng giờ |
+
+Thông báo (`notification_type` mới, `reference_type = "teacher_leave_request"`, `reference_id` = id đơn,
+`data = { request_id, session_id, class_id }`): `teacher_leave_approved` / `teacher_leave_rejected` cho người xin nghỉ (kèm
+ghi chú/lý do), `substitute_assigned` cho người dạy thay khi đơn được duyệt có người dạy thay. CHECK
+`chk_notifications_notification_type` được đồng bộ lúc khởi động như các loại trước.
 
 ---
 

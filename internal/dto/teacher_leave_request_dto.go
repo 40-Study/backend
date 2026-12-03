@@ -17,6 +17,7 @@ type CreateTeacherLeaveRequestDTO struct {
 type TeacherLeaveRequestDTO struct {
 	ID                    uuid.UUID  `json:"id"`
 	TeacherID             uuid.UUID  `json:"teacher_id"`
+	TeacherName           string     `json:"teacher_name,omitempty"` // người xin nghỉ, để màn duyệt hiển thị không phải gọi thêm
 	SessionID             uuid.UUID  `json:"session_id"`
 	ClassID               uuid.UUID  `json:"class_id"`
 	ClassName             string     `json:"class_name"`
@@ -41,4 +42,12 @@ type TeacherLeaveRequestListDTO struct {
 	Total    int64                    `json:"total"`
 	Page     int                      `json:"page"`
 	PageSize int                      `json:"page_size"`
+}
+
+// ReviewTeacherLeaveRequestDTO — POST /leave-requests/:requestId/approve | reject (người có quyền duyệt).
+// Approve: SubstituteTeacherID (tuỳ chọn) chọn/đổi người dạy thay; bỏ trống = giữ người giảng viên đã đề xuất (nếu có).
+// Reject: Note là lý do từ chối, bắt buộc (kiểm ở service để trả đúng mã lỗi); SubstituteTeacherID bị bỏ qua.
+type ReviewTeacherLeaveRequestDTO struct {
+	SubstituteTeacherID *string `json:"substitute_teacher_id" validate:"omitempty,uuid"`
+	Note                string  `json:"note" validate:"max=1000"`
 }

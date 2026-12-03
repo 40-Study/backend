@@ -14,7 +14,7 @@ import (
 )
 
 // TeacherLeaveRequestService — giảng viên xin nghỉ một buổi của lớp mình dạy (GET/POST /me/leave-requests, chi tiết, rút đơn).
-// Đơn mới luôn ở trạng thái pending; duyệt/từ chối thuộc luồng quản lý lớp, chưa nằm ở đây.
+// Đơn mới luôn ở trạng thái pending; duyệt/từ chối thuộc luồng quản lý lớp (TeacherLeaveReviewService, /leave-requests).
 type TeacherLeaveRequestServiceInterface interface {
 	Create(ctx context.Context, teacherID uuid.UUID, req dto.CreateTeacherLeaveRequestDTO) (*dto.TeacherLeaveRequestDTO, error)
 	List(ctx context.Context, teacherID uuid.UUID, status string, page, pageSize int) (*dto.TeacherLeaveRequestListDTO, error)
@@ -109,7 +109,7 @@ func (s *TeacherLeaveRequestService) teachesSession(ctx context.Context, session
 }
 
 // checkSubstitute: người dạy thay (nếu có) phải là giảng viên khác với người xin nghỉ, và với lớp tổ chức phải là thành viên
-// đang hoạt động của tổ chức (cùng luật gán giảng viên vào lớp tổ chức).
+// đang hoạt động của tổ chức (cùng luật gán giảng viên vào lớp tổ chức). Luật nằm ở validateLeaveSubstitute, dùng chung với lúc duyệt.
 func (s *TeacherLeaveRequestService) checkSubstitute(ctx context.Context, session *model.ClassSession, teacherID uuid.UUID, raw *string) (*uuid.UUID, error) {
 	if raw == nil || strings.TrimSpace(*raw) == "" {
 		return nil, nil
@@ -118,28 +118,42 @@ func (s *TeacherLeaveRequestService) checkSubstitute(ctx context.Context, sessio
 	if err != nil {
 		return nil, apperr.BadRequestCode("ERR_INVALID_ID", "ID người dạy thay không hợp lệ.")
 	}
-	if id == teacherID {
-		return nil, apperr.BadRequestCode(ErrTeacherLeaveSubstituteCode, "Người dạy thay phải là giảng viên khác với bạn.")
-	}
-	isTeacher, err := s.teachers.Exists(ctx, id)
+	class, err := s.classRepo.GetByID(ctx, session.ClassID)
 	if err != nil {
-		return nil, fmt.Errorf("check substitute teacher: %w", err)
-	}
-	if !isTeacher {
-		return nil, apperr.BadRequestCode(ErrTeacherLeaveSubstituteCode, "Người dạy thay phải là một giảng viên.")
-	}
-	if class, err := s.classRepo.GetByID(ctx, session.ClassID); err != nil {
 		return nil, fmt.Errorf("load class: %w", err)
-	} else if class != nil && class.OrganizationID != nil {
-		member, err := s.classRepo.ActiveOrgMemberExists(ctx, id, *class.OrganizationID)
-		if err != nil {
-			return nil, fmt.Errorf("check substitute organization: %w", err)
-		}
-		if !member {
-			return nil, apperr.BadRequestCode(ErrTeacherLeaveSubstituteCode, "Người dạy thay phải là thành viên của tổ chức sở hữu lớp.")
-		}
+	}
+	if err := validateLeaveSubstitute(ctx, s.teachers, s.classRepo, class, teacherID, id); err != nil {
+		return nil, err
 	}
 	return &id, nil
+}
+
+// validateLeaveSubstitute — SSOT điều kiện người dạy thay, dùng cả lúc gửi đơn (đề xuất) lẫn lúc duyệt (kiểm lại, vì giữa hai
+// lúc người đó có thể đã rời tổ chức hoặc mất vai giảng viên): khác người xin nghỉ, là giảng viên đang hoạt động (system role
+// TEACHER active), và với lớp tổ chức thì là thành viên active của tổ chức (cùng luật requireOrgMemberTeacher, nhưng KHÔNG
+// miễn cho admin: người dạy thay luôn phải thuộc tổ chức sở hữu lớp).
+func validateLeaveSubstitute(ctx context.Context, teachers leaveTeacherExistence, classRepo repository.ClassRepositoryInterface,
+	class *model.Class, requesterID, substituteID uuid.UUID) error {
+	if substituteID == requesterID {
+		return apperr.BadRequestCode(ErrTeacherLeaveSubstituteCode, "Người dạy thay phải là giảng viên khác với người xin nghỉ.")
+	}
+	isTeacher, err := teachers.Exists(ctx, substituteID)
+	if err != nil {
+		return fmt.Errorf("check substitute teacher: %w", err)
+	}
+	if !isTeacher {
+		return apperr.BadRequestCode(ErrTeacherLeaveSubstituteCode, "Người dạy thay phải là một giảng viên.")
+	}
+	if class != nil && class.OrganizationID != nil {
+		member, err := classRepo.ActiveOrgMemberExists(ctx, substituteID, *class.OrganizationID)
+		if err != nil {
+			return fmt.Errorf("check substitute organization: %w", err)
+		}
+		if !member {
+			return apperr.BadRequestCode(ErrTeacherLeaveSubstituteCode, "Người dạy thay phải là thành viên của tổ chức sở hữu lớp.")
+		}
+	}
+	return nil
 }
 
 func (s *TeacherLeaveRequestService) load(ctx context.Context, teacherID, id uuid.UUID) (*dto.TeacherLeaveRequestDTO, error) {
@@ -188,6 +202,14 @@ func (s *TeacherLeaveRequestService) Cancel(ctx context.Context, teacherID, requ
 	return s.load(ctx, teacherID, requestID)
 }
 
+// leaveTeacherName: "" khi chưa nạp người xin nghỉ (json omitempty bỏ field).
+func leaveTeacherName(u model.User) string {
+	if u.ID == uuid.Nil {
+		return ""
+	}
+	return absenceUserName(u)
+}
+
 func containsString(list []string, v string) bool {
 	for _, item := range list {
 		if item == v {
@@ -199,7 +221,7 @@ func containsString(list []string, v string) bool {
 
 func toTeacherLeaveRequestDTO(r *model.TeacherLeaveRequest) dto.TeacherLeaveRequestDTO {
 	out := dto.TeacherLeaveRequestDTO{
-		ID: r.ID, TeacherID: r.TeacherID, SessionID: r.SessionID, ClassID: r.Session.ClassID, ClassName: r.Session.Class.Name,
+		ID: r.ID, TeacherID: r.TeacherID, TeacherName: leaveTeacherName(r.Teacher), SessionID: r.SessionID, ClassID: r.Session.ClassID, ClassName: r.Session.Class.Name,
 		SessionNumber: r.Session.SessionNumber, SessionDate: r.Session.Date.Format("2006-01-02"),
 		StartTime: string(r.Session.StartTime), EndTime: string(r.Session.EndTime), Reason: r.Reason, Status: r.Status,
 		SubstituteTeacherID: r.SubstituteTeacherID, ReviewNote: r.ReviewNote, ReviewedBy: r.ReviewedBy, ReviewedAt: r.ReviewedAt,

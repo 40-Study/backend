@@ -23,10 +23,11 @@ func (r *TeacherLeaveRequestRepository) Create(ctx context.Context, req *model.T
 	return r.db.WithContext(ctx).Create(req).Error
 }
 
-// leaveDetails nạp buổi, lớp và người dạy thay để dựng DTO. Unscoped cho buổi/lớp: đơn cũ của buổi đã xoá mềm vẫn hiện được.
+// leaveDetails nạp người xin nghỉ, buổi, lớp và người dạy thay để dựng DTO. Unscoped cho người/buổi/lớp: đơn cũ của buổi đã
+// xoá mềm vẫn hiện được.
 func leaveDetails(db *gorm.DB) *gorm.DB {
 	unscoped := func(db *gorm.DB) *gorm.DB { return db.Unscoped() }
-	return db.Preload("Session", unscoped).Preload("Session.Class", unscoped).Preload("Substitute")
+	return db.Preload("Teacher", unscoped).Preload("Session", unscoped).Preload("Session.Class", unscoped).Preload("Substitute")
 }
 
 // FindByIDForTeacher: nil khi đơn không tồn tại hoặc không phải của giảng viên này.
