@@ -129,3 +129,26 @@ func (r *UpdateVoucherRequest) UnmarshalJSON(data []byte) error {
 	}
 	return nil
 }
+
+// UnmarshalJSON của UpdateFinalGradeDTO đọc letter_grade và gpa theo quy ước ở trên: null/"" là bỏ sửa tay (trước đây
+// null bị bỏ qua nên giảng viên không quay về được điểm chữ/GPA tính từ điểm).
+func (r *UpdateFinalGradeDTO) UnmarshalJSON(data []byte) error {
+	type plain UpdateFinalGradeDTO
+	aux := struct {
+		*plain
+		LetterGrade json.RawMessage `json:"letter_grade"`
+		GPA         json.RawMessage `json:"gpa"`
+	}{plain: (*plain)(r)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+
+	var err error
+	if r.LetterGrade, r.LetterGradeCleared, err = decodeClearable[string](aux.LetterGrade, "letter_grade"); err != nil {
+		return err
+	}
+	if r.GPA, r.GPACleared, err = decodeClearable[float64](aux.GPA, "gpa"); err != nil {
+		return err
+	}
+	return nil
+}

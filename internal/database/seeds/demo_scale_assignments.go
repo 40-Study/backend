@@ -135,9 +135,90 @@ func (w *scaleWorld) insertScaleAssignments(t *scaleTx) error {
 		func() error { return scaleInsert(t, "test_cases", rows.tests) },
 		func() error { return scaleInsert(t, "submissions", rows.submissions) },
 		func() error { return scaleInsert(t, "grades", rows.grades) },
+		func() error { return syncScaleAssignmentContent(t, rows) },
 	} {
 		if err := step(); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// syncScaleAssignmentContent nâng DB đã seed từ ngân hàng bài cũ (test mô tả, Bash phụ thuộc file/ngày, code không đọc stdin)
+// lên nội dung hiện tại, vì INSERT ... DO NOTHING không sửa dòng đã có. Chỉ đụng dòng do seed sinh (UUID suy ra) và chỉ khi nội
+// dung còn Y NGUYÊN giá trị seed cũ (legacyScaleExercises): bài giáo viên đã sửa giữ nguyên, bài nộp thật của học viên có UUID
+// khác nên không bao giờ bị chạm. Mỗi bài một câu UPDATE cho cả nhóm lớp; chạy lại là no-op vì nội dung cũ không còn khớp.
+func syncScaleAssignmentContent(t *scaleTx, rows *scaleAssignmentRows) error {
+	type assignmentGroup struct {
+		ids []uuid.UUID
+		row model.Assignment
+	}
+	type testKey struct {
+		title string
+		order int
+	}
+	type testGroup struct {
+		ids []uuid.UUID
+		row model.TestCase
+	}
+	assignments := map[string]*assignmentGroup{}
+	titleOf := map[uuid.UUID]string{}
+	for _, a := range rows.assignments {
+		titleOf[a.ID] = a.Title
+		g := assignments[a.Title]
+		if g == nil {
+			g = &assignmentGroup{row: a}
+			assignments[a.Title] = g
+		}
+		g.ids = append(g.ids, a.ID)
+	}
+	tests := map[testKey]*testGroup{}
+	for _, tc := range rows.tests {
+		k := testKey{titleOf[tc.AssignmentID], tc.DisplayOrder}
+		g := tests[k]
+		if g == nil {
+			g = &testGroup{row: tc}
+			tests[k] = g
+		}
+		g.ids = append(g.ids, tc.ID)
+	}
+	submissions := map[string][]uuid.UUID{}
+	codes := map[string]string{}
+	for _, sub := range rows.submissions {
+		title := titleOf[sub.AssignmentID]
+		submissions[title] = append(submissions[title], sub.ID)
+		codes[title] = sub.Code
+	}
+
+	for title, g := range assignments {
+		old, ok := legacyScaleExercises[title]
+		if !ok {
+			continue
+		}
+		a := g.row
+		if old.Description != a.Description || old.StarterCode != a.StarterCode {
+			if err := scaleExec(t, "sync_assignment_content", `UPDATE assignments SET description = ?, language = ?, starter_code = ?
+				WHERE id IN ? AND description = ? AND starter_code = ?`,
+				a.Description, a.Language, a.StarterCode, g.ids, old.Description, old.StarterCode); err != nil {
+				return err
+			}
+		}
+		for i, o := range old.Tests {
+			tg := tests[testKey{title, i + 1}]
+			if tg == nil || (tg.row.Input == o[0] && tg.row.ExpectedOutput == o[1]) {
+				continue
+			}
+			if err := scaleExec(t, "sync_test_case_content", `UPDATE test_cases SET input = ?, expected_output = ?, is_hidden = ?
+				WHERE id IN ? AND input = ? AND expected_output = ?`,
+				tg.row.Input, tg.row.ExpectedOutput, tg.row.IsHidden, tg.ids, o[0], o[1]); err != nil {
+				return err
+			}
+		}
+		if code, ok := codes[title]; ok && code != old.Solution {
+			if err := scaleExec(t, "sync_submission_code", `UPDATE submissions SET code = ? WHERE id IN ? AND code = ?`,
+				code, submissions[title], old.Solution); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

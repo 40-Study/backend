@@ -7,6 +7,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/service"
 	"study.com/v1/internal/utils"
@@ -23,7 +24,7 @@ type ContestHandler struct {
 
 // ContestPermissionChecker — phần PermissionChecker cần để tính is_admin (contract §0).
 type ContestPermissionChecker interface {
-	HasPermission(ctx context.Context, userID uuid.UUID, activeOrgID *uuid.UUID, permission string) (bool, error)
+	HasPermission(ctx context.Context, userID uuid.UUID, activeRole string, activeOrgID *uuid.UUID, permission string) (bool, error)
 }
 
 func NewContestHandler(svc *service.ContestService, perms ContestPermissionChecker) *ContestHandler {
@@ -38,15 +39,11 @@ func (h *ContestHandler) actor(c *fiber.Ctx) (*service.ContestActor, error) {
 	if !ok || userID == uuid.Nil {
 		return nil, nil
 	}
-	var orgID *uuid.UUID
-	if id, ok := c.Locals("active_org_id").(uuid.UUID); ok {
-		orgID = &id
-	}
-	isAdmin, err := h.perms.HasPermission(c.Context(), userID, orgID, contestApprovePermission)
+	role, orgID := middleware.ActorScope(c)
+	isAdmin, err := h.perms.HasPermission(c.Context(), userID, role, orgID, contestApprovePermission)
 	if err != nil {
 		return nil, err
 	}
-	role, _ := c.Locals("active_role").(string)
 	return &service.ContestActor{UserID: userID, ActiveRole: role, IsAdmin: isAdmin}, nil
 }
 

@@ -24,6 +24,7 @@ import (
 type s3AssignmentSvc struct {
 	service.AssignmentServiceInterface
 	canManage, canView bool
+	orgManage          bool // chủ/quản trị tổ chức của lớp: thấy đáp án trắc nghiệm, không sửa được bài
 	createErr          error
 	mutated, read      bool
 }
@@ -33,6 +34,9 @@ func (s *s3AssignmentSvc) CanManage(context.Context, uuid.UUID, uuid.UUID, bool)
 }
 func (s *s3AssignmentSvc) CanView(context.Context, uuid.UUID, uuid.UUID, bool) (bool, error) {
 	return s.canManage || s.canView, nil
+}
+func (s *s3AssignmentSvc) CanSeeAnswerKey(context.Context, uuid.UUID, uuid.UUID, bool) (bool, error) {
+	return s.canManage || s.orgManage, nil
 }
 func (s *s3AssignmentSvc) Create(context.Context, uuid.UUID, bool, dto.CreateAssignmentDTO) (*model.Assignment, error) {
 	if s.createErr != nil {

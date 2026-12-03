@@ -123,10 +123,22 @@ func (s *GradeService) GetFinalGrades(ctx context.Context, classID, actorUserID 
 	if err != nil {
 		return nil, err
 	}
+	members, err := s.repo.GetActiveClassStudents(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	active := make(map[uuid.UUID]bool, len(members))
+	for _, m := range members {
+		active[m.ID] = true
+	}
 
-	result := make([]dto.FinalGradeResponseDTO, len(fgs))
-	for i, fg := range fgs {
-		result[i] = *s.mapFinalGradeToDTO(&fg)
+	// Chỉ học viên đang học, khớp với kết quả tính/chốt: dòng cũ của người đã rời lớp vẫn nằm trong DB (không xoá dữ
+	// liệu giảng viên) nhưng không thuộc bảng xếp hạng của lớp.
+	result := make([]dto.FinalGradeResponseDTO, 0, len(fgs))
+	for i := range fgs {
+		if active[fgs[i].StudentID] {
+			result = append(result, *s.mapFinalGradeToDTO(&fgs[i]))
+		}
 	}
 	return result, nil
 }
@@ -264,5 +276,8 @@ func (s *GradeService) mapFinalGradeToDTO(fg *model.FinalGrade) *dto.FinalGradeR
 		Notes:           fg.Notes,
 		CalculatedAt:    fg.CalculatedAt,
 		FinalizedAt:     fg.FinalizedAt,
+
+		LetterGradeOverridden: fg.LetterGradeOverridden,
+		GPAOverridden:         fg.GPAOverridden,
 	}
 }

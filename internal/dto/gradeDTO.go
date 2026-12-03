@@ -146,10 +146,18 @@ type FinalGradeResponseDTO struct {
 	Notes           *string          `json:"notes,omitempty"`
 	CalculatedAt    time.Time        `json:"calculated_at"`
 	FinalizedAt     *time.Time       `json:"finalized_at,omitempty"`
+	// true khi letter_grade/gpa là giá trị giảng viên sửa tay (tính lại/chốt giữ nguyên), false khi tính từ điểm.
+	LetterGradeOverridden bool `json:"letter_grade_overridden"`
+	GPAOverridden         bool `json:"gpa_overridden"`
 }
 
+// UpdateFinalGradeDTO: letter_grade và gpa theo quy ước clearable_update_dto.go — vắng mặt: giữ nguyên; null hoặc "":
+// bỏ sửa tay, quay về giá trị tính từ điểm; có giá trị: sửa tay (đặt cờ *_overridden). notes: null/vắng = giữ nguyên.
 type UpdateFinalGradeDTO struct {
 	LetterGrade *string  `json:"letter_grade"`
 	GPA         *float64 `json:"gpa"`
 	Notes       *string  `json:"notes"`
+
+	LetterGradeCleared bool `json:"-"`
+	GPACleared         bool `json:"-"`
 }

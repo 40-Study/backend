@@ -84,7 +84,7 @@ func newL1Env(t *testing.T) *l1Env {
 		e.toks[key] = access
 	}
 
-	pc := middleware.NewPermissionChecker(usr, &apvSystemRoleRepo{perms: perms}, nil, nil)
+	pc := middleware.NewPermissionChecker(usr, &apvSystemRoleRepo{perms: perms, byName: roles}, nil, nil)
 	// Production (cmd/api) serialize decimal thành số JSON; test phải thấy đúng shape đó.
 	prevQuotes := decimal.MarshalJSONWithoutQuotes
 	decimal.MarshalJSONWithoutQuotes = true

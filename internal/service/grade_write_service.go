@@ -7,7 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -221,7 +224,57 @@ func (s *GradeService) DeleteGrade(ctx context.Context, id, actorUserID uuid.UUI
 	return nil
 }
 
+// validateFinalGradeOverride: điểm chữ 1-5 ký tự (cột varchar(5); trước đây chuỗi dài hơn rơi thành lỗi DB thô), GPA trong [0, 4]
+// (thang của calculateGPA). Chuẩn hoá điểm chữ (bỏ khoảng trắng hai đầu) ngay trên req; chỉ toàn khoảng trắng coi như
+// "" (bỏ sửa tay), cùng quy ước với chuỗi rỗng.
+func validateFinalGradeOverride(req *dto.UpdateFinalGradeDTO) error {
+	if req.LetterGrade != nil {
+		letter := strings.TrimSpace(*req.LetterGrade)
+		if letter == "" {
+			req.LetterGrade, req.LetterGradeCleared = nil, true
+		} else if utf8.RuneCountInString(letter) > 5 {
+			return ErrFinalGradeOverrideInvalid
+		} else {
+			req.LetterGrade = &letter
+		}
+	}
+	if req.GPA != nil && (*req.GPA < 0 || *req.GPA > 4 || math.IsNaN(*req.GPA)) {
+		return ErrFinalGradeOverrideInvalid
+	}
+	return nil
+}
+
+// applyFinalGradeOverride: giá trị gửi lên là sửa tay (đặt cờ để tính lại/chốt không ghi đè); null/"" bỏ sửa tay và
+// trả về giá trị tính từ weighted_average hiện có (học viên chưa có điểm tính được: để trống, như khi tính).
+func (s *GradeService) applyFinalGradeOverride(fg *model.FinalGrade, req dto.UpdateFinalGradeDTO) {
+	hasComputed := fg.Status == "passed" || fg.Status == "failed"
+	switch {
+	case req.LetterGrade != nil:
+		fg.LetterGrade, fg.LetterGradeOverridden = req.LetterGrade, true
+	case req.LetterGradeCleared:
+		fg.LetterGrade, fg.LetterGradeOverridden = nil, false
+		if hasComputed {
+			letter := s.calculateLetterGrade(fg.WeightedAverage)
+			fg.LetterGrade = &letter
+		}
+	}
+	switch {
+	case req.GPA != nil:
+		gpa := decimal.NewFromFloat(*req.GPA)
+		fg.GPA, fg.GPAOverridden = &gpa, true
+	case req.GPACleared:
+		fg.GPA, fg.GPAOverridden = nil, false
+		if hasComputed {
+			gpa := s.calculateGPA(fg.WeightedAverage)
+			fg.GPA = &gpa
+		}
+	}
+}
+
 func (s *GradeService) UpdateFinalGrade(ctx context.Context, classID, id, actorUserID uuid.UUID, req dto.UpdateFinalGradeDTO) (*dto.FinalGradeResponseDTO, error) {
+	if err := validateFinalGradeOverride(&req); err != nil {
+		return nil, err
+	}
 	var out *dto.FinalGradeResponseDTO
 	err := s.inGradeWriteTx(ctx, classID, actorUserID, func(r repository.GradeRepositoryInterface) error {
 		fg, err := r.GetFinalGradeByID(ctx, id)
@@ -231,13 +284,7 @@ func (s *GradeService) UpdateFinalGrade(ctx context.Context, classID, id, actorU
 		if fg.ClassID != classID {
 			return errors.New("final grade does not belong to this class")
 		}
-		if req.LetterGrade != nil {
-			fg.LetterGrade = req.LetterGrade
-		}
-		if req.GPA != nil {
-			gpa := decimal.NewFromFloat(*req.GPA)
-			fg.GPA = &gpa
-		}
+		s.applyFinalGradeOverride(fg, req)
 		if req.Notes != nil {
 			fg.Notes = req.Notes
 		}

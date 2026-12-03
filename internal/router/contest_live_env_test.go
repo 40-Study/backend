@@ -89,7 +89,7 @@ func newCtEnv(t *testing.T) *ctEnv {
 		e.toks[key] = access
 	}
 
-	pc := middleware.NewPermissionChecker(usr, &apvSystemRoleRepo{perms: perms}, nil, nil)
+	pc := middleware.NewPermissionChecker(usr, &apvSystemRoleRepo{perms: perms, byName: roles}, nil, nil)
 	// Production (cmd/api) serialize decimal thành số JSON; test phải thấy đúng shape đó.
 	prevQuotes := decimal.MarshalJSONWithoutQuotes
 	decimal.MarshalJSONWithoutQuotes = true
@@ -118,7 +118,10 @@ type ctResp struct {
 	body   map[string]interface{}
 }
 
-func (r ctResp) data() map[string]interface{} { d, _ := r.body["data"].(map[string]interface{}); return d }
+func (r ctResp) data() map[string]interface{} {
+	d, _ := r.body["data"].(map[string]interface{})
+	return d
+}
 
 func (r ctResp) items() []interface{} { it, _ := r.data()["items"].([]interface{}); return it }
 

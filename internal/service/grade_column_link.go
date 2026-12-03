@@ -46,6 +46,9 @@ var (
 	// ErrGradeColumnWeightOutOfRange: trọng số cột là PHÂN SỐ trong (0, 1] (0.3 = 30%) (400). Gửi 30/70 trước đây tràn
 	// cột decimal(5,4) và thành 500. Câu tiếng Việt vì web/mobile hiện thẳng cho giảng viên.
 	ErrGradeColumnWeightOutOfRange = errors.New("Trọng số cột phải lớn hơn 0 và không quá 1 (vd 0.3 = 30%).")
+	// ErrFinalGradeOverrideInvalid: sửa tay điểm tổng kết với điểm chữ dài quá 5 ký tự hoặc GPA ngoài [0, 4] (400).
+	// Câu tiếng Việt vì web/mobile hiện thẳng cho giảng viên.
+	ErrFinalGradeOverrideInvalid = errors.New("Điểm chữ phải có 1-5 ký tự và GPA phải trong khoảng 0-4.")
 )
 
 // Mã lỗi máy đọc được cho client (trường "code" của body lỗi).
@@ -58,6 +61,7 @@ const (
 	GradeColumnMaxBelowScoresCode = "GRADE_COLUMN_MAX_BELOW_SCORES"
 	GradeColumnHasGradesCode      = "GRADE_COLUMN_HAS_GRADES"
 	GradeColumnWeightInvalidCode  = "GRADE_COLUMN_WEIGHT_INVALID"
+	FinalGradeOverrideInvalidCode = "FINAL_GRADE_OVERRIDE_INVALID"
 )
 
 // inGradeWriteTx: quyền chấm + lớp chưa lưu trữ (ngoài transaction), rồi fn chạy trong transaction đã khoá dòng

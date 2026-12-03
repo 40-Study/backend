@@ -1089,12 +1089,12 @@ hồi và lần `GET` sau đều là `true`, cả khi tạo mới lẫn khi tắ
 **Nhắc lịch `GET /api/reminders/settings` (2026-12-03).** Luôn trả đủ 4 loại theo thứ tự `class`, `livestream`, `assignment`,
 `quiz`. Loại đã lưu trả dòng trong DB (có `id`); loại chưa lưu trả cấu hình mặc định **không có `id`**:
 `{ "event_type", "remind_before_minutes": [15], "channels": ["in_app"], "is_enabled": true }` (bật giống mặc định khi `PUT`
-tạo mới mà không gửi `is_enabled`). Mặc định này mô tả đúng cái hệ thống đang gửi: `LessonReminderService.Sweep` nhắc
-**cố định** trước 15 phút và lúc bắt đầu cho buổi học, lịch lớp và livestream, qua thông báo trong app (bản ghi hộp thông
-báo + sự kiện WebSocket `notification`; chưa có push thiết bị FCM/APNs).
+tạo mới mà không gửi `is_enabled`). Mặc định này là cái bộ gửi dùng cho người chưa lưu cấu hình: nhắc trước 15 phút và lúc
+bắt đầu qua thông báo trong app (bản ghi hộp thông báo + sự kiện WebSocket `notification`; chưa có push thiết bị FCM/APNs).
 
-**Giới hạn hiện tại:** cài đặt nhắc lịch chỉ được **lưu**; bộ gửi (`Sweep`) **chưa đọc** `reminder_settings`, nên đổi
-phút nhắc, kênh hay `is_enabled` chưa đổi việc nhắc thật. Loại `assignment` và `quiz` **chưa có bộ gửi nhắc** nào.
+**Giới hạn hiện tại:** từ 04/12/2026 bộ gửi đọc `is_enabled` và `remind_before_minutes` của loại `class` và `livestream`
+(xem mục "Nhắc lịch theo cài đặt" bên dưới). `channels` vẫn chỉ được lưu, mọi nhắc đều là thông báo trong app. Loại
+`assignment` và `quiz` **chưa có bộ gửi nhắc** nào.
 Kênh `channels` nhận chuỗi tự do (vd `in_app`, `push`, `email`), chưa kiểm theo danh sách. Trước đây user chưa lưu gì nhận `[]`. GET không ghi dòng nào. Dòng mặc định
 **không có field `id`** (chưa có bản ghi); client coi `id` là tuỳ chọn và dùng `event_type` làm khoá. `PUT` một loại sẽ tạo
 dòng thật, các lần `GET` sau trả `id` của nó.
@@ -2363,6 +2363,95 @@ web; `POST /api/auth/oauth/exchange` 30 lần/phút/IP. Vượt: `429`.
 provider chỉ thấy chuỗi state ngẫu nhiên. Mã một lần 32 byte ngẫu nhiên, Redis chỉ lưu SHA-256 của mã; phiên/token chỉ được
 tạo khi đổi mã đúng verifier. Luồng web vẫn đặt `access_token` trong URL `/oauth/callback` (rủi ro đã biết: lịch sử trình
 duyệt, log, Referer; web đã có cookie HttpOnly nên nên bỏ tham số này trong lần sửa web sau).
+### Nhắc lịch theo cài đặt, mã lỗi hết lượt làm quiz (04/12/2026)
+
+- **Nhắc lịch theo `PUT /api/reminders/settings`.** Trước đây bộ gửi bỏ qua cài đặt và luôn nhắc trước 15 phút. Nay mỗi
+  người nhận được nhắc theo cài đặt **của chính họ**: loại `class` cho buổi học và lịch tuần của lớp (kể cả buổi có phòng live
+  gắn kèm), loại `livestream` cho buổi live lẻ không gắn buổi học.
+  - Chưa lưu cấu hình: như mặc định `GET` trả về (bật, nhắc trước 15 phút).
+  - `is_enabled: false`: không nhận nhắc nào của loại đó, kể cả "Đến giờ vào học" lúc bắt đầu.
+  - `remind_before_minutes`: nhắc đúng các mốc đã chọn, mỗi mốc một thông báo (vd `[15, 1440]` nhắc trước 1 ngày và trước
+    15 phút). Tiêu đề: "Lớp học bắt đầu sau 15 phút" / "... sau 1 giờ" / "... sau 1 ngày". Lúc bắt đầu vẫn có "Đến giờ
+    vào học" nếu loại đang bật.
+  - `PUT` nay kiểm `remind_before_minutes`: ít nhất 1 mốc, mỗi mốc từ `1` đến `1440` (1 ngày), sai thì `400 Validation
+    failed`. Mobile hiện chỉ gửi 10/15/30/60. Dòng đã lưu từ trước có mốc ngoài khoảng này thì mốc đó bị bỏ qua; dòng
+    đang bật mà không còn mốc hợp lệ nào (vd `[]`) được nhắc theo mặc định 15 phút.
+  - Bộ gửi giữ tập mốc đang dùng trong bộ nhớ tối đa 1 phút, nên mốc mới lưu có hiệu lực trong khoảng 1 phút (vẫn kịp
+    trong 2 phút ân hạn của mốc).
+  - Phụ huynh nhận theo cài đặt của chính phụ huynh. Người đã nhận "Phòng học đã mở" của buổi không nhận thêm nhắc trước giờ
+    của buổi đó (như cũ).
+  - Mỗi (lịch, người nhận, mốc) chỉ một thông báo. Đổi mốc sau khi mốc cũ đã gửi thì mốc mới vẫn được gửi khi tới hạn. Mốc
+    chỉ phát trong 2 phút sau khi tới hạn: đổi cài đặt sau thời điểm đó thì không nhắc bù.
+  - `channels` chưa có tác dụng (mọi nhắc là thông báo trong app). Loại `assignment` và `quiz` **chưa có bộ gửi nhắc**
+    (hạn nộp bài tập phụ thuộc gia hạn riêng từng học viên và trạng thái đã nộp), cài đặt của hai loại này chỉ được lưu.
+- `POST /api/quizzes/:id/start` khi đã dùng hết số lần làm chính thức (`max_attempts`): vẫn `400`, nay có
+  `code: "ERR_QUIZ_MAX_ATTEMPTS"` và `message` tiếng Việt ("Bạn đã dùng hết số lần làm bài kiểm tra này."). Khoá `error`
+  vẫn là `"max attempts reached"` cho client cũ, nhưng client nên xử lý theo `code`. Lượt `practice` không bị giới hạn.
+### Chốt điểm tổng kết giữ chỉnh sửa tay, bỏ người đã rời lớp (04/12/2026)
+
+- `PUT /api/classes/:classId/final-grades/:id`: gửi `letter_grade` / `gpa` có giá trị là **sửa tay**; tính lại
+  (`POST .../final-grades/calculate`) và chốt (`POST .../final-grades/finalize`) giữ nguyên giá trị đó (trước đây chốt ghi đè mất). Gửi `null` hoặc
+  `""` là **bỏ sửa tay**: giá trị quay về số tính từ `weighted_average` (học viên `incomplete` thì để trống). Vắng mặt: giữ
+  nguyên. **Đổi hành vi**: trước đây `null` bị bỏ qua như vắng mặt. `notes` không đổi (null/vắng = giữ nguyên). Kiểm tra mới:
+  `letter_grade` tối đa 5 ký tự sau khi bỏ khoảng trắng hai đầu (chỉ toàn khoảng trắng = `""`, tức bỏ sửa tay), `gpa`
+  trong [0, 4]; sai: `400 FINAL_GRADE_OVERRIDE_INVALID`. PUT theo id dòng của học viên đã rời lớp vẫn được (đó là dữ liệu
+  giảng viên nhập), dù dòng này không còn trong danh sách GET.
+- Phản hồi điểm tổng kết (`GET .../final-grades`, `POST .../final-grades/calculate`, PUT) thêm `letter_grade_overridden`, `gpa_overridden`
+  (`true` = giá trị đang hiện là sửa tay). Dòng có từ trước bản này mặc định `false` (không biết dòng nào từng sửa tay).
+- `weighted_average`, `status` và `rank` luôn theo điểm tính, không theo điểm chữ/GPA sửa tay: GPA thang 4 gom nhiều mức
+  trung bình về cùng một số, xếp theo đó sẽ hoà hàng loạt và lệch với trung bình đang hiện.
+- Chỉ học viên đang học lớp (`student_classes` active) có dòng tổng kết và hạng. Người đã nghỉ/bị gỡ mà còn điểm: không
+  được tạo dòng, không chiếm hạng nên không đẩy hạng người khác. Dòng cũ của họ **không bị xoá** (giữ điểm, điểm chữ, GPA,
+  ghi chú giảng viên đã nhập), chỉ bỏ `rank`, không bị đóng dấu khi chốt và không còn trong `GET .../final-grades` hay kết quả
+  `POST .../final-grades/calculate`. Học viên quay lại lớp thì dòng cũ được tính lại như bình thường (giữ giá trị sửa tay).
+- Sau khi chốt, tổng kết **đông cứng** (không tính lại được, 409 `GRADES_FINALIZED`): hạng là hạng tại thời điểm chốt.
+  Học viên rời lớp SAU khi chốt không còn trong `GET .../final-grades` nhưng dòng đã chốt của họ giữ nguyên `rank`, nên
+  hạng của người còn lại có thể có chỗ trống (vd 1, 3) — không đánh số lại để không đổi kết quả đã chốt.
+### Sửa lỗi phân quyền: lộ đáp án trắc nghiệm, quyền theo vai đang chọn (04/12/2026)
+
+- Bài tập trắc nghiệm (`starter_code` là JSON `{type:"multiple_choice", questions:[{question, answers, correctIndex}]}` hoặc
+  định dạng cũ `{answers, correctIndex}`; tên khoá so **không phân biệt hoa thường**, như lúc chấm): **đổi hành vi**, người
+  không được thấy đáp án nhận `starter_code` đã gỡ `correctIndex`/`correct_index`/`is_correct`/`answer`/`explanation`...;
+  `question`, `answers` giữ nguyên. Áp dụng cho `GET /api/assignments/:id`, `GET /api/assignments/:id/sandbox`,
+  `GET /api/assignments?session_id=`, `GET /api/classes/:classId/assignments`, `GET /api/me/assignments` (luôn gỡ). Được thấy
+  bản đầy đủ: chủ bài (host phiên, giảng viên lớp/khoá), admin, và chủ/quản trị tổ chức (org role có `ORG_MEMBERS_MANAGE`) của
+  lớp chứa bài. Chủ tổ chức chỉ được xem, không thêm quyền sửa bài. Chấm điểm dùng bản đầy đủ trong DB, không đổi. Đáp án vẫn
+  ẩn với học viên sau khi nộp (assignment chưa có cờ kiểu `show_correct_answers`); bài nộp vẫn trả điểm và số câu đúng.
+  `starter_code` không phải trắc nghiệm (mã nguồn mẫu, JSON khác) trả nguyên vẹn.
+- Cổng quyền (`RequirePermissions`, `RequireAnyPermission`, `RequireOrgPermission`, kiểm quyền trong handler như
+  `POST /api/courses`, tạo bài tập, `is_admin` của cuộc thi, quyền admin `SYSTEM_SETTINGS_MANAGE`): **đổi hành vi**, quyền
+  system role tính theo `active_role` trong token (cộng quyền org role theo `active_org_id` như cũ), không còn gộp mọi vai:
+  - `ORG_OWNER` (system role, hoặc org role chủ tổ chức của `active_org_id` mà người dùng còn giữ): quyền của **mọi** system
+    role đang giữ, như trước. Chủ tổ chức kiêm giảng viên vẫn tạo/sửa khoá học, bài học, cuộc thi mà không phải đổi vai.
+  - `ORG_TEACHER` (org role giảng viên mặc định của `active_org_id`): thêm quyền system role `TEACHER` nếu đang giữ.
+  - Org role tuỳ chỉnh (do chủ tổ chức tự đặt tên), `ORG_STUDENT`: không có quyền system role nào, chỉ quyền phạm vi tổ chức.
+  - Vai khác (`STUDENT`, `PARENT`, `TEACHER_APPLICANT`, `TEACHER`, `SYSTEM_ADMIN`...): chỉ quyền của chính vai đó. Tài khoản
+    giữ cả TEACHER và STUDENT đang ở vai STUDENT nhận `403` ở các route giáo viên; phải `switch-role` sang TEACHER.
+  - Token không có `active_role`: không có quyền system role nào. Vai đã bị thu hồi trong DB không còn quyền dù token còn
+    ghi tên vai.
+- `GET /api/auth/me/permissions`: trả quyền theo đúng luật trên (cùng tập cổng áp dụng). Client cần nạp lại sau mỗi lần đổi vai.
+- `POST /api/auth/switch-role`, `POST /api/auth/select-role`: **đổi hành vi**, vai hệ thống đã bị thu hồi (`status` khác
+  `active`) hoặc vai tổ chức đã bị gỡ / bị vô hiệu hoá không còn chọn được (lỗi như khi không có vai). Org role có tên trùng
+  **bất kỳ** system role nào (không phân biệt hoa thường, trừ `ORG_OWNER`) bị từ chối `400 ORG_ROLE_NAME_RESERVED`.
+- `POST /api/auth/refresh-token` sau khi được duyệt giáo viên (`role_changed: true`): phiên đang ở vai `STUDENT` hoặc
+  `TEACHER_APPLICANT` được chuyển sang `active_role: "TEACHER"`. Phiên ở ngữ cảnh tổ chức chỉ giữ vai nếu người dùng còn
+  giữ vai đó, không thì refresh bị từ chối (đăng nhập lại).
+### Sửa lỗi đơn hàng và đối soát chuyển khoản (04/12/2026)
+
+- `POST /api/orders` (mọi `source`: `buy_now`, `cart`, kể cả "Tạo đơn mới" từ đơn hết hạn): **đổi hành vi**, học viên đã
+  học một khoá trong đơn (ghi danh chưa xoá, chưa hết hạn) thì trả `409 ERR_ALREADY_ENROLLED` kèm `course_id`, message
+  "Bạn đã học khoá học này rồi.", không tạo đơn và không trả lại đơn mở cũ của khoá đó. Trước đây chỉ phụ huynh mua cho con
+  bị chặn; học viên tạo được đơn, trả tiền xong không được ghi danh thêm gì. Kiểm lại trong transaction tạo đơn nên ghi danh
+  xảy ra giữa chừng cũng bị chặn. Ghi danh đã hết hạn thì vẫn mua lại được; trả tiền xong ghi danh được gia hạn (bỏ
+  `expires_at`, giữ tiến độ cũ). Mã lỗi giống thêm vào giỏ và
+  `POST /api/parent/children/:id/orders` (câu thông báo của phụ huynh vẫn là "Con đã học khoá học này rồi.").
+- Mã nội dung chuyển khoản (`payment_code` của đơn hàng `PAY...`, mua xu `COIN...`, hoá đơn phí sàn `PFEE...`) nay viết
+  **HOA** toàn bộ, ví dụ `PAY26120401234035740BBE`. Đối soát ngân hàng so mã không phân biệt hoa thường và bỏ khoảng trắng
+  trong nội dung chuyển khoản, nên đơn đang mở mang mã chữ thường cũ vẫn khớp khi khách gõ HOA. Trước đây khách gõ HOA thì
+  đơn đã trả tiền vẫn hết hạn "chưa thanh toán".
+- Số tiền giao dịch service đối soát trả về backend đã bỏ dấu phân cách nghìn (`"1,500,000"` hay kiểu Việt Nam
+  `"1.500.000"` thành `"1500000"`). Trước đây
+  số tiền có dấu phẩy bị đọc thành 0 và đơn trả đủ bị coi là lệch tiền.
 
 ---
 
