@@ -198,8 +198,8 @@ void main() {
 
 const demoClassAvgDescription = "Tính điểm trung bình mỗi lớp, bỏ qua điểm thiếu (NaN).\n\n" +
 	"Đầu vào (stdin): mỗi dòng có dạng `<lớp>: <điểm>, <điểm>, ...`; điểm là số thực hoặc NaN.\n\n" +
-	"Đầu ra (stdout): mỗi lớp còn ít nhất một điểm in một dòng `<lớp> <trung bình>`, trung bình làm tròn đúng 2 chữ số thập " +
-	"phân, các lớp sắp theo tên tăng dần (giống groupby của pandas). Lớp chỉ có NaN thì bỏ qua; không còn lớp nào thì in " +
+	"Đầu ra (stdout): mỗi lớp còn ít nhất một điểm in một dòng `<lớp> <trung bình>`, trung bình in đúng 2 chữ số thập phân " +
+	"theo định dạng f\"{x:.2f}\" của Python (test không có giá trị nằm đúng giữa hai số làm tròn), các lớp sắp theo tên tăng dần (giống groupby của pandas). Lớp chỉ có NaN thì bỏ qua; không còn lớp nào thì in " +
 	"`EMPTY`.\n\nChỉ dùng thư viện chuẩn của Python (máy chấm không cài pandas)."
 
 const demoClassAvgStarter = `import sys

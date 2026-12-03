@@ -33,7 +33,8 @@ var scaleTasks = map[string][]scaleTask{
 	},
 	"khoa-hoc-du-lieu": {
 		{"Tính trung bình và độ lệch chuẩn", "Đầu vào (stdin): một dòng gồm ít nhất 2 số nguyên cách nhau bởi dấu cách. " +
-			"Đầu ra: trung bình và độ lệch chuẩn mẫu (chia n - 1), mỗi số làm tròn đúng 2 chữ số thập phân, cách nhau một dấu cách. " +
+			"Đầu ra: trung bình và độ lệch chuẩn mẫu (chia n - 1), mỗi số in đúng 2 chữ số thập phân theo f\"{x:.2f}\" của Python " +
+			"(test không có giá trị nằm đúng giữa hai số làm tròn), cách nhau một dấu cách. " +
 			"Chỉ dùng thư viện chuẩn (vd module statistics).", "python",
 			"import statistics\n\nnums = list(map(int, input().split()))\n# TODO: in trung bình và độ lệch chuẩn mẫu, 2 chữ số thập phân\n",
 			"import statistics\n\nnums = list(map(int, input().split()))\nprint(f\"{statistics.mean(nums):.2f} {statistics.stdev(nums):.2f}\")\n",

@@ -3,7 +3,6 @@ package seeds
 import (
 	"fmt"
 	"math/rand"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -145,49 +144,81 @@ func (w *scaleWorld) insertScaleAssignments(t *scaleTx) error {
 	return nil
 }
 
-// syncScaleAssignmentContent ghi lại đề, code mẫu, test case và code bài nộp của các dòng do seed sinh (theo UUID suy ra),
-// vì INSERT ... DO NOTHING không sửa DB đã seed từ ngân hàng bài cũ (test mô tả, Bash phụ thuộc file/ngày). Gom theo nội dung
-// nên mỗi nhóm một câu UPDATE, và chỉ ghi dòng khác nội dung nên chạy lại là no-op. Dòng giáo viên/học viên tự tạo không bị đụng.
+// syncScaleAssignmentContent nâng DB đã seed từ ngân hàng bài cũ (test mô tả, Bash phụ thuộc file/ngày, code không đọc stdin)
+// lên nội dung hiện tại, vì INSERT ... DO NOTHING không sửa dòng đã có. Chỉ đụng dòng do seed sinh (UUID suy ra) và chỉ khi nội
+// dung còn Y NGUYÊN giá trị seed cũ (legacyScaleExercises): bài giáo viên đã sửa giữ nguyên, bài nộp thật của học viên có UUID
+// khác nên không bao giờ bị chạm. Mỗi bài một câu UPDATE cho cả nhóm lớp; chạy lại là no-op vì nội dung cũ không còn khớp.
 func syncScaleAssignmentContent(t *scaleTx, rows *scaleAssignmentRows) error {
-	type assignmentContent struct{ desc, lang, starter string }
-	assignments := map[assignmentContent][]uuid.UUID{}
-	langs := map[string]pq.StringArray{}
+	type assignmentGroup struct {
+		ids []uuid.UUID
+		row model.Assignment
+	}
+	type testKey struct {
+		title string
+		order int
+	}
+	type testGroup struct {
+		ids []uuid.UUID
+		row model.TestCase
+	}
+	assignments := map[string]*assignmentGroup{}
+	titleOf := map[uuid.UUID]string{}
 	for _, a := range rows.assignments {
-		k := assignmentContent{a.Description, strings.Join(a.Language, ","), a.StarterCode}
-		assignments[k] = append(assignments[k], a.ID)
-		langs[k.lang] = a.Language
-	}
-	for k, ids := range assignments {
-		if err := scaleExec(t, "sync_assignment_content", `UPDATE assignments SET description = ?, language = ?, starter_code = ?
-			WHERE id IN ? AND (description IS DISTINCT FROM ? OR language IS DISTINCT FROM ? OR starter_code IS DISTINCT FROM ?)`,
-			k.desc, langs[k.lang], k.starter, ids, k.desc, langs[k.lang], k.starter); err != nil {
-			return err
+		titleOf[a.ID] = a.Title
+		g := assignments[a.Title]
+		if g == nil {
+			g = &assignmentGroup{row: a}
+			assignments[a.Title] = g
 		}
+		g.ids = append(g.ids, a.ID)
 	}
-	type testContent struct {
-		input, expected string
-		hidden          bool
-	}
-	tests := map[testContent][]uuid.UUID{}
+	tests := map[testKey]*testGroup{}
 	for _, tc := range rows.tests {
-		k := testContent{tc.Input, tc.ExpectedOutput, tc.IsHidden}
-		tests[k] = append(tests[k], tc.ID)
-	}
-	for k, ids := range tests {
-		if err := scaleExec(t, "sync_test_case_content", `UPDATE test_cases SET input = ?, expected_output = ?, is_hidden = ?
-			WHERE id IN ? AND (input IS DISTINCT FROM ? OR expected_output IS DISTINCT FROM ? OR is_hidden IS DISTINCT FROM ?)`,
-			k.input, k.expected, k.hidden, ids, k.input, k.expected, k.hidden); err != nil {
-			return err
+		k := testKey{titleOf[tc.AssignmentID], tc.DisplayOrder}
+		g := tests[k]
+		if g == nil {
+			g = &testGroup{row: tc}
+			tests[k] = g
 		}
+		g.ids = append(g.ids, tc.ID)
 	}
-	codes := map[string][]uuid.UUID{}
+	submissions := map[string][]uuid.UUID{}
+	codes := map[string]string{}
 	for _, sub := range rows.submissions {
-		codes[sub.Code] = append(codes[sub.Code], sub.ID)
+		title := titleOf[sub.AssignmentID]
+		submissions[title] = append(submissions[title], sub.ID)
+		codes[title] = sub.Code
 	}
-	for code, ids := range codes {
-		if err := scaleExec(t, "sync_submission_code", `UPDATE submissions SET code = ? WHERE id IN ? AND code IS DISTINCT FROM ?`,
-			code, ids, code); err != nil {
-			return err
+
+	for title, g := range assignments {
+		old, ok := legacyScaleExercises[title]
+		if !ok {
+			continue
+		}
+		a := g.row
+		if old.Description != a.Description || old.StarterCode != a.StarterCode {
+			if err := scaleExec(t, "sync_assignment_content", `UPDATE assignments SET description = ?, language = ?, starter_code = ?
+				WHERE id IN ? AND description = ? AND starter_code = ?`,
+				a.Description, a.Language, a.StarterCode, g.ids, old.Description, old.StarterCode); err != nil {
+				return err
+			}
+		}
+		for i, o := range old.Tests {
+			tg := tests[testKey{title, i + 1}]
+			if tg == nil || (tg.row.Input == o[0] && tg.row.ExpectedOutput == o[1]) {
+				continue
+			}
+			if err := scaleExec(t, "sync_test_case_content", `UPDATE test_cases SET input = ?, expected_output = ?, is_hidden = ?
+				WHERE id IN ? AND input = ? AND expected_output = ?`,
+				tg.row.Input, tg.row.ExpectedOutput, tg.row.IsHidden, tg.ids, o[0], o[1]); err != nil {
+				return err
+			}
+		}
+		if code, ok := codes[title]; ok && code != old.Solution {
+			if err := scaleExec(t, "sync_submission_code", `UPDATE submissions SET code = ? WHERE id IN ? AND code = ?`,
+				code, submissions[title], old.Solution); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
