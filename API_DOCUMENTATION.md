@@ -1364,6 +1364,15 @@ Danh tính và vai trò chỉ lấy từ token; `args` (child_id, lesson_id...) 
   `get_lesson_content` (đã ghi danh, bài học thử, chủ khoá, admin, và giảng viên được phân công một lớp đang hoạt động gắn với
   khoá đó; còn lại `not_enrolled`. Khoá chưa xuất bản hay khoá của đối tác đang bị khoá vẫn đóng với giảng viên của lớp);
   `get_my_classes`, `get_class_insights` (giảng viên được phân công lớp; lớp chỉ dạy thay không tính).
+- Công cụ quản lý của giảng viên (chỉ vai `TEACHER`, đọc qua đúng service của web, mã lớp/bài tập/buổi phải thuộc giảng viên, sai là `permission_denied`):
+  `get_class_students` (`class_id`; học sinh kèm điểm trung bình, chuyên cần; có tên, không email/SĐT), `get_teacher_assignments`
+  (`class_id?`, `only_needs_grading?`; hạn nộp, đã nộp, cần chấm), `get_class_sessions` (`class_id`; buổi đã dạy gần nhất + sắp tới),
+  `get_absence_requests` (`class_id?`, `status=pending|approved|rejected|all`), `get_my_wallet` (ví + phí sàn của chính giảng viên, không có
+  thông tin ngân hàng hay mã thanh toán), `get_my_contests` (cuộc thi do chính giảng viên tạo), `get_teacher_analytics` (đúng một trong
+  `session_id` livestream hoặc `assignment_id`). AI Studio nhận `platform_actor` trong payload flow `studio` (token TEACHER, sống `240 s + 60 s`).
+- Thẻ hành động của giảng viên (`outputs.actions`, backend chỉ kiểm đích thuộc giảng viên rồi gắn nhãn/đường dẫn): `message_student` (học sinh đang
+  học lớp mình phụ trách, bắt buộc `text`), `approve_absence_request` / `reject_absence_request` (đơn còn `pending`, `text` là ghi chú tuỳ chọn),
+  `open_class`, `open_grading` (bài tập mình quản lý), `open_absence_requests`. Ghi dữ liệu chỉ xảy ra trên web sau khi giảng viên bấm xác nhận.
 - `get_child_recent_learning`: thiếu `can_view_grades` thì không có điểm, xếp loại hay mức rủi ro nào (`scores_hidden: true`); thiếu
   `can_view_attendance` thì không có buổi học trực tuyến (`live_sessions_hidden: true`). `search_courses` với `for_child_id` chỉ
   đánh dấu `already_enrolled` khi liên kết có `can_view_progress`.

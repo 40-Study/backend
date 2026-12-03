@@ -107,7 +107,7 @@ func (s *AIPlatformToolService) validateAction(ctx context.Context, actor AIActo
 		return dto.AIChatAction{Kind: kind, TargetID: lessonID.String(), Label: "Mở bài học " + title,
 			Href: "/learn/" + slug + "/" + lessonID.String()}, true
 	}
-	return dto.AIChatAction{}, false
+	return s.validateTeacherAction(ctx, actor, kind, target, text) // kind của giảng viên (ai_platform_tools_teacher_actions.go)
 }
 
 func (s *AIPlatformToolService) lessonCourseSlug(ctx context.Context, lessonID uuid.UUID) string {
