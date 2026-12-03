@@ -18,6 +18,7 @@ var designToolTitles = map[string]string{
 	"generate_outline_artifact":  "Soạn dàn ý bài học",
 	"generate_reading_artifact":  "Soạn bài đọc",
 	"generate_exercise_artifact": "Soạn bài tập lập trình",
+	"verify_exercise_tests":      "Chạy thử bài tập với lời giải tham chiếu",
 	"validate_artifact_schema":   "Kiểm tra bản nháp",
 	"patch_artifact":             "Chỉnh sửa bản nháp",
 	"get_my_schedule":            "Xem lịch dạy",

@@ -151,6 +151,12 @@ func (w *OpenDesignWorkspace) Lesson(ctx context.Context, teacher, lessonID uuid
 	if err := w.db.WithContext(ctx).Where("lesson_id = ?", lesson.ID).Order("display_order").Limit(20).Find(&contents).Error; err != nil {
 		return nil, err
 	}
+	var attachments []model.LessonAttachment
+	if err := w.db.WithContext(ctx).Where("lesson_id = ?", lesson.ID).Order("created_at").Limit(10).Find(&attachments).Error; err == nil {
+		for _, a := range attachments {
+			brief.Attachments = append(brief.Attachments, DesignLessonAttachmentBrief{FileName: clip(a.FileName, 120), FileType: deref(a.FileType)})
+		}
+	}
 	budget := designToolOutputLimit
 	lessonTranscriptUsed := false // lời thoại lưu theo bài giảng chỉ gắn vào video đầu tiên
 	for _, c := range contents {
