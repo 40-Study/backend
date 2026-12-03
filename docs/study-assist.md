@@ -29,6 +29,14 @@ Tất cả là POST `/api/study-assist/*`, có auth, same-origin, rate limit the
 
 `generate` live chỉ host. Video cho phép người học tạo ôn tập riêng từ phần đã học. Transcript/học liệu do client cung cấp để hỗ trợ luyện tập, không phải dữ liệu tin cậy dùng cho thi chính thức.
 
+## Người nói, chương 5 phút và hỏi đáp 4 lớp
+
+- Mỗi đoạn transcript có thể kèm `speaker_id`, `speaker_name`, `speaker_role` (`teacher|student`); payload cũ không có các trường này vẫn hợp lệ.
+- Khi mốc cuối của transcript vượt một ranh giới 300 giây, chương vừa khép (`[i*300, (i+1)*300]`, `i` bắt đầu từ 0) được tóm tắt nền bằng flow harness `lecture-chapter`; harness tắt thì gọi Viettel AI trực tiếp; cả hai đều không có thì bỏ qua và ghi log. Kết quả nằm ở `StudyLectureContext.Chapters` (Redis, 24 giờ), mỗi chương chạy đúng một lần nhờ Redis lock.
+- `POST /api/internal/study-assist/transcript-ingest` (note-taker, không có auth người dùng): body `{session_id, segments:[…]}`, trả `{accepted}` (số đoạn mới sau khi khử trùng theo `speaker_id`+`start`+`end`). Header `X-Harness-Timestamp` + `X-Harness-Signature` ký HMAC-SHA256 `<unix_ts>.<sha256_hex(body)>` bằng `AI_HARNESS_SHARED_SECRET`, lệch đồng hồ tối đa 300 giây, đúng như `AI/ai_harness/security/signing.py`. Thiếu bí mật hoặc chữ ký sai trả 401.
+- `ask/stream` gửi root_edu 4 lớp: mọi chương từ 00:00 đến hiện tại (`bundle.chapters`), 4 phút lời giảng nguyên văn gần nhất, tối đa 8 đoạn khớp từ khóa câu hỏi kèm tên và vai trò người nói, và học liệu.
+- `observe` nhận thêm các trường bin chú ý tùy chọn (`bin_start_sec`, `gaze_aligned_seconds`, `taking_notes_seconds`, `look_away_seconds`, `face_absent_seconds`, `drowsy_seconds`, `interaction_count`, `focus_score`, `state`, `camera_mode`, `calibration_quality`). Có `AttentionBinRecorder` được gắn thì bin được chuyển cho recorder; không thì bị bỏ qua và hành vi cũ không đổi.
+
 ## Thời hạn và tính điểm
 
 - Pool live dùng chung phòng; pool video riêng từng học sinh. Cache ngữ cảnh 20 phút, khóa sinh để tránh các request chạy trùng. Live chỉ giao câu tạo trong 5 phút gần nhất, loại câu đã xem và cooldown 5 phút **ở server**.

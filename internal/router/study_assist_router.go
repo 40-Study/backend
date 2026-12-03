@@ -22,3 +22,9 @@ func SetupStudyAssistRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Cli
 	api.Post("/study-assist/context", origin, middleware.MaxBodyBytes(256<<10), auth, aiUserRateLimit(rdb, "rl:study:context", 30), h.SaveContext)
 	api.Post("/study-assist/ask/stream", origin, middleware.MaxBodyBytes(16<<10), auth, aiUserRateLimit(rdb, "rl:study:ask", 15), h.AskStream)
 }
+
+// SetupStudyTranscriptIngestRoute đăng ký cổng nhận bản chép lời của note-taker. Không qua auth/origin của người dùng:
+// handler tự xác thực chữ ký HMAC.
+func SetupStudyTranscriptIngestRoute(api fiber.Router, h *handler.StudyTranscriptIngestHandler) {
+	api.Post("/internal/study-assist/transcript-ingest", middleware.MaxBodyBytes(512<<10), h.Ingest)
+}
