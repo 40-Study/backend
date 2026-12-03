@@ -225,14 +225,18 @@ func (s *GradeService) DeleteGrade(ctx context.Context, id, actorUserID uuid.UUI
 }
 
 // validateFinalGradeOverride: điểm chữ 1-5 ký tự (cột varchar(5); trước đây chuỗi dài hơn rơi thành lỗi DB thô), GPA trong [0, 4]
-// (thang của calculateGPA). Chuẩn hoá điểm chữ (bỏ khoảng trắng hai đầu) ngay trên req.
+// (thang của calculateGPA). Chuẩn hoá điểm chữ (bỏ khoảng trắng hai đầu) ngay trên req; chỉ toàn khoảng trắng coi như
+// "" (bỏ sửa tay), cùng quy ước với chuỗi rỗng.
 func validateFinalGradeOverride(req *dto.UpdateFinalGradeDTO) error {
 	if req.LetterGrade != nil {
 		letter := strings.TrimSpace(*req.LetterGrade)
-		if n := utf8.RuneCountInString(letter); n == 0 || n > 5 {
+		if letter == "" {
+			req.LetterGrade, req.LetterGradeCleared = nil, true
+		} else if utf8.RuneCountInString(letter) > 5 {
 			return ErrFinalGradeOverrideInvalid
+		} else {
+			req.LetterGrade = &letter
 		}
-		req.LetterGrade = &letter
 	}
 	if req.GPA != nil && (*req.GPA < 0 || *req.GPA > 4 || math.IsNaN(*req.GPA)) {
 		return ErrFinalGradeOverrideInvalid
