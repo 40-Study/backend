@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,8 +53,38 @@ type ClassResponseDTO struct {
 	CanManage         bool `json:"can_manage,omitempty"`
 	CanAssignTeachers bool `json:"can_assign_teachers,omitempty"`
 	// TeacherRole: chỉ GET /classes/me. Vai của người gọi trong lớp: primary/assistant (teacher_classes) hoặc
-	// "substitute" (chỉ dạy thay một buổi đang trong cửa sổ truy cập, xem substitute_access_window.go; không có quyền quản lý lớp).
+	// "substitute" (chỉ dạy thay một buổi, xem substitute_access_window.go; không có quyền quản lý lớp).
 	TeacherRole string `json:"teacher_role,omitempty"`
+	// CourseName: chỉ GET /classes/me, tên khoá của lớp (vắng khi lớp không gắn khoá hoặc khoá đã xoá).
+	CourseName *string `json:"course_name,omitempty"`
+	// AccessOpensAt: chỉ GET /classes/me, chỉ dòng dạy thay mà cửa sổ truy cập CHƯA mở (buổi sắp tới): lúc cửa sổ mở
+	// (RFC3339, giờ VN). Dòng như vậy là dòng tối giản (xem MarshalJSON): GET /classes/:id còn trả 404 tới lúc đó.
+	AccessOpensAt *string `json:"access_opens_at,omitempty"`
+}
+
+// substitutePendingClassJSON: dạng JSON của dòng dạy thay chưa tới cửa sổ truy cập. Chỉ đủ để gắn buổi trong thời khoá
+// biểu với lớp; không mô tả, ngày, sĩ số... vì chi tiết lớp còn đóng với người dạy thay.
+type substitutePendingClassJSON struct {
+	ID                uuid.UUID  `json:"id"`
+	Name              string     `json:"name"`
+	CourseID          *uuid.UUID `json:"course_id,omitempty"`
+	CourseName        *string    `json:"course_name,omitempty"`
+	TeacherRole       string     `json:"teacher_role"`
+	CanManage         bool       `json:"can_manage"`
+	CanAssignTeachers bool       `json:"can_assign_teachers"`
+	AccessOpensAt     string     `json:"access_opens_at"`
+}
+
+// MarshalJSON: dòng có AccessOpensAt chỉ xuất dạng tối giản (hai cờ luôn false); mọi dòng khác như struct.
+func (c ClassResponseDTO) MarshalJSON() ([]byte, error) {
+	if c.AccessOpensAt != nil {
+		return json.Marshal(substitutePendingClassJSON{
+			ID: c.ID, Name: c.Name, CourseID: c.CourseID, CourseName: c.CourseName,
+			TeacherRole: c.TeacherRole, AccessOpensAt: *c.AccessOpensAt,
+		})
+	}
+	type plain ClassResponseDTO
+	return json.Marshal(plain(c))
 }
 
 // EnrollableStudentDTO (B-12): một dòng ở ô chọn học viên để ghi danh. Không có email (xem StudentRepository.SearchEnrollable).

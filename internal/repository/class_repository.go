@@ -69,7 +69,7 @@ type ClassRepositoryInterface interface {
 
 	// Danh sách lớp của tôi (class_repository_my_classes.go): dữ kiện quyền theo lô, lớp dạy thay, đọc nhiều lớp.
 	ClassAccessFactsForUser(ctx context.Context, userID uuid.UUID, classIDs []uuid.UUID) (map[uuid.UUID]ClassAccessFacts, error)
-	ListSubstituteOnlySessions(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]model.ClassSession, error)
+	ListSubstituteOnlySessionsSince(ctx context.Context, userID uuid.UUID, from time.Time) ([]model.ClassSession, error)
 	GetByIDs(ctx context.Context, ids []uuid.UUID) ([]model.Class, error)
 }
 
