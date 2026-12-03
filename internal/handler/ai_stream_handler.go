@@ -43,7 +43,7 @@ func (h *AIHandler) ChatStream(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return aiBadBody(c)
 	}
-	stream, sessionID, cancel, err := h.svc.OpenChatStreamWithRole(userID, aiActiveRole(c), req)
+	stream, sessionID, cancel, err := h.svc.OpenChatStreamWithRole(userID, h.chatRole(c, userID), req)
 	if err != nil {
 		return respondAIError(c, err)
 	}

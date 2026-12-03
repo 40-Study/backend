@@ -70,7 +70,7 @@ func TestHarnessFlagsOffKeepLegacyPaths(t *testing.T) {
 	if _, ok := harnessCodeHint(context.Background(), uuid.New(), false, &CodeHintProblem{}, dto.AICodeHintRequest{}, false); ok {
 		t.Fatal("flag off must not call harness")
 	}
-	if newHarnessChatStream(context.Background(), uuid.New(), "STUDENT", dto.AIChatRequest{}, "s", nil) != nil {
+	if newHarnessChatStream(context.Background(), nil, uuid.New(), "STUDENT", dto.AIChatRequest{}, "s", nil) != nil {
 		t.Fatal("flag off must not wrap stream")
 	}
 }
@@ -133,7 +133,7 @@ func (s *fakeLegacyStream) Recv() (*ai.ChatStreamResponse, error) {
 
 func TestHarnessChatStreamAnswersAndFallsBack(t *testing.T) {
 	startHarness(t, "chat", map[string]func(http.ResponseWriter){"runs": jsonReply(map[string]interface{}{"status": "completed", "answer": "Xin chào"})})
-	stream := newHarnessChatStream(context.Background(), uuid.New(), "STUDENT", dto.AIChatRequest{Message: "hi"}, "s1", nil)
+	stream := newHarnessChatStream(context.Background(), nil, uuid.New(), "STUDENT", dto.AIChatRequest{Message: "hi"}, "s1", nil)
 	first, err := stream.Recv()
 	if err != nil || first.Chunk != "Xin chào" || !first.IsFinal {
 		t.Fatalf("first %+v %v", first, err)
@@ -144,7 +144,7 @@ func TestHarnessChatStreamAnswersAndFallsBack(t *testing.T) {
 
 	startHarness(t, "chat", nil) // every call -> 422
 	legacy := &fakeLegacyStream{}
-	stream = newHarnessChatStream(context.Background(), uuid.New(), "STUDENT", dto.AIChatRequest{Message: "hi"}, "s1", func() (grpcclient.AIChatStream, error) { return legacy, nil })
+	stream = newHarnessChatStream(context.Background(), nil, uuid.New(), "STUDENT", dto.AIChatRequest{Message: "hi"}, "s1", func() (grpcclient.AIChatStream, error) { return legacy, nil })
 	first, err = stream.Recv()
 	if err != nil || first.Chunk != "legacy" {
 		t.Fatalf("fallback %+v %v", first, err)
@@ -165,7 +165,7 @@ func TestHarnessChatStreamStreamsThinkingEventsAndFinalAnswer(t *testing.T) {
 		fmt.Fprintf(w, "event: ai.result\ndata: %s\n\n", result)
 	}
 	f := startHarness(t, "chat", map[string]func(http.ResponseWriter){"runs": sse})
-	raw := newHarnessChatStream(context.Background(), uuid.New(), "TEACHER", dto.AIChatRequest{Message: "for là gì"}, "s2", nil)
+	raw := newHarnessChatStream(context.Background(), nil, uuid.New(), "TEACHER", dto.AIChatRequest{Message: "for là gì"}, "s2", nil)
 	rich, ok := raw.(AIChatRichStream)
 	if !ok {
 		t.Fatal("harness stream must implement AIChatRichStream")
@@ -208,7 +208,7 @@ func TestHarnessChatStreamStreamsThinkingEventsAndFinalAnswer(t *testing.T) {
 func TestHarnessChatJSON(t *testing.T) {
 	f := startHarness(t, "chat", map[string]func(http.ResponseWriter){"runs": jsonReply(map[string]interface{}{"status": "completed", "answer": "OK"})})
 	user := uuid.New()
-	out, ok := harnessChat(context.Background(), user, "STUDENT", dto.AIChatRequest{Message: "hi", SessionID: "abc", Context: "Bài 1"})
+	out, ok := harnessChat(context.Background(), nil, user, "STUDENT", dto.AIChatRequest{Message: "hi", SessionID: "abc", Context: "Bài 1"})
 	if !ok || out.Response != "OK" || out.SessionID != "abc" {
 		t.Fatalf("%+v %v", out, ok)
 	}

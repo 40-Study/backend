@@ -7,17 +7,47 @@ type AIHealthResponse struct {
 	ModelsStatus map[string]string `json:"models_status"`
 }
 
-// AIChatRequest: body của POST /api/ai/chat và /api/ai/chat/stream.
+// AIChatRequest: body của POST /api/ai/chat và /api/ai/chat/stream. Page và Attachments là tuỳ chọn (client cũ không gửi).
 type AIChatRequest struct {
 	SessionID string `json:"session_id"`
 	Message   string `json:"message"`
 	Context   string `json:"context"`
+	// Page: màn hình người dùng đang mở khi hỏi (chỉ để AI biết bối cảnh, không cấp quyền gì).
+	Page *AIChatPage `json:"page,omitempty"`
+	// Attachments: đối tượng người dùng gắn vào câu hỏi, tối đa 5. Backend kiểm quyền từng cái, cái không hợp lệ bị bỏ.
+	Attachments []AIChatAttachment `json:"attachments,omitempty"`
+}
+
+// AIChatPage.Kind: home | course | lesson | video | live_session | schedule | parent | parent_child | teacher |
+// teacher_class | studio | other.
+type AIChatPage struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id,omitempty"`
+	Path string `json:"path"`
+}
+
+// AIChatAttachment.Kind: course | lesson | video | session | child | class.
+type AIChatAttachment struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// AIChatAction: thẻ hành động AI đề xuất, đã được backend kiểm đích hợp lệ. Backend không tự thực hiện: open_* chỉ điều
+// hướng tới Href; message_* chỉ gửi Text tới RecipientUserID qua API nhắn tin sẵn có sau khi người dùng bấm xác nhận.
+type AIChatAction struct {
+	Kind            string `json:"kind"` // message_teacher | message_child | open_course | open_lesson
+	TargetID        string `json:"target_id"`
+	Label           string `json:"label"`
+	Href            string `json:"href,omitempty"`
+	Text            string `json:"text,omitempty"`
+	RecipientUserID string `json:"recipient_user_id,omitempty"`
 }
 
 type AIChatResponse struct {
-	SessionID  string `json:"session_id"`
-	Response   string `json:"response"`
-	TokensUsed int    `json:"tokens_used"`
+	SessionID  string         `json:"session_id"`
+	Response   string         `json:"response"`
+	TokensUsed int            `json:"tokens_used"`
+	Actions    []AIChatAction `json:"actions,omitempty"`
 }
 
 // AIChatThinkingEvent: một bước trong tiến trình suy nghĩ của AI harness (giống ThinkingProcess của AIZ),
@@ -39,11 +69,13 @@ type AIChatThinkingEvent struct {
 // AIChatStreamEvent: một event SSE `data: {...}`. Error chỉ có khi luồng hỏng giữa chừng ("ai_unavailable").
 // SessionID chỉ có ở event cuối (is_final=true): id phiên gốc để client gửi lại ở lượt sau.
 // Thinking chỉ có khi AI harness phát sự kiện tiến trình suy nghĩ / gọi công cụ / kế hoạch.
+// Actions chỉ có ở event cuối, khi AI đề xuất thẻ hành động hợp lệ.
 type AIChatStreamEvent struct {
 	Chunk     string               `json:"chunk"`
 	IsFinal   bool                 `json:"is_final"`
 	SessionID string               `json:"session_id,omitempty"`
 	Thinking  *AIChatThinkingEvent `json:"thinking,omitempty"`
+	Actions   []AIChatAction       `json:"actions,omitempty"`
 }
 
 // AICodeHintRequest: assignment_id (bài tập lớp/phiên) HOẶC lesson_content_id (bài tập trong bài học).

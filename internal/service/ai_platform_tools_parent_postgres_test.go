@@ -1,0 +1,143 @@
+package service
+
+import (
+	"testing"
+	"time"
+
+	"study.com/v1/internal/model"
+)
+
+// Phụ huynh chưa liên kết (hoặc liên kết chưa active) không lấy được gì về học sinh, dù gửi đúng child_id.
+func TestAITools_Parent_NotLinkedIsRejectedByEveryChildTool(t *testing.T) {
+	w := newAIToolWorld(t)
+	class := w.class("Lớp Toán", "active", nil)
+	w.grade(class, nil, 9, 10, parentChildNow)
+	args := map[string]interface{}{"child_id": w.child.ID.String()}
+	childTools := []string{"get_child_overview", "get_child_schedule", "get_child_recent_learning", "get_child_grades",
+		"get_child_attendance", "get_child_assignments"}
+	for _, tool := range childTools {
+		w.wantCode(w.call("PARENT", w.parent, tool, args), AIToolNotLinked)
+	}
+	// Liên kết đang chờ xác nhận vẫn là chưa liên kết.
+	w.must(w.db.Create(&model.ParentStudentRelation{ParentUserID: w.parent.ID, StudentUserID: w.child.ID, Status: "pending"}).Error)
+	for _, tool := range childTools {
+		w.wantCode(w.call("PARENT", w.parent, tool, args), AIToolNotLinked)
+	}
+	if children := w.wantOK(w.call("PARENT", w.parent, "list_my_children", nil))["children"].([]map[string]interface{}); len(children) != 0 {
+		t.Fatalf("liên kết pending không được liệt kê, nhận %v", children)
+	}
+	w.wantCode(w.call("PARENT", w.parent, "search_courses", map[string]interface{}{"for_child_id": w.child.ID.String()}), AIToolNotLinked)
+	w.wantCode(w.call("PARENT", w.parent, "get_child_grades", map[string]interface{}{"child_id": "khong-phai-uuid"}), AIToolInvalidArgs)
+}
+
+// can_view_grades=false: tool điểm bị từ chối, tool bài tập vẫn trả tiến độ nhưng không có điểm hay kết quả chấm.
+func TestAITools_Parent_GradePermissionGatesGradesAndHidesAssignmentScores(t *testing.T) {
+	w := newAIToolWorld(t)
+	w.link(false, true)
+	class := w.class("Lớp Python", "active", nil)
+	due := parentChildNow.Add(48 * time.Hour)
+	done := w.assignment(class, "Bài vòng lặp", &due, true)
+	w.assignment(class, "Bài hàm", &due, true)
+	w.submit(done, model.VerdictAccepted, parentChildNow.Add(-time.Hour))
+	w.grade(class, &done, 9, 10, parentChildNow)
+	args := map[string]interface{}{"child_id": w.child.ID.String(), "status": "all"}
+
+	w.wantCode(w.call("PARENT", w.parent, "get_child_grades", args), AIToolPermissionDenied)
+
+	hidden := w.wantOK(w.call("PARENT", w.parent, "get_child_assignments", args))
+	rows := hidden["assignments"].([]map[string]interface{})
+	if hidden["scores_hidden"] != true || len(rows) != 2 {
+		t.Fatalf("thiếu quyền xem điểm: phải có cờ scores_hidden và đủ 2 bài, nhận %s", aiToolJSON(hidden))
+	}
+	for _, r := range rows {
+		for _, key := range []string{"best_score", "best_verdict", "test_cases_passed", "total_test_cases"} {
+			if _, ok := r[key]; ok {
+				t.Fatalf("không được trả %s khi thiếu quyền xem điểm: %s", key, aiToolJSON(r))
+			}
+		}
+		if r["status"] == "graded" {
+			t.Fatalf("trạng thái đã đạt là kết quả chấm, phải ẩn: %s", aiToolJSON(r))
+		}
+	}
+	w.wantNoLeak(hidden, "CHILD_CODE_SECRET", "STARTER_SECRET", "accepted")
+
+	children := w.wantOK(w.call("PARENT", w.parent, "list_my_children", nil))["children"].([]map[string]interface{})
+	if len(children) != 1 || children[0]["permissions"].(map[string]bool)["grades"] {
+		t.Fatalf("list_my_children phải báo quyền grades=false, nhận %s", aiToolJSON(children))
+	}
+	w.wantNoLeak(children, w.child.Email, "40study.test")
+
+	// Bật quyền xem điểm: cùng lời gọi trả điểm.
+	w.must(w.db.Model(&model.ParentStudentRelation{}).Where("parent_user_id = ?", w.parent.ID).Update("can_view_grades", true).Error)
+	grades := w.wantOK(w.call("PARENT", w.parent, "get_child_grades", args))
+	if grades["total"] != 1 {
+		t.Fatalf("có quyền xem điểm phải thấy 1 dòng điểm, nhận %s", aiToolJSON(grades))
+	}
+	shown := w.wantOK(w.call("PARENT", w.parent, "get_child_assignments", map[string]interface{}{"child_id": w.child.ID.String(), "status": "graded"}))
+	graded := shown["assignments"].([]map[string]interface{})
+	if _, hiddenFlag := shown["scores_hidden"]; hiddenFlag || len(graded) != 1 || graded[0]["best_verdict"] != "accepted" {
+		t.Fatalf("có quyền xem điểm phải thấy bài đã đạt kèm kết quả, nhận %s", aiToolJSON(shown))
+	}
+}
+
+// can_view_attendance=false chặn chuyên cần; phụ huynh khác không đọc được con của người khác.
+func TestAITools_Parent_AttendancePermissionAndOtherParents(t *testing.T) {
+	w := newAIToolWorld(t)
+	w.link(true, false)
+	class := w.class("Lớp Văn", "active", nil)
+	w.session(class, 1, ictDay(11, 20), model.AttendanceAbsent)
+	args := map[string]interface{}{"child_id": w.child.ID.String()}
+
+	w.wantCode(w.call("PARENT", w.parent, "get_child_attendance", args), AIToolPermissionDenied)
+	w.must(w.db.Model(&model.ParentStudentRelation{}).Where("parent_user_id = ?", w.parent.ID).Update("can_view_attendance", true).Error)
+	att := w.wantOK(w.call("PARENT", w.parent, "get_child_attendance", args))
+	if records := att["recent_records"].([]map[string]interface{}); len(records) != 1 || records[0]["status"] != "absent" {
+		t.Fatalf("có quyền xem chuyên cần phải thấy buổi vắng, nhận %s", aiToolJSON(att))
+	}
+
+	stranger := w.user("p2", "PARENT")
+	for _, tool := range []string{"get_child_overview", "get_child_attendance", "get_child_grades"} {
+		w.wantCode(w.call("PARENT", stranger, tool, args), AIToolNotLinked)
+	}
+	// can_view_progress=false chặn buổi học gần đây và bài tập.
+	w.must(w.db.Model(&model.ParentStudentRelation{}).Where("parent_user_id = ?", w.parent.ID).Update("can_view_progress", false).Error)
+	w.wantCode(w.call("PARENT", w.parent, "get_child_recent_learning", args), AIToolPermissionDenied)
+	w.wantCode(w.call("PARENT", w.parent, "get_child_assignments", args), AIToolPermissionDenied)
+}
+
+// Mỗi tool chỉ chạy với vai trò trong bảng hợp đồng; vai trò lấy từ actor token, không từ tham số.
+func TestAITools_RoleTableIsEnforced(t *testing.T) {
+	w := newAIToolWorld(t)
+	w.link(true, true)
+	child := map[string]interface{}{"child_id": w.child.ID.String()}
+	denied := []struct {
+		role string
+		user model.User
+		tool string
+		args map[string]interface{}
+	}{
+		{"STUDENT", w.parent, "get_child_grades", child},
+		{"TEACHER", w.parent, "list_my_children", nil},
+		{"PARENT", w.child, "get_my_grades", nil},
+		{"PARENT", w.child, "get_my_schedule", nil},
+		{"STUDENT", w.teacher, "get_my_classes", nil},
+		{"ADMIN", w.teacher, "get_class_insights", map[string]interface{}{"class_id": w.child.ID.String()}},
+		{"PARENT", w.parent, "get_lesson_content", map[string]interface{}{"lesson_id": w.child.ID.String()}},
+	}
+	for _, d := range denied {
+		w.wantCode(w.call(d.role, d.user, d.tool, d.args), AIToolPermissionDenied)
+	}
+	// Tham số tự xưng vai trò/người dùng bị bỏ qua: học viên vẫn chỉ thấy điểm của chính mình.
+	class := w.class("Lớp Lý", "active", nil)
+	w.grade(class, nil, 7, 10, parentChildNow)
+	mine := w.wantOK(w.call("STUDENT", w.other, "get_my_grades", map[string]interface{}{"student_id": w.child.ID.String(), "role": "ADMIN"}))
+	if mine["total"] != 0 {
+		t.Fatalf("học viên khác không được thấy điểm của người khác, nhận %s", aiToolJSON(mine))
+	}
+	if own := w.wantOK(w.call("STUDENT", w.child, "get_my_grades", nil)); own["total"] != 1 {
+		t.Fatalf("học viên phải thấy điểm của mình, nhận %s", aiToolJSON(own))
+	}
+	if res := w.tools.Call(w.ctx, AIActor{UserID: w.child.ID, Role: "STUDENT"}, "drop_tables", nil); res.OK || res.Error.Code != AIToolNotFound {
+		t.Fatalf("tool lạ phải not_found, nhận %+v", res)
+	}
+}
