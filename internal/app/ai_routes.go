@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"log"
 	"strings"
 
@@ -38,6 +39,41 @@ func registerAIRoutes(fiberApp *fiber.App, res *Resources, services *Services, p
 	}
 	hints := service.NewCodeHintSource(services.Assignment, services.LessonContent, services.Exercise, repository.NewAICodeHintRepository(res.DB))
 	svc := service.NewAIAssistantService(backend, hints)
+	// Cổng tool nền tảng: AI harness gọi ngược về đây (chữ ký HMAC + actor token) để lấy dữ liệu qua đúng các service
+	// đang phục vụ web. Cùng service đó kiểm đính kèm của lượt chat và thẻ hành động AI đề xuất.
+	tools := newAIPlatformToolService(res, services)
+	svc.SetPlatformTools(tools)
+	router.SetupAIPlatformToolRoutes(fiberApp.Group("/api"), handler.NewAIPlatformToolHandler(tools))
 	router.SetupAIRoutes(fiberApp.Group("/api"), res.Config, handler.NewAIHandler(svc, permChecker), res.Redis, permChecker)
 	return closeAI
+}
+
+// newAIPlatformToolService gom các service sẵn có cho tool. Phiếu đánh giá buổi học chỉ được ĐỌC ở đây nên dùng một
+// SessionEvaluationService riêng không gắn hook hay notifier (bản chính dựng ở registerLearningSessionRoutes).
+func newAIPlatformToolService(res *Resources, services *Services) *service.AIPlatformToolService {
+	evaluations := service.NewSessionEvaluationService(res.DB, res.Config, res.Redis, repository.NewLearningSessionRepository(res.DB),
+		nil, services.Livestream, services.ParentChild, nil)
+	// Interface chứa con trỏ nil vẫn khác nil: chỉ nối kho tệp khi MinIO thật sự có.
+	var subtitles func(context.Context, string) (string, error)
+	if res.MinioWrapper != nil {
+		subtitles = service.NewAISubtitleFetcher(res.MinioWrapper)
+	}
+	return service.NewAIPlatformToolService(service.AIPlatformToolDeps{
+		DB:              res.DB,
+		ParentStudents:  repository.NewParentStudentRepository(res.DB),
+		ParentDashboard: services.ParentDashboard,
+		Schedule:        services.Schedule,
+		Assignment:      services.Assignment,
+		Grade:           services.Grade,
+		Evaluations:     evaluations,
+		Course:          services.CourseService,
+		Lesson:          services.Lesson,
+		Class:           services.Class,
+		ClassSelection:  services.ClassSelection,
+		TeacherProfile:  service.NewPublicTeacherProfileService(repository.NewPublicTeacherProfileRepository(res.DB)),
+		TeacherReach:    repository.NewTeacherReachRepository(res.DB),
+		Embedder:        service.HarnessCourseEmbedder,
+		SubtitleText:    subtitles,
+		Livestream:      services.Livestream,
+	})
 }

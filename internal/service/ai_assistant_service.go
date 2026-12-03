@@ -53,7 +53,12 @@ const aiChatSystemPrompt = "Bạn là trợ lý học tập của nền tảng 4
 type AIAssistantService struct {
 	backend AIBackend
 	hints   CodeHintContextSource
+	// platform (tuỳ chọn): cổng tool nền tảng — kiểm đính kèm của lượt chat và thẻ hành động AI đề xuất.
+	platform *AIPlatformToolService
 }
+
+// SetPlatformTools nối cổng tool nền tảng cho chat qua AI harness (nil = chat không có ngữ cảnh trang/đính kèm/hành động).
+func (s *AIAssistantService) SetPlatformTools(p *AIPlatformToolService) { s.platform = p }
 
 // NewAIAssistantService: backend nil = AI chưa cấu hình (mọi route trừ health trả 503 ai_unavailable).
 func NewAIAssistantService(backend AIBackend, hints CodeHintContextSource) *AIAssistantService {
@@ -113,6 +118,9 @@ func validateChat(req *dto.AIChatRequest) error {
 	if len(req.SessionID) > aiSessionIDMaxLen {
 		return aiInvalid("session_id tối đa 100 ký tự.")
 	}
+	if len(req.Attachments) > AIChatMaxAttachments {
+		return aiInvalid("Mỗi câu hỏi chỉ đính kèm tối đa 5 mục.")
+	}
 	return nil
 }
 
@@ -144,7 +152,7 @@ func (s *AIAssistantService) ChatWithRole(ctx context.Context, userID uuid.UUID,
 	if err := validateChat(&req); err != nil {
 		return nil, err
 	}
-	if out, ok := harnessChat(ctx, userID, role, req); ok { // AI harness khi cờ "chat" bật
+	if out, ok := harnessChat(ctx, s.platform, userID, role, req); ok { // AI harness khi cờ "chat" bật
 		return out, nil
 	}
 	if s.backend == nil {
@@ -183,7 +191,7 @@ func (s *AIAssistantService) OpenChatStreamWithRole(userID uuid.UUID, role strin
 	if s.backend != nil {
 		legacy = func() (grpcclient.AIChatStream, error) { return s.backend.ChatStream(ctx, in) }
 	}
-	if stream := newHarnessChatStream(ctx, userID, role, req, sessionID, legacy); stream != nil {
+	if stream := newHarnessChatStream(ctx, s.platform, userID, role, req, sessionID, legacy); stream != nil {
 		return stream, sessionID, cancel, nil
 	}
 	if s.backend == nil {

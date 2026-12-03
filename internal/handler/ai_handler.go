@@ -66,6 +66,22 @@ func aiActiveRole(c *fiber.Ctx) string {
 	return role
 }
 
+// chatRole: vai trò đã xác thực gửi sang AI harness (STUDENT | TEACHER | PARENT | ADMIN). Danh sách ĐÓNG: active_role
+// trong JWT là TÊN vai, và vai của tổ chức do tổ chức tự đặt tên (một tổ chức đặt được vai tên "ADMIN"), nên không
+// tên nào được chuyển nguyên sang. Chỉ đúng ba tên vai hệ thống STUDENT/TEACHER/PARENT đi qua; SYSTEM_ADMIN thành
+// ADMIN khi quyền quản trị còn hiệu lực trong DB; mọi tên khác là STUDENT (chỉ thấy dữ liệu của chính mình).
+func (h *AIHandler) chatRole(c *fiber.Ctx, userID uuid.UUID) string {
+	switch role := aiActiveRole(c); role {
+	case "STUDENT", "TEACHER", "PARENT":
+		return role
+	case "SYSTEM_ADMIN":
+		if isAdminActor(c, h.permChecker, userID) {
+			return "ADMIN"
+		}
+	}
+	return "STUDENT"
+}
+
 // Chat handles POST /api/ai/chat
 func (h *AIHandler) Chat(c *fiber.Ctx) error {
 	userID, ok := aiUserID(c)
@@ -76,7 +92,7 @@ func (h *AIHandler) Chat(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return aiBadBody(c)
 	}
-	out, err := h.svc.ChatWithRole(c.Context(), userID, aiActiveRole(c), req)
+	out, err := h.svc.ChatWithRole(c.Context(), userID, h.chatRole(c, userID), req)
 	if err != nil {
 		return respondAIError(c, err)
 	}
