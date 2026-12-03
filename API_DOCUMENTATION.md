@@ -43,6 +43,17 @@
 
 ---
 
+## Định dạng lỗi chung
+
+Mọi phản hồi lỗi (status >= 400) là JSON `{ "code", "message" }` (middleware `internal/middleware/error_response_format.go`):
+
+- `code`: mã ổn định để client rẽ nhánh. Handler đã gửi `code` thì giữ nguyên; thiếu thì lấy mã trần trong `message`/`error` (vd `LIVESTREAM_STATE_CONFLICT`, `LESSON_LOCKED`), nếu không có thì theo status: 400 `ERR_INVALID_REQUEST` (có `errors[]` thì `ERR_VALIDATION`), 401 `ERR_UNAUTHORIZED`, 403 `ERR_FORBIDDEN`, 404 `ERR_NOT_FOUND`, 405 `ERR_METHOD_NOT_ALLOWED`, 409 `ERR_CONFLICT`, 422 `ERR_VALIDATION`, 426 `ERR_UPGRADE_REQUIRED`, 5xx `ERR_INTERNAL`, 4xx khác `ERR_CLIENT_<status>`.
+- 429 của bộ giới hạn tần suất / khoá đăng nhập (`{ error, retry_after }`, không có `code`) đi qua nguyên vẹn để client hiện "thử lại sau N giây"; 429 nghiệp vụ có `code` thì chuẩn hoá như lỗi khác.
+- `message`: câu tiếng Việt hiện thẳng cho người dùng; câu tiếng Việt handler đã gửi (ở `message` hoặc `error`) được giữ nguyên. Ngoại lệ: 403 của phòng live/chat/bảng trắng và mọi mã trần `LIVESTREAM_*` giữ mã trong `message` (`NOT_SESSION_MEMBER`, `KICKED`, `LIVESTREAM_STATE_CONFLICT`, ...) vì client phòng live đọc mã ở đó; `code` mang cùng giá trị.
+- Lỗi nhập liệu thêm `errors: [{ field, tag, message }]`; `field` là tên JSON của trường (`memory_limit`), `message` tiếng Việt theo từng luật (required, min, max, oneof, email, ...). Body JSON sai kiểu một trường cũng ra `ERR_VALIDATION` kèm `errors[]` nêu trường đó.
+- Chuỗi lỗi Go, SQL, validator không bao giờ tới client: bị thay bằng câu tiếng Việt và chỉ ghi log server (`[ERROR-HIDDEN]`). Câu nghiệp vụ tiếng Anh cũ vẫn nằm ở `error` cho client đang dịch theo câu đó. Lỗi Go trả về từ handler, panic và route không tồn tại cũng ra JSON này (không còn text thuần của Fiber).
+- Điểm danh trùng (`POST /api/sessions/:sessionId/attendances` và bản hàng loạt): `409 { "code": "ATTENDANCE_ALREADY_RECORDED", "message", "student_id" }`, khác `409 CLASS_ARCHIVED`; cả khi hai request song song cùng ghi (vi phạm unique `idx_session_student`).
+
 ## API Endpoints hiện có
 
 ### 1. Authentication & Authorization

@@ -33,10 +33,10 @@ func TestGetErrorMessage_UnitFollowsKind(t *testing.T) {
 		got[e.Field] = e.Message
 	}
 	want := map[string]string{
-		"name":  "name must be at least 3 characters",
-		"items": "items must contain at least 1 items",
-		"count": "count must be at least 2",
-		"cap":   "cap must be at most 10",
+		"name":  "Tên tối thiểu 3 ký tự.",
+		"items": "Trường \"items\" tối thiểu 1 mục.",
+		"count": "Trường \"count\" phải lớn hơn hoặc bằng 2.",
+		"cap":   "Trường \"cap\" phải nhỏ hơn hoặc bằng 10.",
 	}
 	for field, msg := range want {
 		if got[field] != msg {

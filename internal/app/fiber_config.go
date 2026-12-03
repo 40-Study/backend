@@ -3,6 +3,7 @@ package app
 import (
 	"github.com/gofiber/fiber/v2"
 	"study.com/v1/internal/config"
+	"study.com/v1/internal/middleware"
 )
 
 // BuildFiberConfig (review PR #69 BLOCKER, QA 260927): trước bản vá này `fiber.New()` được gọi
@@ -31,5 +32,7 @@ func BuildFiberConfig(cfg *config.Config) fiber.Config {
 		EnableTrustedProxyCheck: true,
 		EnableIPValidation:      true,
 		TrustedProxies:          cfg.ResolvedTrustedProxies(),
+		// Lỗi lọt qua mọi middleware cũng ra JSON {code, message}, không phải text thuần err.Error() mặc định của Fiber.
+		ErrorHandler: middleware.JSONErrorHandler,
 	}
 }

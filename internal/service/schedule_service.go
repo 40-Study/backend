@@ -975,7 +975,7 @@ func (s *ScheduleService) MarkAttendance(ctx context.Context, sessionID uuid.UUI
 		return nil, fmt.Errorf("check existing attendance: %w", err)
 	}
 	if existing != nil {
-		return nil, errors.New("attendance already recorded for this student")
+		return nil, NewAttendanceAlreadyRecordedError(studentID)
 	}
 
 	att := &model.SessionAttendance{
@@ -989,7 +989,7 @@ func (s *ScheduleService) MarkAttendance(ctx context.Context, sessionID uuid.UUI
 	}
 
 	if err := s.repo.CreateAttendance(ctx, att); err != nil {
-		return nil, err
+		return nil, s.mapAttendanceUniqueViolation(ctx, sessionID, []uuid.UUID{studentID}, err)
 	}
 	s.notifyParentsOfAttendance(ctx, att, "")
 
@@ -1028,7 +1028,7 @@ func (s *ScheduleService) BulkMarkAttendance(ctx context.Context, sessionID uuid
 			return nil, fmt.Errorf("check attendance for student %s: %w", studentID, err)
 		}
 		if existing != nil {
-			return nil, fmt.Errorf("attendance already recorded for student %s", studentID)
+			return nil, NewAttendanceAlreadyRecordedError(studentID)
 		}
 
 		attendance := model.SessionAttendance{
@@ -1044,7 +1044,11 @@ func (s *ScheduleService) BulkMarkAttendance(ctx context.Context, sessionID uuid
 	}
 
 	if err := s.repo.BulkCreateAttendance(ctx, attendances); err != nil {
-		return nil, err
+		studentIDs := make([]uuid.UUID, len(attendances))
+		for i := range attendances {
+			studentIDs[i] = attendances[i].StudentID
+		}
+		return nil, s.mapAttendanceUniqueViolation(ctx, sessionID, studentIDs, err)
 	}
 
 	results := make([]dto.SessionAttendanceResponseDTO, len(attendances))
