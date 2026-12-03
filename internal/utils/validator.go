@@ -12,6 +12,8 @@ var validate *validator.Validate
 
 func init() {
 	validate = validator.New()
+	// Lỗi validate nêu tên trường theo JSON client gửi (memory_limit), không phải tên struct Go (MemoryLimit).
+	validate.RegisterTagNameFunc(requestFieldName)
 
 	// Register custom URL validation
 	validate.RegisterValidation("safe_url", validateSafeURL)
@@ -23,6 +25,20 @@ func init() {
 	validate.RegisterValidation("user_name", func(fl validator.FieldLevel) bool {
 		return IsValidUserName(fl.Field().String())
 	})
+}
+
+// requestFieldName: tên trường theo tag json (rồi query, form) của DTO; không có tag thì snake_case của tên Go.
+func requestFieldName(fld reflect.StructField) string {
+	for _, key := range []string{"json", "query", "form"} {
+		name := strings.SplitN(fld.Tag.Get(key), ",", 2)[0]
+		if name == "-" {
+			break
+		}
+		if name != "" {
+			return name
+		}
+	}
+	return toSnakeCase(fld.Name)
 }
 
 // validateSafeURL validates that a URL is safe (http/https only, no javascript/data URIs)
@@ -66,7 +82,7 @@ func ValidateStruct(s interface{}) []ValidationError {
 	if err != nil {
 		for _, err := range err.(validator.ValidationErrors) {
 			var element ValidationError
-			element.Field = toSnakeCase(err.Field())
+			element.Field = err.Field()
 			element.Tag = err.Tag()
 			element.Message = getErrorMessage(err)
 			errors = append(errors, element)
@@ -76,95 +92,74 @@ func ValidateStruct(s interface{}) []ValidationError {
 	return errors
 }
 
-// getErrorMessage returns a human-readable error message for a validation error
+// getErrorMessage: câu tiếng Việt cho một lỗi validate, nêu tên trường (nhãn tiếng Việt khi có, xem validator_field_labels.go)
+// và đúng giới hạn. Câu này hiện thẳng cho người dùng ở web và mobile nên không bao giờ chứa tên struct Go hay câu của validator.
 func getErrorMessage(err validator.FieldError) string {
-	field := toSnakeCase(err.Field())
-
-	if msg, ok := vietnameseFieldMessage(field, err); ok {
-		return msg
-	}
+	label := FieldLabel(err.Field())
+	p := err.Param()
 
 	switch err.Tag() {
-	case "required":
-		return field + " is required"
+	case "required", "required_if", "required_unless", "required_with", "required_without":
+		return label + " không được để trống."
 	case "email":
-		return field + " must be a valid email address"
+		return label + " không đúng định dạng email."
 	case "min":
-		return field + sizeBound(err, "at least")
+		return label + sizeBound(err, "tối thiểu", "phải lớn hơn hoặc bằng")
 	case "max":
-		return field + sizeBound(err, "at most")
-	case "gt":
-		return field + " must be greater than " + err.Param()
-	case "gte":
-		return field + " must be at least " + err.Param()
+		return label + sizeBound(err, "tối đa", "phải nhỏ hơn hoặc bằng")
 	case "len":
-		return field + " must be exactly " + err.Param() + " characters"
-	case "uuid":
-		return field + " must be a valid UUID"
+		return label + sizeBound(err, "phải đúng", "phải bằng")
+	case "gt":
+		return label + " phải lớn hơn " + p + "."
+	case "gte":
+		return label + " phải lớn hơn hoặc bằng " + p + "."
+	case "lt":
+		return label + " phải nhỏ hơn " + p + "."
+	case "lte":
+		return label + " phải nhỏ hơn hoặc bằng " + p + "."
+	case "uuid", "uuid4":
+		return label + " không phải mã định danh hợp lệ."
 	case "e164":
-		return field + " must be a valid phone number in E.164 format"
+		return label + " không đúng định dạng số điện thoại quốc tế (ví dụ +84912345678)."
 	case "alphanum":
-		return field + " must contain only alphanumeric characters"
+		return label + " chỉ được gồm chữ không dấu và số."
+	case "numeric", "number":
+		return label + " chỉ được gồm chữ số."
 	case "user_name":
-		// Hiện thẳng cho người dùng ở web (thay cho thông báo chung "Cập nhật thất bại"), nên viết tiếng Việt.
 		return "Tên đăng nhập gồm 3-30 ký tự: chữ không dấu, số hoặc dấu gạch dưới (_). Không dùng @ hay email"
 	case "strong_password":
 		return PasswordPolicyMessage
-	case "numeric":
-		return field + " must contain only numeric characters"
 	case "oneof":
-		return field + " must be one of: " + err.Param()
+		return label + " chỉ nhận một trong các giá trị: " + strings.Join(strings.Fields(p), ", ") + "."
 	case "datetime":
-		return field + " must be a valid date in format " + err.Param()
+		return label + " không đúng định dạng ngày giờ (" + p + ")."
 	case "eqfield":
-		return field + " must match " + toSnakeCase(err.Param())
+		return label + " phải trùng với " + FieldLabel(toSnakeCase(p)) + "."
 	case "nefield":
-		return field + " must be different from " + toSnakeCase(err.Param())
+		return label + " phải khác " + FieldLabel(toSnakeCase(p)) + "."
+	case "gtfield", "gtefield":
+		return label + " phải lớn hơn (hoặc sau) " + FieldLabel(toSnakeCase(p)) + "."
 	case "containsany":
-		return field + " must contain at least one special character"
-	case "safe_url":
-		return field + " must be a valid URL (http or https)"
-	case "url":
-		return field + " must be a valid URL"
+		return label + " phải chứa ít nhất một ký tự đặc biệt."
+	case "safe_url", "url", "http_url":
+		return label + " phải là đường dẫn http hoặc https hợp lệ."
+	case "dive", "unique":
+		return label + " có phần tử không hợp lệ hoặc bị trùng."
 	default:
-		return field + " is invalid"
+		return label + " không hợp lệ."
 	}
 }
 
-// vietnameseFieldLabels: trường người dùng tự gõ ở form có lỗi hiện thẳng cho họ (QA8 PG-07), nên message của riêng các trường
-// này là tiếng Việt, nêu đúng giới hạn. Trường khác giữ câu tiếng Anh cũ (nhiều client/test đang khớp câu đó). Thêm trường:
-// thêm một dòng ở đây.
-var vietnameseFieldLabels = map[string]string{
-	"full_name": "Họ và tên",
-}
-
-// vietnameseFieldMessage trả câu tiếng Việt cho required/min/max của trường có nhãn ở vietnameseFieldLabels.
-func vietnameseFieldMessage(field string, err validator.FieldError) (string, bool) {
-	label, ok := vietnameseFieldLabels[field]
-	if !ok {
-		return "", false
-	}
-	switch err.Tag() {
-	case "required":
-		return label + " không được để trống.", true
-	case "min":
-		return label + " tối thiểu " + err.Param() + " ký tự.", true
-	case "max":
-		return label + " tối đa " + err.Param() + " ký tự.", true
-	}
-	return "", false
-}
-
-// sizeBound dựng vế sau của thông báo min/max theo kiểu dữ liệu: "characters" chỉ đúng với chuỗi.
-// Trước đây số tiền/số lượt cũng báo "must be at least 0 characters" (B-21, QA hồi quy 03/10).
-func sizeBound(err validator.FieldError, bound string) string {
+// sizeBound dựng vế sau của câu min/max/len theo kiểu dữ liệu: chuỗi tính theo ký tự, danh sách theo mục, số theo giá trị.
+// Trước đây số tiền/số lượt cũng báo "at least 0 characters" (B-21, QA hồi quy 03/10).
+func sizeBound(err validator.FieldError, sizeWord, numberWord string) string {
 	switch err.Kind() {
 	case reflect.String:
-		return " must be " + bound + " " + err.Param() + " characters"
+		return " " + sizeWord + " " + err.Param() + " ký tự."
 	case reflect.Slice, reflect.Array, reflect.Map:
-		return " must contain " + bound + " " + err.Param() + " items"
+		return " " + sizeWord + " " + err.Param() + " mục."
 	default:
-		return " must be " + bound + " " + err.Param()
+		return " " + numberWord + " " + err.Param() + "."
 	}
 }
 

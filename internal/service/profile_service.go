@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 type ProfileServiceInterface interface {
@@ -37,9 +38,7 @@ func (s *ProfileService) GetChildren(ctx context.Context, userID uuid.UUID, page
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	relations, total, err := s.parentStudentRepo.GetChildrenByParentID(ctx, userID, page, pageSize)
 	if err != nil {
@@ -71,9 +70,7 @@ func (s *ProfileService) GetOrganizations(ctx context.Context, userID uuid.UUID,
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	// Lấy tất cả org roles của user
 	orgRoles, err := s.userOrgRoleRepo.FindByUserIDWithDetails(ctx, userID, "active")

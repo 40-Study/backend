@@ -8,6 +8,7 @@ import (
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 const (
@@ -83,9 +84,7 @@ func normalizeSearch(keyword string, page, pageSize int) (string, int, int, erro
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > searchPageSizeMax {
-		pageSize = searchPageSizeDefault
-	}
+	pageSize = utils.ClampPageSize(pageSize, searchPageSizeDefault, searchPageSizeMax)
 	return keyword, page, pageSize, nil
 }
 

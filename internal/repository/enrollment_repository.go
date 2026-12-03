@@ -731,9 +731,7 @@ func (r *EnrollmentRepository) GetByInstructor(ctx context.Context, instructorID
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > TeacherStudentsMaxPageSize {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, TeacherStudentsMaxPageSize)
 	const union = "WITH enrolled AS (" + teacherStudentsEnrolledSQL + "), class_only AS ("
 	arg := sql.Named("instructor", instructorID)
 	body := union + "%s) SELECT * FROM enrolled UNION ALL SELECT * FROM class_only"

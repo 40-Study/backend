@@ -327,9 +327,7 @@ func (s *UserOrganizationRoleService) GetUsersWithOrgRoleByRoleID(ctx context.Co
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	role, err := s.roleRepo.GetRoleByID(ctx, roleID)
 	if err != nil {
@@ -366,9 +364,7 @@ func (s *UserOrganizationRoleService) GetOrganizationMembers(ctx context.Context
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	// Kiem tra organization ton tai
 	org, err := s.orgRepo.GetOrganizationByID(ctx, organizationID)
@@ -402,9 +398,7 @@ func (s *UserOrganizationRoleService) GetUsersWithOrgRole(ctx context.Context, r
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	// Kiem tra organization ton tai
 	org, err := s.orgRepo.GetOrganizationByID(ctx, organizationID)

@@ -242,9 +242,7 @@ func (s *ClassLessonContentService) GetClassesForContent(ctx context.Context, co
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	items, total, err := s.clcRepo.GetByContentID(ctx, contentID, page, pageSize)
 	if err != nil {
@@ -300,9 +298,7 @@ func (s *ClassLessonContentService) GetContentScheduleForClass(ctx context.Conte
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	items, total, err := s.clcRepo.GetByClassID(ctx, classID, page, pageSize)
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // Phase 3 duyệt khoá học (2026-09-28). Quyết định #3: CHỈ SYSTEM_ADMIN duyệt (permission
@@ -119,9 +120,7 @@ func (s *CourseReviewService) ListForReview(ctx context.Context, status, keyword
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 	courses, total, err := s.repo.ListForReview(ctx, repository.AdminCourseReviewFilter{
 		Status: status, Keyword: keyword, Page: page, PageSize: pageSize,
 	})

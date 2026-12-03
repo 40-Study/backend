@@ -18,6 +18,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // platformFeeFirstDueDefault — hạn kỳ đầu khi admin gán mức mà không chọn ngày: đủ 30 ngày báo trước đã chốt.
@@ -578,9 +579,7 @@ func normalizePlatformFeePage(page, pageSize int) (int, int) {
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 	return page, pageSize
 }
 

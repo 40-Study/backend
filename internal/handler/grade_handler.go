@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"errors"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
@@ -22,6 +24,9 @@ func gradeErrorStatus(err error) int {
 	if service.IsPlatformFeeLockError(err) {
 		return fiber.StatusForbidden
 	}
+	if _, status := gradebookErrorCode(err); status != 0 {
+		return status
+	}
 	switch err {
 	case service.ErrNotClassTeacher:
 		return fiber.StatusForbidden
@@ -34,6 +39,50 @@ func gradeErrorStatus(err error) int {
 	default:
 		return 0
 	}
+}
+
+// gradebookErrorCode: mã lỗi + HTTP status của các lỗi sổ điểm theo cột / khoá sau chốt (errors.Is vì lô điểm
+// bọc lỗi kèm số dòng). Trả ("", 0) khi không phải các lỗi này.
+func gradebookErrorCode(err error) (string, int) {
+	switch {
+	case errors.Is(err, service.ErrGradesFinalized):
+		return service.GradesFinalizedCode, fiber.StatusConflict
+	case errors.Is(err, service.ErrGradeAlreadyInColumn):
+		return service.GradeAlreadyInColumnCode, fiber.StatusConflict
+	case errors.Is(err, service.ErrGradeColumnNotFound):
+		return service.GradeColumnNotFoundCode, fiber.StatusBadRequest
+	case errors.Is(err, service.ErrGradeColumnAmbiguous):
+		return service.GradeColumnAmbiguousCode, fiber.StatusBadRequest
+	case errors.Is(err, service.ErrGradeColumnMaxBelowScores):
+		return service.GradeColumnMaxBelowScoresCode, fiber.StatusBadRequest
+	case errors.Is(err, service.ErrGradeColumnMaxChangeHasGrades), errors.Is(err, service.ErrGradeColumnDeleteHasGrades):
+		return service.GradeColumnHasGradesCode, fiber.StatusConflict
+	case errors.Is(err, service.ErrNoGradesToFinalize):
+		return service.NoGradesToFinalizeCode, fiber.StatusConflict
+	case errors.Is(err, service.ErrGradeColumnWeightOutOfRange):
+		return service.GradeColumnWeightInvalidCode, fiber.StatusBadRequest
+	}
+	return "", 0
+}
+
+// gradeColumnValidationBody: lỗi validate của cột điểm. Trọng số sai (không thuộc (0, 1]) trả câu tiếng Việt + mã
+// GRADE_COLUMN_WEIGHT_INVALID như lỗi của service; lỗi trường khác giữ dạng "Validation failed" cũ.
+func gradeColumnValidationBody(errs []utils.ValidationError) fiber.Map {
+	for _, e := range errs {
+		if e.Field == "weight" {
+			return fiber.Map{"message": service.ErrGradeColumnWeightOutOfRange.Error(), "code": service.GradeColumnWeightInvalidCode, "errors": errs}
+		}
+	}
+	return fiber.Map{"message": "Validation failed", "errors": errs}
+}
+
+// gradeErrorBody = classErrorBody + mã lỗi sổ điểm.
+func gradeErrorBody(err error) fiber.Map {
+	body := classErrorBody(err)
+	if code, _ := gradebookErrorCode(err); code != "" {
+		body["code"] = code
+	}
+	return body
 }
 
 // ============================================================================
@@ -65,16 +114,13 @@ func (h *GradeHandler) CreateGradeColumn(c *fiber.Ctx) error {
 	}
 
 	if errs := utils.ValidateStruct(req); errs != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Validation failed",
-			"errors":  errs,
-		})
+		return c.Status(fiber.StatusBadRequest).JSON(gradeColumnValidationBody(errs))
 	}
 
 	column, err := h.service.CreateGradeColumn(c.Context(), classID, actorUserID, req)
 	if err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to create grade column",
@@ -152,16 +198,13 @@ func (h *GradeHandler) UpdateGradeColumn(c *fiber.Ctx) error {
 	}
 
 	if errs := utils.ValidateStruct(req); errs != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"message": "Validation failed",
-			"errors":  errs,
-		})
+		return c.Status(fiber.StatusBadRequest).JSON(gradeColumnValidationBody(errs))
 	}
 
 	column, err := h.service.UpdateGradeColumn(c.Context(), classID, id, actorUserID, req)
 	if err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to update grade column",
@@ -201,7 +244,7 @@ func (h *GradeHandler) DeleteGradeColumn(c *fiber.Ctx) error {
 
 	if err := h.service.DeleteGradeColumn(c.Context(), classID, id, actorUserID); err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to delete grade column",
@@ -247,7 +290,7 @@ func (h *GradeHandler) ReorderGradeColumns(c *fiber.Ctx) error {
 
 	if err := h.service.ReorderGradeColumns(c.Context(), classID, actorUserID, req); err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to reorder grade columns",
@@ -298,7 +341,7 @@ func (h *GradeHandler) CreateGrade(c *fiber.Ctx) error {
 	grade, err := h.service.CreateGrade(c.Context(), classID, gradedBy, req)
 	if err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to create grade",
@@ -331,7 +374,7 @@ func (h *GradeHandler) GetGradesByClass(c *fiber.Ctx) error {
 	gradeBook, err := h.service.GetGradesByClass(c.Context(), classID, actorUserID)
 	if err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"message": "Failed to retrieve grades",
@@ -372,7 +415,7 @@ func (h *GradeHandler) GetStudentGrades(c *fiber.Ctx) error {
 	grades, err := h.service.GetStudentGrades(c.Context(), classID, studentID, requesterID)
 	if err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"message": "Failed to retrieve student grades",
@@ -413,7 +456,7 @@ func (h *GradeHandler) UpdateGrade(c *fiber.Ctx) error {
 	grade, err := h.service.UpdateGrade(c.Context(), id, gradedBy, req)
 	if err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to update grade",
@@ -445,7 +488,7 @@ func (h *GradeHandler) DeleteGrade(c *fiber.Ctx) error {
 
 	if err := h.service.DeleteGrade(c.Context(), id, actorUserID); err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to delete grade",
@@ -492,7 +535,7 @@ func (h *GradeHandler) BulkCreateGrades(c *fiber.Ctx) error {
 	grades, err := h.service.BulkCreateGrades(c.Context(), classID, gradedBy, req)
 	if err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to create grades",
@@ -529,7 +572,7 @@ func (h *GradeHandler) CalculateFinalGrades(c *fiber.Ctx) error {
 	finalGrades, err := h.service.CalculateFinalGrades(c.Context(), classID, actorUserID)
 	if err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to calculate final grades",
@@ -609,7 +652,7 @@ func (h *GradeHandler) UpdateFinalGrade(c *fiber.Ctx) error {
 	finalGrade, err := h.service.UpdateFinalGrade(c.Context(), classID, id, actorUserID, req)
 	if err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to update final grade",
@@ -641,7 +684,7 @@ func (h *GradeHandler) FinalizeFinalGrades(c *fiber.Ctx) error {
 
 	if err := h.service.FinalizeFinalGrades(c.Context(), classID, userID); err != nil {
 		if status := gradeErrorStatus(err); status != 0 {
-			return c.Status(status).JSON(classErrorBody(err))
+			return c.Status(status).JSON(gradeErrorBody(err))
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to finalize grades",

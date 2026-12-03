@@ -52,6 +52,20 @@ func (r *ContestRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.C
 	return &c, nil
 }
 
+// GetForUpdateTx khoá dòng cuộc thi (FOR UPDATE) trong tx rồi đọc kèm chi tiết như GetByID. Khoá
+// bằng câu riêng vì preload không được mang FOR UPDATE sang bảng khác.
+func (r *ContestRepository) GetForUpdateTx(tx *gorm.DB, id uuid.UUID) (*model.Contest, error) {
+	var locked model.Contest
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&locked, "id = ?", id).Error; err != nil {
+		return nil, firstOrNil(err)
+	}
+	var c model.Contest
+	if err := r.withDetails(tx).First(&c, "contests.id = ?", id).Error; err != nil {
+		return nil, firstOrNil(err)
+	}
+	return &c, nil
+}
+
 func (r *ContestRepository) GetBySlug(ctx context.Context, slug string) (*model.Contest, error) {
 	var c model.Contest
 	if err := r.withDetails(r.db.WithContext(ctx)).First(&c, "contests.slug = ?", slug).Error; err != nil {
@@ -85,8 +99,17 @@ func (r *ContestRepository) SlugExists(ctx context.Context, slug string) (bool, 
 }
 
 func (r *ContestRepository) CreateTx(tx *gorm.DB, c *model.Contest, prizes []model.ContestPrize) error {
+	// is_public has `default:true`: GORM omits a false bool on INSERT and reads the DB default back
+	// into c, so a private contest would become public. Remember the requested value and write it.
+	private := !c.IsPublic
 	if err := tx.Create(c).Error; err != nil {
 		return err
+	}
+	if private {
+		c.IsPublic = false
+		if err := tx.Model(c).Update("is_public", false).Error; err != nil {
+			return err
+		}
 	}
 	return r.ReplacePrizesTx(tx, c.ID, prizes)
 }

@@ -1,7 +1,7 @@
 package utils
 
-// QA8 PG-07: full_name nhập quá dài/ngắn/trống phải ra câu tiếng Việt nêu giới hạn (form đăng ký hiện thẳng câu này), các trường
-// khác giữ câu tiếng Anh cũ. Đỏ khi bỏ vietnameseFieldMessage khỏi getErrorMessage.
+// QA8 PG-07: full_name nhập quá dài/ngắn/trống phải ra câu tiếng Việt nêu giới hạn (form đăng ký hiện thẳng câu này). Mọi trường
+// khác cũng ra câu tiếng Việt, nêu tên JSON khi chưa có nhãn.
 
 import (
 	"strings"
@@ -29,7 +29,7 @@ func TestValidateStruct_FullName_VietnameseMessages(t *testing.T) {
 		})
 	}
 	errs := ValidateStruct(fullNameProbe{FullName: "Nguyen Van A", Other: "toolong"})
-	if len(errs) != 1 || errs[0].Message != "other must be at most 3 characters" {
-		t.Fatalf("trường khác phải giữ câu cũ: %+v", errs)
+	if len(errs) != 1 || errs[0].Message != "Trường \"other\" tối đa 3 ký tự." {
+		t.Fatalf("trường chưa có nhãn phải nêu tên JSON: %+v", errs)
 	}
 }

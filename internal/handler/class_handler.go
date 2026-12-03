@@ -314,7 +314,7 @@ func (h *ClassHandler) GetMyClasses(c *fiber.Ctx) error {
 		})
 	}
 
-	classes, err := h.service.GetMyClasses(c.Context(), teacherID)
+	classes, err := h.service.GetMyClasses(c.Context(), teacherID, isAdminActor(c, h.permChecker, teacherID))
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"message": "Failed to retrieve classes",

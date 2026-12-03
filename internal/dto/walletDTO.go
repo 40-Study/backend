@@ -67,8 +67,28 @@ type TeacherWalletResponse struct {
 	HasOpenWithdrawal   bool            `json:"has_open_withdrawal"`
 }
 
-// TeacherTransaction is a single earning/refund row for the teacher
+// Ledger direction of a teacher wallet entry.
+const (
+	TransactionDirectionIn   = "in"   // credits the wallet (sale of a paid order)
+	TransactionDirectionOut  = "out"  // debits the wallet (refund of a paid order)
+	TransactionDirectionNone = "none" // no money moved (unpaid order, only listed with ?status=)
+)
+
+// TeacherTransaction is one ledger entry of the teacher wallet history. ID is unique and stable per
+// entry ("sale:<order_item_id>" / "refund:<order_item_id>"). Amount is the gross item price (legacy);
+// NetAmount = Amount − PlatformFee is the teacher share, and BalanceEffect is NetAmount signed by
+// Direction, so the sum of BalanceEffect over all default entries equals total_earnings.
+// Type is legacy (refund entries stay "expense"); EntryType/Direction are the explicit fields.
 type TeacherTransaction struct {
+	ID            string          `json:"id"`
+	EntryType     string          `json:"entry_type"`
+	Direction     string          `json:"direction"`
+	OrderItemID   uuid.UUID       `json:"order_item_id"`
+	PlatformFee   decimal.Decimal `json:"platform_fee"`
+	NetAmount     decimal.Decimal `json:"net_amount"`
+	BalanceEffect decimal.Decimal `json:"balance_effect"`
+	OccurredAt    time.Time       `json:"occurred_at"`
+	RefundedAt    *time.Time      `json:"refunded_at,omitempty"`
 	OrderID       uuid.UUID       `json:"order_id"`
 	OrderNumber   string          `json:"order_number"`
 	CourseName    string          `json:"course_name"`

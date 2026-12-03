@@ -67,9 +67,8 @@ func (r *LivestreamRepository) GetByRoomName(ctx context.Context, roomName strin
 }
 
 // livestreamStatusCondition (QA2 F-06): bộ lọc ?status= theo trạng thái HIỂN THỊ (LivestreamSession.EffectiveStatus)
-// chứ không theo cột thô — "scheduled" loại buổi đã qua giờ, "ended" gồm cả buổi đã qua giờ chưa từng bắt đầu. Review
-// L3: CHỦ buổi (viewerID) vẫn Start được buổi quá giờ của mình nên với họ buổi đó ở lại "scheduled", không sang "ended"
-// (khớp LivestreamService.responseFor). Các giá trị còn lại so thẳng với cột như trước.
+// chứ không theo cột thô — "scheduled" loại buổi đã qua mốc đóng phòng (E + 15 phút), "ended" gồm cả buổi đó. Như nhau cho
+// mọi người xem, kể cả chủ buổi: sau mốc đóng phòng buổi không bắt đầu được nữa. Các giá trị còn lại so thẳng với cột.
 func livestreamStatusCondition(statuses []string, viewerID uuid.UUID) (string, []interface{}) {
 	var conds []string
 	var plain []string
@@ -77,11 +76,9 @@ func livestreamStatusCondition(statuses []string, viewerID uuid.UUID) (string, [
 	for _, st := range statuses {
 		switch st {
 		case string(model.LivestreamStatusScheduled):
-			conds = append(conds, "(status = 'scheduled' AND (NOT "+model.LivestreamMissedSQL+" OR host_id = ?))")
-			args = append(args, viewerID)
+			conds = append(conds, "(status = 'scheduled' AND NOT "+model.LivestreamMissedSQL+")")
 		case string(model.LivestreamStatusEnded):
-			conds = append(conds, "(status = 'ended' OR ("+model.LivestreamMissedSQL+" AND host_id <> ?))")
-			args = append(args, viewerID)
+			conds = append(conds, "(status = 'ended' OR "+model.LivestreamMissedSQL+")")
 		default:
 			plain = append(plain, st)
 		}

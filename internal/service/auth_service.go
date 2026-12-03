@@ -537,11 +537,7 @@ func (s *AuthService) Login(
 			Completed:             false,
 			SessionToken:          sessionToken,
 			NeedsRoleRegistration: true,
-			User: &dto.UserResponseDto{
-				ID:       user.ID,
-				Email:    user.Email,
-				Username: user.UserName,
-			},
+			User:                  userPtr(userResponseFromModel(user)),
 		}, nil
 	}
 
@@ -657,27 +653,11 @@ func (s *AuthService) completeLogin(
 		return nil, err
 	}
 
-	var dob *string
-	if user.DateOfBirth != nil {
-		f := user.DateOfBirth.Format("2006-01-02")
-		dob = &f
-	}
-
 	return &dto.SelectRoleResponseDto{
 		Completed:    true,
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
-		User: dto.UserResponseDto{
-			ID:                user.ID,
-			Username:          user.UserName,
-			Email:             user.Email,
-			Phone:             user.Phone,
-			AvatarUrl:         user.AvatarURL,
-			DateOfBirth:       dob,
-			IsActive:          user.IsActive,
-			CreatedAt:         user.CreatedAt.Format(time.RFC3339),
-			PasswordChangedAt: utils.FormatTimestampPtr(user.PasswordChangedAt),
-		},
+		User:         userResponseFromModel(user),
 		ActiveRole: dto.UnifiedRoleDto{
 			ID:          activeRole.ID,
 			Type:        "system",
@@ -1146,25 +1126,8 @@ func (s *AuthService) GetMe(ctx context.Context, userID uuid.UUID) (*dto.UserRes
 	// 	status = "active"
 	// }
 
-	var dob *string
-	if user.DateOfBirth != nil {
-		f := user.DateOfBirth.Format("2006-01-02")
-		dob = &f
-	}
-
-	userResponse := &dto.UserResponseDto{
-		ID:                user.ID,
-		Username:          user.UserName,
-		Email:             user.Email,
-		FullName:          user.FullName,
-		Phone:             user.Phone,
-		AvatarUrl:         user.AvatarURL,
-		DateOfBirth:       dob,
-		Bio:               user.Bio,
-		IsActive:          user.IsActive,
-		CreatedAt:         user.CreatedAt.Format(time.RFC3339),
-		PasswordChangedAt: utils.FormatTimestampPtr(user.PasswordChangedAt),
-	}
+	built := userResponseFromModel(user)
+	userResponse := &built
 
 	// ===== 4. Cache response in Redis (if available) =====
 	if s.redisClient != nil {
@@ -1966,30 +1929,12 @@ func (s *AuthService) completeLoginUnified(
 	s.redisClient.Expire(ctx, sessionKey, s.cfg.JWTRefreshExpiration)
 
 	// Build response
-	var dobStr *string
-	if user.DateOfBirth != nil {
-		formatted := user.DateOfBirth.Format("2006-01-02")
-		dobStr = &formatted
-	}
-
 	return &dto.SelectRoleResponseDto{
 		Completed:    true,
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
-		User: dto.UserResponseDto{
-			ID:                user.ID,
-			Username:          user.UserName,
-			Email:             user.Email,
-			FullName:          user.FullName,
-			Phone:             user.Phone,
-			AvatarUrl:         user.AvatarURL,
-			DateOfBirth:       dobStr,
-			Bio:               user.Bio,
-			IsActive:          user.IsActive,
-			CreatedAt:         user.CreatedAt.Format(time.RFC3339),
-			PasswordChangedAt: utils.FormatTimestampPtr(user.PasswordChangedAt),
-		},
-		ActiveRole: activeRole,
+		User:         userResponseFromModel(user),
+		ActiveRole:   activeRole,
 		CurrentDevice: &dto.DeviceSessionDto{
 			DeviceID:   deviceID.String(),
 			DeviceName: deviceInfo.DeviceName,
@@ -2189,11 +2134,7 @@ func (s *AuthService) LoginWithOAuth(ctx context.Context, user *model.User, devi
 			Completed:             false,
 			SessionToken:          sessionToken,
 			NeedsRoleRegistration: true,
-			User: &dto.UserResponseDto{
-				ID:       user.ID,
-				Email:    user.Email,
-				Username: user.UserName,
-			},
+			User:                  userPtr(userResponseFromModel(user)),
 		}, nil
 	}
 

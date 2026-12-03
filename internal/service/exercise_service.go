@@ -12,6 +12,7 @@ import (
 	"study.com/v1/internal/model"
 	rabbitmq_queue "study.com/v1/internal/queue/rabbitmq"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 type ExerciseServiceInterface interface {
@@ -219,9 +220,7 @@ func (s *ExerciseService) ListExercises(ctx context.Context, page, pageSize int,
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 10
-	}
+	pageSize = utils.ClampPageSize(pageSize, 10, 50)
 
 	exercises, total, err := s.repo.ListExercises(ctx, page, pageSize, managerID)
 	if err != nil {
@@ -394,9 +393,7 @@ func (s *ExerciseService) GetSubmissions(ctx context.Context, exerciseID uuid.UU
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	subs, total, err := s.repo.GetSubmissionsByExercise(ctx, exerciseID, page, pageSize)
 	if err != nil {
@@ -431,9 +428,7 @@ func (s *ExerciseService) GetMySubmissions(ctx context.Context, exerciseID, user
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	subs, total, err := s.repo.GetSubmissionsByExerciseAndUser(ctx, exerciseID, userID, page, pageSize)
 	if err != nil {

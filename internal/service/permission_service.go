@@ -41,9 +41,7 @@ func (s *PermissionService) GetAllPermissions(ctx context.Context, page, pageSiz
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 100)
 
 	permissions, total, err := s.repo.GetAllPermissions(ctx, page, pageSize, keyword, status)
 	if err != nil {

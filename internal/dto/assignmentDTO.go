@@ -76,6 +76,12 @@ type AssignmentResponseDTO struct {
 	// MySubmission (QA5 S5-02, contract C1): bài nộp mới nhất của NGƯỜI GỌI; null = chưa nộp. Chỉ được điền ở danh sách
 	// theo phiên/lớp.
 	MySubmission *MySubmissionDTO `json:"my_submission"`
+	// StudentCount / SubmittedCount / NeedsGradingCount: chỉ GET /classes/:classId/assignments và chỉ với người quản lý
+	// lớp (học viên không thấy số liệu của bạn cùng lớp). Sĩ số = học viên đang học; đã nộp = học viên đang học có bài nộp;
+	// cần chấm = trong số đã nộp, người chưa có điểm của bài trong sổ điểm lớp (như cột "Chưa chấm" của màn chấm bài).
+	StudentCount      *int64 `json:"student_count,omitempty"`
+	SubmittedCount    *int64 `json:"submitted_count,omitempty"`
+	NeedsGradingCount *int64 `json:"needs_grading_count,omitempty"`
 }
 
 // MySubmissionDTO: trạng thái bài nộp của người gọi. Status: "graded" khi đã có điểm (Score/MaxScore có giá trị),

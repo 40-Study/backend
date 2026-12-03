@@ -336,6 +336,7 @@ func (s *GroupService) GetGroupBySlug(ctx context.Context, slug string, userID *
 // nếu chưa là thành viên, yêu cầu xin vào đang chờ — để tab Khám phá hiện đúng "Đã gửi yêu cầu"/huy hiệu vai thay vì
 // luôn "Xin tham gia" (QA hồi quy A-24). Danh sách không bao giờ chứa nhóm SECRET nên không lộ gì thêm.
 func (s *GroupService) ListGroups(ctx context.Context, userID *uuid.UUID, keyword, privacy string, page, pageSize int) (*dto.GroupListResponse, error) {
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	groups, total, err := s.groupRepo.List(ctx, keyword, privacy, page, pageSize)
 	if err != nil {
 		return nil, err
@@ -370,6 +371,7 @@ func (s *GroupService) ListGroups(ctx context.Context, userID *uuid.UUID, keywor
 }
 
 func (s *GroupService) GetMyGroups(ctx context.Context, userID uuid.UUID, page, pageSize int) (*dto.GroupListResponse, error) {
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	groups, total, err := s.groupRepo.GetByUserID(ctx, userID, page, pageSize)
 	if err != nil {
 		return nil, err
@@ -389,6 +391,7 @@ func (s *GroupService) GetMyGroups(ctx context.Context, userID uuid.UUID, page, 
 }
 
 func (s *GroupService) GetMyOwnedGroups(ctx context.Context, userID uuid.UUID, page, pageSize int) (*dto.GroupListResponse, error) {
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	groups, total, err := s.groupRepo.GetOwnedByUserID(ctx, userID, page, pageSize)
 	if err != nil {
 		return nil, err
@@ -543,6 +546,7 @@ var (
 const hiddenMemberFullName = "Học viên"
 
 func (s *GroupService) ListMembers(ctx context.Context, requesterID, groupID uuid.UUID, status string, page, pageSize int) (*dto.GroupMemberListResponse, error) {
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	wanted := model.GroupMemberActive
 	switch strings.ToUpper(strings.TrimSpace(status)) {
 	case "", string(model.GroupMemberActive):
@@ -793,6 +797,7 @@ func (s *GroupService) UnbanMember(ctx context.Context, requesterID, groupID, ta
 // ============================================================================
 
 func (s *GroupService) ListJoinRequests(ctx context.Context, requesterID, groupID uuid.UUID, page, pageSize int) (*dto.JoinRequestListResponse, error) {
+	page, pageSize = utils.NormalizePagination(page, pageSize)
 	if err := s.requireRole(ctx, groupID, requesterID, model.GroupRoleOwner, model.GroupRoleAdmin, model.GroupRoleModerator); err != nil {
 		return nil, err
 	}

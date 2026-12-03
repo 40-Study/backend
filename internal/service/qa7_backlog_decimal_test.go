@@ -61,7 +61,7 @@ func qa7bPercentageFieldError(err error) bool {
 func TestQA7B_ContestCertificateMinPercentage_SoMuKhongLo_TuChoiNhanh(t *testing.T) {
 	svc := &ContestService{now: time.Now}
 	validate := func(in string) error {
-		return svc.validateUpsert(context.Background(), &ContestActor{}, qa7bValidContestReq(decimal.RequireFromString(in)), uuid.New(), nil)
+		return svc.validateUpsert(context.Background(), &ContestActor{}, qa7bValidContestReq(decimal.RequireFromString(in)), uuid.New(), nil, true)
 	}
 	for _, in := range append(append([]string{}, qa7bHugeExponents...), "-1", "100.01") {
 		qa7bFast(t, "validateUpsert "+in, func() {

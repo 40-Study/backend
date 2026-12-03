@@ -12,6 +12,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 type ParentDashboardServiceInterface interface {
@@ -185,9 +186,7 @@ func (s *ParentDashboardService) GetChildCourses(ctx context.Context, parentID, 
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	enrollments, total, err := s.enrollmentRepo.GetByUserID(ctx, childID, page, pageSize)
 	if err != nil {
@@ -481,9 +480,7 @@ func (s *ParentDashboardService) GetChildAttendance(ctx context.Context, parentI
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	records, total, err := s.scheduleRepo.GetStudentAttendanceHistory(ctx, childID, page, pageSize)
 	if err != nil {
@@ -567,9 +564,7 @@ func (s *ParentDashboardService) GetChildAssignments(ctx context.Context, parent
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
+	pageSize = utils.ClampPageSize(pageSize, 20, 50)
 
 	// Danh sách dựng từ bài tập của các lớp học sinh đang theo học (LEFT JOIN bài nộp của em), không từ bài đã nộp:
 	// bài quá hạn mà chưa nộp lần nào phải hiện ra với phụ huynh (QA3 P-01). Phân trang theo bài tập; thống kê

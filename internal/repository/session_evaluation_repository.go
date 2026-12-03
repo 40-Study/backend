@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/utils"
 )
 
 type SessionEvaluationFilter struct {
@@ -151,9 +152,7 @@ func (r *SessionEvaluationRepository) ListByStudent(ctx context.Context, student
 	if f.Page < 1 {
 		f.Page = 1
 	}
-	if f.PageSize < 1 || f.PageSize > 50 {
-		f.PageSize = 15
-	}
+	f.PageSize = utils.ClampPageSize(f.PageSize, 15, 50)
 
 	var statsRow struct {
 		Total               int

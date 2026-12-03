@@ -107,6 +107,15 @@ func New() (*App, error) {
 	}, "notifications"); err != nil {
 		return nil, fmt.Errorf("register class session live room sweep: %w", err)
 	}
+	// Buổi live lẻ (không gắn buổi học): mở phòng ở T-15, đóng cứng ở E+15, dọn phòng; tạo live trùng buổi học thì dùng
+	// phòng của buổi học. Xem OneOffLivestreamLifecycleService.
+	services.Livestream.SetClassSessionRooms(liveRooms)
+	oneOffLives := service.NewOneOffLivestreamLifecycleService(resources.DB, services.Livestream)
+	if err := resources.Queue.Schedule("one_off_livestream_lifecycle_sweep", asynq_queue.EveryInterval(30*time.Second), func(ctx context.Context, _ []byte) error {
+		return oneOffLives.Sweep(ctx, time.Now())
+	}, "notifications"); err != nil {
+		return nil, fmt.Errorf("register one-off livestream lifecycle sweep: %w", err)
+	}
 	// L6 mục 5: job nền đối chiếu ngân hàng (đơn chờ + đơn vừa hoàn tất), chu kỳ lấy từ config.
 	if services.Payment != nil {
 		if resources.Redis != nil {
@@ -169,6 +178,9 @@ func New() (*App, error) {
 	// H-02 (audit 260909): trước đây không có recover middleware nên bất kỳ panic nào
 	// (vd nil pointer dereference ở H-01) đều làm sập kết nối thay vì trả 500 có log.
 	// Phải đứng TRƯỚC mọi route khác.
+	// Mọi lỗi (kể cả panic đã recover và 404 route) ra cùng dạng {code, message} tiếng Việt, không lộ chuỗi Go/SQL/validator
+	// (middleware/error_response_format.go). Đứng ngoài recover để bao được lỗi mà recover trả về.
+	fiberApp.Use(middleware.ErrorResponseFormat())
 	fiberApp.Use(recover.New(recover.Config{EnableStackTrace: true}))
 
 	// N4 (review vong 2, 260915): default va canh bao "*" gio nam mot noi duy nhat

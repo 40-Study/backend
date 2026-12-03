@@ -89,18 +89,15 @@ func (h *ContestHandler) CreateContest(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"message": "Contest created", "data": res})
 }
 
-// UpdateContest — #9 PUT /contests/:id.
+// UpdateContest — #9 PUT /contests/:id. Partial update: keys absent from the body keep their stored
+// value, null or "" clears an optional field (see ContestService.UpdatePartial).
 func (h *ContestHandler) UpdateContest(c *fiber.Ctx) error {
 	return withContestID(c, func(id uuid.UUID) error {
 		actor, err := h.requireActor(c)
 		if err != nil {
 			return respondContestError(c, err)
 		}
-		var req dto.ContestUpsertRequest
-		if okBody, resp := parseContestBody(c, &req); !okBody {
-			return resp
-		}
-		res, err := h.svc.Update(c.Context(), id, actor, &req)
+		res, err := h.svc.UpdatePartial(c.Context(), id, actor, c.Body())
 		if err != nil {
 			return respondContestError(c, err)
 		}

@@ -205,12 +205,13 @@ type UpdateReminderSettingDTO struct {
 	IsEnabled           *bool   `json:"is_enabled"`
 }
 
+// ReminderSettingResponseDTO: ID vắng khi loại nhắc chưa được lưu (GET trả cấu hình mặc định).
 type ReminderSettingResponseDTO struct {
-	ID                  uuid.UUID `json:"id"`
-	EventType           string    `json:"event_type"`
-	RemindBeforeMinutes []int32   `json:"remind_before_minutes"`
-	Channels            []string  `json:"channels"`
-	IsEnabled           bool      `json:"is_enabled"`
+	ID                  *uuid.UUID `json:"id,omitempty"`
+	EventType           string     `json:"event_type"`
+	RemindBeforeMinutes []int32    `json:"remind_before_minutes"`
+	Channels            []string   `json:"channels"`
+	IsEnabled           bool       `json:"is_enabled"`
 }
 
 // ============================================================================
@@ -236,6 +237,8 @@ type TimetableEntryDTO struct {
 	EndTime     string     `json:"end_time"`
 	Room        *string    `json:"room,omitempty"`
 	Topic       *string    `json:"topic,omitempty"`
+	// Notes: ghi chú của buổi học cụ thể (mô tả, địa điểm giảng viên nhập khi thêm buổi lẻ/buổi bù); vắng ở mục lịch lặp.
+	Notes *string `json:"notes,omitempty"`
 	Status      string     `json:"status"`
 	// TeacherRole: vai của giảng viên đang gọi trên mục này (primary | assistant | substitute); chỉ có khi người gọi
 	// xem lịch với vai TEACHER. Buổi mà người gọi dạy thay luôn là substitute dù họ là trợ giảng của lớp.

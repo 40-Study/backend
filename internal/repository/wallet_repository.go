@@ -1,7 +1,6 @@
 package repository
 
 import (
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -85,11 +84,17 @@ type TeacherEarningsRow struct {
 //
 // Dùng SỐ TIỀN phí đã chốt (không tính lại từ %) để khớp đúng báo cáo doanh thu admin
 // (teacher_share = net − platform_fee_amount) với đơn 1 khoá. Đơn tạo trước khi có phí có
-// platform_fee_amount = 0 nên phần GV = final_price như trước. Chỉ đơn `completed` được tính: đơn
-// `refunded` rơi khỏi tổng (đó là cách "trừ doanh thu giảng viên khi hoàn tiền" của Phase 2).
-const teacherEarningsJoins = `JOIN orders ON orders.id = order_items.order_id
-	JOIN courses ON courses.id = order_items.course_id
-	JOIN (
+// platform_fee_amount = 0 nên phần GV = final_price như trước. TỔNG thu nhập chỉ cộng đơn `completed`
+// (lọc ở câu ngoài GetTeacherEarnings*): đơn `refunded` rơi khỏi tổng (cách "trừ doanh thu giảng viên
+// khi hoàn tiền" của Phase 2).
+// teacherItemFeeShareSQL chia platform_fee_amount ĐÃ CHỐT của đơn cho từng order_item theo tỉ lệ
+// final_price (dòng cuối nhận phần lẻ làm tròn, nên tổng các phần = đúng phí của đơn). Tính cho đơn
+// completed và refunded: phân vùng theo từng đơn nên phần của đơn completed không đổi khi thêm đơn
+// refunded; lịch sử ví cần phí của đơn đã hoàn để hiện bút toán hoàn đúng số đã ghi có trước đó.
+// Tham số `?` là danh sách giảng viên: chỉ chia phí cho các đơn có ít nhất một khoá của họ (Postgres
+// không đẩy được bộ lọc item vào subquery có window, nếu thiếu sẽ quét mọi đơn đã thanh toán). Phân
+// vùng vẫn theo cả đơn (mọi item của đơn đó, kể cả khoá giảng viên khác) nên số liệu không đổi.
+const teacherItemFeeShareSQL = `(
 		SELECT r.id,
 			CASE WHEN r.items_total <= 0 THEN 0
 				WHEN r.rn = 1 THEN r.fee - (SUM(r.rounded) OVER (PARTITION BY r.order_id) - r.rounded)
@@ -102,9 +107,15 @@ const teacherEarningsJoins = `JOIN orders ON orders.id = order_items.order_id
 					THEN ROUND(o.platform_fee_amount * oi.final_price / SUM(oi.final_price) OVER (PARTITION BY oi.order_id), 2)
 					ELSE 0 END AS rounded
 			FROM order_items oi JOIN orders o ON o.id = oi.order_id
-			WHERE o.status = 'completed'
+			WHERE o.status IN ('completed', 'refunded')
+				AND oi.order_id IN (SELECT oi2.order_id FROM order_items oi2
+					JOIN courses c2 ON c2.id = oi2.course_id WHERE c2.instructor_id IN ?)
 		) AS r
-	) AS item_fee ON item_fee.id = order_items.id`
+	) AS item_fee`
+
+const teacherEarningsJoins = `JOIN orders ON orders.id = order_items.order_id
+	JOIN courses ON courses.id = order_items.course_id
+	JOIN ` + teacherItemFeeShareSQL + ` ON item_fee.id = order_items.id`
 
 const teacherShareExpr = `order_items.final_price - item_fee.fee_share`
 
@@ -112,7 +123,7 @@ const teacherShareExpr = `order_items.final_price - item_fee.fee_share`
 func (r *WalletRepository) GetTeacherEarnings(teacherID uuid.UUID) (*TeacherEarningsRow, error) {
 	var res TeacherEarningsRow
 	err := r.db.Model(&model.OrderItem{}).
-		Joins(teacherEarningsJoins).
+		Joins(teacherEarningsJoins, []uuid.UUID{teacherID}).
 		Where("courses.instructor_id = ? AND orders.status = ?", teacherID, "completed").
 		Select("COALESCE(SUM(" + teacherShareExpr + "), 0) AS total_earnings, COUNT(DISTINCT orders.id) AS order_count").
 		Scan(&res).Error
@@ -131,7 +142,7 @@ func (r *WalletRepository) GetTeacherEarningsByIDs(teacherIDs []uuid.UUID) (map[
 		Total     decimal.Decimal
 	}
 	err := r.db.Model(&model.OrderItem{}).
-		Joins(teacherEarningsJoins).
+		Joins(teacherEarningsJoins, teacherIDs).
 		Where("courses.instructor_id IN ? AND orders.status = ?", teacherIDs, "completed").
 		Select("courses.instructor_id AS teacher_id, COALESCE(SUM(" + teacherShareExpr + "), 0) AS total").
 		Group("courses.instructor_id").
@@ -140,65 +151,6 @@ func (r *WalletRepository) GetTeacherEarningsByIDs(teacherIDs []uuid.UUID) (map[
 		out[row.TeacherID] = row.Total
 	}
 	return out, err
-}
-
-// TeacherTransactionRow is a flattened row for teacher transaction history
-type TeacherTransactionRow struct {
-	OrderID       uuid.UUID
-	OrderNumber   string
-	OrderStatus   string
-	PaymentMethod *string
-	CourseName    string
-	CourseID      uuid.UUID
-	BuyerName     string
-	FinalPrice    decimal.Decimal
-	Currency      string
-	CreatedAt     time.Time
-	PaidAt        *time.Time
-}
-
-// GetTeacherTransactions returns paginated transaction rows for a teacher's courses.
-// txType: "income" (completed), "refund" (refunded), empty = all.
-func (r *WalletRepository) GetTeacherTransactions(teacherID uuid.UUID, txType string, page, limit int) ([]TeacherTransactionRow, int64, error) {
-	base := r.db.Table("order_items").
-		Joins("JOIN orders ON orders.id = order_items.order_id").
-		Joins("JOIN courses ON courses.id = order_items.course_id").
-		Joins("JOIN users ON users.id = orders.user_id").
-		Where("courses.instructor_id = ?", teacherID)
-
-	switch txType {
-	case "income":
-		base = base.Where("orders.status = ?", "completed")
-	case "refund":
-		base = base.Where("orders.status = ?", "refunded")
-	}
-
-	var total int64
-	if err := base.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-
-	var rows []TeacherTransactionRow
-	offset := (page - 1) * limit
-	err := base.
-		Select(`
-			orders.id AS order_id,
-			orders.order_number,
-			orders.status AS order_status,
-			orders.payment_method,
-			courses.title AS course_name,
-			courses.id AS course_id,
-			COALESCE(NULLIF(BTRIM(users.full_name), ''), users.user_name) AS buyer_name,
-			order_items.final_price,
-			orders.currency,
-			orders.created_at,
-			orders.paid_at
-		`).
-		Order("orders.created_at DESC").
-		Offset(offset).Limit(limit).
-		Scan(&rows).Error
-
-	return rows, total, err
 }
 
 // TeacherPayoutSums — tổng tiền yêu cầu rút của 1 giảng viên theo nhóm trạng thái.

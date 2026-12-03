@@ -8,6 +8,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // teacherReviewPageSizeMax: trần page_size của danh sách đánh giá giảng viên (cùng trần với đánh giá theo khoá).
@@ -39,9 +40,7 @@ func (s *TeacherReviewService) List(ctx context.Context, teacherID uuid.UUID, pa
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > teacherReviewPageSizeMax {
-		pageSize = teacherReviewPageSizeDefault
-	}
+	pageSize = utils.ClampPageSize(pageSize, teacherReviewPageSizeDefault, teacherReviewPageSizeMax)
 	teacher, err := s.teachers.GetTeacher(ctx, teacherID)
 	if err != nil {
 		return nil, err
