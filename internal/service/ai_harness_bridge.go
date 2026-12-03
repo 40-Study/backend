@@ -629,7 +629,8 @@ func harnessStudioEvent(requestID string, ev aiharness.Event) (DesignEvent, bool
 		if phase == "" {
 			phase = "planning"
 		}
-		return DesignEvent{EventID: fmt.Sprintf("%s:h:%d", requestID, ev.Sequence), Phase: phase, EventType: "status", Status: "completed", Title: str("title"), Detail: str("detail")}, true
+		title, detail := designThinkingText(str("phase"), str("title"), str("detail")) // không lộ mã nội bộ của engine (open_design_tool_labels.go)
+		return DesignEvent{EventID: fmt.Sprintf("%s:h:%d", requestID, ev.Sequence), Phase: phase, EventType: "status", Status: "completed", Title: title, Detail: detail}, true
 	case "ai.tool_start", "ai.tool_end":
 		status, title := "running", designToolTitle(str("tool")) // nhãn tiếng Việt, không lộ tên công cụ (open_design_tool_labels.go)
 		if ev.Type == "ai.tool_end" {
