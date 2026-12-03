@@ -14,34 +14,37 @@ import (
 // Chưa có luật "hiện đáp án sau khi nộp" cho assignment (khác quiz có show_correct_answers) nên đáp án giữ kín cả sau
 // khi học viên nộp; bài nộp vẫn trả điểm và số câu đúng.
 
-// answerKeyFields: khoá mang đáp án/lời giải, so không phân biệt hoa thường. "answers" (danh sách phương án) KHÔNG
-// thuộc nhóm này — học viên cần nó để làm bài.
-var answerKeyFields = map[string]struct{}{
-	"correctindex": {}, "correct_index": {}, "correctindexes": {}, "correct_indexes": {},
-	"correctindices": {}, "correct_indices": {}, "correctanswer": {}, "correct_answer": {},
-	"correctanswers": {}, "correct_answers": {}, "answer": {}, "iscorrect": {}, "is_correct": {},
-	"explanation": {}, "explanations": {}, "solution": {},
+// answerKeyFields: khoá mang đáp án/lời giải. So bằng strings.EqualFold (gập chữ Unicode như encoding/json khi khớp
+// tên trường), vì grader (processMultipleChoiceSubmission) đọc JSON KHÔNG phân biệt hoa thường: {"Questions":[{
+// "CorrectIndex":1}]} vẫn được chấm, nên cũng phải bị gỡ. "answers" (danh sách phương án) KHÔNG thuộc nhóm này —
+// học viên cần nó để làm bài.
+var answerKeyFields = []string{
+	"correctIndex", "correct_index", "correctIndexes", "correct_indexes", "correctIndices", "correct_indices",
+	"correctAnswer", "correct_answer", "correctAnswers", "correct_answers", "answer", "isCorrect", "is_correct",
+	"explanation", "explanations", "solution",
 }
 
 func isAnswerKeyField(key string) bool {
-	_, ok := answerKeyFields[strings.ToLower(key)]
-	return ok
-}
-
-// isMultipleChoiceConfig nhận diện cấu hình trắc nghiệm: type multiple_choice, hoặc có mảng questions, hoặc định dạng
-// cũ có correctIndex ở gốc. JSON khác (vd cấu hình bài code dạng object) không bị đụng tới.
-func isMultipleChoiceConfig(cfg map[string]json.RawMessage) bool {
-	if raw, ok := cfg["type"]; ok {
-		var t string
-		if json.Unmarshal(raw, &t) == nil && strings.EqualFold(strings.TrimSpace(t), "multiple_choice") {
+	for _, f := range answerKeyFields {
+		if strings.EqualFold(key, f) {
 			return true
 		}
 	}
-	if _, ok := cfg["questions"]; ok {
-		return true
-	}
-	for k := range cfg {
-		if strings.EqualFold(k, "correctIndex") || strings.EqualFold(k, "correct_index") {
+	return false
+}
+
+// isMultipleChoiceConfig nhận diện cấu hình trắc nghiệm: type multiple_choice, hoặc có mảng questions, hoặc định dạng
+// cũ có correctIndex ở gốc — mọi tên khoá so không phân biệt hoa thường (cùng cách grader đọc). JSON khác (vd cấu
+// hình bài code dạng object) không bị đụng tới.
+func isMultipleChoiceConfig(cfg map[string]json.RawMessage) bool {
+	for k, raw := range cfg {
+		switch {
+		case strings.EqualFold(k, "type"):
+			var t string
+			if json.Unmarshal(raw, &t) == nil && strings.EqualFold(strings.TrimSpace(t), "multiple_choice") {
+				return true
+			}
+		case strings.EqualFold(k, "questions"), strings.EqualFold(k, "correctIndex"), strings.EqualFold(k, "correct_index"):
 			return true
 		}
 	}

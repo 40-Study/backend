@@ -9,6 +9,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/constants"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/model"
 	"study.com/v1/internal/utils"
 )
 
@@ -62,22 +63,47 @@ func (s *AuthService) isRoleChangeRefresh(ctx context.Context, userID uuid.UUID,
 	return marker == currentVersion, nil
 }
 
-// resolveActiveRoleAfterRoleChange chọn active_role cho token mới: giữ role cũ nếu user vẫn còn
-// giữ; role tổ chức (có active_org) không bị luồng này đụng tới nên giữ nguyên; còn lại (vd
-// TEACHER_APPLICANT vừa bị gỡ) chọn role ưu tiên cao nhất đang có (determineEntryContext —
-// TEACHER đứng trên STUDENT).
+// resolveActiveRoleAfterRoleChange chọn active_role cho token mới sau khi admin đổi vai (hiện chỉ có duyệt hồ sơ
+// giáo viên gọi MarkRoleChanged):
+//   - Token ở ngữ cảnh tổ chức (active_org): giữ vai nếu user CÒN GIỮ nó (org role ACTIVE, role active, trong đúng tổ
+//     chức đó, hoặc system role cùng tên) — trước đây trả nguyên claim không kiểm, vai đã bị gỡ vẫn được cấp lại.
+//   - Vai đang chọn là STUDENT/TEACHER_APPLICANT mà user nay giữ TEACHER: chuyển sang TEACHER. Trước khi quyền tính
+//     theo active_role, phiên học viên vừa được duyệt dùng ngay được quyền giáo viên (quyền gộp mọi vai); giữ trải
+//     nghiệm "duyệt xong là vào khu giáo viên" mà không bắt người dùng tự đổi vai.
+//   - Còn lại: giữ vai cũ nếu còn giữ; không thì vai ưu tiên cao nhất đang có (determineEntryContext).
 func (s *AuthService) resolveActiveRoleAfterRoleChange(ctx context.Context, claims *utils.Claims) (string, error) {
-	if claims.ActiveOrgID != nil {
-		return claims.ActiveRole, nil
-	}
 	roles, err := s.GetMySystemRoles(ctx, claims.UserID)
 	if err != nil {
 		return "", err
 	}
-	for _, r := range roles {
-		if r.Name == claims.ActiveRole {
+	holds := func(name string) bool {
+		for _, r := range roles {
+			if r.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	if claims.ActiveOrgID != nil {
+		if holds(claims.ActiveRole) {
 			return claims.ActiveRole, nil
 		}
+		orgRoles, err := s.userOrgRoleRepo.FindByUserAndOrganization(ctx, claims.UserID, *claims.ActiveOrgID, model.UserOrgRoleStatusActive)
+		if err != nil {
+			return "", err
+		}
+		for _, uor := range orgRoles {
+			if uor.Role != nil && uor.Role.Status == model.RoleStatusActive && uor.Role.Name == claims.ActiveRole {
+				return claims.ActiveRole, nil
+			}
+		}
+		return "", errors.New("active role no longer held - please login again")
+	}
+	if (claims.ActiveRole == "STUDENT" || claims.ActiveRole == "TEACHER_APPLICANT") && holds("TEACHER") {
+		return "TEACHER", nil
+	}
+	if holds(claims.ActiveRole) {
+		return claims.ActiveRole, nil
 	}
 	entry := s.determineEntryContext(roles)
 	if entry == nil || entry.PrimaryRole == "" {
