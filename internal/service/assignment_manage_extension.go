@@ -305,6 +305,11 @@ func (s *AssignmentManageService) ApprovedExtensionUntil(ctx context.Context, as
 	return s.repo.ApprovedExtensionUntil(ctx, assignmentID, studentID)
 }
 
+// ApprovedExtensionUntilByAssignment: như ApprovedExtensionUntil cho nhiều bài (danh sách bài tập của học viên).
+func (s *AssignmentManageService) ApprovedExtensionUntilByAssignment(ctx context.Context, studentID uuid.UUID, assignmentIDs []uuid.UUID) (map[uuid.UUID]time.Time, error) {
+	return s.repo.ApprovedExtensionUntilByAssignment(ctx, studentID, assignmentIDs)
+}
+
 // RevokeIfClosedBefore: xoá mềm bài nộp nếu bài đã bị đóng sớm trước (hoặc đúng) lúc ghi bài nộp và học viên không có hạn
 // riêng còn hiệu lực (SubmissionService gọi ngay sau khi ghi).
 func (s *AssignmentManageService) RevokeIfClosedBefore(ctx context.Context, submissionID uuid.UUID) (bool, error) {

@@ -86,7 +86,17 @@ type AssignmentService struct {
 	classGate      assignmentClassGate
 	// testCasesChanged: gọi sau khi thêm/xoá/import test case thành công (chấm lại tự động). nil = không làm gì.
 	testCasesChanged func(ctx context.Context, assignmentID uuid.UUID)
+	// extensions: hạn riêng đã duyệt của học viên, để danh sách bài trả hạn hiệu lực của người gọi. nil = không có gia hạn.
+	extensions assignmentExtensionLookup
 }
+
+// assignmentExtensionLookup: hạn riêng muộn nhất đã duyệt của một học viên theo từng bài (AssignmentManageService).
+type assignmentExtensionLookup interface {
+	ApprovedExtensionUntilByAssignment(ctx context.Context, studentID uuid.UUID, assignmentIDs []uuid.UUID) (map[uuid.UUID]time.Time, error)
+}
+
+// SetExtensionLookup nối gia hạn riêng vào DTO danh sách bài tập (gọi một lần lúc khởi tạo).
+func (s *AssignmentService) SetExtensionLookup(l assignmentExtensionLookup) { s.extensions = l }
 
 // SetTestCasesChangedHook nối việc chấm lại khi đổi test case (AssignmentManageService.OnTestCasesChanged).
 func (s *AssignmentService) SetTestCasesChangedHook(fn func(ctx context.Context, assignmentID uuid.UUID)) {
@@ -909,7 +919,13 @@ func (s *AssignmentService) toResponseDTOsWithMySubmission(ctx context.Context, 
 		}
 		data = append(data, d)
 	}
-	if s.submissionRepo == nil || len(data) == 0 {
+	if len(data) == 0 {
+		return data, nil
+	}
+	if err := s.applyPersonalDeadline(ctx, actorID, assignments, data); err != nil {
+		return nil, err
+	}
+	if s.submissionRepo == nil {
 		return data, nil
 	}
 	ids := make([]uuid.UUID, len(data))
@@ -926,6 +942,46 @@ func (s *AssignmentService) toResponseDTOsWithMySubmission(ctx context.Context, 
 		}
 	}
 	return data, nil
+}
+
+// PersonalExtension trả hạn riêng đã duyệt CÓ HIỆU LỰC với bài: chỉ khi bài có hạn nộp và hạn riêng muộn hơn end_time (cùng
+// luật với SubmissionService.studentWindow). Ngược lại nil: hạn của người đó vẫn là end_time chung.
+func PersonalExtension(endTime, approvedUntil *time.Time) *time.Time {
+	if endTime == nil || approvedUntil == nil || !approvedUntil.After(*endTime) {
+		return nil
+	}
+	return approvedUntil
+}
+
+// applyPersonalDeadline điền effective_end_time / extension_until / has_extension theo gia hạn riêng đã duyệt của actor
+// (data[i] ứng với assignments[i]).
+func (s *AssignmentService) applyPersonalDeadline(ctx context.Context, actorID uuid.UUID, assignments []model.Assignment, data []dto.AssignmentResponseDTO) error {
+	var until map[uuid.UUID]time.Time
+	if s.extensions != nil {
+		ids := make([]uuid.UUID, 0, len(data))
+		for _, a := range assignments {
+			if a.EndTime != nil {
+				ids = append(ids, a.ID)
+			}
+		}
+		var err error
+		if until, err = s.extensions.ApprovedExtensionUntilByAssignment(ctx, actorID, ids); err != nil {
+			return err
+		}
+	}
+	for i := range data {
+		d := &data[i]
+		d.EffectiveEndTime = d.EndTime
+		var approved *time.Time
+		if t, ok := until[assignments[i].ID]; ok {
+			approved = &t
+		}
+		if ext := PersonalExtension(assignments[i].EndTime, approved); ext != nil {
+			t := ext.Format(time.RFC3339)
+			d.EffectiveEndTime, d.ExtensionUntil, d.HasExtension = &t, &t, true
+		}
+	}
+	return nil
 }
 
 func toMySubmissionDTO(sub repository.MySubmissionSummary) *dto.MySubmissionDTO {
