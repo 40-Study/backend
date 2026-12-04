@@ -2231,6 +2231,49 @@ dấu, lần quét sau thử lại.
 
 ---
 
+### 24. Bảng công giảng viên của tổ chức (ORG_OWNER, 05/12/2026)
+
+Mọi route nằm dưới `/api/organizations/:organization_id/...`, cần đăng nhập. Id (`:organization_id`, `:id`) sai định dạng: `400
+ERR_INVALID_ID`; body JSON hỏng: `400 ERR_INVALID_BODY`. Quyền kiểm hai lớp: `RequireOrgAnyPermission` ở router (org role active
+trong **đúng tổ chức trên URL** và đó là tổ chức đang chọn trong token, hoặc quản trị hệ thống) và `orgAllows` ở service (không
+bao giờ tính system role; tổ chức xoá mềm / đình chỉ không cấp quyền nào). Không đủ quyền: `403 ORG_FORBIDDEN`. Tổ chức hết hạn
+phí sàn là **chỉ đọc**: mọi thao tác ghi `403 PLATFORM_FEE_EXPIRED`.
+
+Hai bảng mới: `org_timesheets` (`id, organization_id, teacher_id, month date (ngày đầu tháng), sessions_count,
+substitute_sessions, taught_minutes, attendance_sessions, live_sessions, live_minutes, status, confirmed_at, approved_at,
+approved_by, ...`; unique `(organization_id, teacher_id, month)`) và `org_timesheet_months` (một dòng cho mỗi tháng đã khoá:
+`organization_id, month, locked_at, locked_by`). `status` đi `draft -> confirmed -> approved`. Tháng trên URL là `YYYY-MM`
+(sai định dạng: `400 TIMESHEET_BAD_MONTH`).
+
+Số liệu được **sinh** từ dữ liệu có sẵn, không nhập tay, chỉ cho lớp thuộc tổ chức:
+- Buổi tính công (`class_sessions`): chưa huỷ và (đã `completed` hoặc đã quá giờ kết thúc theo Asia/Ho_Chi_Minh; cột `status`
+  không tự cập nhật nên không dựa riêng vào nó). Tháng lấy theo ngày buổi học.
+- Người được tính công là người dạy thật: `COALESCE(substitute_teacher_id, giảng viên chính của lớp)`. Buổi dạy thay tính cho
+  người dạy thay, **không** tính cho giảng viên gốc; `substitute_sessions` đếm các buổi như vậy (đã nằm trong `sessions_count`).
+- `taught_minutes`: tổng phút theo giờ buổi học. `attendance_sessions`: số buổi đã có điểm danh (`session_attendances`).
+- `live_sessions` / `live_minutes`: livestream (`livestream_sessions`) đã kết thúc do người đó host, tháng theo `started_at`.
+
+| Method | Path | Quyền | Mô tả |
+|--------|------|-------|-------|
+| GET | `/timesheets/:month` | `ORG_TIMESHEETS_VIEW` hoặc `ORG_TIMESHEETS_APPROVE` | `{month, locked, locked_at?, items[]}`; chưa sinh thì `items` rỗng |
+| GET | `/timesheets/:month/teachers/:teacherId/sessions` | như trên | Các buổi cấu thành bảng công của một giảng viên (đối chiếu số liệu) |
+| POST | `/timesheets/:month/generate` | `ORG_TIMESHEETS_APPROVE` | Sinh / sinh lại cả tháng. Idempotent: dữ liệu không đổi thì không ghi gì; dữ liệu đổi thì số liệu cập nhật và dòng về `draft`. Không sinh tháng chưa tới (`400 TIMESHEET_FUTURE_MONTH`) |
+| POST | `/timesheets/:month/teachers/:teacherId/approve` | `ORG_TIMESHEETS_APPROVE` | Duyệt dòng đã xác nhận. Tính lại ngay trước khi duyệt: số liệu đã đổi so với lúc giảng viên xác nhận thì dòng về `draft` và `409 TIMESHEET_CHANGED`. Chưa xác nhận: `409 TIMESHEET_NOT_CONFIRMED` |
+| POST | `/timesheets/:month/lock` | `ORG_TIMESHEETS_APPROVE` | Khoá tháng đã kết thúc (`409 TIMESHEET_MONTH_NOT_ENDED` nếu chưa hết tháng): sinh lại lần cuối, duyệt nốt các dòng còn lại, ghi khoá. Khoá lại tháng đã khoá không đổi gì |
+| GET | `/timesheets/me/:month` | chỉ cần đăng nhập | `{month, locked, timesheet, sessions[]}` của CHÍNH người gọi (tính tại chỗ nếu chưa sinh, `persisted=false`) |
+| POST | `/timesheets/me/:month/confirm` | chỉ cần đăng nhập | Giảng viên xác nhận bảng công của chính mình (`draft -> confirmed`). Đã duyệt: `409 TIMESHEET_APPROVED` |
+
+- **Tháng đã khoá bất biến**: sinh lại, xác nhận, duyệt đều `409 TIMESHEET_LOCKED`.
+- Phía giảng viên (`/me/...`) không đòi quyền tổ chức; người gọi luôn là chủ dòng (không nhận `teacher_id` từ client), nên người
+  dạy thay không phải thành viên vẫn xác nhận được phần mình dạy. Tổ chức không còn hoạt động: `403 ORG_FORBIDDEN`.
+- Mọi thao tác ghi cùng (tổ chức, tháng) nối đuôi nhau bằng `pg_advisory_xact_lock`, nên sinh / xác nhận / duyệt / khoá song song không lẫn nhau.
+- Vai mặc định: `ORG_OWNER`, `ORG_ADMIN` xem + duyệt + khoá; `ORG_ACADEMIC`, `ORG_ACCOUNTANT` chỉ xem; `ORG_TEACHER` không có quyền
+  tổ chức nhưng xác nhận bảng của mình.
+- Nhật ký tổ chức ghi thêm `timesheet.submit` (giảng viên xác nhận, `target_type = organization`) và `timesheet.approve`
+  (duyệt từng giảng viên: `target_type = user`; khoá tháng: `target_type = organization`, metadata `scope = month_lock`).
+
+---
+
 ## Thay đổi hợp đồng QA3 (2026-11-04)
 
 ### Chính sách mật khẩu mới (P-04)

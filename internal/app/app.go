@@ -351,6 +351,7 @@ func New() (*App, error) {
 	registerQA2BE3Routes(fiberApp, resources, repos, services, handlers, permChecker)
 	// Discord #9 tài liệu đính kèm bài học - xem lesson_attachment_routes.go.
 	registerLessonAttachmentRoutes(fiberApp, resources, services, permChecker)
+	registerOrgTimesheetRoutes(fiberApp, resources, repos, services, permChecker)
 	// Tệp đính kèm tin nhắn (POST /api/attachments/upload + gắn khi gửi tin) - xem message_attachment_routes.go.
 	registerMessageAttachmentRoutes(fiberApp, resources, services)
 	// Phí sàn theo kỳ: /platform-fee/*, /admin/platform-fee/* và job kỳ - xem platform_fee_routes.go.
