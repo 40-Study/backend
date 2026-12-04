@@ -153,7 +153,7 @@ func TestAssignmentManageReview_OrgOwnerWritesAndOrgScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, err := e.svc.ListAssignments(ctx, orgOwner.ID, TeacherAssignmentQuery{Scope: scope})
-	if err != nil || list.Total != 1 || list.Items[0].ID != a.ID {
+	if err != nil || list.Total != 1 || list.Items[0].ID != a.ID || !list.Items[0].CanWrite {
 		t.Fatalf("danh sách scope=org: %+v err=%v", list, err)
 	}
 	// Bài cá nhân của chủ tổ chức (không có) không lẫn vào, bài tổ chức B không lộ.

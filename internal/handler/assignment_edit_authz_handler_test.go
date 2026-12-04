@@ -147,6 +147,9 @@ func TestAssignmentEditAuthz_Validation(t *testing.T) {
 		{"PUT", "/assignments/" + id + "/testcases/" + uuid.NewString(), `{"input":""}`, "input"},
 		{"PUT", "/assignments/" + id + "/testcases/" + uuid.NewString(), `{"expected_output":""}`, "expected_output"},
 		{"PUT", "/assignments/" + id + "/testcases/" + uuid.NewString(), `{"display_order":-1}`, "display_order"},
+		{"POST", "/assignments/" + id + "/testcases", `{"input":"","expected_output":"1"}`, "input"},
+		{"POST", "/assignments/" + id + "/testcases", `{"input":"1"}`, "expected_output"},
+		{"POST", "/assignments/" + id + "/testcases/import", `{"test_cases":[]}`, "test_cases"},
 	}
 	for _, c := range cases {
 		svc := &s3AssignmentSvc{}

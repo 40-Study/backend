@@ -59,7 +59,7 @@ func TestAssignmentEdit_OrgOwnerEditsWholeGroup(t *testing.T) {
 	}
 
 	// Lớp đối tác hết hạn phí sàn: chủ tổ chức 403 PLATFORM_FEE_EXPIRED; giảng viên quản lý bài trực tiếp không bị nhánh này.
-	locked := WithPartnerGate(ctx, manageLockGate{classes: map[uuid.UUID]bool{e.class.ID: true, e.otherClass.ID: true}})
+	locked := WithPartnerGate(ctx, manageLockGate{db: e.f.db, classes: map[uuid.UUID]bool{e.class.ID: true, e.otherClass.ID: true}})
 	if err := e.svc.AuthorizeEdit(locked, a.ID, orgOwner.ID, false); !errors.Is(err, ErrPartnerFeeExpiredManage) {
 		t.Fatalf("chủ tổ chức khi khoá: err=%v", err)
 	}
@@ -68,6 +68,13 @@ func TestAssignmentEdit_OrgOwnerEditsWholeGroup(t *testing.T) {
 	}
 	if err := e.svc.AuthorizeEdit(locked, a.ID, e.owner.ID, false); err != nil {
 		t.Fatalf("giảng viên quản lý bài: %v", err)
+	}
+	// Người không có quyền trên bài ở lớp đang khoá: 404 như bài không xem được (không lộ bài tồn tại / đang khoá).
+	if err := e.svc.AuthorizeEdit(locked, a.ID, e.s1.ID, false); !errors.Is(err, errManageAssignmentNotFound) {
+		t.Fatalf("học viên khi lớp khoá: err=%v, muốn 404", err)
+	}
+	if err := e.svc.AuthorizeEdit(locked, a.ID, e.stranger.ID, false); !errors.Is(err, errManageAssignmentNotFound) {
+		t.Fatalf("người lạ khi lớp khoá: err=%v, muốn 404", err)
 	}
 
 	// Huỷ công bố + xoá (chưa có bài nộp) qua chủ tổ chức.
@@ -125,14 +132,8 @@ func TestAssignmentEdit_UpdateValidationAndTestCaseRegrade(t *testing.T) {
 	_, err = e.assignments.UpdateTestCase(ctx, a.ID, uuid.New(), dto.UpdateTestCaseDTO{ExpectedOutput: &x})
 	wantCode(t, err, "ERR_NOT_FOUND")
 
-	// Đổi chỉ is_hidden: không chấm lại.
 	sub := e.submission(t, a, e.s1, model.VerdictAccepted, 2, 2, 100, now.Add(-time.Hour))
 	tests, _ := repository.NewTestCaseRepository(e.f.db).GetByAssignment(ctx, a.ID)
-	hidden := true
-	if _, err := e.assignments.UpdateTestCase(ctx, a.ID, tests[0].ID, dto.UpdateTestCaseDTO{IsHidden: &hidden}); err != nil {
-		t.Fatal(err)
-	}
-	e.svc.waitRegrade()
 	load := func() model.Submission {
 		var s model.Submission
 		if err := e.f.db.First(&s, "id = ?", sub.ID).Error; err != nil {
@@ -140,13 +141,46 @@ func TestAssignmentEdit_UpdateValidationAndTestCaseRegrade(t *testing.T) {
 		}
 		return s
 	}
-	if s := load(); s.Verdict != model.VerdictAccepted || s.RegradeRequestedAt != nil {
-		t.Fatalf("đổi is_hidden mà bị chấm lại: verdict=%s mark=%v", s.Verdict, s.RegradeRequestedAt)
+	// Máy chấm "sập" để dấu chấm lại được giữ: thấy rõ thao tác nào có đánh dấu.
+	setJudgeFail := func(err error) {
+		e.judge.mu.Lock()
+		e.judge.fail = err
+		e.judge.mu.Unlock()
 	}
-	var tc model.TestCase
-	e.f.db.First(&tc, "id = ?", tests[0].ID)
-	if !tc.IsHidden || tc.ExpectedOutput != tests[0].ExpectedOutput {
-		t.Fatalf("test case sau khi đổi is_hidden: %+v", tc)
+	setJudgeFail(errors.New("connection refused"))
+
+	// Chỉ đổi display_order: không chấm lại; trả dòng mới (updated_at mới).
+	order := 7
+	got, err := e.assignments.UpdateTestCase(ctx, a.ID, tests[0].ID, dto.UpdateTestCaseDTO{DisplayOrder: &order})
+	if err != nil || got.DisplayOrder != 7 || !got.UpdatedAt.After(tests[0].UpdatedAt) {
+		t.Fatalf("đổi display_order: %+v err=%v (updated_at cũ %v)", got, err, tests[0].UpdatedAt)
+	}
+	e.svc.waitRegrade()
+	if s := load(); s.RegradeRequestedAt != nil {
+		t.Fatalf("đổi display_order mà bị đánh dấu chấm lại: %v", s.RegradeRequestedAt)
+	}
+
+	// Đổi is_hidden: chấm lại (làm mới test_results của bài nộp cũ theo trạng thái ẩn mới).
+	hidden := true
+	if got, err := e.assignments.UpdateTestCase(ctx, a.ID, tests[0].ID, dto.UpdateTestCaseDTO{IsHidden: &hidden}); err != nil || !got.IsHidden {
+		t.Fatalf("đổi is_hidden: %+v err=%v", got, err)
+	}
+	e.svc.waitRegrade()
+	if s := load(); s.RegradeRequestedAt == nil || s.Verdict != model.VerdictAccepted {
+		t.Fatalf("đổi is_hidden phải đánh dấu chấm lại: verdict=%s mark=%v", s.Verdict, s.RegradeRequestedAt)
+	}
+	setJudgeFail(nil)
+	if err := e.svc.RunRegradeSweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.waitRegrade()
+	if s := load(); s.RegradeRequestedAt != nil || s.Verdict != model.VerdictAccepted {
+		t.Fatalf("sweep sau khi máy chấm hồi phục: verdict=%s mark=%v", s.Verdict, s.RegradeRequestedAt)
+	}
+
+	// UpdateContent không ghi được dòng nào (test case bị xoá giữa chừng) -> nil, service trả 404.
+	if row, err := repository.NewTestCaseRepository(e.f.db).UpdateContent(ctx, &model.TestCase{BaseModel: model.BaseModel{ID: uuid.New()}, AssignmentID: a.ID, Input: "1", ExpectedOutput: "1"}); err != nil || row != nil {
+		t.Fatalf("UpdateContent test case không tồn tại: %+v err=%v", row, err)
 	}
 
 	// Đổi expected_output: cùng hook chấm lại như thêm/xoá — bài nộp mới nhất trượt test này.
@@ -156,5 +190,64 @@ func TestAssignmentEdit_UpdateValidationAndTestCaseRegrade(t *testing.T) {
 	e.svc.waitRegrade()
 	if s := load(); s.Verdict != model.VerdictWrongAnswer || s.TestCasesPassed != 1 || s.TotalTestCases != 2 || s.RegradeRequestedAt != nil {
 		t.Fatalf("sau khi đổi expected_output: verdict=%s %d/%d mark=%v", s.Verdict, s.TestCasesPassed, s.TotalTestCases, s.RegradeRequestedAt)
+	}
+}
+
+// Tạo bài: thời điểm sai RFC3339 -> ERR_INVALID_TIME (trước đây bỏ qua im lặng); start >= end -> ERR_INVALID_TIME_RANGE;
+// chuỗi rỗng = không gửi. Sửa bài: chỉ xét start < end khi start/end THỰC SỰ đổi (dòng cũ lệch vẫn sửa được tiêu đề).
+func TestAssignmentEdit_CreateTimesAndUnchangedRange(t *testing.T) {
+	e := newManageEnv(t)
+	ctx := context.Background()
+	now := time.Now()
+	sp := func(s string) *string { return &s }
+	base := func() dto.CreateAssignmentDTO {
+		return dto.CreateAssignmentDTO{ClassID: e.class.ID.String(), Type: "homework", Title: "Bài tạo", Description: "d",
+			Difficulty: "easy", Language: []string{"text"}}
+	}
+
+	req := base()
+	req.EndTime = sp("ngày mai")
+	_, err := e.assignments.Create(ctx, e.owner.ID, false, req)
+	wantCode(t, err, "ERR_INVALID_TIME")
+	req = base()
+	req.StartTime = sp("2026-12-05 08:00")
+	_, err = e.assignments.Create(ctx, e.owner.ID, false, req)
+	wantCode(t, err, "ERR_INVALID_TIME")
+	req = base()
+	req.StartTime, req.EndTime = sp(now.Add(48*time.Hour).Format(time.RFC3339)), sp(now.Add(24*time.Hour).Format(time.RFC3339))
+	_, err = e.assignments.Create(ctx, e.owner.ID, false, req)
+	wantCode(t, err, "ERR_INVALID_TIME_RANGE")
+
+	// Hợp lệ: cả định dạng của web (toISOString, có mili giây, Z) và mobile; start rỗng = không gửi.
+	req = base()
+	req.StartTime, req.EndTime = sp(""), sp(now.Add(24*time.Hour).UTC().Format("2006-01-02T15:04:05.000Z"))
+	created, err := e.assignments.Create(ctx, e.owner.ID, false, req)
+	if err != nil || created.StartTime != nil || created.EndTime == nil {
+		t.Fatalf("tạo bài hợp lệ: %+v err=%v", created, err)
+	}
+
+	// Dòng cũ lệch (start sau end): sửa tiêu đề, hoặc gửi lại đúng start/end cũ, vẫn được; đổi end thì bị xét.
+	start, end := now.Add(72*time.Hour), now.Add(48*time.Hour)
+	legacy := e.assignment(t, model.Assignment{StartTime: &start, EndTime: &end})
+	title := "Sửa tiêu đề bài cũ"
+	if _, err := e.assignments.Update(ctx, legacy.ID, dto.UpdateAssignmentDTO{Title: &title}); err != nil {
+		t.Fatalf("sửa tiêu đề dòng lệch: %v", err)
+	}
+	if _, err := e.assignments.Update(ctx, legacy.ID, dto.UpdateAssignmentDTO{Title: &title,
+		StartTime: sp(start.Format(time.RFC3339)), EndTime: sp(end.Format(time.RFC3339))}); err != nil {
+		t.Fatalf("gửi lại start/end cũ: %v", err)
+	}
+	_, err = e.assignments.Update(ctx, legacy.ID, dto.UpdateAssignmentDTO{EndTime: sp(now.Add(60 * time.Hour).Format(time.RFC3339))})
+	wantCode(t, err, "ERR_INVALID_TIME_RANGE")
+
+	// can_write trên danh sách: phạm vi cá nhân = bài mình quản lý -> true.
+	list, err := e.svc.ListAssignments(ctx, e.owner.ID, TeacherAssignmentQuery{PageSize: 100})
+	if err != nil || len(list.Items) == 0 {
+		t.Fatalf("danh sách: %+v err=%v", list, err)
+	}
+	for _, it := range list.Items {
+		if !it.CanWrite {
+			t.Errorf("bài %s: can_write=false ở phạm vi cá nhân", it.ID)
+		}
 	}
 }

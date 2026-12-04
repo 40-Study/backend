@@ -10,22 +10,28 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
 )
 
-// manageLockGate: cổng phí sàn giả khoá đúng các lớp / tổ chức cho trước.
+// manageLockGate: cổng phí sàn giả khoá đúng các lớp / tổ chức cho trước. AssignmentLocked nhất quán với ClassLocked như
+// PlatformFeeLock thật: bài bị khoá khi lớp của bài (class_id, hoặc lớp của phiên live) bị khoá — tra lớp qua db.
 type manageLockGate struct {
+	db      *gorm.DB
 	classes map[uuid.UUID]bool
 	orgs    map[uuid.UUID]bool
 }
 
 func (g manageLockGate) CourseLocked(context.Context, uuid.UUID) bool     { return false }
 func (g manageLockGate) ClassLocked(_ context.Context, id uuid.UUID) bool { return g.classes[id] }
-func (g manageLockGate) AssignmentLocked(context.Context, uuid.UUID) bool { return false }
-func (g manageLockGate) SessionLocked(context.Context, uuid.UUID) bool    { return false }
-func (g manageLockGate) TeacherLocked(context.Context, uuid.UUID) bool    { return false }
+func (g manageLockGate) AssignmentLocked(ctx context.Context, id uuid.UUID) bool {
+	classID, err := repository.NewAssignmentManageRepository(g.db).AssignmentClassID(ctx, id)
+	return err == nil && classID != nil && g.classes[*classID]
+}
+func (g manageLockGate) SessionLocked(context.Context, uuid.UUID) bool { return false }
+func (g manageLockGate) TeacherLocked(context.Context, uuid.UUID) bool { return false }
 func (g manageLockGate) LearnerCourseLocked(context.Context, uuid.UUID, uuid.UUID) bool {
 	return false
 }
@@ -57,6 +63,7 @@ func TestAssignmentManagePartnerLock_OrgOwnerPaths(t *testing.T) {
 
 	// Tổ chức A và mọi lớp (kể cả lớp của tổ chức B) đang khoá.
 	locked := WithPartnerGate(context.Background(), manageLockGate{
+		db:      e.f.db,
 		classes: map[uuid.UUID]bool{e.class.ID: true, e.class2.ID: true, e.otherClass.ID: true},
 		orgs:    map[uuid.UUID]bool{orgA: true, orgB: true},
 	})
@@ -89,13 +96,13 @@ func TestAssignmentManagePartnerLock_OrgOwnerPaths(t *testing.T) {
 	}
 
 	// Nhân bản: bài gốc mở, lớp đích (tổ chức A) bị khoá, quyền đích đến từ vai chủ tổ chức -> 403.
-	targetOnly := WithPartnerGate(context.Background(), manageLockGate{classes: map[uuid.UUID]bool{e.class2.ID: true}})
+	targetOnly := WithPartnerGate(context.Background(), manageLockGate{db: e.f.db, classes: map[uuid.UUID]bool{e.class2.ID: true}})
 	if _, err := e.svc.Duplicate(targetOnly, a.ID, orgOwner.ID, false, dto.DuplicateAssignmentDTO{ClassID: e.class2.ID.String()}); !errors.Is(err, ErrPartnerFeeExpiredManage) {
 		t.Fatalf("nhân bản sang lớp khoá qua vai chủ tổ chức: err=%v", err)
 	}
 
 	// Hết khoá: cùng thao tác chạy bình thường.
-	open := WithPartnerGate(context.Background(), manageLockGate{})
+	open := WithPartnerGate(context.Background(), manageLockGate{db: e.f.db})
 	if _, err := e.svc.Remind(open, a.ID, orgOwner.ID, false, dto.RemindAssignmentDTO{}); err != nil {
 		t.Fatalf("chủ tổ chức nhắc nộp khi hết khoá: %v", err)
 	}
