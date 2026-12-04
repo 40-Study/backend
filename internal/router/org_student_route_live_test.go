@@ -62,7 +62,7 @@ func newOrgStudentRouteEnv(t *testing.T) *orgStudentRouteEnv {
 	uorRepo := repository.NewUserOrganizationRoleRepository(e.db)
 	pc := middleware.NewPermissionChecker(repository.NewUserSystemRoleRepository(e.db), repository.NewSystemRoleRepository(e.db), uorRepo, repository.NewRoleRepository(e.db))
 	insight := service.NewStudentInsightService(e.db, repository.NewClassRepository(e.db), repository.NewCourseRepository(e.db), pc, nil)
-	SetupOrgStudentRoutes(e.app.Group("/api"), e.cfg, handler.NewOrgStudentHandler(service.NewOrgStudentService(insight)), e.rdb, pc)
+	SetupOrgStudentRoutes(e.app.Group("/api"), e.cfg, handler.NewOrgStudentHandler(service.NewOrgStudentService(insight)), handler.NewStudentInsightHandler(insight), e.rdb, pc)
 	return e
 }
 
@@ -101,5 +101,46 @@ func TestOrgStudentRoutes_Directory(t *testing.T) {
 	}
 	if status, _ := e.do(e.toks["owner"], "GET", "/api/organizations/not-a-uuid/students", ""); status != fiber.StatusBadRequest {
 		t.Errorf("id tổ chức sai: %d, muốn 400", status)
+	}
+}
+
+func TestOrgStudentRoutes_Profile(t *testing.T) {
+	e := newOrgStudentRouteEnv(t)
+	base := "/api/organizations/" + e.orgA.ID.String()
+	profile := base + "/students/" + e.student.ID.String()
+
+	for _, who := range []string{"owner", "admin", "academic"} {
+		if status, raw := e.do(e.toks[who], "GET", profile, ""); status != fiber.StatusOK || !strings.Contains(raw, "\"fees_visible\"") || strings.Contains(raw, "\"streak\"") {
+			t.Errorf("%s đọc hồ sơ: %d %s, muốn 200 có fees_visible và không có streak", who, status, raw)
+		}
+		for _, tab := range []string{"assignments", "attendance", "grades", "progress", "ai-evaluations"} {
+			if status, raw := e.do(e.toks[who], "GET", base+"/student-insights/"+e.student.ID.String()+"/"+tab, ""); status != fiber.StatusOK {
+				t.Errorf("%s đọc tab %s: %d %s, muốn 200", who, tab, status, raw)
+			}
+		}
+		// Lớp của tổ chức B qua tab: 404, không dò được.
+		if status, _ := e.do(e.toks[who], "GET", base+"/student-insights/"+e.student.ID.String()+"/grades?class_id="+e.classB.ID.String(), ""); status != fiber.StatusNotFound {
+			t.Errorf("%s tab với lớp tổ chức B: %d, muốn 404", who, status)
+		}
+	}
+	for _, who := range []string{"accountant", "org-teacher", "org-student", "outsider", "owner-b", "owner-a-wrong-active"} {
+		if status, _ := e.do(e.toks[who], "GET", profile, ""); status != fiber.StatusForbidden {
+			t.Errorf("%s đọc hồ sơ: %d, muốn 403", who, status)
+		}
+		if status, _ := e.do(e.toks[who], "GET", base+"/student-insights/"+e.student.ID.String()+"/grades", ""); status != fiber.StatusForbidden {
+			t.Errorf("%s đọc tab điểm: %d, muốn 403", who, status)
+		}
+	}
+	// Học viên ngoài tổ chức A: 404; id sai: 400.
+	other := e.user("not-in-a")
+	if status, _ := e.do(e.toks["owner"], "GET", base+"/students/"+other.ID.String(), ""); status != fiber.StatusNotFound {
+		t.Errorf("học viên ngoài tổ chức: %d, muốn 404", status)
+	}
+	if status, _ := e.do(e.toks["owner"], "GET", base+"/students/xyz", ""); status != fiber.StatusBadRequest {
+		t.Errorf("id học viên sai: %d, muốn 400", status)
+	}
+	// /students/classes vẫn là route danh sách lớp, không bị :studentId nuốt.
+	if status, raw := e.do(e.toks["owner"], "GET", base+"/students/classes", ""); status != fiber.StatusOK || !strings.Contains(raw, "Lớp A") {
+		t.Errorf("/students/classes: %d %s", status, raw)
 	}
 }

@@ -3409,6 +3409,39 @@ ghi danh khoá.
 
 `data`: `[ { "id", "name" } ]` (lớp `active` và `archived` của tổ chức).
 
+#### `GET /organizations/:organization_id/students/:studentId` — hồ sơ tổng quan (ORG-2.2)
+
+Học viên phải thuộc danh bạ của tổ chức (như `GET /students`), không thì `404 ERR_NOT_FOUND`. Chỉ dữ liệu phát sinh trong tổ chức:
+
+- `classes`: lớp của tổ chức (kể cả lưu trữ) mà học viên đang học, kèm chỉ số (chuyên cần, tỉ lệ nộp, điểm TB), mức cảnh báo và
+  cảnh báo đang mở — cùng DTO với `GET /teachers/me/student-insights/:studentId`. Lớp cá nhân của giảng viên, lớp của tổ chức khác
+  không bao giờ có mặt (kể cả khi người gọi vừa là chủ tổ chức vừa dạy lớp cá nhân đó).
+- `courses`: ghi danh khoá thuộc tổ chức (`courses.organization_id`) kèm tiến độ.
+- `parents` / `has_parent`: phụ huynh có liên kết `active`.
+- `fees_visible` / `fees`: đơn hàng (`orders`) có mục thuộc tổ chức (`order_items.class_id` là lớp của tổ chức, hoặc khoá của tổ chức).
+  Mỗi đơn chỉ liệt kê và cộng `amount` các mục của tổ chức; mục khoá cá nhân / tổ chức khác trong cùng đơn không hiện. `total_paid` =
+  tổng `amount` đơn `completed`. Chỉ trả khi người gọi có `ORG_FINANCE_VIEW` hoặc `ORG_STUDENTS_MANAGE`; không thì `fees_visible=false`,
+  `fees=null`. Tối đa 200 mục mới nhất.
+- Không có chuỗi ngày học (`streak`): đó là hoạt động toàn nền tảng, không phát sinh trong tổ chức.
+
+```json
+{ "student": { "id": "…", "name": "…", "user_name": "…" }, "is_member": true, "joined_at": "…",
+  "classes": [ { "class": {…}, "class_status": "active", "enrolled_at": "…", "metrics": {…}, "alert_level": "medium", "open_alerts": [] } ],
+  "courses": [ { "course_id": "…", "course_title": "…", "progress_percentage": 40, "completed_lessons": 4, "total_lessons": 10, "enrolled_at": "…" } ],
+  "parents": [ { "id": "…", "name": "…", "relationship": "parent" } ], "has_parent": true,
+  "fees_visible": true,
+  "fees": { "orders": [ { "id": "…", "order_number": "ORD-…", "status": "completed", "currency": "VND", "amount": 100000,
+      "paid_at": "…", "created_at": "…", "items": [ { "course_id": "…", "course_title": "…", "class_id": "…", "class_name": "…", "final_price": 100000 } ] } ],
+    "total_paid": 100000 } }
+```
+
+#### Tab chi tiết: `GET /organizations/:organization_id/student-insights/:studentId/{assignments|attendance|grades|progress|ai-evaluations}`
+
+Cùng handler, query (`class_id`, `page`, `page_size`) và response với `GET /teachers/me/student-insights/:studentId/...`, nhưng chỉ xét lớp
+của tổ chức. `class_id` ngoài tổ chức, học viên không học lớp nào của tổ chức, hoặc người gọi không có quyền: `404`. Đánh giá AI chỉ
+lấy buổi của lớp (bỏ bài video theo khoá không gắn lớp). Học viên chỉ là thành viên / chỉ ghi danh khoá (chưa học lớp) nhận `404` ở các tab
+này; web chỉ hiện tab khi tổng quan có lớp.
+
 ---
 
 ## Phân tích tính năng còn thiếu
