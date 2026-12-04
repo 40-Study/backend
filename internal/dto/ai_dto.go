@@ -16,6 +16,15 @@ type AIChatRequest struct {
 	Page *AIChatPage `json:"page,omitempty"`
 	// Attachments: đối tượng người dùng gắn vào câu hỏi, tối đa 5. Backend kiểm quyền từng cái, cái không hợp lệ bị bỏ.
 	Attachments []AIChatAttachment `json:"attachments,omitempty"`
+	// History: các lượt gần nhất của phiên này do SERVER đọc từ ai_chat_turns (json:"-": client không gửi được, nên không ai giả
+	// được lượt "assistant" để lái model). Chỉ dùng để nạp lại phiên khi phía AI chưa có lịch sử; phiên đã có thì bị bỏ qua.
+	History []AIChatTurn `json:"-"`
+}
+
+// AIChatTurn.Role: user | assistant.
+type AIChatTurn struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
 }
 
 // AIChatPage.Kind: home | course | lesson | video | live_session | schedule | parent | parent_child | teacher |

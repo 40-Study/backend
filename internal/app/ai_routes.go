@@ -44,6 +44,7 @@ func registerAIRoutes(fiberApp *fiber.App, res *Resources, services *Services, p
 	tools := newAIPlatformToolService(res, services)
 	tools.SetTeacherManage(newAITeacherManageDeps(res, services, permChecker))
 	svc.SetPlatformTools(tools)
+	svc.SetChatHistory(repository.NewAIChatTurnRepository(res.DB)) // lịch sử chat do server giữ, nạp lại phiên cho harness
 	router.SetupAIPlatformToolRoutes(fiberApp.Group("/api"), handler.NewAIPlatformToolHandler(tools))
 	router.SetupAIRoutes(fiberApp.Group("/api"), res.Config, handler.NewAIHandler(svc, permChecker), res.Redis, permChecker)
 	return closeAI
