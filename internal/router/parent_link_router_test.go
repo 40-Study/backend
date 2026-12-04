@@ -72,7 +72,7 @@ func TestParentLinkRoutes_CreateRequestRateLimitedPerIPAcrossAccounts(t *testing
 	}
 
 	// Mỗi lượt dùng một tài khoản MỚI: hạn mức theo tài khoản không bao giờ chạm, chỉ IP chặn.
-	body := `{"student_email":"hs@40study.test","relationship":"parent"}`
+	body := `{"student_email":"hs@40study.test","relationship":"parent","student_date_of_birth":"2011-05-20"}`
 	for i := 0; i < parentLinkIPMaxPerHour; i++ {
 		if code := do("POST", "/api/family/link-requests", token(), body); code != fiber.StatusCreated {
 			t.Fatalf("lượt %d = %d, muốn 201", i+1, code)
