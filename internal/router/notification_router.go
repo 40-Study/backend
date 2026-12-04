@@ -17,6 +17,9 @@ func SetupNotificationRoutes(api fiber.Router, cfg *config.Config, h *handler.No
 	notifications.Get("/settings", h.GetSettings)
 	notifications.Put("/settings", h.UpdateSettings)
 	notifications.Patch("/read-all", h.MarkAllAsRead)
+	// Token FCM của thiết bị: phải khai báo trước "/:id" để DELETE /devices không bị hiểu là xoá thông báo id "devices".
+	notifications.Post("/devices", h.RegisterDevice)
+	notifications.Delete("/devices", h.UnregisterDevice)
 	notifications.Patch("/:id/read", h.MarkAsRead)
 	notifications.Delete("/:id", h.DeleteNotification)
 	// S5: gửi thông báo tới user_ids TUỲ Ý (giả mạo, spam) trước đây chỉ cần đăng nhập. Chưa có luồng nào của web gọi;
