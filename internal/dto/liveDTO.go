@@ -18,6 +18,9 @@ type JoinTokenDTO struct {
 	CanSubscribe   *bool  `json:"can_subscribe"`
 	CanPublishData *bool  `json:"can_publish_data"`
 	IsHost         bool   `json:"is_host"` // grants room admin permissions
+	// CanPublishSources: giới hạn nguồn được publish khi CanPublish=true ("camera", "microphone", "screen_share",
+	// "screen_share_audio"). Rỗng = không giới hạn (giáo viên/host).
+	CanPublishSources []string `json:"can_publish_sources,omitempty"`
 	// ValidFor: thời hạn token; 0 = mặc định 4 giờ. Buổi có lịch truyền thời gian còn tới mốc đóng phòng để token cũ
 	// không dùng được (không tạo lại được phòng) sau khi buổi đã đóng.
 	ValidFor time.Duration `json:"-"`

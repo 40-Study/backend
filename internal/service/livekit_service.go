@@ -27,6 +27,7 @@ type LivekitServiceInterface interface {
 	GetParticipant(ctx context.Context, roomName, identity string) (*livekit.ParticipantInfo, error)
 	RemoveParticipant(ctx context.Context, roomName, identity string) error
 	UpdateParticipant(ctx context.Context, roomName, identity string, req dto.UpdateParticipantDTO) (*livekit.ParticipantInfo, error)
+	MutePublishedTrack(ctx context.Context, roomName, identity, trackSid string, muted bool) (*livekit.TrackInfo, error)
 	SendData(ctx context.Context, roomName string, req dto.SendDataDTO) error
 }
 
@@ -166,6 +167,11 @@ func (s *LivekitService) CreateJoinToken(ctx context.Context, roomName string, r
 		CanSubscribe:   &canSubscribe,
 		CanPublishData: &canPublishData,
 	}
+	// Giới hạn nguồn publish (vd học sinh chỉ mic + camera; chia sẻ màn hình phải được duyệt riêng qua
+	// UpdateParticipant). Rỗng = không giới hạn nguồn (giáo viên/host).
+	if len(req.CanPublishSources) > 0 {
+		grant.SetCanPublishSources(trackSourcesFromStrings(req.CanPublishSources))
+	}
 	if req.IsHost {
 		grant.RoomAdmin = true
 		grant.RoomCreate = true
@@ -267,6 +273,21 @@ func buildUpdateParticipantRequest(roomName, identity string, req dto.UpdatePart
 // UpdateParticipant updates a participant's permissions or metadata.
 func (s *LivekitService) UpdateParticipant(ctx context.Context, roomName, identity string, req dto.UpdateParticipantDTO) (*livekit.ParticipantInfo, error) {
 	return s.client().UpdateParticipant(ctx, buildUpdateParticipantRequest(roomName, identity, req))
+}
+
+// MutePublishedTrack tắt (hoặc bật) một track đã publish của participant từ phía server. Chỉ tắt track hiện tại,
+// không thu quyền publish: người bị tắt vẫn tự bật lại được (LiveKit chỉ cho server BẬT lại khi bật enable_remote_unmute).
+func (s *LivekitService) MutePublishedTrack(ctx context.Context, roomName, identity, trackSid string, muted bool) (*livekit.TrackInfo, error) {
+	res, err := s.client().MutePublishedTrack(ctx, &livekit.MuteRoomTrackRequest{
+		Room:     roomName,
+		Identity: identity,
+		TrackSid: trackSid,
+		Muted:    muted,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Track, nil
 }
 
 // trackSourcesFromStrings (D5, issue #58 review vòng 3) chuyển các tên nguồn publish dạng chuỗi

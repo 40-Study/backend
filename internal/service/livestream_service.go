@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -1026,20 +1027,31 @@ func (s *LivestreamService) EnsureSessionManage(ctx context.Context, sessionID, 
 }
 
 // participantGrant (D3, issue #58 review vong 2) tinh 3 quyen LiveKit tu VAI TRO da duoc server
-// suy ra (khong bao gio tu client): giao vien/host/admin duoc publish AV day du; hoc sinh MAC
-// DINH khong publish AV (CanPublish=false) — chi duoc khi host duyet chia se man hinh
-// (StartScreenShare cap rieng qua UpdateParticipant). CanPublishData LUON true, KE CA khi bang
-// trang dang khoa: data channel con cho gio tay, xin chia se man hinh, xin roi lop, chat realtime,
-// bang ghi chu chung (VideoTab.tsx/RoomClient.tsx). Truoc day khoa bang tat CanPublishData cua hoc
-// sinh (D3) nen moi thu do hong im lang. Khoa bang gio chi chan qua metadata phong (client chan ve
-// va bo qua su kien ve cua nguoi khong quan ly) va SaveSnapshot (ErrWhiteboardLocked).
-// whiteboardLocked giu lai trong chu ky de khong doi cac cho goi; khong con anh huong grant.
+// suy ra (khong bao gio tu client). Quyet dinh 05/12 (thay quyet dinh cu o PR #18): MOI nguoi
+// deu CanPublish=true — giao vien/host/admin khong gioi han nguon, hoc sinh tu bat/tat mic +
+// camera nhung nguon bi gioi han boi participantPublishSources (chia se man hinh van phai xin,
+// StartScreenShare cap them qua UpdateParticipant). CanPublishData LUON true, KE CA khi bang
+// trang dang khoa (gio tay, xin chia se, chat... di qua data channel); khoa bang chi chan qua
+// metadata phong va SaveSnapshot. whiteboardLocked giu lai trong chu ky de khong doi cac cho goi.
 func participantGrant(role model.ParticipantRole, whiteboardLocked bool) (canPublish, canSubscribe, canPublishData bool) {
 	isManager := role == model.ParticipantRoleTeacher
-	canPublish = isManager
+	canPublish = true
 	canSubscribe = true
 	canPublishData = true
 	return
+}
+
+// studentPublishSources: nguon hoc sinh duoc tu publish (quyet dinh 05/12). Chia se man hinh
+// (screenShareSources) chi duoc them khi giao vien duyet.
+var studentPublishSources = []string{"microphone", "camera"}
+
+// participantPublishSources: nguon publish ghi vao token theo vai tro. nil = khong gioi han
+// (giao vien/host/admin).
+func participantPublishSources(role model.ParticipantRole) []string {
+	if role == model.ParticipantRoleTeacher {
+		return nil
+	}
+	return append([]string(nil), studentPublishSources...)
 }
 
 func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUID, isAdmin bool, _ dto.JoinLivestreamDTO) (*dto.ParticipantResponseDTO, error) {
@@ -1105,6 +1117,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 
 	roomAdmin := s.hasRoomAdminRights(ctx, session, userID, isAdmin, role)
 	canPublish, canSubscribe, canPublishData := participantGrant(role, session.Settings.WhiteboardLocked)
+	publishSources := participantPublishSources(role)
 	displayName, err := s.participantDisplayName(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -1131,6 +1144,8 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 			CanSubscribe:   ptrBool(canSubscribe),
 			CanPublishData: ptrBool(canPublishData),
 			ValidFor:       tokenTTL,
+			// Hoc sinh: chi mic + camera (quyet dinh 05/12); giao vien: nil = khong gioi han.
+			CanPublishSources: publishSources,
 		})
 		if err != nil {
 			return nil, err
@@ -1167,6 +1182,8 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		CanSubscribe:   ptrBool(canSubscribe),
 		CanPublishData: ptrBool(canPublishData),
 		ValidFor:       tokenTTL,
+		// Hoc sinh: chi mic + camera (quyet dinh 05/12); giao vien: nil = khong gioi han.
+		CanPublishSources: publishSources,
 	})
 	if err != nil {
 		return nil, err
@@ -1241,25 +1258,40 @@ func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UU
 		return errors.New("participant not found")
 	}
 
-	// R2-1 (issue #58 review vong 3): LiveKit THAY THE toan bo Permission moi lan
-	// UpdateParticipant duoc goi voi Permission khac nil — chi truyen mot minh CanPublish se pho
-	// mac CanSubscribe/CanPublishData cho gia tri mac dinh cua livekit_service. Tu tinh lai ca bo
-	// ba theo dung vai tro (participantGrant; khoa bang khong con doi CanPublishData) roi ghi de rieng
-	// CanPublish=false — dung participant.Role da luu trong DB lam phuong an du phong neu
-	// resolveJoinRole loi (vd loi tai lop).
-	role, roleErr := s.resolveJoinRole(ctx, targetID, session)
-	if roleErr != nil {
-		role = participant.Role
+	// Quyet dinh 05/12: "tat mic" la TAT TRACK microphone dang phat (MutePublishedTrack), KHONG
+	// thu quyen publish nhu truoc (truoc day ha CanPublish=false, mat luon camera + chia se man
+	// hinh dang duoc duyet). Hoc sinh van tu bat lai mic duoc; giao vien tat lai neu can.
+	info, err := s.livekitSvc.GetParticipant(ctx, session.RoomName, targetID.String())
+	if err != nil {
+		return err
 	}
-	_, canSubscribe, canPublishData := participantGrant(role, session.Settings.WhiteboardLocked)
-	updateReq := dto.UpdateParticipantDTO{
-		CanPublish:     ptrBool(false),
-		CanSubscribe:   ptrBool(canSubscribe),
-		CanPublishData: ptrBool(canPublishData),
+	muted := false
+	if info != nil {
+		for _, track := range info.Tracks {
+			if track == nil || track.Source != livekit.TrackSource_MICROPHONE || track.Muted {
+				continue
+			}
+			if _, err := s.livekitSvc.MutePublishedTrack(ctx, session.RoomName, targetID.String(), track.Sid, true); err != nil {
+				return err
+			}
+			muted = true
+		}
 	}
-	_, err = s.livekitSvc.UpdateParticipant(ctx, session.RoomName, targetID.String(), updateReq)
-	return livekitCallFailure(s.cfg, "tắt mic người tham gia", session.RoomName, err)
+	if muted {
+		// Bao rieng cho nguoi bi tat mic (gui tu server, web chi tin goi tin khong co nguoi gui).
+		// Loi gui thong bao khong lam hong thao tac tat mic da xong.
+		_ = s.livekitSvc.SendData(ctx, session.RoomName, dto.SendDataDTO{
+			Data:       `{"type":"mic_muted"}`,
+			Topic:      liveModerationTopic,
+			Identities: []string{targetID.String()},
+		})
+	}
+	return nil
 }
+
+// liveModerationTopic: topic data channel cho thong bao kiem duyet server gui rieng mot nguoi
+// (vd bi giao vien tat mic).
+const liveModerationTopic = "moderation"
 
 func (s *LivestreamService) KickParticipant(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {
 	// V3-6 (issue #58): kick la thao tac quan tri — actorID (nguoi goi) phai la host/GV lop/
@@ -1315,32 +1347,68 @@ func (s *LivestreamService) LockWhiteboard(ctx context.Context, actorID uuid.UUI
 	return nil
 }
 
-// screenShareSources (D5, issue #58 review vong 3): duyet chia se man hinh CHI duoc phep publish
-// hinh + tieng CUA MAN HINH — khong phai la cach "mo lai" camera/microphone cho hoc sinh. Hang so
-// dung chung cho ca Start (cap) va nhac lai trong comment cua Stop (thu).
+// screenShareSources (D5, issue #58 review vong 3): duyet chia se man hinh CHI them hinh + tieng
+// CUA MAN HINH vao nguon dang co — khong phai cach mo them nguon nao khac.
 var screenShareSources = []string{"screen_share", "screen_share_audio"}
+
+// currentStudentPublishSources doc nguon publish HIEN TAI cua participant tu LiveKit, vi
+// UpdateParticipant THAY THE toan bo CanPublishSources: cap/thu chia se man hinh phai gop voi
+// mic/camera dang co (va giu nguyen neu mic/camera da bi thu vi ly do khac). Khong doc duoc
+// (chua vao phong, loi LiveKit, token cu CanPublish=false, khong gioi han nguon) thi dung
+// baseline hoc sinh (mic + camera).
+func (s *LivestreamService) currentStudentPublishSources(ctx context.Context, roomName, identity string) []string {
+	info, err := s.livekitSvc.GetParticipant(ctx, roomName, identity)
+	if err != nil || info == nil || info.Permission == nil || !info.Permission.CanPublish || len(info.Permission.CanPublishSources) == 0 {
+		return append([]string(nil), studentPublishSources...)
+	}
+	return trackSourceStrings(info.Permission.CanPublishSources)
+}
+
+// withSources tra ve base + extra (bo trung, giu thu tu).
+func withSources(base, extra []string) []string {
+	out := append([]string(nil), base...)
+	for _, e := range extra {
+		if !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// withoutSources tra ve base bo cac nguon trong remove.
+func withoutSources(base, remove []string) []string {
+	out := make([]string, 0, len(base))
+	for _, b := range base {
+		if !slices.Contains(remove, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
 
 func (s *LivestreamService) StartScreenShare(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {
 	// D3 (issue #58 review vong 2): host/GV lop/instructor khoa/admin DUYET chia se man hinh cho
-	// targetID (rong o tang handler = actorID, tuc host tu chia se). Truoc day StartScreenShare
-	// chi kiem quyen NGUOI GOI ma khong lam gi ca — hoc sinh van khong publish duoc vi
-	// CanPublish mac dinh (D3) la false, nen "duyet" chi la kiem quyen suong, khong cap gi.
+	// targetID (rong o tang handler = actorID, tuc host tu chia se).
 	session, err := s.getRunnableSession(ctx, actorID, isAdmin, sessionID)
 	if err != nil {
 		return err
 	}
-	// D5 (issue #58 review vong 3): duyet chia se man hinh KHONG duoc mo kem camera/microphone —
-	// CanPublishSources gioi han dung 2 nguon man hinh. CanPublishData tinh lai theo vai tro/khoa
-	// bang HIEN TAI (R2-1) thay vi bo trong de mac dinh co the vo tinh mo lai kenh du lieu dang
-	// bi khoa.
 	role, roleErr := s.resolveJoinRole(ctx, targetID, session)
+	if roleErr == nil && role == model.ParticipantRoleTeacher {
+		// Giao vien/host khong bi gioi han nguon (participantPublishSources = nil) — khong can cap
+		// them, va KHONG duoc gioi han lai chi con nguon man hinh.
+		return nil
+	}
 	if roleErr != nil {
 		role = model.ParticipantRoleStudent // fallback an toan: khong ro vai tro thi coi quyen thap nhat
 	}
+	// UpdateParticipant thay the toan bo nguon: gop nguon man hinh vao mic/camera dang co.
+	// CanPublishData tinh lai theo vai tro/khoa bang HIEN TAI (R2-1).
 	_, _, canPublishData := participantGrant(role, session.Settings.WhiteboardLocked)
+	sources := withSources(s.currentStudentPublishSources(ctx, session.RoomName, targetID.String()), screenShareSources)
 	_, err = s.livekitSvc.UpdateParticipant(ctx, session.RoomName, targetID.String(), dto.UpdateParticipantDTO{
 		CanPublish:        ptrBool(true),
-		CanPublishSources: screenShareSources,
+		CanPublishSources: sources,
 		CanPublishData:    ptrBool(canPublishData),
 	})
 	return livekitCallFailure(s.cfg, "cấp quyền chia sẻ màn hình", session.RoomName, err)
@@ -1351,8 +1419,8 @@ func (s *LivestreamService) StopScreenShare(ctx context.Context, actorID uuid.UU
 	if err != nil {
 		return err
 	}
-	// Khong ha CanPublish cua giao vien/host — baseline cua ho luon day du (D3), StopScreenShare
-	// chi thu lai quyen da CAP RIENG cho hoc sinh qua StartScreenShare.
+	// Khong dong vao quyen cua giao vien/host — baseline cua ho luon day du (D3), StopScreenShare
+	// chi thu lai nguon man hinh da CAP RIENG cho hoc sinh qua StartScreenShare.
 	role, roleErr := s.resolveJoinRole(ctx, targetID, session)
 	if roleErr == nil && role == model.ParticipantRoleTeacher {
 		return nil
@@ -1361,11 +1429,16 @@ func (s *LivestreamService) StopScreenShare(ctx context.Context, actorID uuid.UU
 		role = model.ParticipantRoleStudent
 	}
 	_, _, canPublishData := participantGrant(role, session.Settings.WhiteboardLocked)
-	_, err = s.livekitSvc.UpdateParticipant(ctx, session.RoomName, targetID.String(), dto.UpdateParticipantDTO{
-		CanPublish:     ptrBool(false),
-		CanPublishData: ptrBool(canPublishData),
-	})
-	return livekitCallFailure(s.cfg, "thu quyền chia sẻ màn hình", session.RoomName, err)
+	// Chi go nguon man hinh, giu mic/camera. Danh sach rong nghia la "khong gioi han" o LiveKit,
+	// nen neu khong con nguon nao thi ha CanPublish=false thay vi gui danh sach rong.
+	sources := withoutSources(s.currentStudentPublishSources(ctx, session.RoomName, targetID.String()), screenShareSources)
+	update := dto.UpdateParticipantDTO{
+		CanPublish:        ptrBool(len(sources) > 0),
+		CanPublishSources: sources,
+		CanPublishData:    ptrBool(canPublishData),
+	}
+	_, err = s.livekitSvc.UpdateParticipant(ctx, session.RoomName, targetID.String(), update)
+	return err
 }
 
 // responseFor: DTO theo người xem (review L3). Buổi quá giờ chưa từng bắt đầu hiển thị "ended" cho mọi người, trừ CHỦ
