@@ -161,7 +161,7 @@ func TestStartNow_OverlapRules_Postgres(t *testing.T) {
 	if _, err := svc2.StartNow(ctx, f2.classID, f2.teacher, false, dto.StartClassNowDTO{}); !errors.Is(err, ErrSessionOverlap) || f2.sessionCount() != 1 {
 		t.Fatalf("trùng buổi sắp diễn ra phải là ErrSessionOverlap và không tạo buổi, nhận %v (%d buổi)", err, f2.sessionCount())
 	} else if code := knownCode(err); code != "ERR_START_NOW_CLASS_OVERLAP" {
-		t.Fatalf("trùng buổi của chính lớp: muốn ERR_SESSION_OVERLAP_CLASS, nhận %q", code)
+		t.Fatalf("trùng buổi của chính lớp: muốn ERR_START_NOW_CLASS_OVERLAP, nhận %q", code)
 	}
 	// Rút ngắn xuống 30 phút thì vừa khít trước buổi sau.
 	if out, err := svc2.StartNow(ctx, f2.classID, f2.teacher, false, dto.StartClassNowDTO{DurationMinutes: 30}); err != nil || out.EndTime != "10:30" {
@@ -311,8 +311,24 @@ func TestStartNow_TeacherBusyInAnotherClassHasItsOwnCode_Postgres(t *testing.T) 
 	mustCreate(t, f.db, &busy)
 	_, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
 	if !errors.Is(err, ErrSessionOverlap) || knownCode(err) != "ERR_START_NOW_TEACHER_OVERLAP" || f.sessionCount() != 0 ||
-		!strings.Contains(err.Error(), other.Name) || !strings.Contains(err.Error(), "10:30–11:30") {
-		t.Fatalf("giảng viên bận lớp khác: muốn ERR_SESSION_OVERLAP_TEACHER và không tạo buổi, nhận %v (%q, %d buổi)", err, knownCode(err), f.sessionCount())
+		!strings.Contains(err.Error(), "10:30–11:30") {
+		t.Fatalf("giảng viên bận lớp khác: muốn ERR_START_NOW_TEACHER_OVERLAP và không tạo buổi, nhận %v (%q, %d buổi)", err, knownCode(err), f.sessionCount())
+	}
+	// Lớp kia chưa gắn khoá/tổ chức nên người bấm không xem được: không nêu tên lớp.
+	if strings.Contains(err.Error(), other.Name) || !strings.Contains(err.Error(), "một lớp khác") {
+		t.Fatalf("không được lộ tên lớp người bấm không xem được: %v", err)
+	}
+	// Gắn lớp kia vào khoá của lớp này thì người bấm (giảng viên của cả hai) xem được, nên tên lớp được nêu.
+	var class model.Class
+	if err := f.db.First(&class, "id = ?", f.classID).Error; err != nil || class.CourseID == nil {
+		t.Fatalf("lớp của fixture phải gắn khoá: %v", err)
+	}
+	if err := f.db.Model(&model.Class{}).Where("id = ?", other.ID).Update("course_id", *class.CourseID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{}); knownCode(err) != "ERR_START_NOW_TEACHER_OVERLAP" ||
+		!strings.Contains(err.Error(), "lớp "+other.Name) {
+		t.Fatalf("người xem được lớp kia phải thấy tên lớp: %v", err)
 	}
 	// Rút ngắn xuống 30 phút thì hết trùng.
 	if out, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{DurationMinutes: 30}); err != nil || out.EndTime != "10:30" {

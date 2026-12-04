@@ -342,16 +342,7 @@ func (r *ScheduleRepository) ClassPrimaryTeachers(ctx context.Context, classIDs 
 // này (một giảng viên không dạy hai nơi cùng lúc). Giao khoảng nửa mở: buổi 19:00-20:00 và buổi
 // 20:00-21:00 liền nhau không bị coi là trùng.
 func (r *ScheduleRepository) HasOverlappingSession(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay, excludeID *uuid.UUID) (bool, error) {
-	q := r.conn(ctx).
-		Table("class_sessions AS cs").
-		// Table("... AS cs") bỏ qua bộ lọc xoá mềm tự động của GORM, nên phải lọc tay: buổi đã xoá mềm và buổi của
-		// lớp đã xoá mềm không chiếm giờ (review R3 MINOR 3).
-		Where("cs.deleted_at IS NULL AND EXISTS (SELECT 1 FROM classes c WHERE c.id = cs.class_id AND c.deleted_at IS NULL)").
-		Where("cs.date = ?::date AND cs.status <> ?", date.Format("2006-01-02"), model.SessionCancelled).
-		Where("cs.start_time < ?::time AND cs.end_time > ?::time", string(end), string(start)).
-		Where(`(cs.class_id = ? OR cs.class_id IN (
-			SELECT tc2.class_id FROM teacher_classes tc2
-			WHERE tc2.teacher_id IN (SELECT tc1.teacher_id FROM teacher_classes tc1 WHERE tc1.class_id = ?)))`, classID, classID)
+	q := r.overlappingSessionsQuery(ctx, classID, date, start, end)
 	if excludeID != nil {
 		q = q.Where("cs.id <> ?", *excludeID)
 	}
@@ -367,21 +358,8 @@ func (r *ScheduleRepository) HasOverlappingSession(ctx context.Context, classID 
 // ngày này mà buổi đó chưa được sinh. Ngày đã có buổi của lịch đó (kể cả buổi đã huỷ hay đã dời) thì không còn buổi ma:
 // buổi thật đã được HasOverlappingSession xét.
 func (r *ScheduleRepository) HasOverlappingWeeklyOccurrence(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error) {
-	day := date.Format("2006-01-02")
 	var count int64
-	err := r.conn(ctx).
-		Table("class_schedules AS s").
-		Where("s.deleted_at IS NULL AND s.is_active AND NOT s.materialized").
-		// Chỉ lớp đang hoạt động và ngày nằm trong khoảng học của lớp: lịch của lớp nháp/lưu trữ/đã kết thúc không còn buổi ma.
-		Where(`EXISTS (SELECT 1 FROM classes c WHERE c.id = s.class_id AND c.deleted_at IS NULL AND c.status = 'active'
-			AND (c.start_date IS NULL OR c.start_date <= ?::date) AND (c.end_date IS NULL OR c.end_date >= ?::date))`, day, day).
-		Where("s.day_of_week = ? AND s.effective_from <= ?::date AND (s.effective_until IS NULL OR s.effective_until >= ?::date)", int(date.Weekday()), day, day).
-		Where("s.start_time < ?::time AND s.end_time > ?::time", string(end), string(start)).
-		Where("NOT EXISTS (SELECT 1 FROM class_sessions cs WHERE cs.schedule_id = s.id AND cs.date = ?::date AND cs.deleted_at IS NULL)", day).
-		Where(`(s.class_id = ? OR s.class_id IN (
-			SELECT tc2.class_id FROM teacher_classes tc2
-			WHERE tc2.teacher_id IN (SELECT tc1.teacher_id FROM teacher_classes tc1 WHERE tc1.class_id = ?)))`, classID, classID).
-		Count(&count).Error
+	err := r.overlappingWeeklyQuery(ctx, classID, date, start, end).Count(&count).Error
 	return count > 0, err
 }
 
