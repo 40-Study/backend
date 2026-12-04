@@ -42,7 +42,7 @@ func TestS4_ClassHandler_MaLoiUyQuyen(t *testing.T) {
 	routes := []struct{ method, path, body string }{
 		{"POST", "/classes/" + uuid.NewString() + "/teachers", `{"teacher_id":"` + uuid.NewString() + `"}`},
 		{"DELETE", "/classes/" + uuid.NewString() + "/teachers/" + uuid.NewString(), ``},
-		{"POST", "/classes", `{"name":"x"}`},
+		{"POST", "/classes", `{"name":"xx"}`},
 	}
 	for _, tc := range []struct {
 		name string
