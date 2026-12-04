@@ -138,16 +138,18 @@ func (s *ClassStartNowService) createSession(ctx context.Context, classID, actor
 func (s *ClassStartNowService) openRoom(ctx context.Context, classID, sessionID uuid.UUID, now time.Time, already bool) (*dto.StartClassNowResponseDTO, error) {
 	callCtx, cancel := context.WithTimeout(ctx, liveRoomCallTimeout)
 	defer cancel()
-	if err := s.rooms.openRoom(callCtx, sessionID, now); err != nil {
-		log.Printf("[START-NOW] mở phòng của buổi %s thất bại: %v", sessionID, err)
-		return nil, errStartNowRoomNotOpen // buổi vẫn còn: bấm lại (hoặc lượt quét) sẽ thử mở tiếp
-	}
+	openErr := s.rooms.openRoom(callCtx, sessionID, now)
+	// Bấm đồng thời: yêu cầu thua cuộc đua có thể nhận lỗi "đã bắt đầu" từ lúc mở phòng dù phòng đã live nhờ yêu cầu thắng. Nên
+	// quyết định theo trạng thái thật của phòng, không theo lỗi của lần mở này.
 	var cs model.ClassSession
 	if err := s.db.WithContext(ctx).Preload("LivestreamSession").Where("id = ?", sessionID).Take(&cs).Error; err != nil {
 		return nil, err
 	}
 	live := cs.LivestreamSession
 	if live == nil || live.Status != model.LivestreamStatusLive {
+		if openErr != nil {
+			log.Printf("[START-NOW] mở phòng của buổi %s thất bại: %v", sessionID, openErr)
+		}
 		return nil, errStartNowRoomNotOpen // LiveKit lỗi hoặc lớp chưa có giảng viên làm host: buổi vẫn còn, bấm lại sẽ thử mở tiếp
 	}
 	return &dto.StartClassNowResponseDTO{SessionID: cs.ID, ClassID: classID, LivestreamID: live.ID, RoomName: live.RoomName, JoinURL: "/rooms/" + live.ID.String(),
