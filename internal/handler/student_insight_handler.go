@@ -110,7 +110,7 @@ func (h *StudentInsightHandler) DismissAlert(c *fiber.Ctx) error {
 	return insightOK(c, out, err)
 }
 
-// RecomputeAlerts POST /teachers/me/student-alerts/recompute?class_id=
+// RecomputeAlerts POST /teachers/me/student-alerts/recompute?class_id= (route tổ chức: class_id tuỳ chọn)
 func (h *StudentInsightHandler) RecomputeAlerts(c *fiber.Ctx) error {
 	userID, ok := getAuthUserID(c)
 	if !ok {
@@ -121,6 +121,11 @@ func (h *StudentInsightHandler) RecomputeAlerts(c *fiber.Ctx) error {
 		return resp
 	}
 	if classID == nil {
+		// Route của tổ chức: không kèm class_id = tính lại mọi lớp active của tổ chức.
+		if orgID, err := uuid.Parse(c.Params("organization_id")); err == nil {
+			out, rerr := h.svc.RecomputeOrgAlerts(c.Context(), userID, orgID)
+			return insightOK(c, out, rerr)
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_VALIDATION", "message": "Thiếu class_id."})
 	}
 	out, err := h.svc.RecomputeClassAlerts(h.ctx(c), userID, *classID)

@@ -14,8 +14,8 @@ import (
 	"study.com/v1/internal/model"
 )
 
-// Ngưỡng cảnh báo học viên: 4 lớp chồng nhau, cấp dưới thắng — học viên trong lớp > lớp > giảng viên > mặc định hệ
-// thống. Cấp "giảng viên" của một lớp là dòng của GIẢNG VIÊN CHÍNH lớp (teacher_classes.role = primary; lớp chưa có
+// Ngưỡng cảnh báo học viên: 5 lớp chồng nhau, cấp dưới thắng — học viên trong lớp > lớp > giảng viên > tổ chức (chỉ lớp của
+// tổ chức) > mặc định hệ thống. Cấp "giảng viên" của một lớp là dòng của GIẢNG VIÊN CHÍNH lớp (teacher_classes.role = primary; lớp chưa có
 // giảng viên chính thì người tạo lớp), vì lớp có nhiều giảng viên mà ngưỡng phải là một bộ duy nhất. Giảng viên khác
 // của lớp vẫn sửa được ngưỡng cấp lớp/học viên.
 
@@ -32,6 +32,7 @@ var defaultAlertThresholds = dto.EffectiveAlertThresholdsDTO{
 // Nguồn của một giá trị ngưỡng (sources trong response).
 const (
 	thresholdSourceDefault = "default"
+	thresholdSourceOrg     = model.AlertThresholdScopeOrg
 	thresholdSourceTeacher = model.AlertThresholdScopeTeacher
 	thresholdSourceClass   = model.AlertThresholdScopeClass
 	thresholdSourceStudent = model.AlertThresholdScopeStudent
@@ -154,6 +155,10 @@ func (s *StudentInsightService) teacherThresholdRow(ctx context.Context, teacher
 	return s.findThreshold(ctx, "scope = ? AND teacher_id = ?", model.AlertThresholdScopeTeacher, teacherID)
 }
 
+func (s *StudentInsightService) orgThresholdRow(ctx context.Context, orgID uuid.UUID) (*model.StudentAlertThreshold, error) {
+	return s.findThreshold(ctx, "scope = ? AND organization_id = ?", model.AlertThresholdScopeOrg, orgID)
+}
+
 func (s *StudentInsightService) classThresholdRow(ctx context.Context, classID uuid.UUID) (*model.StudentAlertThreshold, error) {
 	return s.findThreshold(ctx, "scope = ? AND class_id = ?", model.AlertThresholdScopeClass, classID)
 }
@@ -189,19 +194,41 @@ func (s *StudentInsightService) classOwnerTeacher(ctx context.Context, classID u
 	return &ids[0], nil
 }
 
-// classThresholdLayers: các cấp teacher + class của một lớp (dùng chung cho mọi học viên lớp đó).
+// classOrganization: tổ chức sở hữu lớp (nil = lớp cá nhân).
+func (s *StudentInsightService) classOrganization(ctx context.Context, classID uuid.UUID) (*uuid.UUID, error) {
+	var ids []*uuid.UUID
+	if err := s.db.WithContext(ctx).Raw(`SELECT organization_id FROM classes WHERE id = ?`, classID).Scan(&ids).Error; err != nil {
+		return nil, fmt.Errorf("load class organization: %w", err)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return ids[0], nil
+}
+
+// classThresholdLayers: các cấp org + teacher + class của một lớp (dùng chung cho mọi học viên lớp đó), đúng thứ tự từ xa tới
+// gần; phần tử CUỐI là cấp lớp, các phần tử trước là cấp cha của nó.
 func (s *StudentInsightService) classThresholdLayers(ctx context.Context, classID uuid.UUID) ([]thresholdLayer, error) {
-	layers := []thresholdLayer{{source: thresholdSourceTeacher}, {source: thresholdSourceClass}}
+	layers := []thresholdLayer{{source: thresholdSourceOrg}, {source: thresholdSourceTeacher}, {source: thresholdSourceClass}}
+	org, err := s.classOrganization(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if org != nil {
+		if layers[0].row, err = s.orgThresholdRow(ctx, *org); err != nil {
+			return nil, err
+		}
+	}
 	owner, err := s.classOwnerTeacher(ctx, classID)
 	if err != nil {
 		return nil, err
 	}
 	if owner != nil {
-		if layers[0].row, err = s.teacherThresholdRow(ctx, *owner); err != nil {
+		if layers[1].row, err = s.teacherThresholdRow(ctx, *owner); err != nil {
 			return nil, err
 		}
 	}
-	if layers[1].row, err = s.classThresholdRow(ctx, classID); err != nil {
+	if layers[2].row, err = s.classThresholdRow(ctx, classID); err != nil {
 		return nil, err
 	}
 	return layers, nil
@@ -236,8 +263,11 @@ func thresholdResponse(scope string, row *model.StudentAlertThreshold, parents [
 	return out
 }
 
-// GetTeacherThresholds: ngưỡng mặc định riêng của người gọi (cấp giảng viên).
+// GetTeacherThresholds: ngưỡng mặc định riêng của người gọi (cấp giảng viên); trong phạm vi tổ chức là ngưỡng mặc định của tổ chức.
 func (s *StudentInsightService) GetTeacherThresholds(ctx context.Context, actorID uuid.UUID) (*dto.AlertThresholdsResponseDTO, error) {
+	if org, scoped := insightOrgScopeOf(ctx); scoped {
+		return s.getOrgThresholds(ctx, actorID, org)
+	}
 	row, err := s.teacherThresholdRow(ctx, actorID)
 	if err != nil {
 		return nil, err
@@ -249,6 +279,9 @@ func (s *StudentInsightService) GetTeacherThresholds(ctx context.Context, actorI
 
 // PutTeacherThresholds ghi thay dòng cấp giảng viên của người gọi.
 func (s *StudentInsightService) PutTeacherThresholds(ctx context.Context, actorID uuid.UUID, v dto.AlertThresholdValuesDTO) (*dto.AlertThresholdsResponseDTO, error) {
+	if org, scoped := insightOrgScopeOf(ctx); scoped {
+		return s.putOrgThresholds(ctx, actorID, org, v)
+	}
 	if err := s.ensureTeacherCapable(ctx, actorID); err != nil {
 		return nil, err
 	}
@@ -275,7 +308,8 @@ func (s *StudentInsightService) classThresholdsResponse(ctx context.Context, cla
 	if err != nil {
 		return nil, err
 	}
-	out := thresholdResponse(model.AlertThresholdScopeClass, layers[1].row, layers[:1])
+	last := len(layers) - 1
+	out := thresholdResponse(model.AlertThresholdScopeClass, layers[last].row, layers[:last])
 	out.ClassID = &classID
 	return out, nil
 }

@@ -3442,6 +3442,35 @@ của tổ chức. `class_id` ngoài tổ chức, học viên không học lớp
 lấy buổi của lớp (bỏ bài video theo khoá không gắn lớp). Học viên chỉ là thành viên / chỉ ghi danh khoá (chưa học lớp) nhận `404` ở các tab
 này; web chỉ hiện tab khi tổng quan có lớp.
 
+#### Cảnh báo sớm của tổ chức (ORG-2.3)
+
+Job nền Asynq của "Học viên cần chú ý" (`student_alert_daily_sweep` 06:00 VN, `student_alert_recent_sessions` mỗi 10 phút) quét mọi
+lớp `active` kể cả lớp của tổ chức, nên cảnh báo của lớp tổ chức luôn có sẵn: vắng N buổi liên tiếp (`absent_streak`), không nộp N
+bài quá hạn liên tiếp (`missed_assignments`), điểm bài tập tụt (`score_drop`), không học (`inactive`), AI cần chú ý, chưa có phụ
+huynh — ngưỡng mặc định và ý nghĩa từng tín hiệu xem bảng "Tín hiệu cảnh báo" ở mục trên. Các route dưới đây dùng lại handler và response
+của `/teachers/me/...` nhưng chỉ xét lớp của tổ chức (lớp cá nhân của người gọi, lớp tổ chức khác không bao giờ có mặt; `class_id`
+ngoài tổ chức: `404`).
+
+| Route | Quyền |
+|---|---|
+| `GET /organizations/:organization_id/student-alerts?class_id=&course_id=&student_id=&signal=&level=&status=&page=&page_size=` | một trong ba quyền đọc học viên |
+| `POST /organizations/:organization_id/student-alerts/:id/dismiss` `{note?}` | `ORG_STUDENT_ALERTS_MANAGE` |
+| `POST /organizations/:organization_id/student-alerts/recompute` (không `class_id`: mọi lớp `active` của tổ chức, bỏ lớp khoá phí sàn; có `class_id`: một lớp) | `ORG_STUDENT_ALERTS_MANAGE` |
+| `GET\|PUT /organizations/:organization_id/alert-thresholds` (ngưỡng mặc định của TỔ CHỨC, `scope = "org"`) | đọc: ba quyền đọc; ghi: `ORG_STUDENT_ALERTS_MANAGE` |
+| `GET\|PUT\|DELETE /organizations/:organization_id/alert-thresholds/classes/:classId` | như trên |
+| `GET\|PUT\|DELETE /organizations/:organization_id/alert-thresholds/classes/:classId/students/:studentId` | như trên |
+
+Tính lại toàn tổ chức giới hạn 1 lần/phút/tổ chức (`429 ERR_RATE_LIMITED`); response `{ classes, opened, updated, closed }`.
+
+**Ngưỡng 5 cấp** (cấp dưới thắng): học viên trong lớp > lớp > giảng viên chính của lớp > **tổ chức** > mặc định hệ thống. Cấp tổ chức
+chỉ áp cho lớp của tổ chức. Response `AlertThresholdsResponse` có `scope` thêm giá trị `org` (kèm `organization_id`) và `sources` thêm giá
+trị `org`; `inherited` của cấp lớp / học viên đã gộp cả cấp tổ chức. Bảng `student_alert_thresholds`: thêm cột `organization_id`,
+unique partial `uq_alert_threshold_org (organization_id) WHERE scope='org'`, CHECK `chk_alert_threshold_scope_keys` thêm nhánh `org`
+(post-migration `student_alert_threshold_org_migration.go` sửa CHECK trên DB cũ, idempotent). Đổi ngưỡng tổ chức có hiệu lực ở lượt quét
+kế tiếp hoặc ngay khi gọi tính lại.
+
+Lớp khoá phí sàn: đọc cảnh báo / ngưỡng vẫn mở (chỉ đọc); bỏ qua cảnh báo, tính lại, ghi ngưỡng nhận `403 PLATFORM_FEE_EXPIRED`.
+
 ---
 
 ## Phân tích tính năng còn thiếu

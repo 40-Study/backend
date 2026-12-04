@@ -499,6 +499,8 @@ func RunPostMigrations(db *gorm.DB) error {
 	statements = append(statements, liveGamePostMigrations()...)
 	// Quản lý học viên của giảng viên, xem migrations_student_insight.go.
 	statements = append(statements, studentInsightPostMigrations()...)
+	// Cấp ngưỡng "org" cho cảnh báo học viên của tổ chức, xem student_alert_threshold_org_migration.go.
+	statements = append(statements, studentAlertThresholdOrgPostMigrations()...)
 
 	for _, stmt := range statements {
 		if err := db.Exec(stmt.sql).Error; err != nil {

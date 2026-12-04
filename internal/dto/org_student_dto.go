@@ -87,3 +87,11 @@ type OrgStudentProfileDTO struct {
 	FeesVisible bool                     `json:"fees_visible"`
 	Fees        *OrgStudentFeesDTO       `json:"fees"`
 }
+
+// OrgAlertRecomputeDTO: kết quả tính lại cảnh báo mọi lớp active của tổ chức (tổng các lớp, bỏ lớp khoá phí sàn).
+type OrgAlertRecomputeDTO struct {
+	Classes int `json:"classes"`
+	Opened  int `json:"opened"`
+	Updated int `json:"updated"`
+	Closed  int `json:"closed"`
+}

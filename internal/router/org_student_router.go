@@ -31,3 +31,27 @@ func SetupOrgStudentRoutes(api fiber.Router, cfg *config.Config, h *handler.OrgS
 	insights.Get("/:studentId/progress", ih.GetProgress)
 	insights.Get("/:studentId/ai-evaluations", ih.GetEvaluations)
 }
+
+// SetupOrgStudentAlertRoutes: cảnh báo sớm và ngưỡng cảnh báo của tổ chức (ORG-2.3), cùng handler với /teachers/me/... nhưng
+// phạm vi tổ chức (handler đọc organization_id trên URL). Đọc: một trong các quyền đọc học viên; ghi (bỏ qua cảnh báo, tính lại,
+// sửa ngưỡng): ORG_STUDENT_ALERTS_MANAGE.
+func SetupOrgStudentAlertRoutes(api fiber.Router, cfg *config.Config, ih *handler.StudentInsightHandler, rdb *redis.Client, permChecker *middleware.PermissionChecker) {
+	auth := middleware.AuthMiddleware(cfg, rdb)
+	read := permChecker.RequireOrgAnyPermission("organization_id", orgStudentReadPerms...)
+	write := permChecker.RequireOrgAnyPermission("organization_id", "ORG_STUDENT_ALERTS_MANAGE")
+
+	alerts := api.Group("/organizations/:organization_id/student-alerts", auth)
+	alerts.Get("/", read, ih.ListAlerts)
+	alerts.Post("/recompute", write, ih.RecomputeAlerts)
+	alerts.Post("/:id/dismiss", write, ih.DismissAlert)
+
+	th := api.Group("/organizations/:organization_id/alert-thresholds", auth)
+	th.Get("/", read, ih.GetMyThresholds)
+	th.Put("/", write, ih.PutMyThresholds)
+	th.Get("/classes/:classId", read, ih.GetClassThresholds)
+	th.Put("/classes/:classId", write, ih.PutClassThresholds)
+	th.Delete("/classes/:classId", write, ih.DeleteClassThresholds)
+	th.Get("/classes/:classId/students/:studentId", read, ih.GetStudentThresholds)
+	th.Put("/classes/:classId/students/:studentId", write, ih.PutStudentThresholds)
+	th.Delete("/classes/:classId/students/:studentId", write, ih.DeleteStudentThresholds)
+}
