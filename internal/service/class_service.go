@@ -642,6 +642,16 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 				return nil, err
 			}
 		}
+		// Đổi khoá không được tạo ra học viên học hai lớp của khoá đích.
+		if class.CourseID == nil || *class.CourseID != *req.CourseID {
+			conflict, err := s.classRepo.FindCourseClassConflict(ctx, id, *req.CourseID)
+			if err != nil {
+				return nil, err
+			}
+			if conflict != nil {
+				return nil, alreadyInCourseClassErr(*req.CourseID, conflict.ClassID, conflict.ClassName, map[string]any{"student_id": conflict.StudentID})
+			}
+		}
 		class.CourseID = req.CourseID
 	}
 
@@ -1039,7 +1049,7 @@ func (s *ClassService) EnrollStudentToClass(ctx context.Context, classID, actorU
 
 	// Use EnrollStudentWithLock to prevent race condition when checking MaxStudents
 	if err := s.classRepo.EnrollStudentWithLock(ctx, sc, class.MaxStudents); err != nil {
-		return nil, err
+		return nil, mapCourseClassConflict(err)
 	}
 	if s.joinNotifier != nil {
 		s.joinNotifier.NotifyStudentJoinedClass(ctx, req.StudentID, class)

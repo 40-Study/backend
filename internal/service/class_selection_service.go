@@ -32,7 +32,7 @@ type ClassSelectionNotifier interface {
 
 // ClassPickResolver: kiểm tra một lựa chọn lớp cho một khoá; trả lớp khi hợp lệ, nil khi khoá không có lớp (khoá tự học).
 type ClassPickResolver interface {
-	ResolveClassPick(ctx context.Context, courseID, classID uuid.UUID) (*model.Class, error)
+	ResolveClassPickFor(ctx context.Context, userID, courseID, classID uuid.UUID) (*model.Class, error)
 }
 
 type ClassSelectionService struct {
@@ -205,6 +205,29 @@ func (s *ClassSelectionService) ResolveClassPick(ctx context.Context, courseID, 
 		if seatsLeft(*class.MaxStudents, counts[classID]) == 0 {
 			return nil, apperr.ConflictCode(ClassFullCode, "Lớp "+class.Name+" của khoá "+course.Title+" vừa hết chỗ, vui lòng chọn lớp khác").WithFields(fields)
 		}
+	}
+	return class, nil
+}
+
+// ResolveClassPickFor: ResolveClassPick cho một người học cụ thể (học viên, hoặc con khi phụ huynh mua). Thêm luật một học viên một
+// lớp mỗi khoá: đã học một lớp KHÁC của khoá thì 409 ERR_ALREADY_IN_COURSE_CLASS nêu lớp đang học. Chọn đúng lớp đang học thì không
+// phải xung đột (bước xếp lớp coi là đã là thành viên).
+func (s *ClassSelectionService) ResolveClassPickFor(ctx context.Context, userID, courseID, classID uuid.UUID) (*model.Class, error) {
+	class, err := s.ResolveClassPick(ctx, courseID, classID)
+	if err != nil || class == nil {
+		return class, err
+	}
+	member, err := s.repo.MemberClassesInCourse(ctx, userID, courseID)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range member {
+		if m.ID == classID {
+			return class, nil
+		}
+	}
+	if len(member) > 0 {
+		return nil, alreadyInCourseClassErr(courseID, member[0].ID, member[0].Name, nil)
 	}
 	return class, nil
 }

@@ -400,7 +400,7 @@ func (s *OrderService) createOrder(ctx context.Context, userID uuid.UUID, req dt
 	}
 
 	// Chọn lớp (tuỳ chọn): kiểm TRƯỚC khi tính tiền/giữ voucher để lớp đầy/đóng báo lỗi 409/400 sớm, không tạo đơn.
-	classPicks, err := s.resolveClassPicks(ctx, courseIDs, cartPicks, req.ClassSelections)
+	classPicks, err := s.resolveClassPicks(ctx, userID, courseIDs, cartPicks, req.ClassSelections)
 	if err != nil {
 		return nil, err
 	}

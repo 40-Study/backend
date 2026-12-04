@@ -70,7 +70,7 @@ func (h *EnrollmentHandler) Enroll(c *fiber.Ctx) error {
 		if err := h.classSelection.EnsureCourseOpen(c.Context(), courseID); err != nil {
 			return h.respondEnrollError(c, err)
 		}
-		picked, err := h.classSelection.ResolveClassPick(c.Context(), courseID, *body.ClassID)
+		picked, err := h.classSelection.ResolveClassPickFor(c.Context(), userID, courseID, *body.ClassID)
 		if err != nil {
 			return RespondServiceError(c, err, "Failed to validate class")
 		}
