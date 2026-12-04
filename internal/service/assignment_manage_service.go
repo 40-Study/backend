@@ -95,18 +95,44 @@ func NewAssignmentManageService(repo *repository.AssignmentManageRepository, ass
 // Quyền
 // ============================================================================
 
-// authorizeWrite: quyền GHI trên một bài: CanManage, admin, hoặc chủ tổ chức của lớp của bài.
+// authorizeWrite: quyền GHI trên một bài: CanManage, admin, hoặc chủ tổ chức của lớp của bài. Quyền đến từ vai chủ tổ
+// chức thì còn theo khoá phí sàn như classAccessAsAdmin: kiểm quyền trước (404/403), lớp của đối tác hết hạn -> 403
+// PLATFORM_FEE_EXPIRED.
 func (s *AssignmentManageService) authorizeWrite(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (*model.Assignment, error) {
 	ok, err := s.assignments.CanManage(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
+	viaOrg := false
 	if !ok {
 		if ok, err = s.orgOwnsAssignment(ctx, assignmentID, actorID); err != nil {
 			return nil, err
 		}
+		viaOrg = ok
 	}
-	return s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
+	a, err := s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
+	if err != nil {
+		return nil, err
+	}
+	if viaOrg {
+		if err := s.ensureOrgPathUnlocked(ctx, assignmentID); err != nil {
+			return nil, err
+		}
+	}
+	return a, nil
+}
+
+// ensureOrgPathUnlocked: quyền đến từ vai tổ chức (chủ / quản trị) -> lớp của bài thuộc đối tác hết hạn phí sàn thì
+// ErrPartnerFeeExpiredManage (như classAccessAsAdmin không nâng quyền trên lớp bị khoá).
+func (s *AssignmentManageService) ensureOrgPathUnlocked(ctx context.Context, assignmentID uuid.UUID) error {
+	classID, err := s.repo.AssignmentClassID(ctx, assignmentID)
+	if err != nil {
+		return err
+	}
+	if classID != nil && classPartnerLocked(ctx, *classID) {
+		return ErrPartnerFeeExpiredManage
+	}
+	return nil
 }
 
 // orgOwnsAssignment: lớp của bài thuộc một tổ chức mà actorID là chủ (ORG_OWNER).
@@ -118,13 +144,30 @@ func (s *AssignmentManageService) orgOwnsAssignment(ctx context.Context, assignm
 	return s.repo.IsOrgOwnerOfClass(ctx, *classID, actorID)
 }
 
-// authorizeRead: CanManage / admin, hoặc chủ/quản trị tổ chức của lớp (chỉ đọc).
+// authorizeRead: CanManage / admin, hoặc chủ/quản trị tổ chức của lớp (chỉ đọc). Đọc qua vai tổ chức theo cùng khoá phí
+// sàn như authorizeWrite.
 func (s *AssignmentManageService) authorizeRead(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (*model.Assignment, error) {
-	ok, err := s.assignments.CanSeeAnswerKey(ctx, assignmentID, actorID, isAdmin)
+	ok, err := s.assignments.CanManage(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
-	return s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
+	viaOrg := false
+	if !ok {
+		if ok, err = s.assignments.CanSeeAnswerKey(ctx, assignmentID, actorID, isAdmin); err != nil {
+			return nil, err
+		}
+		viaOrg = ok
+	}
+	a, err := s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
+	if err != nil {
+		return nil, err
+	}
+	if viaOrg {
+		if err := s.ensureOrgPathUnlocked(ctx, assignmentID); err != nil {
+			return nil, err
+		}
+	}
+	return a, nil
 }
 
 // loadAuthorized: allowed=false -> xem được bài mà không có quyền: 403; không xem được: 404.
@@ -297,6 +340,11 @@ func (s *AssignmentManageService) ResolveOrgScope(ctx context.Context, actorID u
 	}
 	if !ok {
 		return ManageScope{}, errOrgScopeDenied
+	}
+	// Phí sàn: tổ chức hết hạn thì mọi lớp của tổ chức bị khoá với chủ tổ chức (như middleware PlatformFeeLock và
+	// classAccessAsAdmin), nên cả danh sách scope=org trả 403 PLATFORM_FEE_EXPIRED thay vì liệt kê lớp bị khoá.
+	if orgPartnerLocked(ctx, *activeOrgID) {
+		return ManageScope{}, ErrPartnerFeeExpiredManage
 	}
 	org := *activeOrgID
 	return ManageScope{OrgID: &org}, nil
@@ -508,4 +556,18 @@ func parseRFC3339(raw string) (time.Time, error) {
 func isKnown(err error) bool {
 	var known *apperr.KnownError
 	return errors.As(err, &known)
+}
+
+// orgLockChecker: cổng phí sàn trả lời khoá theo CHỦ đăng ký (PlatformFeeLock có). Cổng không có = không khoá.
+type orgLockChecker interface {
+	OwnerLocked(ctx context.Context, ownerType string, ownerID uuid.UUID) (bool, *time.Time)
+}
+
+// orgPartnerLocked: tổ chức đang hết hạn phí sàn.
+func orgPartnerLocked(ctx context.Context, orgID uuid.UUID) bool {
+	if c, ok := activePartnerGate(ctx).(orgLockChecker); ok {
+		locked, _ := c.OwnerLocked(ctx, model.PlatformFeeTargetOrg, orgID)
+		return locked
+	}
+	return false
 }

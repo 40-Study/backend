@@ -355,13 +355,18 @@ func (s *AssignmentManageService) Duplicate(ctx context.Context, assignmentID, a
 		if err != nil {
 			return nil, err
 		}
+		viaOrg := false
 		if !ok {
 			if ok, err = s.repo.IsOrgOwnerOfClass(ctx, classID, actorID); err != nil {
 				return nil, err
 			}
+			viaOrg = ok
 		}
 		if !ok {
 			return nil, errTargetClassNotFound
+		}
+		if viaOrg && classPartnerLocked(ctx, classID) {
+			return nil, ErrPartnerFeeExpiredManage
 		}
 	}
 	var srcOrg *uuid.UUID

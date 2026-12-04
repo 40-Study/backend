@@ -1449,12 +1449,15 @@ Code: `internal/service/assignment_manage_*.go`, `grade_assignment_finalize.go`,
     (`CanSeeAnswerKey`).
   - Không có quyền mà xem được bài (vd học viên) → 403 `ERR_FORBIDDEN`; không xem được → 404 `ERR_NOT_FOUND` (không lộ bài lớp
     khác). Chốt điểm / cho 0 điểm còn qua `GradeService.inGradeWriteTx` (quyền chấm lớp, lớp chưa lưu trữ, lớp chưa chốt tổng kết).
+  - **Phí sàn**: quyền đến từ vai tổ chức (chủ tổ chức khi ghi, chủ/quản trị tổ chức khi đọc) theo cùng luật `classAccessAsAdmin`:
+    kiểm quyền trước (404/403 như trên), rồi lớp của đối tác đang hết hạn phí sàn → 403 `PLATFORM_FEE_EXPIRED`. Giảng viên quản lý
+    bài trực tiếp (`CanManage`) và admin không đi nhánh này (vai `TEACHER` hết hạn đã bị middleware `PlatformFeeLock` chặn).
 - Thời gian RFC3339, trả về UTC.
 
 **Lỗi chung của nhóm**: 400 `ERR_VALIDATION` (body sai, kèm `errors`), 400 `ERR_INVALID_REQUEST` (JSON hỏng), 400 `ERR_INVALID_ID`,
 400 `ERR_INVALID_TIME`, 400 `ERR_INVALID_FILTER` (kèm `value`), 401 `ERR_UNAUTHORIZED`, 403 `ERR_FORBIDDEN`, 404 `ERR_NOT_FOUND`,
 409 `CLASS_ARCHIVED` (lớp đã lưu trữ), 409 `ASSIGNMENT_NO_CLASS` (bài không gắn lớp), 409 `ASSIGNMENT_NOT_PUBLISHED`,
-409 `GRADES_FINALIZED` (lớp đã chốt điểm tổng kết).
+409 `GRADES_FINALIZED` (lớp đã chốt điểm tổng kết), 403 `PLATFORM_FEE_EXPIRED` (quyền qua vai tổ chức, đối tác hết hạn phí sàn).
 
 #### Việc cần làm + badge
 
@@ -1464,7 +1467,8 @@ trong 30 ngày gần nhất, chưa có hạn, chưa công bố, hoặc còn bài
 
 `scope=org` (tuỳ chọn, cho chủ tổ chức): mọi bài của lớp thuộc **tổ chức đang chọn** trong token (`active_org_id`). Server kiểm lại
 trong DB rằng người gọi là chủ (`ORG_OWNER` active) của tổ chức đó; không có tổ chức đang chọn / không phải chủ → 403
-`ERR_FORBIDDEN` (không tin claim vai, không đọc tổ chức từ query). Ở scope=org: `badge_count = 0`, tổng việc nằm ở
+`ERR_FORBIDDEN` (không tin claim vai, không đọc tổ chức từ query); là chủ nhưng tổ chức đang hết hạn phí sàn → 403
+`PLATFORM_FEE_EXPIRED` (cả danh sách/việc cần làm/badge scope=org, không liệt kê lớp bị khoá). Ở scope=org: `badge_count = 0`, tổng việc nằm ở
 `org_badge_count` — **không cộng vào badge cá nhân**. `scope` khác `me`/`org` → 400 `ERR_INVALID_FILTER`.
 
 ```json
@@ -1613,7 +1617,8 @@ bị gỡ (`no_auto_zero_grade`); điểm tự động đã chốt không gỡ (
 
 **POST `/api/assignments/:id/duplicate`** (quyền ghi trên bài gốc) — body `{ class_id (bắt buộc), title?, start_time?, end_time? }`.
 Người gọi phải quản lý lớp đích (`CanManageTarget`), là chủ tổ chức của lớp đích, hoặc là admin; lớp đích phải **cùng tổ chức** với
-lớp của bài gốc (hoặc cả hai là lớp cá nhân). Không đạt → 404 `ERR_NOT_FOUND` "Không tìm thấy lớp."; lớp đích lưu trữ → 409
+lớp của bài gốc (hoặc cả hai là lớp cá nhân). Không đạt → 404 `ERR_NOT_FOUND` "Không tìm thấy lớp."; quyền trên lớp đích chỉ đến
+từ vai chủ tổ chức mà lớp đích đang khoá phí sàn → 403 `PLATFORM_FEE_EXPIRED`; lớp đích lưu trữ → 409
 `CLASS_ARCHIVED`. Bản sao là **bản nháp** (`is_published=false`, không đóng, gắn lớp, không gắn phiên live; `live_coding` →
 `homework`), sao **mọi test case kể cả test ẩn**, KHÔNG sao bài nộp/điểm/gia hạn/lịch sử nhắc. `start_time`/`end_time` theo body
 (`end_time` phải ở tương lai), không có thì giữ của bài gốc nếu còn ở tương lai; `start_time` phải trước `end_time` (400
