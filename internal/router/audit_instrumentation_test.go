@@ -127,6 +127,9 @@ var auditRoutes = []auditRoute{
 	{"PUT", "/api/tags/:id", model.AuditActionTagUpdate, "tag", "id"},
 	{"DELETE", "/api/tags/:id", model.AuditActionTagDelete, "tag", "id"},
 	{"DELETE", "/api/courses/:id", model.AuditActionCourseDelete, "course", "id"},
+	// Duyệt nội bộ khoá học của tổ chức: gắn organization_id từ URL (AuditOrg sau RequireOrgAnyPermission).
+	{"POST", "/api/organizations/:organization_id/courses/:id/approve", model.AuditActionCourseOrgReviewApprove, "course", "id"},
+	{"POST", "/api/organizations/:organization_id/courses/:id/reject", model.AuditActionCourseOrgReviewReject, "course", "id"},
 }
 
 // auditRoutesNotInTable: action do HANDLER đặt (SetAuditAction), cùng route với một dòng bảng.
@@ -144,6 +147,7 @@ var auditRoutePerms = []string{
 	"ROLES_MANAGE_SYSTEM", "USERS_BAN", "COURSES_APPROVE_ALL", "REPORTS_MODERATE",
 	"PAYMENTS_MANAGE", "WALLET_WITHDRAWALS_MANAGE", "SYSTEM_SETTINGS_MANAGE",
 	"ORG_CREATE", "ORG_ROLES_MANAGE", "ORG_MEMBERS_MANAGE", "ORG_PROFILE_MANAGE", "CATEGORIES_SYSTEM_MANAGE", "CONTESTS_APPROVE_ALL",
+	"COURSES_APPROVE_OWN_ORG",
 }
 
 type auditEnv struct {
