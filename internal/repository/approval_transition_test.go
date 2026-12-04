@@ -16,6 +16,10 @@ func TestEvaluateCourseReviewTransition_FullTable(t *testing.T) {
 		CourseActionReject:  {model.CourseStatusPendingReview: model.CourseStatusRejected},
 		// Q5 (QA vòng 2): rút yêu cầu duyệt chỉ từ pending_review, về draft.
 		CourseActionWithdraw: {model.CourseStatusPendingReview: model.CourseStatusDraft},
+		// Duyệt nội bộ của tổ chức: chỉ từ pending_review; duyệt giữ nguyên trạng thái (chỉ đánh dấu org_approved_at),
+		// từ chối về rejected. Không có đường nào tới published.
+		CourseActionOrgApprove: {model.CourseStatusPendingReview: model.CourseStatusPendingReview},
+		CourseActionOrgReject:  {model.CourseStatusPendingReview: model.CourseStatusRejected},
 	}
 	for action, allowed := range want {
 		for _, current := range model.CourseStatuses {

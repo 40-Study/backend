@@ -112,6 +112,9 @@ type CourseResponseDTO struct {
 	// ——— Phase 3 duyệt khoá học ———
 	SubmittedAt     *time.Time `json:"submitted_at,omitempty"`
 	RejectionReason *string    `json:"rejection_reason,omitempty"`
+	// OrgApprovedAt: lúc tổ chức duyệt nội bộ (chỉ khoá của tổ chức). Khoá pending_review của tổ chức mà trường này vắng là đang
+	// chờ tổ chức duyệt; có giá trị là đang chờ admin hệ thống.
+	OrgApprovedAt *time.Time `json:"org_approved_at,omitempty"`
 	ReviewedAt      *time.Time `json:"reviewed_at,omitempty"`
 }
 
@@ -155,6 +158,8 @@ type CourseFilterParams struct {
 	TagIDs     []uuid.UUID `query:"tag_ids"`
 	// OrganizationID: chỉ route danh sách của tổ chức đặt từ tham số URL đã qua kiểm quyền (không đọc từ query).
 	OrganizationID *uuid.UUID `query:"-"`
+	// OrgApproval: lọc duyệt nội bộ (pending | approved), chỉ route danh sách của tổ chức đặt.
+	OrgApproval string `query:"-"`
 	// HideLockedPartners: chỉ handler cửa hàng công khai đặt (không đọc từ query).
 	HideLockedPartners bool `query:"-"`
 	Page       int        `query:"page"`

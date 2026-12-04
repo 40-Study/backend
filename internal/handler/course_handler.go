@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"strconv"
 
@@ -18,6 +19,11 @@ const courseNotFoundMessage = "Không tìm thấy khoá học."
 var courseBodyFieldMessages = map[string]string{
 	"price":          "Giá bán phải là số nguyên đồng (VND không có phần thập phân).",
 	"discount_price": "Giá khuyến mãi phải là số nguyên đồng (VND không có phần thập phân).",
+}
+
+// orgAwareCourseDeleter: phần mở rộng tuỳ chọn của service khoá học, cho biết việc xoá được cấp quyền nhờ tổ chức nào.
+type orgAwareCourseDeleter interface {
+	DeleteCourseReportingOrg(ctx context.Context, id, actorUserID uuid.UUID, isAdmin bool) (*uuid.UUID, error)
 }
 
 type CourseHandler struct {
@@ -330,10 +336,20 @@ func (h *CourseHandler) DeleteCourse(c *fiber.Ctx) error {
 	}
 
 	isAdmin := isAdminActor(c, h.permChecker, userID)
-	if !isAdmin {
-		middleware.SkipAudit(c) // QA4-A09: chỉ admin xoá mới là hành động quản trị
+	// QA4-A09: chỉ admin xoá mới là hành động quản trị (giảng viên xoá khoá của mình thì không ghi nhật ký). Người xoá nhờ
+	// COURSES_DELETE_ORG (xoá khoá của người khác trong tổ chức) cũng là hành động quản trị: ghi nhật ký gắn tổ chức đó.
+	var byOrg *uuid.UUID
+	if d, ok := h.service.(orgAwareCourseDeleter); ok {
+		byOrg, err = d.DeleteCourseReportingOrg(c.Context(), id, userID, isAdmin)
+	} else {
+		err = h.service.DeleteCourse(c.Context(), id, userID, isAdmin)
 	}
-	if err := h.service.DeleteCourse(c.Context(), id, userID, isAdmin); err != nil {
+	if byOrg != nil {
+		middleware.SetAuditOrganization(c, *byOrg)
+	} else if !isAdmin {
+		middleware.SkipAudit(c)
+	}
+	if err != nil {
 		if writeCourseLocked(c, err) || writeCourseHasEnrollments(c, err) {
 			return nil
 		}

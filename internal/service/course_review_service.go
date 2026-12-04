@@ -15,8 +15,9 @@ import (
 	"study.com/v1/internal/utils"
 )
 
-// Phase 3 duyệt khoá học (2026-09-28). Quyết định #3: CHỈ SYSTEM_ADMIN duyệt (permission
-// COURSES_APPROVE_ALL, gate ở router) — không dùng COURSES_APPROVE_OWN_ORG.
+// Phase 3 duyệt khoá học (2026-09-28). Quyết định #3: CHỈ SYSTEM_ADMIN duyệt công khai (permission
+// COURSES_APPROVE_ALL, gate ở router). Khoá của tổ chức đi thêm cửa duyệt nội bộ của tổ chức trước (COURSES_APPROVE_OWN_ORG,
+// course_review_org.go); admin chỉ thấy và duyệt khoá của tổ chức sau khi tổ chức đã duyệt.
 
 var (
 	ErrReviewReasonRequired = errors.New("reason is required")
@@ -55,6 +56,9 @@ type CourseReviewServiceInterface interface {
 	ListForReview(ctx context.Context, status, keyword string, page, pageSize int) (*dto.AdminCourseReviewListDTO, error)
 	Approve(ctx context.Context, courseID, adminID uuid.UUID) (*dto.CourseReviewResultDTO, error)
 	Reject(ctx context.Context, courseID, adminID uuid.UUID, rawReason string) (*dto.CourseReviewResultDTO, error)
+	// OrgApprove / OrgReject: duyệt nội bộ của tổ chức trước admin hệ thống (course_review_org.go).
+	OrgApprove(ctx context.Context, orgID, courseID, actorID uuid.UUID) (*dto.CourseReviewResultDTO, error)
+	OrgReject(ctx context.Context, orgID, courseID, actorID uuid.UUID, rawReason string) (*dto.CourseReviewResultDTO, error)
 }
 
 // CourseReviewNoticeRefType: reference_type của thông báo duyệt / từ chối khoá học (reference_id = id khoá).
@@ -73,6 +77,9 @@ type CourseReviewService struct {
 	// mapper: tái dùng CourseService.toCourseResponseDTO (một nguồn map DTO duy nhất) — hàm này
 	// không đọc field nào của receiver nên zero-value là đủ.
 	mapper *CourseService
+	// orgs/authz (WithOrgAccess): quyền duyệt nội bộ theo tổ chức. nil = không ai duyệt nội bộ được.
+	orgs  OrgLiveness
+	authz ClassAuthorizer
 }
 
 func NewCourseReviewService(repo repository.CourseReviewRepositoryInterface) *CourseReviewService {
@@ -138,6 +145,10 @@ func (s *CourseReviewService) ListForReview(ctx context.Context, status, keyword
 			CourseResponseDTO: *s.mapper.toCourseResponseDTO(c),
 			InstructorName:    name,
 			InstructorEmail:   c.Instructor.Email,
+		}
+		if c.Organization != nil {
+			orgName := c.Organization.Name
+			items[i].OrganizationName = &orgName
 		}
 	}
 	return &dto.AdminCourseReviewListDTO{Courses: items, Total: total, Page: page, PageSize: pageSize}, nil

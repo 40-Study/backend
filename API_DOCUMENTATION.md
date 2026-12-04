@@ -584,6 +584,34 @@ Tác giả (giảng viên tạo khoá) vẫn sửa được khoá của mình nh
 
 Lỗi: `403` (không phải chủ khoá / không có quyền tổ chức), `403 PLATFORM_FEE_EXPIRED` (tổ chức hết hạn phí sàn: khoá chỉ đọc, người có quyền tổ chức và cả tác giả nhận mã này, admin hệ thống không bị chặn), `403 COURSE_REASSIGN_FORBIDDEN` (tác giả tự chuyển khoá), `403 COURSE_ARCHIVE_FORBIDDEN`, `400 COURSE_PERSONAL_REASSIGN` (khoá cá nhân), `400 COURSE_INSTRUCTOR_NOT_ORG_MEMBER`, `400 COURSE_INSTRUCTOR_NOT_TEACHER`.
 
+#### 4.8 Duyệt nội bộ khoá học của tổ chức và xoá khoá (05/12/2026)
+
+Khoá có `organization_id` đi **hai cửa**: (1) tổ chức duyệt nội bộ (`COURSES_APPROVE_OWN_ORG`), (2) admin hệ thống duyệt công khai như cũ (`COURSES_APPROVE_ALL`). Khoá cá nhân chỉ có cửa 2, như trước. Không đổi enum `courses.status`; thêm cột `org_approved_at` / `org_approved_by` (nullable) trên `courses`:
+
+| Giai đoạn | `status` | `org_approved_at` | Hiện ở |
+|-----------|----------|-------------------|--------|
+| giảng viên nộp duyệt (`POST /courses/:id/submit-review`) | `pending_review` | vắng | hàng chờ của tổ chức |
+| tổ chức duyệt nội bộ | `pending_review` | có giá trị | hàng chờ admin `/admin/courses` |
+| admin duyệt | `published` | giữ nguyên | công khai |
+| tổ chức hoặc admin từ chối | `rejected` + `rejection_reason` | xoá | giảng viên sửa và nộp lại (lại qua tổ chức trước) |
+| giảng viên rút yêu cầu (`withdraw-review`) | `draft` | xoá | |
+
+`CourseResponseDTO` có thêm `org_approved_at` (vắng với khoá cá nhân và khoá chưa được tổ chức duyệt).
+
+| Method | Path | Quyền | Mô tả |
+|--------|------|-------|-------|
+| GET | `/api/organizations/:organization_id/courses?status=pending_review&org_approval=pending` | xem như 4.7 | hàng chờ tổ chức duyệt (`org_approval=approved`: đã qua tổ chức, đang chờ admin; giá trị lạ không lọc) |
+| POST | `/api/organizations/:organization_id/courses/:id/approve` | `COURSES_APPROVE_OWN_ORG` trong đúng tổ chức | duyệt nội bộ: khoá vẫn `pending_review`, lên hàng chờ admin; báo giảng viên |
+| POST | `/api/organizations/:organization_id/courses/:id/reject` body `{"reason": "..."}` | như trên | từ chối nội bộ, lý do bắt buộc (<= 1000 ký tự), khoá về `rejected`; báo giảng viên |
+
+Cả hai ghi nhật ký tổ chức (`course.org_review_approve` / `course.org_review_reject`, `organization_id` = tổ chức trên URL). Người có quyền: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEMIC`. Không có quyền (kế toán, giảng viên, người ngoài, tổ chức khác, vai đã gỡ, admin hệ thống không có vai tổ chức): `403` (`ORG_APPROVAL_FORBIDDEN` từ service, hoặc `forbidden: requires one of permissions COURSES_APPROVE_OWN_ORG` từ middleware). Khoá của tổ chức khác, khoá cá nhân hoặc id không tồn tại: `404 Course not found` (kiểm trong transaction, không đổi gì). Khoá không ở `pending_review` hoặc đã được tổ chức duyệt: `400 INVALID_COURSE_STATUS`. Tổ chức hết hạn phí sàn: `403 PLATFORM_FEE_EXPIRED`.
+
+Admin hệ thống (`/api/admin/courses...`, không đổi đường dẫn):
+- `GET /api/admin/courses` (mặc định `status=pending_review`) **không** liệt kê khoá của tổ chức chưa được tổ chức duyệt; mỗi dòng khoá của tổ chức có `organization_name`.
+- `POST /api/admin/courses/:id/approve` và `/reject` với khoá của tổ chức chưa qua tổ chức trả `409 ORG_APPROVAL_REQUIRED`, không đổi gì.
+
+**Xoá khoá**: `DELETE /api/courses/:id` nhận thêm người có `COURSES_DELETE_ORG` trong đúng tổ chức sở hữu khoá (`ORG_OWNER`, `ORG_ADMIN`; `ORG_ACADEMIC` thì `403`). Luật xoá khoá giữ nguyên: khoá đang chờ duyệt `409 COURSE_PENDING_REVIEW`, còn học viên ghi danh `409 COURSE_HAS_ENROLLMENTS` (dùng lưu trữ), tổ chức hết hạn phí sàn `403 PLATFORM_FEE_EXPIRED`. Xoá nhờ quyền tổ chức ghi nhật ký `course.delete` gắn `organization_id` (xoá khoá của chính mình vẫn không ghi nhật ký). Khoá cá nhân không bị chủ tổ chức xoá.
+
 ---
 
 ### 5. Classes

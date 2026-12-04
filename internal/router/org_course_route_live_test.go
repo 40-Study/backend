@@ -27,11 +27,12 @@ type orgCourseRouteEnv struct {
 	orgB                                                             model.Organization
 	owner, orgAdmin, academic, accountant, teacher, ownerB, stranger model.User
 	tok                                                              map[string]string
+	audit                                                            *auditSpyRouter
 }
 
 func newOrgCourseRouteEnv(t *testing.T) *orgCourseRouteEnv {
 	t.Helper()
-	e := &orgCourseRouteEnv{gd0RouteEnv: newGD0RouteEnv(t), tok: map[string]string{}}
+	e := &orgCourseRouteEnv{gd0RouteEnv: newGD0RouteEnv(t), tok: map[string]string{}, audit: &auditSpyRouter{}}
 	e.orgB = model.Organization{Name: "GD0 route B " + uuid.NewString()[:6]}
 	e.must(e.db.Create(&e.orgB).Error)
 	if _, err := repository.BackfillOrgRolePermissions(context.Background(), e.db); err != nil {
@@ -51,6 +52,7 @@ func newOrgCourseRouteEnv(t *testing.T) *orgCourseRouteEnv {
 	e.tok["academic"] = e.token(e.academic, repository.OrgAcademicRoleName, &a.ID)
 	e.tok["accountant"] = e.token(e.accountant, repository.OrgAccountantRoleName, &a.ID)
 	e.tok["teacher"] = e.token(e.teacher, repository.OrgTeacherRoleName, &a.ID)
+	e.tok["teacherSelf"] = e.token(e.teacher, "TEACHER", nil) // cùng người, đăng nhập vai giảng viên độc lập
 	e.tok["ownerB"] = e.token(e.ownerB, repository.OrgOwnerRoleName, &b.ID)
 	e.tok["stranger"] = e.token(e.stranger, "STUDENT", nil)
 
@@ -61,9 +63,10 @@ func newOrgCourseRouteEnv(t *testing.T) *orgCourseRouteEnv {
 		repository.NewTagRepository(e.db), repository.NewEnrollmentRepository(e.db)).
 		WithOrgAccess(repository.NewClassRepository(e.db), pc, repository.NewTeacherRepository(e.db))
 	courseH := handler.NewCourseHandler(svc, pc)
+	review := service.NewCourseReviewService(repository.NewCourseReviewRepository(e.db)).WithOrgAccess(repository.NewClassRepository(e.db), pc)
 	api := e.app.Group("/api")
-	SetupCourseRoutes(api, e.cfg, courseH, nil, nil, nil, nil, nil, nil, nil, e.rdb, nil)
-	SetupOrgCourseRoutes(api, e.cfg, courseH, e.rdb, pc)
+	SetupCourseRoutes(api, e.cfg, courseH, nil, nil, nil, nil, nil, nil, nil, e.rdb, e.audit)
+	SetupOrgCourseRoutes(api, e.cfg, courseH, handler.NewApprovalHandler(review, nil), e.rdb, pc, e.audit)
 	return e
 }
 
@@ -185,3 +188,77 @@ func TestOrgCourseRoute_TaoKhoaDuoiDanhNghiaToChuc(t *testing.T) {
 }
 
 func routeCode(raw string) string { return gd0Code(raw) }
+
+func TestOrgCourseRoute_DuyetNoiBo(t *testing.T) {
+	e := newOrgCourseRouteEnv(t)
+	base := "/api/organizations/" + e.orgA.ID.String() + "/courses/"
+	baseB := "/api/organizations/" + e.orgB.ID.String() + "/courses/"
+	pending := func() model.Course { return e.course(e.teacher, &e.orgA, model.CourseStatusPendingReview) }
+
+	for who, want := range map[string]int{
+		"owner": fiber.StatusOK, "admin": fiber.StatusOK, "academic": fiber.StatusOK,
+		"accountant": fiber.StatusForbidden, "teacher": fiber.StatusForbidden, "ownerB": fiber.StatusForbidden, "stranger": fiber.StatusForbidden,
+	} {
+		c := pending()
+		if status, raw := e.do(e.tok[who], "POST", base+c.ID.String()+"/approve", ""); status != want {
+			t.Errorf("%s duyệt nội bộ: %d %s, muốn %d", who, status, raw, want)
+		}
+		c = pending()
+		if status, raw := e.do(e.tok[who], "POST", base+c.ID.String()+"/reject", `{"reason":"Chưa đạt yêu cầu"}`); status != want {
+			t.Errorf("%s từ chối nội bộ: %d %s, muốn %d", who, status, raw, want)
+		}
+	}
+
+	// Lý do bắt buộc; khoá của tổ chức A qua URL tổ chức B của chủ B là 404 (không lộ tồn tại, không đổi gì).
+	c := pending()
+	if status, raw := e.do(e.tok["owner"], "POST", base+c.ID.String()+"/reject", `{"reason":""}`); status != fiber.StatusBadRequest {
+		t.Errorf("từ chối không lý do: %d %s, muốn 400", status, raw)
+	}
+	if status, raw := e.do(e.tok["ownerB"], "POST", baseB+c.ID.String()+"/approve", ""); status != fiber.StatusNotFound {
+		t.Errorf("chủ B duyệt khoá của A qua URL B: %d %s, muốn 404", status, raw)
+	}
+	var got model.Course
+	e.must(e.db.First(&got, "id = ?", c.ID).Error)
+	if got.OrgApprovedAt != nil || got.Status != model.CourseStatusPendingReview {
+		t.Fatalf("khoá của A không được đổi: %+v", got.Status)
+	}
+	// Duyệt hai lần: 400 INVALID_COURSE_STATUS. Nhật ký gắn tổ chức trên URL.
+	e.audit.take()
+	if status, raw := e.do(e.tok["academic"], "POST", base+c.ID.String()+"/approve", ""); status != fiber.StatusOK {
+		t.Fatalf("giáo vụ duyệt: %d %s", status, raw)
+	}
+	entries := e.audit.take()
+	if len(entries) != 1 || entries[0].Action != model.AuditActionCourseOrgReviewApprove || entries[0].OrganizationID == nil ||
+		*entries[0].OrganizationID != e.orgA.ID || entries[0].TargetID != c.ID.String() {
+		t.Fatalf("nhật ký duyệt nội bộ phải gắn tổ chức A: %+v", entries)
+	}
+	if status, raw := e.do(e.tok["owner"], "POST", base+c.ID.String()+"/approve", ""); status != fiber.StatusBadRequest || routeCode(raw) != "INVALID_COURSE_STATUS" {
+		t.Errorf("duyệt hai lần: %d %s, muốn 400 INVALID_COURSE_STATUS", status, raw)
+	}
+}
+
+func TestOrgCourseRoute_XoaKhoaGhiNhatKyToChuc(t *testing.T) {
+	e := newOrgCourseRouteEnv(t)
+	byOwner := e.course(e.teacher, &e.orgA, model.CourseStatusDraft)
+	byAcademic := e.course(e.teacher, &e.orgA, model.CourseStatusDraft)
+	byAuthor := e.course(e.teacher, &e.orgA, model.CourseStatusDraft)
+
+	e.audit.take()
+	if status, raw := e.do(e.tok["academic"], "DELETE", "/api/courses/"+byAcademic.ID.String(), ""); status != fiber.StatusForbidden {
+		t.Errorf("giáo vụ (không COURSES_DELETE_ORG) xoá: %d %s, muốn 403", status, raw)
+	}
+	if status, raw := e.do(e.tok["owner"], "DELETE", "/api/courses/"+byOwner.ID.String(), ""); status != fiber.StatusOK {
+		t.Fatalf("chủ tổ chức xoá khoá của giảng viên: %d %s", status, raw)
+	}
+	entries := e.audit.take()
+	if len(entries) != 1 || entries[0].Action != model.AuditActionCourseDelete || entries[0].OrganizationID == nil || *entries[0].OrganizationID != e.orgA.ID {
+		t.Fatalf("xoá nhờ quyền tổ chức phải ghi nhật ký gắn tổ chức A: %+v", entries)
+	}
+	// Tác giả xoá khoá của mình: không phải hành động quản trị, không ghi nhật ký (như trước).
+	if status, raw := e.do(e.tok["teacherSelf"], "DELETE", "/api/courses/"+byAuthor.ID.String(), ""); status != fiber.StatusOK {
+		t.Fatalf("tác giả xoá khoá của mình: %d %s", status, raw)
+	}
+	if entries = e.audit.take(); len(entries) != 0 {
+		t.Fatalf("tác giả xoá khoá của mình không ghi nhật ký: %+v", entries)
+	}
+}

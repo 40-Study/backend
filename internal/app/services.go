@@ -452,7 +452,7 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		Teacher:        teacherSvc,
 		TeacherProfile: service.NewTeacherProfileService(repos.TeacherProfile),
 		// Phase 3: authSvc làm RoleChangeNotifier (bump user_version + marker đổi vai trò).
-		CourseReview:       service.NewCourseReviewService(repos.CourseReview),
+		CourseReview:       service.NewCourseReviewService(repos.CourseReview).WithOrgAccess(repos.Class, permChecker),
 		TeacherApplication: service.NewTeacherApplicationService(repos.TeacherApplication, repos.TeacherProfile, authSvc),
 
 		// ===== Course Management =====

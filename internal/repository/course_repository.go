@@ -39,19 +39,27 @@ type CourseRepositoryInterface interface {
 	RecalculateLessonStats(ctx context.Context, courseID uuid.UUID) error
 }
 
+// Giá trị lọc duyệt nội bộ (CourseFilterDBParams.OrgApproval).
+const (
+	OrgApprovalPending  = "pending"
+	OrgApprovalApproved = "approved"
+)
+
 type CourseFilterDBParams struct {
 	CategoryID   *uuid.UUID
 	InstructorID *uuid.UUID
 	// OrganizationID: chỉ khoá của tổ chức này (danh sách khoá của tổ chức).
 	OrganizationID *uuid.UUID
-	Level          string
-	Status         string
-	Keyword        string
-	IsFree         *bool
-	IsFeatured     *bool
-	MinPrice       *float64
-	MaxPrice       *float64
-	TagIDs         []uuid.UUID
+	// OrgApproval: "pending" = đang chờ tổ chức duyệt nội bộ; "approved" = tổ chức đã duyệt, đang chờ admin hệ thống.
+	OrgApproval string
+	Level       string
+	Status      string
+	Keyword     string
+	IsFree      *bool
+	IsFeatured  *bool
+	MinPrice    *float64
+	MaxPrice    *float64
+	TagIDs      []uuid.UUID
 	// HideLockedPartners: bỏ khoá của giảng viên đang hết hạn phí sàn (cửa hàng công khai).
 	HideLockedPartners bool
 	Page               int
@@ -100,6 +108,12 @@ func (r *CourseRepository) GetAll(ctx context.Context, params CourseFilterDBPara
 	}
 	if params.OrganizationID != nil {
 		query = query.Where("courses.organization_id = ?", *params.OrganizationID)
+	}
+	switch params.OrgApproval {
+	case OrgApprovalPending:
+		query = query.Where("courses.status = ? AND courses.organization_id IS NOT NULL AND courses.org_approved_at IS NULL", model.CourseStatusPendingReview)
+	case OrgApprovalApproved:
+		query = query.Where("courses.status = ? AND courses.org_approved_at IS NOT NULL", model.CourseStatusPendingReview)
 	}
 	if params.Level != "" {
 		query = query.Where("level = ?", params.Level)

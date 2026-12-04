@@ -292,6 +292,7 @@ func (s *CourseService) GetAllCourses(ctx context.Context, params dto.CourseFilt
 		CategoryID:     params.CategoryID,
 		InstructorID:   params.InstructorID,
 		OrganizationID: params.OrganizationID,
+		OrgApproval:    params.OrgApproval,
 		Level:          params.Level,
 		Status:         params.Status,
 		Keyword:        params.Keyword,
@@ -668,24 +669,38 @@ func (s *CourseService) UpdateCourse(ctx context.Context, id, actorUserID uuid.U
 }
 
 func (s *CourseService) DeleteCourse(ctx context.Context, id, actorUserID uuid.UUID, isAdmin bool) error {
+	_, err := s.DeleteCourseReportingOrg(ctx, id, actorUserID, isAdmin)
+	return err
+}
+
+// DeleteCourseReportingOrg xoá khoá như DeleteCourse và trả tổ chức mà người xoá được cấp quyền nhờ COURSES_DELETE_ORG (nil khi
+// là chủ khoá hoặc admin), để handler ghi nhật ký tổ chức cho việc xoá hộ khoá của người khác.
+func (s *CourseService) DeleteCourseReportingOrg(ctx context.Context, id, actorUserID uuid.UUID, isAdmin bool) (*uuid.UUID, error) {
 	course, err := s.courseRepo.GetByID(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if course == nil {
-		return apperr.NotFound("Không tìm thấy khoá học.")
+		return nil, apperr.NotFound("Không tìm thấy khoá học.")
 	}
-	// C-12 (audit 260909): tương tự UpdateCourse — chỉ giảng viên tạo khóa học hoặc
-	// SYSTEM_ADMIN (vòng 2) mới được xóa.
-	if course.InstructorID != actorUserID && !isAdmin {
-		return ErrNotCourseOwner
+	// C-12 (audit 260909): tương tự UpdateCourse — chỉ giảng viên tạo khóa học hoặc SYSTEM_ADMIN (vòng 2) mới được xóa.
+	// Khoá của tổ chức: người có COURSES_DELETE_ORG trong đúng tổ chức cũng xoá được (xoá cứng, còn học viên thì từ chối).
+	byOrg, err := s.authorizeCourseWrite(ctx, course, actorUserID, isAdmin, orgCourseDeletePerms...)
+	if err != nil {
+		return nil, err
 	}
 	// Q5 (chủ dự án chốt 28/09): khoá đang chờ duyệt cũng không xoá được — giảng viên "Rút yêu
 	// cầu duyệt" trước, tránh admin mở hàng chờ ra một khoá đã biến mất.
 	if err := ensureCourseEditable(ctx, course, isAdmin); err != nil {
-		return err
+		return nil, err
 	}
-	return s.courseRepo.Delete(ctx, id)
+	if err := s.courseRepo.Delete(ctx, id); err != nil {
+		return nil, err
+	}
+	if byOrg {
+		return course.OrganizationID, nil
+	}
+	return nil, nil
 }
 
 func (s *CourseService) toCourseResponseDTO(course *model.Course) *dto.CourseResponseDTO {
@@ -731,6 +746,7 @@ func courseResponseDTO(course *model.Course) *dto.CourseResponseDTO {
 		SubmittedAt:       course.SubmittedAt,
 		RejectionReason:   course.RejectionReason,
 		ReviewedAt:        course.ReviewedAt,
+		OrgApprovedAt:     course.OrgApprovedAt,
 	}
 	if resp.MinVideoPct <= 0 {
 		// Dong cu duoc AutoMigrate them cot voi gia tri 0 — tra ve dung nguong THUC TE dang

@@ -22,6 +22,8 @@ var (
 	// ErrCourseEmptyContent (D2, QA vòng 2): nộp duyệt khoá chưa có bài học nào — trước đây gửi
 	// được khoá 0 bài lên hàng chờ admin.
 	ErrCourseEmptyContent = errors.New("course must have at least one lesson before submitting for review")
+	// ErrCourseOrgApprovalRequired: khoá của tổ chức chưa được tổ chức duyệt nội bộ nên admin hệ thống chưa duyệt / từ chối được.
+	ErrCourseOrgApprovalRequired = errors.New("course must be approved by its organization first")
 )
 
 // Khoá nộp duyệt còn thiếu thông tin bắt buộc (Q3-09, QA3): ảnh bìa, mô tả, giá của khoá có phí. Key ổn định cho web.
@@ -115,6 +117,10 @@ const (
 	// CourseActionWithdraw (Q5, QA vòng 2): giảng viên rút yêu cầu duyệt để sửa tiếp — khoá đang
 	// chờ duyệt bị khoá sửa (service.ErrCourseLockedForReview), đây là đường duy nhất để mở lại.
 	CourseActionWithdraw CourseReviewAction = "withdraw"
+	// CourseActionOrgApprove / CourseActionOrgReject: duyệt nội bộ của tổ chức (khoá có organization_id) TRƯỚC admin hệ thống.
+	// Duyệt: khoá vẫn pending_review, chỉ đặt org_approved_at (lên hàng chờ admin). Từ chối: về rejected kèm lý do.
+	CourseActionOrgApprove CourseReviewAction = "org_approve"
+	CourseActionOrgReject  CourseReviewAction = "org_reject"
 )
 
 // EvaluateCourseReviewTransition là hàm THUẦN (không DB) quyết định trạng thái mới của khoá học
@@ -123,6 +129,8 @@ const (
 //   - approve: pending_review -> published   (chỉ admin)
 //   - reject : pending_review -> rejected    (chỉ admin)
 //   - withdraw: pending_review -> draft      (giáo viên chủ khoá rút yêu cầu để sửa)
+//   - org_approve: pending_review -> pending_review (tổ chức duyệt nội bộ, chỉ đánh dấu org_approved_at)
+//   - org_reject : pending_review -> rejected   (tổ chức từ chối nội bộ)
 //
 // Mọi cặp khác trả ErrCourseInvalidReviewStatus — đặc biệt KHÔNG có đường nào tới published ngoài
 // approve, nên giáo viên không tự xuất bản được.
@@ -144,6 +152,14 @@ func EvaluateCourseReviewTransition(current string, action CourseReviewAction) (
 		if current == model.CourseStatusPendingReview {
 			return model.CourseStatusDraft, nil
 		}
+	case CourseActionOrgApprove:
+		if current == model.CourseStatusPendingReview {
+			return model.CourseStatusPendingReview, nil
+		}
+	case CourseActionOrgReject:
+		if current == model.CourseStatusPendingReview {
+			return model.CourseStatusRejected, nil
+		}
 	}
 	return "", ErrCourseInvalidReviewStatus
 }
@@ -161,9 +177,21 @@ type CourseReviewRepositoryInterface interface {
 	// EvaluateCourseReviewTransition rồi ghi — 2 admin bấm duyệt/từ chối cùng lúc sẽ xếp hàng,
 	// người thứ 2 thấy trạng thái đã đổi và nhận ErrCourseInvalidReviewStatus.
 	// ownerID != nil: bắt buộc course.instructor_id == *ownerID (luồng giáo viên nộp duyệt).
+	// opts: ForOrganization(orgID) bắt buộc với CourseActionOrg* và chỉ cho khoá thuộc đúng tổ chức đó (kiểm TRONG transaction,
+	// khoá của tổ chức khác trả ErrCourseReviewNotFound như khoá không tồn tại).
 	ApplyReviewAction(ctx context.Context, courseID uuid.UUID, action CourseReviewAction,
-		ownerID *uuid.UUID, reviewerID *uuid.UUID, reason *string) (*model.Course, error)
+		ownerID *uuid.UUID, reviewerID *uuid.UUID, reason *string, opts ...ReviewOption) (*model.Course, error)
 	ListForReview(ctx context.Context, filter AdminCourseReviewFilter) ([]model.Course, int64, error)
+}
+
+// ReviewOption: tham số tuỳ chọn của ApplyReviewAction (variadic để không đổi các nơi gọi cũ).
+type ReviewOption func(*reviewOptions)
+
+type reviewOptions struct{ orgID *uuid.UUID }
+
+// ForOrganization: hành động thuộc tổ chức orgID (duyệt nội bộ).
+func ForOrganization(orgID uuid.UUID) ReviewOption {
+	return func(o *reviewOptions) { o.orgID = &orgID }
 }
 
 type CourseReviewRepository struct {
@@ -181,7 +209,13 @@ func (r *CourseReviewRepository) ApplyReviewAction(
 	ownerID *uuid.UUID,
 	reviewerID *uuid.UUID,
 	reason *string,
+	opts ...ReviewOption,
 ) (*model.Course, error) {
+	var o reviewOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	isOrgAction := action == CourseActionOrgApprove || action == CourseActionOrgReject
 	var result model.Course
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var course model.Course
@@ -195,9 +229,21 @@ func (r *CourseReviewRepository) ApplyReviewAction(
 		if ownerID != nil && course.InstructorID != *ownerID {
 			return ErrCourseReviewNotOwner
 		}
+		// Duyệt nội bộ chỉ áp lên khoá thuộc ĐÚNG tổ chức được truyền vào; khoá của tổ chức khác hoặc khoá cá nhân coi như không có.
+		if isOrgAction && (o.orgID == nil || course.OrganizationID == nil || *course.OrganizationID != *o.orgID) {
+			return ErrCourseReviewNotFound
+		}
 		next, err := EvaluateCourseReviewTransition(course.Status, action)
 		if err != nil {
 			return err
+		}
+		// Tổ chức duyệt / từ chối nội bộ mỗi khoá một lần cho mỗi lần nộp; đã duyệt thì đang chờ admin hệ thống.
+		if isOrgAction && course.OrgApprovedAt != nil {
+			return ErrCourseInvalidReviewStatus
+		}
+		// Admin hệ thống chỉ duyệt / từ chối khoá của tổ chức SAU khi tổ chức đã duyệt nội bộ.
+		if (action == CourseActionApprove || action == CourseActionReject) && course.OrganizationID != nil && course.OrgApprovedAt == nil {
+			return ErrCourseOrgApprovalRequired
 		}
 		if action == CourseActionSubmit {
 			// Đếm TRONG transaction đang giữ khoá dòng course: nộp và xoá bài chạy song song thì
@@ -241,6 +287,15 @@ func (r *CourseReviewRepository) ApplyReviewAction(
 		switch action {
 		case CourseActionSubmit:
 			updates["submitted_at"] = now
+			updates["org_approved_at"], updates["org_approved_by"] = nil, nil
+		case CourseActionOrgApprove:
+			updates["org_approved_at"] = now
+			updates["org_approved_by"] = reviewerID
+		case CourseActionOrgReject:
+			updates["reviewed_by"] = reviewerID
+			updates["reviewed_at"] = now
+			updates["rejection_reason"] = reason
+			updates["org_approved_at"], updates["org_approved_by"] = nil, nil
 		case CourseActionApprove:
 			updates["published_at"] = now
 			updates["reviewed_by"] = reviewerID
@@ -250,9 +305,11 @@ func (r *CourseReviewRepository) ApplyReviewAction(
 			updates["reviewed_by"] = reviewerID
 			updates["reviewed_at"] = now
 			updates["rejection_reason"] = reason
+			updates["org_approved_at"], updates["org_approved_by"] = nil, nil // nộp lại phải qua tổ chức trước
 		case CourseActionWithdraw:
 			// Về nháp như chưa từng nộp: hàng chờ admin xếp theo submitted_at, lần nộp sau ghi lại.
 			updates["submitted_at"] = nil
+			updates["org_approved_at"], updates["org_approved_by"] = nil, nil
 		}
 		if err := tx.Model(&model.Course{}).Where("id = ?", course.ID).Updates(updates).Error; err != nil {
 			return err
@@ -272,6 +329,9 @@ func (r *CourseReviewRepository) ListForReview(ctx context.Context, filter Admin
 	query := r.db.WithContext(ctx).Model(&model.Course{}).
 		Joins("JOIN users ON users.id = courses.instructor_id").
 		Where("courses.status = ?", filter.Status)
+	// Hàng chờ admin hệ thống: khoá của tổ chức chỉ hiện sau khi tổ chức đã duyệt nội bộ.
+	query = query.Where("NOT (courses.organization_id IS NOT NULL AND courses.org_approved_at IS NULL AND courses.status = ?)",
+		model.CourseStatusPendingReview)
 	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
 		query = utils.ApplyKeywordSearch(query, kw, "courses.title", "users.email", "users.full_name")
 	}
@@ -283,6 +343,7 @@ func (r *CourseReviewRepository) ListForReview(ctx context.Context, filter Admin
 	if err := utils.ApplyPagination(query, filter.Page, filter.PageSize).
 		Select("courses.*").
 		Preload("Instructor").
+		Preload("Organization").
 		Order("courses.submitted_at DESC NULLS LAST").
 		Order("courses.created_at DESC").
 		Find(&courses).Error; err != nil {

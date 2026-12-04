@@ -17,6 +17,8 @@ type AdminCourseReviewItemDTO struct {
 	CourseResponseDTO
 	InstructorName  string `json:"instructor_name"`
 	InstructorEmail string `json:"instructor_email"`
+	// OrganizationName: tên tổ chức sở hữu khoá (khoá của tổ chức), để admin thấy khoá do tổ chức nào gửi lên.
+	OrganizationName *string `json:"organization_name,omitempty"`
 }
 
 // AdminCourseReviewListDTO giữ đúng shape CourseListResponseDTO (courses/total/page/page_size).

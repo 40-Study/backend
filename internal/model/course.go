@@ -97,6 +97,12 @@ type Course struct {
 	// Không bao giờ nhận từ client khi sửa khoá.
 	OrganizationID *uuid.UUID `gorm:"type:uuid;index;column:organization_id" json:"organization_id,omitempty"`
 
+	// Duyệt nội bộ của khoá tổ chức: khoá có organization_id phải được tổ chức duyệt (org_approved_at) trước khi lên hàng chờ
+	// admin hệ thống. Đặt lại (NULL) mỗi lần nộp / rút / bị từ chối, nên mỗi lần nộp lại đều qua tổ chức trước. Khoá cá nhân
+	// luôn NULL và không dùng cột này.
+	OrgApprovedAt *time.Time `gorm:"column:org_approved_at" json:"org_approved_at,omitempty"`
+	OrgApprovedBy *uuid.UUID `gorm:"type:uuid;column:org_approved_by" json:"org_approved_by,omitempty"`
+
 	// Relationships
 	Organization *Organization `gorm:"foreignKey:OrganizationID;constraint:OnDelete:SET NULL" json:"-"`
 	Instructor  User         `gorm:"foreignKey:InstructorID" json:"-"`

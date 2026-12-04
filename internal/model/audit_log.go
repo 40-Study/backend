@@ -136,6 +136,7 @@ var OrgAuditActions = []string{
 	AuditActionOrgRoleCreate, AuditActionOrgRoleUpdate, AuditActionOrgRoleDelete, AuditActionOrgRoleRestore,
 	AuditActionOrgRolePermissions,
 	AuditActionUserOrgRoleAssign, AuditActionUserOrgRoleRevoke,
+	AuditActionCourseOrgReviewApprove, AuditActionCourseOrgReviewReject, AuditActionCourseDelete,
 }
 
 // AuditLog là một dòng nhật ký hoạt động quản trị. Chỉ-thêm (append-only): không có đường update

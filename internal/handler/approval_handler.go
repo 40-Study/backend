@@ -63,7 +63,16 @@ func courseReviewError(c *fiber.Ctx, err error, invalidStatusMsg string) error {
 	if handled, resp := reasonErrorResponse(c, err); handled {
 		return resp
 	}
+	// Lỗi nghiệp vụ đã biết (duyệt nội bộ: ORG_APPROVAL_FORBIDDEN, PLATFORM_FEE_EXPIRED).
+	if handled, resp := respondIfKnownError(c, err); handled {
+		return resp
+	}
 	switch {
+	case errors.Is(err, repository.ErrCourseOrgApprovalRequired):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"message": "Khoá học của tổ chức cần được tổ chức duyệt nội bộ trước khi quản trị viên hệ thống duyệt.",
+			"code":    "ORG_APPROVAL_REQUIRED",
+		})
 	case errors.Is(err, repository.ErrCourseReviewNotFound):
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "Course not found"})
 	case errors.Is(err, repository.ErrCourseReviewNotOwner):

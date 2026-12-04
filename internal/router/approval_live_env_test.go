@@ -89,7 +89,7 @@ type apvCourseReviewRepo struct {
 }
 
 func (f *apvCourseReviewRepo) ApplyReviewAction(_ context.Context, courseID uuid.UUID, action repository.CourseReviewAction,
-	ownerID, reviewerID *uuid.UUID, reason *string) (*model.Course, error) {
+	ownerID, reviewerID *uuid.UUID, reason *string, _ ...repository.ReviewOption) (*model.Course, error) {
 	c, ok := f.courses[courseID]
 	if !ok {
 		return nil, repository.ErrCourseReviewNotFound
