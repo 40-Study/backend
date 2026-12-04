@@ -1,0 +1,83 @@
+package service
+
+import (
+	"context"
+	"strconv"
+
+	"github.com/google/uuid"
+	"study.com/v1/internal/dto"
+	"study.com/v1/internal/model"
+)
+
+// Thẻ lịch dạy của giảng viên. Quyền là đúng luật của API ghi (ScheduleService.requireClassWrite: giảng viên lớp, chủ khoá, người
+// tạo lớp, admin tổ chức; lớp chưa lưu trữ). Trùng giờ vẫn do service kiểm lúc xác nhận. Payload trả ra khớp từng trường của
+// POST/PUT/DELETE /classes/:classId/sessions[/:id] (date YYYY-MM-DD, start_time/end_time HH:MM giờ Việt Nam).
+
+const (
+	aiActionCreateSession     = "create_class_session"
+	aiActionRescheduleSession = "reschedule_class_session"
+	aiActionCancelSession     = "cancel_class_session"
+	aiSessionTopicMax         = 200
+	aiSessionReasonMax        = 500
+)
+
+func (s *AIPlatformToolService) validateScheduleAction(ctx context.Context, actor AIActor, kind string, target uuid.UUID, args aiToolArgs) (dto.AIChatAction, bool) {
+	if s.d.Schedule == nil {
+		return dto.AIChatAction{}, false
+	}
+	if kind == aiActionCreateSession {
+		return s.validateCreateSession(ctx, actor, target, args)
+	}
+	sess, err := s.d.Schedule.sessionClass(ctx, target)
+	if err != nil || s.d.Schedule.requireClassWrite(ctx, actor.UserID, false, sess.ClassID) != nil {
+		return dto.AIChatAction{}, false
+	}
+	oldStart, err := sess.StartTime.On(sess.Date, vnZone)
+	oldEnd, errEnd := sess.EndTime.On(sess.Date, vnZone)
+	// Chỉ buổi chưa tới giờ bắt đầu mới dời/huỷ được (cùng luật huỷ buổi của service).
+	if err != nil || errEnd != nil || sess.Status != model.SessionScheduled || !oldStart.After(s.now()) {
+		return dto.AIChatAction{}, false
+	}
+	className := s.className(ctx, sess.ClassID)
+	label := "buổi " + strconv.Itoa(sess.SessionNumber) + " lớp " + className + " (" + aiClockLabel(oldStart, oldEnd) + ")"
+	base := map[string]interface{}{"class_id": sess.ClassID.String(), "session_id": sess.ID.String()}
+	href := "/teacher/classes/" + sess.ClassID.String()
+	if kind == aiActionCancelSession {
+		if reason := aiClip(args.str("reason"), aiSessionReasonMax); reason != "" {
+			base["cancel_reason"] = reason
+		}
+		base["session_date"], base["start_time"], base["end_time"] = oldStart.Format("2006-01-02"), oldStart.Format("15:04"), oldEnd.Format("15:04")
+		return dto.AIChatAction{Kind: kind, TargetID: sess.ID.String(), Label: "Huỷ " + label, Href: href, Payload: base}, true
+	}
+	start, end, ok := s.aiSessionWindow(args)
+	if !ok {
+		return dto.AIChatAction{}, false
+	}
+	base["date"], base["start_time"], base["end_time"] = start.Format("2006-01-02"), start.Format("15:04"), end.Format("15:04")
+	return dto.AIChatAction{Kind: kind, TargetID: sess.ID.String(), Label: "Dời " + label + " sang " + aiClockLabel(start, end), Href: href, Payload: base}, true
+}
+
+func (s *AIPlatformToolService) validateCreateSession(ctx context.Context, actor AIActor, classID uuid.UUID, args aiToolArgs) (dto.AIChatAction, bool) {
+	start, end, ok := s.aiSessionWindow(args)
+	if !ok || s.d.Schedule.requireClassWrite(ctx, actor.UserID, false, classID) != nil {
+		return dto.AIChatAction{}, false
+	}
+	payload := map[string]interface{}{"class_id": classID.String(), "date": start.Format("2006-01-02"),
+		"start_time": start.Format("15:04"), "end_time": end.Format("15:04")}
+	topic := args.str("topic")
+	if topic == "" {
+		topic = args.str("title")
+	}
+	if topic = aiClip(topic, aiSessionTopicMax); topic != "" {
+		payload["topic"] = topic
+	}
+	return dto.AIChatAction{Kind: aiActionCreateSession, TargetID: classID.String(), Href: "/teacher/classes/" + classID.String(), Payload: payload,
+		Label: "Thêm buổi học lớp " + s.className(ctx, classID) + " (" + aiClockLabel(start, end) + ")"}, true
+}
+
+func (s *AIPlatformToolService) className(ctx context.Context, classID uuid.UUID) string {
+	if info := s.classInfo(ctx, []string{classID.String()})[classID.String()]; info != nil {
+		return aiClip(info.ClassName, 120)
+	}
+	return ""
+}

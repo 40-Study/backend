@@ -29,6 +29,7 @@ func (w *aiToolWorld) withManage() {
 		Contests: NewContestService(repository.NewContestRepository(db), nil, nil, repository.NewEnrollmentRepository(db)),
 		Analytics: NewAnalyticsService(repository.NewAnalyticsRepository(db), repository.NewParticipantRepository(db), repository.NewSubmissionRepository(db),
 			repository.NewAssignmentRepository(db), repository.NewLivestreamRepository(db), classes, courses),
+		Contacts: NewTeacherContactService(repository.NewTeacherReachRepository(db), nil),
 	})
 }
 

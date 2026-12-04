@@ -1349,8 +1349,8 @@ backend đọc ≤ 20 lượt gần nhất của chính người dùng đó và 
 checkpoint của thread trống (khởi động lại, đường dự phòng), còn lại bỏ qua. Client không gửi được lịch sử (body không có trường
 này), nên không giả được lượt `assistant`.
 Hỏi đáp trong phòng live (`POST /api/study-assist/ask/stream`, theo `chat_session_id`) dùng cùng bảng với khoá `liveqa:<băm của buổi/bài + chat_session_id>`, cũng chỉ đọc lại đúng user đó.
-- Phản hồi có thêm `actions?: [{ kind, target_id, label, href?, text?, recipient_user_id? }]` (JSON `/ai/chat`, và event cuối
-  `is_final: true` của SSE). `kind` ∈ `open_course|open_lesson|message_child|message_teacher`. Backend đã kiểm đích hợp lệ với
+- Phản hồi có thêm `actions?: [{ kind, target_id, label, href?, text?, recipient_user_id?, payload? }]` (JSON `/ai/chat`, và event cuối
+  `is_final: true` của SSE). `kind` ∈ `open_course|open_lesson|message_child|message_teacher` cho mọi vai, cộng các kind của giảng viên/phụ huynh ở mục công cụ bên dưới (`payload` là dữ liệu đã chuẩn hoá để gửi vào API sẵn có). Backend đã kiểm đích hợp lệ với
   người đang chat nhưng **không thực hiện gì**: `open_*` chỉ điều hướng tới `href`; `message_*` chỉ gửi `text` tới
   `recipient_user_id` qua `POST /api/conversations/direct` rồi `POST /api/conversations/:id/messages` sau khi người dùng xác nhận.
 - Vai trò gửi sang AI là danh sách đóng lấy từ `active_role` của JWT: đúng `STUDENT|TEACHER|PARENT` thì giữ nguyên; `SYSTEM_ADMIN`
@@ -1388,6 +1388,20 @@ Danh tính và vai trò chỉ lấy từ token; `args` (child_id, lesson_id...) 
 - Thẻ hành động của giảng viên (`outputs.actions`, backend chỉ kiểm đích thuộc giảng viên rồi gắn nhãn/đường dẫn): `message_student` (học sinh đang
   học lớp mình phụ trách, bắt buộc `text`), `approve_absence_request` / `reject_absence_request` (đơn còn `pending`, `text` là ghi chú tuỳ chọn),
   `open_class`, `open_grading` (bài tập mình quản lý), `open_absence_requests`. Ghi dữ liệu chỉ xảy ra trên web sau khi giảng viên bấm xác nhận.
+- `get_my_contacts` (giảng viên; `class_id?`, `query?`, `kind=parent|student|all`): học sinh và phụ huynh nhắn được (cùng nguồn `GET /teachers/me/contacts`),
+  mỗi người có `user_id`, `kind`, `name`, `classes`, `children` (phụ huynh), `can_message`; không email, SĐT hay tên đăng nhập; tối đa 30 dòng. `user_id` là mã đưa vào
+  `target_id` của thẻ `message_student` / `message_parent`.
+- Thẻ có `payload` đã chuẩn hoá (backend dựng lại sau khi kiểm quyền bằng đúng service của API ghi; web gửi nguyên payload vào API sẵn có sau khi xác nhận). Giờ đề xuất là
+  ISO-8601 (thiếu múi giờ = giờ Việt Nam); thẻ tạo/dời lịch từ chối giờ quá khứ, `end <= start`, khác ngày hoặc dài quá 12 giờ. Tối đa 10 thẻ mỗi câu trả lời.
+  - `message_parent` (giảng viên; `target_id` = user_id phụ huynh có liên kết active, cho phép liên hệ giảng viên, với học sinh mình dạy; `text` bắt buộc): `POST /api/conversations/direct {user_id}` rồi `POST /api/conversations/:id/messages {content}`.
+  - `create_class_session` (`target_id` = class_id; đề xuất `start_at`, `end_at`, `title?`): payload `{class_id, date, start_time, end_time, topic?}` -> `POST /api/classes/:classId/sessions` với `{date, start_time, end_time, topic?}`.
+  - `reschedule_class_session` (`target_id` = session_id, buổi `scheduled` chưa bắt đầu; `start_at`, `end_at`): payload `{class_id, session_id, date, start_time, end_time}` -> `PUT /api/classes/:classId/sessions/:id` với `{date, start_time, end_time}`.
+  - `cancel_class_session` (`target_id` = session_id, buổi chưa bắt đầu; `reason?`): payload `{class_id, session_id, session_date, start_time, end_time, cancel_reason?}` -> `DELETE /api/classes/:classId/sessions/:id` (body tuỳ chọn `{cancel_reason}`).
+  - `extend_assignment_deadline` (`target_id` = assignment_id mình quản lý, đã có hạn; `due_at` sau hạn hiện tại): payload `{assignment_id, end_time, previous_end_time}` -> `PUT /api/assignments/:id {end_time}` (dời hạn cả bài; chưa có dời hạn riêng từng học sinh).
+  - `create_leave_request` (`target_id` = session_id mình dạy, chưa kết thúc; `reason` bắt buộc): payload `{session_id, class_id, reason}` -> `POST /api/me/leave-requests {session_id, reason}`.
+  - `create_personal_event` (TEACHER, PARENT, STUDENT; không `target_id`; `title`, `start_at`, `end_at?` mặc định +1 giờ, `note?`): payload `{title, start_time, end_time, description?, is_all_day:false}` -> `POST /api/me/events`.
+  - `add_evaluation_note` (PARENT; `target_id` = id phiếu đánh giá, `child_id`, `text`/`note` tối đa 500 ký tự; cần liên kết active và `can_view_progress`): payload `{child_id, evaluation_id, note}` -> `POST /api/parent/children/:childId/session-evaluations/:evalId/note {note}`.
+  - `open_tuition` (PARENT; `target_id` = child_id đã liên kết): chỉ điều hướng tới `/parent/children/:id?tab=tuition`.
 - `get_child_recent_learning`: thiếu `can_view_grades` thì không có điểm, xếp loại hay mức rủi ro nào (`scores_hidden: true`); thiếu
   `can_view_attendance` thì không có buổi học trực tuyến (`live_sessions_hidden: true`). `search_courses` với `for_child_id` chỉ
   đánh dấu `already_enrolled` khi liên kết có `can_view_progress`.
