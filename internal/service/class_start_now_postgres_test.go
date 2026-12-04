@@ -234,3 +234,55 @@ func TestStartNow_NearMidnightClampsOrRefuses_Postgres(t *testing.T) {
 		t.Fatalf("còn dưới 15 phút trong ngày phải bị từ chối và không tạo buổi: %v (%d buổi)", err, f2.sessionCount())
 	}
 }
+
+// Giảng viên kết thúc phòng tay khi buổi còn đang diễn ra: bấm "Dạy ngay" lại mở phòng MỚI cho đúng buổi đó (không 503 mãi mãi,
+// không tạo buổi thứ hai), phòng cũ giữ nguyên trạng thái đã kết thúc.
+func TestStartNow_ReopensAFreshRoomAfterTheTeacherEndedIt_Postgres(t *testing.T) {
+	f, svc := newStartNowFixture(t, liveRoomNow)
+	ctx := context.Background()
+	first, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.End(ctx, f.teacher, false, first.LivestreamID); err != nil {
+		t.Fatalf("giảng viên kết thúc phòng: %v", err)
+	}
+	if cs := reloadClassSession(t, f, first.SessionID); cs.Status == model.SessionCompleted {
+		t.Fatalf("kết thúc phòng tay không chốt buổi: %+v", cs)
+	}
+	second, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+	if err != nil {
+		t.Fatalf("bấm lại sau khi kết thúc phòng: %v", err)
+	}
+	if second.SessionID != first.SessionID || second.LivestreamID == first.LivestreamID || !second.AlreadyRunning || f.sessionCount() != 1 {
+		t.Fatalf("phải mở phòng mới cho đúng buổi cũ: %+v / %+v (%d buổi)", first, second, f.sessionCount())
+	}
+	var old, fresh model.LivestreamSession
+	f.db.First(&old, "id = ?", first.LivestreamID)
+	f.db.First(&fresh, "id = ?", second.LivestreamID)
+	if old.Status != model.LivestreamStatusEnded || fresh.Status != model.LivestreamStatusLive || fresh.HostID != f.teacher {
+		t.Fatalf("phòng cũ đã kết thúc, phòng mới live: %s / %s", old.Status, fresh.Status)
+	}
+	if _, err := f.svc.Join(ctx, fresh.ID, f.student, false, dto.JoinLivestreamDTO{}); err != nil {
+		t.Fatalf("học viên vào phòng mới: %v", err)
+	}
+	// Bấm thêm lần nữa: dùng lại phòng mới, không tạo phòng thứ ba.
+	third, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+	if err != nil || third.LivestreamID != second.LivestreamID {
+		t.Fatalf("phòng mới còn live thì dùng lại: %+v, %v", third, err)
+	}
+}
+
+// Chủ khoá bấm cho lớp chưa có giảng viên nào: 409 rõ ràng, không tạo buổi; có giảng viên rồi thì mở được.
+func TestStartNow_ClassWithoutTeacherIsAClearConflict_Postgres(t *testing.T) {
+	f, svc := newStartNowFixture(t, liveRoomNow)
+	ctx := context.Background()
+	f.db.Where("class_id = ?", f.classID).Delete(&model.TeacherClass{})
+	if _, err := svc.StartNow(ctx, f.classID, f.instructor, false, dto.StartClassNowDTO{}); !errors.Is(err, errStartNowNoHost) || f.sessionCount() != 0 {
+		t.Fatalf("lớp không giảng viên: muốn ERR_CLASS_NO_TEACHER và không tạo buổi, nhận %v (%d buổi)", err, f.sessionCount())
+	}
+	mustCreate(t, f.db, &model.TeacherClass{TeacherID: f.teacher, ClassID: f.classID})
+	if out, err := svc.StartNow(ctx, f.classID, f.instructor, false, dto.StartClassNowDTO{}); err != nil || out.AlreadyRunning {
+		t.Fatalf("có giảng viên thì chủ khoá mở được phòng: %+v, %v", out, err)
+	}
+}

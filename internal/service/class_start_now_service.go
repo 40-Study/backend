@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
@@ -31,6 +32,7 @@ const (
 var (
 	errStartNowClassInactive = apperr.ConflictCode("ERR_CLASS_NOT_ACTIVE", "Lớp chưa hoạt động nên chưa mở phòng được.")
 	errStartNowTooLate       = apperr.BadRequestCode("ERR_START_NOW_TOO_LATE", "Sát nửa đêm nên không mở được buổi học ngay. Hãy xếp lịch cho ngày mai.")
+	errStartNowNoHost        = apperr.ConflictCode("ERR_CLASS_NO_TEACHER", "Lớp chưa có giảng viên dạy nên chưa mở phòng được. Hãy phân công giảng viên cho lớp.")
 	errStartNowRoomNotOpen   = &apperr.KnownError{Status: http.StatusServiceUnavailable, Code: "ERR_ROOM_NOT_OPEN", Message: "Chưa mở được phòng học. Hãy thử lại sau ít giây."}
 )
 
@@ -67,6 +69,10 @@ func (s *ClassStartNowService) StartNow(ctx context.Context, classID, actorID uu
 		return nil, err
 	}
 	if !running {
+		// Kiểm host TRƯỚC khi tạo buổi: quản trị tổ chức hay chủ khoá bấm cho lớp chưa có giảng viên thì không để lại buổi không phòng.
+		if classSessionHostMissing(s.db.WithContext(ctx), &model.ClassSession{ClassID: classID}) {
+			return nil, errStartNowNoHost
+		}
 		if sessionID, err = s.createSession(ctx, classID, actorID, isAdmin, now, minutes, req.Topic); err != nil {
 			if !errors.Is(err, ErrSessionOverlap) {
 				return nil, err
@@ -77,7 +83,44 @@ func (s *ClassStartNowService) StartNow(ctx context.Context, classID, actorID uu
 			}
 		}
 	}
+	if err := s.prepareRoom(ctx, sessionID); err != nil {
+		return nil, err
+	}
 	return s.openRoom(ctx, classID, sessionID, now, running)
+}
+
+func classSessionHostMissing(tx *gorm.DB, cs *model.ClassSession) bool {
+	host, err := classSessionHost(tx, cs)
+	return err == nil && host == nil
+}
+
+// prepareRoom chạy dưới khoá hàng của buổi (như attachLivestream): buổi còn mở nhưng phòng gắn với nó đã bị giảng viên kết thúc
+// tay (hoặc bị xoá) thì bỏ gắn để openRoom tạo phòng MỚI cho đúng buổi này (giảng viên bấm "Dạy ngay" là muốn dạy tiếp; phòng cũ
+// và bản ghi của nó vẫn còn theo mã phiên). Buổi chưa có phòng mà không có ai làm host thì trả 409 thay vì 503 mãi mãi.
+func (s *ClassStartNowService) prepareRoom(ctx context.Context, sessionID uuid.UUID) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var cs model.ClassSession
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", sessionID).Take(&cs).Error; err != nil {
+			return err
+		}
+		if cs.LivestreamSessionID != nil {
+			var status string
+			if err := tx.Raw(`SELECT status FROM livestream_sessions WHERE id = ? AND deleted_at IS NULL`, *cs.LivestreamSessionID).Scan(&status).Error; err != nil {
+				return err
+			}
+			if status != "" && status != string(model.LivestreamStatusEnded) && status != string(model.LivestreamStatusCancelled) {
+				return nil // phòng còn scheduled/live: dùng lại
+			}
+			if err := tx.Model(&model.ClassSession{}).Where("id = ?", cs.ID).Update("livestream_session_id", nil).Error; err != nil {
+				return err
+			}
+			cs.LivestreamSessionID = nil
+		}
+		if classSessionHostMissing(tx, &cs) {
+			return errStartNowNoHost
+		}
+		return nil
+	})
 }
 
 func firstErr(err, fallback error) error {
