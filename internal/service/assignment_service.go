@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,7 +63,7 @@ type AssignmentServiceInterface interface {
 	Unpublish(ctx context.Context, id uuid.UUID) (*model.Assignment, error)
 	AddTestCase(ctx context.Context, assignmentID uuid.UUID, req dto.CreateTestCaseDTO) (*model.TestCase, error)
 	DeleteTestCase(ctx context.Context, assignmentID, testCaseID uuid.UUID) error
-	// UpdateTestCase: sửa một test case của bài; đổi input/expected_output thì chấm lại như thêm/xoá.
+	// UpdateTestCase: sửa một test case của bài; đổi input/expected_output/is_hidden thì chấm lại như thêm/xoá.
 	UpdateTestCase(ctx context.Context, assignmentID, testCaseID uuid.UUID, req dto.UpdateTestCaseDTO) (*model.TestCase, error)
 	ImportTestCases(ctx context.Context, assignmentID uuid.UUID, req dto.ImportTestCasesDTO) ([]model.TestCase, error)
 	GetTestCases(ctx context.Context, assignmentID uuid.UUID, includeHidden bool) ([]model.TestCase, error)
@@ -264,15 +265,15 @@ func (s *AssignmentService) Create(ctx context.Context, actorID uuid.UUID, isAdm
 		return nil, err
 	}
 
-	if req.StartTime != nil {
-		if t, err := time.Parse(time.RFC3339, *req.StartTime); err == nil {
-			assignment.StartTime = &t
-		}
+	var err error
+	if assignment.StartTime, err = parseAssignmentTime(req.StartTime, "start_time"); err != nil {
+		return nil, err
 	}
-	if req.EndTime != nil {
-		if t, err := time.Parse(time.RFC3339, *req.EndTime); err == nil {
-			assignment.EndTime = &t
-		}
+	if assignment.EndTime, err = parseAssignmentTime(req.EndTime, "end_time"); err != nil {
+		return nil, err
+	}
+	if !timeRangeOK(assignment.StartTime, assignment.EndTime) {
+		return nil, errStartAfterEnd
 	}
 
 	if err := ensureDueInFuture(assignment.EndTime, time.Now()); err != nil {
@@ -496,18 +497,20 @@ func (s *AssignmentService) Update(ctx context.Context, id uuid.UUID, req dto.Up
 	if err := applyLateSettings(assignment, req.AllowLateSubmission, req.LatePenaltyPercent, req.MaxLateDays, req.GracePeriodMinutes); err != nil {
 		return nil, err
 	}
-	if req.StartTime != nil {
-		t, err := time.Parse(time.RFC3339, *req.StartTime)
-		if err != nil {
-			return nil, errManageInvalidTime.WithFields(map[string]any{"field": "start_time"})
-		}
-		assignment.StartTime = &t
+	newStart, err := parseAssignmentTime(req.StartTime, "start_time")
+	if err != nil {
+		return nil, err
 	}
-	if req.EndTime != nil {
-		t, err := time.Parse(time.RFC3339, *req.EndTime)
-		if err != nil {
-			return nil, errManageInvalidTime.WithFields(map[string]any{"field": "end_time"})
-		}
+	newEnd, err := parseAssignmentTime(req.EndTime, "end_time")
+	if err != nil {
+		return nil, err
+	}
+	prevStart, prevEnd := assignment.StartTime, assignment.EndTime
+	if newStart != nil {
+		assignment.StartTime = newStart
+	}
+	if newEnd != nil {
+		t := *newEnd
 		// QA4-T08: chỉ kiểm khi hạn nộp THAY ĐỔI — sửa tiêu đề một bài đã quá hạn (web gửi lại end_time cũ)
 		// không bị chặn, nhưng đặt một hạn mới đã qua thì bị chặn.
 		// So tới giây: API trả end_time dạng RFC3339 (giây), còn dòng đã lưu có thể có micro giây.
@@ -518,9 +521,9 @@ func (s *AssignmentService) Update(ctx context.Context, id uuid.UUID, req dto.Up
 		}
 		assignment.EndTime = &t
 	}
-	// Đổi start_time / end_time: sau khi gộp với giá trị đang lưu, start_time phải trước end_time.
-	if (req.StartTime != nil || req.EndTime != nil) && assignment.StartTime != nil && assignment.EndTime != nil &&
-		!assignment.StartTime.Before(*assignment.EndTime) {
+	// start_time / end_time THỰC SỰ đổi (so tới giây như trên): sau khi gộp với giá trị đang lưu, start_time phải trước
+	// end_time. Gửi lại đúng giá trị cũ (kể cả dòng cũ đang lệch) không bị chặn.
+	if (!sameSecond(prevStart, assignment.StartTime) || !sameSecond(prevEnd, assignment.EndTime)) && !timeRangeOK(assignment.StartTime, assignment.EndTime) {
 		return nil, errStartAfterEnd
 	}
 
@@ -529,6 +532,31 @@ func (s *AssignmentService) Update(ctx context.Context, id uuid.UUID, req dto.Up
 	}
 
 	return assignment, nil
+}
+
+// parseAssignmentTime: start_time / end_time client gửi khi tạo / sửa bài. nil hoặc chuỗi rỗng = không gửi; sai RFC3339 ->
+// 400 ERR_INVALID_TIME kèm field (trước đây bị bỏ qua im lặng).
+func parseAssignmentTime(raw *string, field string) (*time.Time, error) {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil, nil
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(*raw))
+	if err != nil {
+		return nil, errManageInvalidTime.WithFields(map[string]any{"field": field})
+	}
+	return &t, nil
+}
+
+// timeRangeOK: thiếu một trong hai mốc thì không xét; có cả hai thì start_time phải trước end_time.
+func timeRangeOK(start, end *time.Time) bool {
+	return start == nil || end == nil || start.Before(*end)
+}
+
+func sameSecond(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Truncate(time.Second).Equal(b.Truncate(time.Second))
 }
 
 func (s *AssignmentService) Delete(ctx context.Context, id uuid.UUID) error {
@@ -669,7 +697,7 @@ func (s *AssignmentService) DeleteTestCase(ctx context.Context, assignmentID, te
 var errTestCaseNotFound = apperr.NotFound("Không tìm thấy test case.")
 
 // UpdateTestCase: sửa input / expected_output / is_hidden / display_order của một test case thuộc đúng bài (test case bài khác
-// hoặc không tồn tại -> 404). Đổi input hoặc expected_output thì gọi cùng hook chấm lại như thêm/xoá test case.
+// hoặc không tồn tại -> 404). Đổi input, expected_output hoặc is_hidden thì gọi cùng hook chấm lại như thêm/xoá test case.
 func (s *AssignmentService) UpdateTestCase(ctx context.Context, assignmentID, testCaseID uuid.UUID, req dto.UpdateTestCaseDTO) (*model.TestCase, error) {
 	if err := s.requireClassWritableFor(ctx, assignmentID); err != nil {
 		return nil, err
@@ -688,19 +716,25 @@ func (s *AssignmentService) UpdateTestCase(ctx context.Context, assignmentID, te
 	if req.ExpectedOutput != nil && *req.ExpectedOutput != tc.ExpectedOutput {
 		tc.ExpectedOutput, contentChanged = *req.ExpectedOutput, true
 	}
-	if req.IsHidden != nil {
-		tc.IsHidden = *req.IsHidden
+	// Đổi ẩn/hiện cũng chấm lại: test_results của bài nộp cũ chụp lại theo trạng thái ẩn lúc chấm (test vừa bị ẩn không còn lộ
+	// input/output qua kết quả cũ).
+	if req.IsHidden != nil && *req.IsHidden != tc.IsHidden {
+		tc.IsHidden, contentChanged = *req.IsHidden, true
 	}
 	if req.DisplayOrder != nil {
 		tc.DisplayOrder = *req.DisplayOrder
 	}
-	if err := s.testCaseRepo.UpdateContent(ctx, tc); err != nil {
+	updated, err := s.testCaseRepo.UpdateContent(ctx, tc)
+	if err != nil {
 		return nil, err
+	}
+	if updated == nil {
+		return nil, errTestCaseNotFound
 	}
 	if contentChanged {
 		s.afterTestCasesChanged(ctx, assignmentID)
 	}
-	return tc, nil
+	return updated, nil
 }
 
 // ensureTestCasesForCode: ErrAssignmentNoTestCases for a code assignment without any test case.

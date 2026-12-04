@@ -247,8 +247,9 @@ type TestCaseRepositoryInterface interface {
 	DeleteFromAssignment(ctx context.Context, assignmentID, id uuid.UUID) error
 	// GetFromAssignment: test case id của đúng assignmentID (nil nếu không có / thuộc bài khác).
 	GetFromAssignment(ctx context.Context, assignmentID, id uuid.UUID) (*model.TestCase, error)
-	// UpdateContent: ghi input / expected_output / is_hidden / display_order của test case (giới hạn trong assignment_id).
-	UpdateContent(ctx context.Context, testCase *model.TestCase) error
+	// UpdateContent: ghi input / expected_output / is_hidden / display_order của test case (giới hạn trong assignment_id) và
+	// trả dòng mới đọc lại (updated_at đúng); nil khi không có dòng nào được ghi (test case đã bị xoá / thuộc bài khác).
+	UpdateContent(ctx context.Context, testCase *model.TestCase) (*model.TestCase, error)
 	DeleteByAssignment(ctx context.Context, assignmentID uuid.UUID) error
 }
 
@@ -304,10 +305,14 @@ func (r *TestCaseRepository) GetFromAssignment(ctx context.Context, assignmentID
 	return &tc, nil
 }
 
-func (r *TestCaseRepository) UpdateContent(ctx context.Context, tc *model.TestCase) error {
-	return r.db.WithContext(ctx).Model(&model.TestCase{}).Where("id = ? AND assignment_id = ?", tc.ID, tc.AssignmentID).
+func (r *TestCaseRepository) UpdateContent(ctx context.Context, tc *model.TestCase) (*model.TestCase, error) {
+	res := r.db.WithContext(ctx).Model(&model.TestCase{}).Where("id = ? AND assignment_id = ?", tc.ID, tc.AssignmentID).
 		Updates(map[string]interface{}{"input": tc.Input, "expected_output": tc.ExpectedOutput, "is_hidden": tc.IsHidden,
-			"display_order": tc.DisplayOrder}).Error
+			"display_order": tc.DisplayOrder})
+	if res.Error != nil || res.RowsAffected == 0 {
+		return nil, res.Error
+	}
+	return r.GetFromAssignment(ctx, tc.AssignmentID, tc.ID)
 }
 
 func (r *TestCaseRepository) DeleteByAssignment(ctx context.Context, assignmentID uuid.UUID) error {

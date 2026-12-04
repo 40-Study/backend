@@ -36,7 +36,10 @@ type TeacherAssignmentItem struct {
 	GracePeriodMinutes  int  `json:"grace_period_minutes"`
 	// ZeroGradeAllowed: POST /assignments/:id/zero-grades sẽ không bị chặn bởi luật thời gian (bài đã công bố và hết cửa sổ
 	// nộp bài chung); tính tại generated_at / lúc trả lời. Không xét quyền sổ điểm hay hạn riêng của từng học viên.
-	ZeroGradeAllowed  bool  `json:"zero_grade_allowed"`
+	ZeroGradeAllowed bool `json:"zero_grade_allowed"`
+	// CanWrite: người gọi có quyền GHI trên bài (nhắc, gia hạn, đóng, chốt điểm, cho 0 điểm, sửa bài...). Nút "Cho 0 điểm" =
+	// zero_grade_allowed && can_write.
+	CanWrite          bool  `json:"can_write"`
 	StudentCount      int64 `json:"student_count"`
 	SubmittedCount    int64 `json:"submitted_count"`
 	NotSubmittedCount int64 `json:"not_submitted_count"`

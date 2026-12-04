@@ -105,8 +105,9 @@ func (s *AssignmentManageService) authorizeWrite(ctx context.Context, assignment
 		return nil, err
 	}
 	viaOrg := false
+	var classID *uuid.UUID
 	if !ok {
-		if ok, err = s.orgOwnsAssignment(ctx, assignmentID, actorID); err != nil {
+		if ok, classID, err = s.orgOwnsAssignment(ctx, assignmentID, actorID); err != nil {
 			return nil, err
 		}
 		viaOrg = ok
@@ -115,10 +116,8 @@ func (s *AssignmentManageService) authorizeWrite(ctx context.Context, assignment
 	if err != nil {
 		return nil, err
 	}
-	if viaOrg {
-		if err := s.ensureOrgPathUnlocked(ctx, assignmentID); err != nil {
-			return nil, err
-		}
+	if viaOrg && classID != nil && classPartnerLocked(ctx, *classID) {
+		return nil, ErrPartnerFeeExpiredManage
 	}
 	return a, nil
 }
@@ -144,13 +143,15 @@ func (s *AssignmentManageService) ensureOrgPathUnlocked(ctx context.Context, ass
 	return nil
 }
 
-// orgOwnsAssignment: lớp của bài thuộc một tổ chức mà actorID là chủ (ORG_OWNER).
-func (s *AssignmentManageService) orgOwnsAssignment(ctx context.Context, assignmentID, actorID uuid.UUID) (bool, error) {
+// orgOwnsAssignment: lớp của bài thuộc một tổ chức mà actorID là chủ (ORG_OWNER). Trả kèm lớp của bài (nil = bài không gắn
+// lớp) để authorizeWrite kiểm khoá phí sàn mà không tra lại.
+func (s *AssignmentManageService) orgOwnsAssignment(ctx context.Context, assignmentID, actorID uuid.UUID) (bool, *uuid.UUID, error) {
 	classID, err := s.repo.AssignmentClassID(ctx, assignmentID)
 	if err != nil || classID == nil {
-		return false, err
+		return false, nil, err
 	}
-	return s.repo.IsOrgOwnerOfClass(ctx, *classID, actorID)
+	ok, err := s.repo.IsOrgOwnerOfClass(ctx, *classID, actorID)
+	return ok, classID, err
 }
 
 // authorizeRead: CanManage / admin, hoặc chủ/quản trị tổ chức của lớp (chỉ đọc). Đọc qua vai tổ chức theo cùng khoá phí
@@ -179,10 +180,15 @@ func (s *AssignmentManageService) authorizeRead(ctx context.Context, assignmentI
 	return a, nil
 }
 
-// loadAuthorized: allowed=false -> xem được bài mà không có quyền: 403; không xem được: 404.
+// loadAuthorized: allowed=false -> xem được bài mà không có quyền: 403; không xem được (kể cả lớp đang khoá phí sàn): 404.
 func (s *AssignmentManageService) loadAuthorized(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin, allowed bool) (*model.Assignment, error) {
 	if !allowed {
 		view, err := s.assignments.CanView(ctx, assignmentID, actorID, isAdmin)
+		// Lớp của bài đang khoá phí sàn: CanView trả ErrPartnerLocked trước khi xét người xem. Người gọi ở đây không có quyền
+		// quản lý / quyền tổ chức trên bài nên trả 404 như bài không xem được — không lộ bài tồn tại (và đang khoá).
+		if errors.Is(err, ErrPartnerLocked) {
+			return nil, errManageAssignmentNotFound
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -254,6 +260,7 @@ func toTeacherAssignmentItem(r repository.ManagedAssignmentRow, now time.Time) d
 		IsPublished: r.IsPublished, CreatedAt: r.CreatedAt.UTC(),
 		AllowLateSubmission: r.AllowLateSubmission, MaxLateDays: maxLateDays, GracePeriodMinutes: r.GracePeriodMinutes,
 		ZeroGradeAllowed: zeroGradeAllowedForRow(r, now),
+		CanWrite:         r.CanWrite,
 		StudentCount:     r.StudentCount, SubmittedCount: r.SubmittedCount, NotSubmittedCount: notSubmitted,
 		UnresolvedMissingCount: r.UnresolvedMissingCount,
 		AwaitingFinalization:   r.AwaitingCount, NeedsManualGrading: r.ManualCount, FinalizedCount: r.FinalizedCount,

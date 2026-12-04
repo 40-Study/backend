@@ -345,6 +345,9 @@ func (h *AssignmentHandler) AddTestCase(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return invalidBodyResponse(c, err, nil)
 	}
+	if errs := utils.ValidateStruct(req); len(errs) > 0 {
+		return fieldValidationFailed(c, errs...)
+	}
 
 	testCase, err := h.svc.AddTestCase(c.Context(), id, req)
 	if err != nil {
@@ -417,6 +420,9 @@ func (h *AssignmentHandler) ImportTestCases(c *fiber.Ctx) error {
 	var req dto.ImportTestCasesDTO
 	if err := c.BodyParser(&req); err != nil {
 		return invalidBodyResponse(c, err, nil)
+	}
+	if errs := utils.ValidateStruct(req); len(errs) > 0 {
+		return fieldValidationFailed(c, errs...)
 	}
 
 	testCases, err := h.svc.ImportTestCases(c.Context(), id, req)

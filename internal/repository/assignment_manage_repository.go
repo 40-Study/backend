@@ -79,8 +79,10 @@ type ManagedAssignmentRow struct {
 	// AllowLateSubmission / MaxLateDays: luật nộp muộn của bài (max_late_days = 0: không giới hạn ngày).
 	AllowLateSubmission bool
 	MaxLateDays         int
-	CreatedAt           time.Time
-	StudentCount        int64
+	// CanWrite: người gọi có quyền GHI trên bài (authorizeWrite).
+	CanWrite     bool
+	CreatedAt    time.Time
+	StudentCount int64
 	// UnresolvedMissingCount: học viên chưa nộp, chưa có điểm của bài và không có gia hạn riêng còn hiệu lực.
 	UnresolvedMissingCount int64
 	SubmittedCount         int64
@@ -97,11 +99,18 @@ type ManagedAssignmentRow struct {
 // extra: điều kiện thêm trên bảng assignments a / classes c (đã có tiền tố AND).
 func managedAssignmentsSQL(extra string, org bool) string {
 	owner := scopeJoins("a.deleted_at IS NULL"+extra, org)
+	// can_write: người gọi qua được AssignmentManageService.authorizeWrite. Phạm vi cá nhân chỉ gồm bài người gọi quản lý
+	// (CanManage) nên luôn đúng; phạm vi tổ chức: người gọi là chủ (ORG_OWNER active) của tổ chức sở hữu lớp.
+	canWrite := "TRUE"
+	if org {
+		canWrite = fmt.Sprintf(orgOwnerExists, "c.organization_id")
+	}
 	return `
 WITH managed AS (
   SELECT a.id, a.title, a.type, a.session_id, c.id AS class_id, c.name AS class_name, c.status AS class_status,
          a.is_published, a.start_time, a.end_time, a.closed_at, a.grace_period_minutes, a.created_at,
          COALESCE(a.allow_late_submission, false) AS allow_late_submission, COALESCE(a.max_late_days, 0) AS max_late_days,
+         ` + canWrite + ` AS can_write,
          CASE WHEN EXISTS (SELECT 1 FROM unnest(a.language) l WHERE lower(trim(l)) = 'json') THEN 'multiple_choice'
               WHEN EXISTS (SELECT 1 FROM unnest(a.language) l WHERE lower(trim(l)) = 'text') THEN 'essay'
               ELSE 'code' END AS kind
@@ -160,7 +169,7 @@ ext AS (
 ),
 result AS (
   SELECT m.id, m.title, m.type, m.kind, m.session_id, m.class_id, m.class_name, m.class_status, m.is_published,
-         m.start_time, m.end_time, m.closed_at, m.grace_period_minutes, m.allow_late_submission, m.max_late_days, m.created_at,
+         m.start_time, m.end_time, m.closed_at, m.grace_period_minutes, m.allow_late_submission, m.max_late_days, m.can_write, m.created_at,
          CASE WHEN NOT m.is_published THEN 'draft'
               WHEN m.start_time IS NOT NULL AND m.start_time > @now THEN 'scheduled'
               WHEN m.closed_at IS NOT NULL AND m.closed_at <= @now THEN 'closed'
