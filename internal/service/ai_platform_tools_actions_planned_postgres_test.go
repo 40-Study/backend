@@ -344,7 +344,8 @@ func TestAIActions_StartClassNow_OnlyManagersOfActiveClasses(t *testing.T) {
 	w.wantCards(0, start(outsider, "TEACHER", nil), "giảng viên lớp khác")
 	w.wantCards(0, start(w.child, "STUDENT", nil), "học sinh")
 	w.wantCards(0, start(w.parent, "PARENT", nil), "phụ huynh")
-	for _, minutes := range []interface{}{float64(10), float64(29), float64(241), float64(1000), float64(-5), "một tiếng"} // JSON số là float64 {
+	// Số trong JSON luôn là float64.
+	for _, minutes := range []interface{}{float64(10), float64(29), float64(241), float64(1000), float64(-5), "một tiếng"} {
 		w.wantCards(0, start(w.teacher, "TEACHER", map[string]interface{}{"duration_minutes": minutes}), "thời lượng không hợp lệ")
 	}
 	w.wantCards(0, w.cards(w.teacher, "TEACHER", "start_class_now", uuid.NewString(), "", nil), "lớp không tồn tại")
