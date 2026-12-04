@@ -294,7 +294,7 @@ func TestAITools_Manage_MyContactsDisambiguatesSameNameChildrenByClass(t *testin
 	w.withManage()
 	w.link(true, true)
 	course := w.course(w.teacher, "Toán 9", "published", 0)
-	classA := w.class("Lớp 9A", "active", &course.ID)
+	w.class("Lớp 9A", "active", &course.ID)
 	classB := w.class("Lớp 9B", "active", &course.ID)
 	w.must(w.db.Where("student_id = ? AND class_id = ?", w.child.ID, classB.ID).Delete(&model.StudentClass{}).Error)
 	twin := w.user("twin-student", "STUDENT")
