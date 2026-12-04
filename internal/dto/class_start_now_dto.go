@@ -9,7 +9,7 @@ type StartClassNowDTO struct {
 }
 
 // StartClassNowResponseDTO: buổi học vừa mở và phòng live của nó. JoinURL là đường dẫn trang web của phòng
-// (/rooms/:room_name); AlreadyRunning = true khi buổi đang diễn ra đã có sẵn (bấm lặp) và được trả lại thay vì tạo thêm.
+// (/rooms/:livestream_id, trang đó vào phòng qua POST /livestream/:id/join); AlreadyRunning = true khi buổi đang diễn ra đã có sẵn (bấm lặp) và được trả lại thay vì tạo thêm.
 type StartClassNowResponseDTO struct {
 	SessionID      uuid.UUID `json:"session_id"`
 	ClassID        uuid.UUID `json:"class_id"`

@@ -41,7 +41,7 @@ func TestStartNow_CreatesRealSessionAndOpensRoom_Postgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out.AlreadyRunning || out.ClassID != f.classID || out.Date != "2031-03-04" || out.StartTime != "10:00" || out.EndTime != "11:30" ||
-		out.JoinURL != "/rooms/"+out.RoomName || out.RoomName == "" {
+		out.JoinURL != "/rooms/"+out.LivestreamID.String() || out.RoomName == "" {
 		t.Fatalf("phản hồi sai: %+v", out)
 	}
 	cs := reloadClassSession(t, f, out.SessionID)
