@@ -54,3 +54,41 @@ func TestAIChatHistory_RepositoryScopesByUserAndSessionAndTrims(t *testing.T) {
 		t.Fatalf("trimming one session must not touch another, got %d", len(kept))
 	}
 }
+
+// Xoá tài khoản xoá hết lượt của user đó (không đụng user khác); số phiên mỗi user bị chặn ở AIChatSessionKeep, phiên mới nhất còn lại.
+func TestAIChatHistory_PurgeByUserAndSessionCap(t *testing.T) {
+	w := newParentChildWorld(t)
+	w.must(w.db.AutoMigrate(&model.AIChatTurn{}))
+	repo := repository.NewAIChatTurnRepository(w.db)
+	ctx := context.Background()
+	alice, bob := uuid.New(), uuid.New()
+
+	for i := 0; i < repository.AIChatSessionKeep+5; i++ {
+		w.must(repo.AppendExchange(ctx, alice, fmt.Sprintf("s%02d", i), "q", "a"))
+	}
+	w.must(repo.AppendExchange(ctx, bob, "s00", "q-bob", "a-bob"))
+	var sessions int64
+	w.must(w.db.Model(&model.AIChatTurn{}).Where("user_id = ?", alice).Distinct("session_id").Count(&sessions).Error)
+	if sessions != repository.AIChatSessionKeep {
+		t.Fatalf("sessions per user must be capped at %d, got %d", repository.AIChatSessionKeep, sessions)
+	}
+	if old, _ := repo.Recent(ctx, alice, "s00", 10); len(old) != 0 {
+		t.Fatalf("the oldest session must be gone, got %d turns", len(old))
+	}
+	if newest, _ := repo.Recent(ctx, alice, fmt.Sprintf("s%02d", repository.AIChatSessionKeep+4), 10); len(newest) != 2 {
+		t.Fatalf("the newest session must be kept, got %d turns", len(newest))
+	}
+	if bobs, _ := repo.Recent(ctx, bob, "s00", 10); len(bobs) != 2 {
+		t.Fatalf("another user's sessions are not affected by alice's cap, got %d", len(bobs))
+	}
+
+	w.must(repo.DeleteByUser(ctx, alice))
+	var left int64
+	w.must(w.db.Model(&model.AIChatTurn{}).Where("user_id = ?", alice).Count(&left).Error)
+	if left != 0 {
+		t.Fatalf("account deletion must remove every turn, %d left", left)
+	}
+	if bobs, _ := repo.Recent(ctx, bob, "s00", 10); len(bobs) != 2 {
+		t.Fatalf("deleting alice must not touch bob, got %d", len(bobs))
+	}
+}

@@ -15,6 +15,8 @@ import (
 	"study.com/v1/internal/model"
 )
 
+func init() { recordAsync = func(f func()) { f() } } // test: ghi đồng bộ để kiểm tra ngay; test riêng kiểm tra thứ tự "gửi trước, ghi sau"
+
 type fakeTurnRepo struct {
 	rows    []model.AIChatTurn
 	appends []string
@@ -30,6 +32,8 @@ func (f *fakeTurnRepo) Recent(_ context.Context, userID uuid.UUID, sessionID str
 	f.asked.user, f.asked.session, f.asked.limit = userID, sessionID, limit
 	return f.rows, f.err
 }
+
+func (f *fakeTurnRepo) DeleteByUser(context.Context, uuid.UUID) error { return nil }
 
 func (f *fakeTurnRepo) AppendExchange(_ context.Context, _ uuid.UUID, _ string, q, a string) error {
 	f.appends = append(f.appends, q+"|"+a)
@@ -195,4 +199,36 @@ func TestHarnessChatBodyForwardsServerHistory(t *testing.T) {
 	if none := harnessChatBody(context.Background(), nil, uuid.New(), "STUDENT", dto.AIChatRequest{Message: "x"}, "s1"); none.History != nil {
 		t.Fatalf("no history must stay omitted: %+v", none.History)
 	}
+}
+
+// Lịch sử được ghi SAU khi event cuối đã tới tay người gọi, không chặn câu trả lời.
+func TestRecordStream_FinalEventIsDeliveredBeforeTheDatabaseWrite(t *testing.T) {
+	var deferred []func()
+	old := recordAsync
+	recordAsync = func(f func()) { deferred = append(deferred, f) }
+	t.Cleanup(func() { recordAsync = old })
+
+	repo := &fakeTurnRepo{}
+	svc := &AIAssistantService{}
+	svc.SetChatHistory(repo)
+	inner := &scriptedStream{events: []*dto.AIChatStreamEvent{{Chunk: "Trả lời", IsFinal: true}}}
+	rich := svc.recordStream(inner, uuid.New(), "s1", "hỏi").(AIChatRichStream)
+	ev, err := rich.RecvEvent()
+	if err != nil || !ev.IsFinal || ev.Chunk != "Trả lời" {
+		t.Fatalf("final event must come through untouched: %+v %v", ev, err)
+	}
+	if len(repo.appends) != 0 || len(deferred) != 1 {
+		t.Fatalf("the write must be deferred until after delivery: appends=%v deferred=%d", repo.appends, len(deferred))
+	}
+	deferred[0]()
+	if len(repo.appends) != 1 || repo.appends[0] != "hỏi|Trả lời" {
+		t.Fatalf("recorded after delivery: %v", repo.appends)
+	}
+}
+
+type fakePurger struct{ users []uuid.UUID }
+
+func (p *fakePurger) DeleteByUser(_ context.Context, id uuid.UUID) error {
+	p.users = append(p.users, id)
+	return nil
 }

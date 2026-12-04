@@ -70,7 +70,16 @@ type AuthService struct {
 
 	parentInvitationSvc ParentInvitationServiceInterface
 	teacherMoney        TeacherMoneyReader
+	chatPurger          AIChatHistoryPurger
 }
+
+// AIChatHistoryPurger xoá lịch sử chat AI của một user khi tài khoản bị xoá.
+type AIChatHistoryPurger interface {
+	DeleteByUser(ctx context.Context, userID uuid.UUID) error
+}
+
+// SetAIChatHistoryPurger nối kho lịch sử chat AI để DeleteAccount xoá luôn nội dung chat (nil = bỏ qua).
+func (s *AuthService) SetAIChatHistoryPurger(p AIChatHistoryPurger) { s.chatPurger = p }
 
 // Sentinel lỗi của luồng chọn/đổi tổ chức. Handler dùng errors.Is để map sang đúng HTTP status
 // (LOW-7, review 260915) thay vì so khớp chuỗi thông báo — đổi câu chữ sẽ không âm thầm đổi status.

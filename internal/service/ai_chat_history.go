@@ -52,6 +52,10 @@ func (h chatHistoryStore) load(ctx context.Context, userID uuid.UUID, sessionID 
 	return out
 }
 
+// recordAsync chạy việc ghi lịch sử NGOÀI đường trả lời: event cuối / phản hồi tới người dùng trước, DB ghi sau. Việc ghi dùng
+// context riêng có hạn (aiHistoryIOTimeout), không phụ thuộc vòng đời request. Test đổi thành chạy đồng bộ để kiểm tra kết quả.
+var recordAsync = func(f func()) { go f() }
+
 // record ghi câu hỏi + câu trả lời cuối của một lượt (chỉ chữ; lượt bị dừng/lỗi không có câu trả lời nên không ghi).
 func (h chatHistoryStore) record(userID uuid.UUID, sessionID, question, answer string) {
 	answer = strings.TrimSpace(answer)
@@ -70,7 +74,7 @@ func (h chatHistoryStore) wrap(in grpcclient.AIChatStream, userID uuid.UUID, ses
 	if h.repo == nil {
 		return in
 	}
-	rec := &chatStreamRecorder{save: func(answer string) { h.record(userID, sessionID, question, answer) }}
+	rec := &chatStreamRecorder{save: func(answer string) { recordAsync(func() { h.record(userID, sessionID, question, answer) }) }}
 	if rich, ok := in.(AIChatRichStream); ok {
 		return &recordingRichStream{inner: rich, rec: rec}
 	}
@@ -84,7 +88,7 @@ func (s *AIAssistantService) loadHistory(ctx context.Context, userID uuid.UUID, 
 }
 
 func (s *AIAssistantService) recordExchange(userID uuid.UUID, sessionID, question, answer string) {
-	chatHistoryStore{s.history}.record(userID, sessionID, question, answer)
+	recordAsync(func() { chatHistoryStore{s.history}.record(userID, sessionID, question, answer) })
 }
 
 func (s *AIAssistantService) recordStream(in grpcclient.AIChatStream, userID uuid.UUID, sessionID, question string) grpcclient.AIChatStream {

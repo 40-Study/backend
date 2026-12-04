@@ -59,3 +59,24 @@ func TestDeleteAccount_SaiMatKhau_LoiNghiepVu400ERR_INVALID_PASSWORD(t *testing.
 		t.Fatal("sai mật khẩu không được ghi gì vào tài khoản")
 	}
 }
+
+// Xoá tài khoản xoá luôn lịch sử chat AI của đúng user đó; sai mật khẩu thì không xoá gì.
+func TestDeleteAccount_PurgesTheUsersAIChatHistory(t *testing.T) {
+	svc, repo := newDeleteAccountService(t, "Demo@123")
+	purger := &fakePurger{}
+	svc.SetAIChatHistoryPurger(purger)
+	svc.SetTeacherMoneyReader(zeroTeacherMoney{})
+	ctx := context.Background()
+	if err := svc.DeleteAccount(ctx, repo.user.ID, dto.DeleteAccountDto{Password: "sai"}); err == nil {
+		t.Fatal("sai mật khẩu phải bị từ chối")
+	}
+	if len(purger.users) != 0 {
+		t.Fatalf("sai mật khẩu không được xoá lịch sử chat: %v", purger.users)
+	}
+	if err := svc.DeleteAccount(ctx, repo.user.ID, dto.DeleteAccountDto{Password: "Demo@123"}); err != nil {
+		t.Fatalf("xoá tài khoản: %v", err)
+	}
+	if len(purger.users) != 1 || purger.users[0] != repo.user.ID {
+		t.Fatalf("phải xoá lịch sử chat của user vừa xoá: %v", purger.users)
+	}
+}

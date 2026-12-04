@@ -241,6 +241,8 @@ func (r *keyedTurnRepo) Recent(_ context.Context, userID uuid.UUID, sessionID st
 	return out, nil
 }
 
+func (r *keyedTurnRepo) DeleteByUser(context.Context, uuid.UUID) error { return nil }
+
 func (r *keyedTurnRepo) AppendExchange(_ context.Context, userID uuid.UUID, sessionID, q, a string) error {
 	k := userID.String() + "|" + sessionID
 	r.rows[k] = append(r.rows[k], "user|"+q, "assistant|"+a)

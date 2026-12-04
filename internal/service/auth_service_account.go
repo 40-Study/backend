@@ -205,6 +205,13 @@ func (s *AuthService) DeleteAccount(ctx context.Context, userID uuid.UUID, req d
 		return fmt.Errorf("failed to deactivate account: %w", err)
 	}
 
+	// Nội dung chat AI có thể chứa điểm số, lịch học của con...: xoá cùng tài khoản. Lỗi chỉ được log, không chặn xoá tài khoản.
+	if s.chatPurger != nil {
+		if err := s.chatPurger.DeleteByUser(ctx, userID); err != nil {
+			log.Printf("[WARN] Failed to purge AI chat history for user %s: %v", userID, err)
+		}
+	}
+
 	// 5. Revoke all sessions
 	if err := s.LogoutAllDevice(ctx, userID); err != nil {
 		log.Printf("[WARN] Failed to logout all devices for user %s: %v", userID, err)
