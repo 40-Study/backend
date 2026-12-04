@@ -774,6 +774,28 @@ Cột `courses.organization_id` (uuid, nullable, có index, FK `organizations(id
 
 Phí sàn: `PlatformFeeLock.CourseLocked` trả theo **tổ chức** với khoá của tổ chức (theo giảng viên với khoá cá nhân), nên khoá của tổ chức hết hạn bị ẩn khỏi cửa hàng và chặn học viên mới như khoá của giảng viên hết hạn; sửa khoá cũng bị chặn (`PLATFORM_FEE_EXPIRED`) với mọi người trừ admin hệ thống.
 
+#### 4.7 Quản lý khoá học của tổ chức (05/12/2026)
+
+Quyền theo từng việc (dùng helper `orgManagesCourse` / `orgReadsCourse` trong `internal/service/org_access.go`, đúng tổ chức sở hữu khoá, org role active, tổ chức còn hoạt động; vai hệ thống không bao giờ được tính; **khoá cá nhân không bao giờ bị nâng quyền**, kể cả khi tác giả là thành viên tổ chức):
+
+| Việc | Quyền (any-of) | `ORG_OWNER` / `ORG_ADMIN` | `ORG_ACADEMIC` | `ORG_ACCOUNTANT` / `ORG_TEACHER` / người ngoài / tổ chức khác |
+|------|----------------|:---:|:---:|:---:|
+| Xem danh sách, mở chi tiết khoá nháp / chờ duyệt / lưu trữ | `ORG_COURSES_VIEW`, `ORG_COURSES_MANAGE`, `COURSES_APPROVE_OWN_ORG` | có | có | không |
+| Sửa thông tin, mở lại khoá lưu trữ, đổi giảng viên phụ trách | `ORG_COURSES_MANAGE` | có | có | không |
+| Lưu trữ (ẩn) khoá `published -> archived` | `COURSES_DELETE_ORG` | có | không (`403 COURSE_ARCHIVE_FORBIDDEN`) | không |
+
+Tác giả (giảng viên tạo khoá) vẫn sửa được khoá của mình như trước. Nội dung bài học (chương, bài, quiz) vẫn do giảng viên phụ trách chỉnh sửa; người quản lý tổ chức đọc được nội dung qua `GET /api/courses/:id` (không bị khoá bài, không thấy đường dẫn video gốc).
+
+**Danh sách khoá của tổ chức**: `GET /api/organizations/:organization_id/courses?status=&keyword=&instructor_id=&page=&page_size=` (Bearer; active_org_id phải khớp tổ chức trên URL, hoặc admin hệ thống). Trả `{data: {courses: [CourseResponseDTO], total, page, page_size}}`, mọi trạng thái nếu không lọc `status` (`draft|pending_review|published|rejected|archived`, giá trị lạ `400`). `organization_id` lấy từ URL, **không** đọc từ query nên không xem được khoá của tổ chức khác.
+
+**Sửa khoá**: dùng lại `PUT /api/courses/:id`. Người quản lý tổ chức nhận cùng luật và cùng lỗi như tác giả (`409 COURSE_PENDING_REVIEW` khi đang chờ duyệt, `400 COURSE_STATUS_CHANGE_NOT_ALLOWED` khi đổi trạng thái không hợp lệ: PUT không xuất bản được). Thêm trường:
+
+| Trường | Ý nghĩa |
+|--------|---------|
+| `instructor_id` | đổi giảng viên phụ trách. Chỉ khoá của tổ chức, bởi người có `ORG_COURSES_MANAGE` hoặc admin hệ thống. Người mới phải là giảng viên và là thành viên active của tổ chức (admin: chỉ cần là giảng viên). Gửi lại đúng người hiện tại không đổi gì. Response mang `instructor` mới |
+
+Lỗi: `403` (không phải chủ khoá / không có quyền tổ chức), `403 PLATFORM_FEE_EXPIRED` (tổ chức hết hạn phí sàn: khoá chỉ đọc, người có quyền tổ chức và cả tác giả nhận mã này, admin hệ thống không bị chặn), `403 COURSE_REASSIGN_FORBIDDEN` (tác giả tự chuyển khoá), `403 COURSE_ARCHIVE_FORBIDDEN`, `400 COURSE_PERSONAL_REASSIGN` (khoá cá nhân), `400 COURSE_INSTRUCTOR_NOT_ORG_MEMBER`, `400 COURSE_INSTRUCTOR_NOT_TEACHER`.
+
 ---
 
 ### 5. Classes

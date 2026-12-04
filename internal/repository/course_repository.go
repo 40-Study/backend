@@ -42,14 +42,16 @@ type CourseRepositoryInterface interface {
 type CourseFilterDBParams struct {
 	CategoryID   *uuid.UUID
 	InstructorID *uuid.UUID
-	Level        string
-	Status       string
-	Keyword      string
-	IsFree       *bool
-	IsFeatured   *bool
-	MinPrice     *float64
-	MaxPrice     *float64
-	TagIDs       []uuid.UUID
+	// OrganizationID: chỉ khoá của tổ chức này (danh sách khoá của tổ chức).
+	OrganizationID *uuid.UUID
+	Level          string
+	Status         string
+	Keyword        string
+	IsFree         *bool
+	IsFeatured     *bool
+	MinPrice       *float64
+	MaxPrice       *float64
+	TagIDs         []uuid.UUID
 	// HideLockedPartners: bỏ khoá của giảng viên đang hết hạn phí sàn (cửa hàng công khai).
 	HideLockedPartners bool
 	Page               int
@@ -95,6 +97,9 @@ func (r *CourseRepository) GetAll(ctx context.Context, params CourseFilterDBPara
 	}
 	if params.InstructorID != nil {
 		query = query.Where("instructor_id = ?", *params.InstructorID)
+	}
+	if params.OrganizationID != nil {
+		query = query.Where("courses.organization_id = ?", *params.OrganizationID)
 	}
 	if params.Level != "" {
 		query = query.Where("level = ?", params.Level)
