@@ -24,6 +24,14 @@ type TeacherAssignmentRef struct {
 	ClosedAt  *time.Time `json:"closed_at,omitempty"`
 }
 
+// AssignmentStatsRef: phần assignment của GET /assignments/:id/stats. CanWrite: người gọi có quyền GHI trên bài
+// (authorizeWrite: CanManage, admin, hoặc chủ tổ chức của lớp khi lớp không khoá phí sàn) — thống kê chỉ cần quyền đọc nên
+// quản trị tổ chức không phải chủ xem được với can_write=false.
+type AssignmentStatsRef struct {
+	TeacherAssignmentRef
+	CanWrite bool `json:"can_write"`
+}
+
 // TeacherAssignmentItem: một dòng của danh sách bài (GET /teacher/assignments) và của các nhóm việc cần làm.
 type TeacherAssignmentItem struct {
 	TeacherAssignmentRef
@@ -204,7 +212,7 @@ type NotSubmittedStudentDTO struct {
 
 // AssignmentStatsDTO: GET /assignments/:id/stats.
 type AssignmentStatsDTO struct {
-	Assignment           TeacherAssignmentRef     `json:"assignment"`
+	Assignment           AssignmentStatsRef       `json:"assignment"`
 	StudentCount         int                      `json:"student_count"`
 	SubmittedCount       int                      `json:"submitted_count"`
 	SubmitRate           float64                  `json:"submit_rate"`
