@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -36,6 +37,24 @@ type ownershipEnv struct {
 	fee   *ownershipFeeLock
 	audit *auditSpyRouter
 	otps  chan string
+	// pwHash: bcrypt của ownershipPassword, đặt cho mọi user verified() (review M2: người chuyển xác nhận mật khẩu).
+	pwHash string
+	// keepLimits: false = xoá bộ đếm giới hạn tạo yêu cầu trước mỗi request (các ca không kiểm giới hạn).
+	keepLimits bool
+}
+
+const ownershipPassword = "Demo@123"
+
+// do như gd0RouteEnv.do; mặc định xoá bộ đếm giới hạn tạo yêu cầu (3/15 phút) để các ca nhiều bước không bị 429.
+func (e *ownershipEnv) do(tok, method, path, body string) (int, string) {
+	e.t.Helper()
+	if !e.keepLimits {
+		keys, _ := e.rdb.Keys(context.Background(), "rl:org-owner-transfer:*").Result()
+		if len(keys) > 0 {
+			e.must(e.rdb.Del(context.Background(), keys...).Err())
+		}
+	}
+	return e.gd0RouteEnv.do(tok, method, path, body)
 }
 
 func newOwnershipEnv(t *testing.T) *ownershipEnv {
@@ -43,10 +62,15 @@ func newOwnershipEnv(t *testing.T) *ownershipEnv {
 	e := &ownershipEnv{gd0RouteEnv: newGD0RouteEnv(t), fee: &ownershipFeeLock{}, audit: &auditSpyRouter{}, otps: make(chan string, 16)}
 	uorRepo := repository.NewUserOrganizationRoleRepository(e.db)
 	userRepo := repository.NewUserRepository(e.db)
-	e.auth = service.NewAuthService(e.cfg, userRepo, repository.NewRoleRepository(e.db), uorRepo, nil, nil, nil, e.rdb)
+	usrRepo := repository.NewUserSystemRoleRepository(e.db)
+	e.auth = service.NewAuthService(e.cfg, userRepo, repository.NewRoleRepository(e.db), uorRepo, usrRepo, repository.NewSystemRoleRepository(e.db), usrRepo, e.rdb)
 	e.auth.SetTeacherMoneyReader(repository.NewWalletRepository(e.db))
 	e.svc = service.NewOrgOwnershipTransferService(uorRepo, repository.NewOrganizationRepository(e.db), userRepo, e.rdb, e.fee, e.auth, e.cfg)
-	e.svc.SetOTPSender(func(_, _, _, otp string) error { e.otps <- otp; return nil })
+	e.svc.SetOTPSender(func(_ uuid.UUID, _, _, _, otp string) error { e.otps <- otp; return nil })
+	e.svc.SetNoticeSender(func(service.OwnershipTransferNotice) error { return nil })
+	hash, err := utils.HashPassword(ownershipPassword)
+	e.must(err)
+	e.pwHash = hash
 	SetupOrgOwnershipRoutes(e.app.Group("/api"), e.cfg, handler.NewOrgOwnershipTransferHandler(e.svc), e.rdb, e.audit)
 	return e
 }
@@ -54,7 +78,7 @@ func newOwnershipEnv(t *testing.T) *ownershipEnv {
 func (e *ownershipEnv) verified(name string) model.User {
 	e.t.Helper()
 	u := e.user(name)
-	e.must(e.db.Model(&model.User{}).Where("id = ?", u.ID).Update("is_verified", true).Error)
+	e.must(e.db.Model(&model.User{}).Where("id = ?", u.ID).Updates(map[string]any{"is_verified": true, "password_hash": e.pwHash}).Error)
 	return u
 }
 
@@ -94,7 +118,7 @@ func (e *ownershipEnv) userVersion(u model.User) string {
 }
 
 func transferBody(to model.User, keep string) string {
-	b, _ := json.Marshal(map[string]string{"target_user_id": to.ID.String(), "keep_as": keep})
+	b, _ := json.Marshal(map[string]string{"target_user_id": to.ID.String(), "keep_as": keep, "password": ownershipPassword})
 	return string(b)
 }
 
@@ -167,6 +191,65 @@ func TestOrgOwnershipRoute_ChuyenQuyenThanhCong_Postgres(t *testing.T) {
 			}
 			if err := e.auth.DeleteAccount(context.Background(), owner.ID, dto.DeleteAccountDto{Password: "Demo@123"}); err != nil {
 				t.Errorf("chủ cũ xoá tài khoản: %v", err)
+			}
+		})
+	}
+}
+
+// Chủ cũ đang ở token ORG_OWNER + active_org của tổ chức vừa chuyển: refresh vẫn thành công (doc §3c) và rơi về ORG_ADMIN
+// cùng tổ chức (keep_as = ORG_ADMIN) hoặc vai vào cửa không có active_org (keep_as = none) thay vì bắt đăng nhập lại.
+func TestOrgOwnershipRoute_ChuCuLamMoiToken_Postgres(t *testing.T) {
+	for _, keep := range []string{dto.OwnershipKeepAsAdmin, dto.OwnershipKeepAsNone} {
+		t.Run(keep, func(t *testing.T) {
+			e := newOwnershipEnv(t)
+			ctx := context.Background()
+			a := e.orgA
+			owner, target := e.verified("owner"), e.verified("target")
+			e.grant(owner, a, e.role(a, repository.OrgOwnerRoleName))
+			e.grant(target, a, e.role(a, repository.OrgTeacherRoleName))
+			teacher := model.SystemRole{Name: "TEACHER", Status: "active"}
+			e.must(e.db.Where("name = ?", "TEACHER").FirstOrCreate(&teacher).Error)
+			e.must(e.db.Create(&model.UserSystemRole{UserID: owner.ID, SystemRoleID: teacher.ID, Status: model.UserSystemRoleStatusActive}).Error)
+
+			// "Đăng nhập" của chủ cũ: user_version = 1, refresh token lưu theo thiết bị như Login.
+			e.must(e.rdb.Set(ctx, constants.KeyUserVersion(owner.ID.String()), 1, 0).Err())
+			device := uuid.New()
+			ownerTok, ownerRefresh, err := utils.GenerateTokens(e.cfg, owner.ID, device, "ORG_OWNER", &a.ID, 1)
+			e.must(err)
+			e.must(e.rdb.HSet(ctx, constants.KeyRefresh(owner.ID.String()), device.String(), ownerRefresh).Err())
+
+			path := "/api/organizations/" + a.ID.String() + "/ownership-transfer"
+			if status, raw := e.do(ownerTok, "POST", path, transferBody(target, keep)); status != fiber.StatusCreated {
+				t.Fatalf("tạo yêu cầu: %d %s", status, raw)
+			}
+			otp := e.otp()
+			if status, raw := e.do(e.token(target, "ORG_TEACHER", &a.ID), "POST", path+"/accept", `{"otp":"`+otp+`"}`); status != fiber.StatusOK {
+				t.Fatalf("nhận: %d %s", status, raw)
+			}
+
+			res, err := e.auth.RefreshToken(ctx, ownerRefresh)
+			if err != nil {
+				t.Fatalf("chủ cũ refresh sau khi chuyển quyền (keep_as=%s): %v", keep, err)
+			}
+			claims, err := utils.ParseToken(e.cfg, res.AccessToken)
+			e.must(err)
+			wantRole := "TEACHER"
+			if keep == dto.OwnershipKeepAsAdmin {
+				wantRole = repository.OrgAdminRoleName
+			}
+			if !res.RoleChanged || res.ActiveRole != wantRole || claims.ActiveRole != wantRole {
+				t.Fatalf("refresh: role_changed=%v active_role=%q claim=%q, muốn %s", res.RoleChanged, res.ActiveRole, claims.ActiveRole, wantRole)
+			}
+			if keep == dto.OwnershipKeepAsAdmin {
+				if claims.ActiveOrgID == nil || *claims.ActiveOrgID != a.ID {
+					t.Fatalf("ORG_ADMIN phải giữ active_org = %s, got %v", a.ID, claims.ActiveOrgID)
+				}
+			} else if claims.ActiveOrgID != nil {
+				t.Fatalf("về vai vào cửa thì bỏ active_org, got %v", *claims.ActiveOrgID)
+			}
+			// Token mới dùng được ngay: ORG_ADMIN không phải chủ nên tạo yêu cầu bị 403 ORG_OWNER_ONLY (không phải 401).
+			if status, raw := e.do(res.AccessToken, "POST", path, transferBody(target, keep)); status != fiber.StatusForbidden || gd0Code(raw) != "ORG_OWNER_ONLY" {
+				t.Errorf("token mới của chủ cũ: %d %s, muốn 403 ORG_OWNER_ONLY", status, raw)
 			}
 		})
 	}
@@ -410,6 +493,10 @@ func TestOrgProfileRoute_Postgres(t *testing.T) {
 	if status, raw := e.do(adminTok, "PUT", path, `{"timezone":"Mars/Olympus"}`); status != fiber.StatusBadRequest || gd0Code(raw) != "ERR_VALIDATION" {
 		t.Errorf("múi giờ sai: %d %s", status, raw)
 	}
+	// Review L9: múi giờ dài quá 50 ký tự: cùng mã ERR_VALIDATION.
+	if status, raw := e.do(adminTok, "PUT", path, `{"timezone":"`+strings.Repeat("A", 51)+`"}`); status != fiber.StatusBadRequest || gd0Code(raw) != "ERR_VALIDATION" {
+		t.Errorf("múi giờ quá dài: %d %s", status, raw)
+	}
 	status, raw := e.do(adminTok, "GET", path+"/profile", "")
 	var body struct {
 		Data dto.OrganizationProfileDTO `json:"data"`
@@ -417,5 +504,130 @@ func TestOrgProfileRoute_Postgres(t *testing.T) {
 	e.must(json.Unmarshal([]byte(raw), &body))
 	if status != fiber.StatusOK || body.Data.Timezone == nil || *body.Data.Timezone != "Asia/Bangkok" || body.Data.Status != model.OrganizationStatusActive {
 		t.Fatalf("hồ sơ: %d %s (status phải giữ active, timezone Asia/Bangkok)", status, raw)
+	}
+}
+
+// Review M2 + M3 + L8 (route thật): mật khẩu người chuyển; giới hạn 3 lần tạo yêu cầu / 15 phút cho mỗi (người, tổ chức);
+// người nhận từ chối bằng DELETE.
+func TestOrgOwnershipRoute_MatKhauGioiHanTuChoi_Postgres(t *testing.T) {
+	e := newOwnershipEnv(t)
+	a := e.orgA
+	owner, target := e.verified("owner"), e.verified("target")
+	e.grant(owner, a, e.role(a, repository.OrgOwnerRoleName))
+	e.grant(target, a, e.role(a, repository.OrgTeacherRoleName))
+	ownerTok := e.token(owner, "ORG_OWNER", &a.ID)
+	path := "/api/organizations/" + a.ID.String() + "/ownership-transfer"
+	body := func(pw string) string {
+		return `{"target_user_id":"` + target.ID.String() + `","keep_as":"none","password":"` + pw + `"}`
+	}
+	if status, raw := e.do(ownerTok, "POST", path, body("")); status != fiber.StatusBadRequest || gd0Code(raw) != "ERR_PASSWORD_REQUIRED" {
+		t.Errorf("thiếu mật khẩu: %d %s", status, raw)
+	}
+	if status, raw := e.do(ownerTok, "POST", path, body("sai-mat-khau")); status != fiber.StatusBadRequest || gd0Code(raw) != "ERR_INVALID_PASSWORD" {
+		t.Errorf("sai mật khẩu: %d %s", status, raw)
+	}
+	if len(e.otps) != 0 {
+		t.Fatal("sai mật khẩu vẫn gửi mã")
+	}
+
+	// Giới hạn: lượt 1-3 được xử lý (kể cả sai mật khẩu), lượt 4 bị 429. Bắt đầu từ bộ đếm trống.
+	keys, _ := e.rdb.Keys(context.Background(), "rl:org-owner-transfer:*").Result()
+	if len(keys) > 0 {
+		e.must(e.rdb.Del(context.Background(), keys...).Err())
+	}
+	e.keepLimits = true
+	for i := 1; i <= 3; i++ {
+		if status, raw := e.do(ownerTok, "POST", path, body("sai-mat-khau")); status != fiber.StatusBadRequest {
+			t.Fatalf("lượt %d: %d %s", i, status, raw)
+		}
+	}
+	status, raw := e.do(ownerTok, "POST", path, body(ownershipPassword))
+	if status != fiber.StatusTooManyRequests || gd0Code(raw) != "ERR_RATE_LIMITED" {
+		t.Fatalf("lượt 4: %d %s, muốn 429 ERR_RATE_LIMITED", status, raw)
+	}
+	if len(e.otps) != 0 {
+		t.Fatal("bị giới hạn vẫn gửi mã")
+	}
+	e.keepLimits = false
+
+	// Người nhận từ chối.
+	if status, raw := e.do(ownerTok, "POST", path, body(ownershipPassword)); status != fiber.StatusCreated {
+		t.Fatalf("tạo yêu cầu: %d %s", status, raw)
+	}
+	otp := e.otp()
+	targetTok := e.token(target, "ORG_TEACHER", &a.ID)
+	e.audit.take()
+	status, raw = e.do(targetTok, "DELETE", path, "")
+	if status != fiber.StatusOK || !strings.Contains(raw, `"declined":true`) {
+		t.Fatalf("người nhận từ chối: %d %s", status, raw)
+	}
+	if en := e.audit.take(); len(en) != 1 || en[0].Action != model.AuditActionOrganizationOwnershipTransferDecline || en[0].OrganizationID == nil || *en[0].OrganizationID != a.ID {
+		t.Errorf("nhật ký từ chối: %+v", en)
+	}
+	if status, raw := e.do(targetTok, "POST", path+"/accept", `{"otp":"`+otp+`"}`); status != fiber.StatusNotFound {
+		t.Errorf("nhận sau khi từ chối: %d %s", status, raw)
+	}
+	// Nhập mã sai có dòng nhật ký (review L6).
+	if status, raw := e.do(ownerTok, "POST", path, body(ownershipPassword)); status != fiber.StatusCreated {
+		t.Fatalf("tạo lại: %d %s", status, raw)
+	}
+	otp = e.otp()
+	bad := "000000"
+	if otp == bad {
+		bad = "111111"
+	}
+	e.audit.take()
+	if status, raw := e.do(targetTok, "POST", path+"/accept", `{"otp":"`+bad+`"}`); status != fiber.StatusBadRequest {
+		t.Fatalf("mã sai: %d %s", status, raw)
+	}
+	if en := e.audit.take(); len(en) != 1 || en[0].StatusCode != fiber.StatusBadRequest || en[0].Metadata["result"] != "invalid_otp" ||
+		en[0].OrganizationID == nil || *en[0].OrganizationID != a.ID {
+		t.Errorf("nhật ký mã sai: %+v", en)
+	}
+}
+
+// Review M1: chuyển quyền chạy song song với xoá tài khoản của NGƯỜI NHẬN. Khoá dòng users cùng thứ tự ở hai phía nên không
+// bao giờ có cảnh chuyển xong mà người nhận (chủ duy nhất) đã bị khoá: tổ chức luôn còn ít nhất một chủ đang hoạt động.
+// Bỏ khoá users ở một trong hai phía thì ca này có lúc ĐỎ.
+func TestOrgOwnershipRepo_DuaVoiXoaTaiKhoanNguoiNhan_Postgres(t *testing.T) {
+	e := newOwnershipEnv(t)
+	ctx := context.Background()
+	uorRepo := repository.NewUserOrganizationRoleRepository(e.db)
+	for i := 0; i < 8; i++ {
+		org := model.Organization{Name: "GD0 B0d m1 " + uuid.NewString()[:6]}
+		e.must(e.db.Create(&org).Error)
+		_, err := repository.BackfillOrgRolePermissions(ctx, e.db)
+		e.must(err)
+		owner, target := e.verified("m1-owner"), e.verified("m1-target")
+		e.grant(owner, org, e.role(org, repository.OrgOwnerRoleName))
+		e.grant(target, org, e.role(org, repository.OrgTeacherRoleName))
+
+		var wg sync.WaitGroup
+		var errs [2]error
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[0] = uorRepo.TransferOrgOwnership(ctx, org.ID, owner.ID, target.ID, false)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[1] = e.auth.DeleteAccount(ctx, target.ID, dto.DeleteAccountDto{Password: ownershipPassword})
+		}()
+		close(start)
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil && !errors.Is(err, service.ErrLastOrgOwner) && !errors.Is(err, repository.ErrOwnershipTransferStale) {
+				t.Fatalf("lượt %d: %v", i, err)
+			}
+		}
+		if errs[0] == nil && errs[1] == nil {
+			t.Fatalf("lượt %d: chuyển cho người nhận VÀ người nhận xoá tài khoản cùng thành công", i)
+		}
+		if got := e.ownersOf(org); len(got) != 1 {
+			t.Fatalf("lượt %d: tổ chức có %d chủ đang hoạt động (muốn 1), errs=%v", i, len(got), errs)
+		}
 	}
 }

@@ -182,7 +182,7 @@ func TestResolveActiveRoleAfterRoleChange(t *testing.T) {
 		e := newRSEnv(t)
 		e.hold(e.student, model.UserSystemRoleStatusActive)
 		e.hold(e.teacher, model.UserSystemRoleStatusActive)
-		got, err := e.svc.resolveActiveRoleAfterRoleChange(ctx, &utils.Claims{UserID: e.userID, ActiveRole: "STUDENT"})
+		got, _, err := e.svc.resolveActiveRoleAfterRoleChange(ctx, &utils.Claims{UserID: e.userID, ActiveRole: "STUDENT"})
 		if err != nil || got != "TEACHER" {
 			t.Fatalf("got %q err=%v, muốn TEACHER", got, err)
 		}
@@ -192,7 +192,7 @@ func TestResolveActiveRoleAfterRoleChange(t *testing.T) {
 		e.hold(e.teacher, model.UserSystemRoleStatusActive)
 		e.holdOrgRole("ORG_TEACHER", model.UserOrgRoleStatusInactive, model.RoleStatusActive)
 		org := e.orgID
-		if got, err := e.svc.resolveActiveRoleAfterRoleChange(ctx, &utils.Claims{UserID: e.userID, ActiveRole: "ORG_TEACHER", ActiveOrgID: &org}); err == nil {
+		if got, _, err := e.svc.resolveActiveRoleAfterRoleChange(ctx, &utils.Claims{UserID: e.userID, ActiveRole: "ORG_TEACHER", ActiveOrgID: &org}); err == nil {
 			t.Fatalf("vai tổ chức đã bị gỡ vẫn được giữ: %q", got)
 		}
 	})
@@ -201,8 +201,35 @@ func TestResolveActiveRoleAfterRoleChange(t *testing.T) {
 		e.hold(e.teacher, model.UserSystemRoleStatusActive)
 		e.holdOrgRole("ORG_TEACHER", model.UserOrgRoleStatusActive, model.RoleStatusActive)
 		org := e.orgID
-		if got, err := e.svc.resolveActiveRoleAfterRoleChange(ctx, &utils.Claims{UserID: e.userID, ActiveRole: "ORG_TEACHER", ActiveOrgID: &org}); err != nil || got != "ORG_TEACHER" {
+		if got, _, err := e.svc.resolveActiveRoleAfterRoleChange(ctx, &utils.Claims{UserID: e.userID, ActiveRole: "ORG_TEACHER", ActiveOrgID: &org}); err != nil || got != "ORG_TEACHER" {
 			t.Fatalf("got %q err=%v, muốn ORG_TEACHER", got, err)
+		}
+	})
+	t.Run("chủ cũ sau chuyển quyền giữ ORG_ADMIN thì về ORG_ADMIN cùng tổ chức", func(t *testing.T) {
+		e := newRSEnv(t)
+		e.hold(e.teacher, model.UserSystemRoleStatusActive)
+		e.holdOrgRole("ORG_ADMIN", model.UserOrgRoleStatusActive, model.RoleStatusActive)
+		org := e.orgID
+		got, gotOrg, err := e.svc.resolveActiveRoleAfterRoleChange(ctx, &utils.Claims{UserID: e.userID, ActiveRole: "ORG_OWNER", ActiveOrgID: &org})
+		if err != nil || got != "ORG_ADMIN" || gotOrg == nil || *gotOrg != org {
+			t.Fatalf("got %q org=%v err=%v, muốn ORG_ADMIN trong tổ chức %s", got, gotOrg, err, org)
+		}
+	})
+	t.Run("chủ cũ không giữ vai nào trong tổ chức thì về vai vào cửa, bỏ active_org", func(t *testing.T) {
+		e := newRSEnv(t)
+		e.hold(e.teacher, model.UserSystemRoleStatusActive)
+		e.holdOrgRole("ORG_OWNER", model.UserOrgRoleStatusInactive, model.RoleStatusActive)
+		org := e.orgID
+		got, gotOrg, err := e.svc.resolveActiveRoleAfterRoleChange(ctx, &utils.Claims{UserID: e.userID, ActiveRole: "ORG_OWNER", ActiveOrgID: &org})
+		if err != nil || got != "TEACHER" || gotOrg != nil {
+			t.Fatalf("got %q org=%v err=%v, muốn TEACHER không có active_org", got, gotOrg, err)
+		}
+	})
+	t.Run("chủ cũ không còn vai nào thì vẫn phải đăng nhập lại", func(t *testing.T) {
+		e := newRSEnv(t)
+		org := e.orgID
+		if got, _, err := e.svc.resolveActiveRoleAfterRoleChange(ctx, &utils.Claims{UserID: e.userID, ActiveRole: "ORG_OWNER", ActiveOrgID: &org}); err == nil {
+			t.Fatalf("không còn vai nào mà vẫn cấp %q", got)
 		}
 	})
 }

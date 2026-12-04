@@ -94,7 +94,9 @@ type orgMaskFakeRepo struct {
 	auditFakeRepo
 	rows    []repository.AuditLogRow
 	members []uuid.UUID
-	asked   []uuid.UUID
+	// userNames: TargetName("user", id) cho id có trong bảng users.
+	userNames map[uuid.UUID]string
+	asked     []uuid.UUID
 }
 
 func (f *orgMaskFakeRepo) List(_ context.Context, flt repository.AuditLogFilter) ([]repository.AuditLogRow, int64, error) {
@@ -195,5 +197,45 @@ func TestAuditService_ListForOrganization_LocActorNgoaiToChucTraRong(t *testing.
 	adminOut, err := svc.List(t.Context(), dto.AuditLogFilterDTO{ActorID: outsider.String()})
 	if err != nil || adminOut.Total != 1 || repo.filter.ActorID == nil {
 		t.Errorf("nhật ký admin lọc actor bất kỳ: %+v err=%v", adminOut, err)
+	}
+}
+
+func (f *orgMaskFakeRepo) TargetName(_ context.Context, targetType string, id uuid.UUID) (string, error) {
+	if targetType != "user" {
+		return "", nil
+	}
+	return f.userNames[id], nil
+}
+
+// Review L7: lọc target_id là người dùng ngoài tổ chức (target_type = user, hoặc bỏ trống mà id là tài khoản) trả rỗng; id
+// không phải tài khoản (vai trò, tổ chức) hoặc là thành viên thì lọc bình thường.
+func TestAuditService_ListForOrganization_LocTargetNguoiNgoaiTraRong(t *testing.T) {
+	member, outsider, roleID := uuid.New(), uuid.New(), uuid.New()
+	repo := &orgMaskFakeRepo{members: []uuid.UUID{member}, userNames: map[uuid.UUID]string{member: "TV", outsider: "Ngoài"},
+		rows: []repository.AuditLogRow{{AuditLog: model.AuditLog{ID: uuid.New(), ActorID: member, Action: model.AuditActionOrgRoleUpdate, TargetType: "org_role"}}}}
+	svc := NewAuditLogService(repo)
+	for _, c := range []struct {
+		name       string
+		q          dto.AuditLogFilterDTO
+		wantRepoID string
+	}{
+		{"user ngoài", dto.AuditLogFilterDTO{TargetType: "user", TargetID: outsider.String()}, ""},
+		{"bỏ trống loại, id tài khoản ngoài", dto.AuditLogFilterDTO{TargetID: outsider.String()}, ""},
+		{"user thành viên", dto.AuditLogFilterDTO{TargetType: "user", TargetID: member.String()}, member.String()},
+		{"bỏ trống loại, id vai trò", dto.AuditLogFilterDTO{TargetID: roleID.String()}, roleID.String()},
+		{"loại khác", dto.AuditLogFilterDTO{TargetType: "org_role", TargetID: outsider.String()}, outsider.String()},
+	} {
+		repo.filter = repository.AuditLogFilter{}
+		out, err := svc.ListForOrganization(t.Context(), uuid.New(), c.q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.wantRepoID == "" {
+			if out.Total != 0 || repo.filter.TargetID != "" {
+				t.Errorf("%s: phải rỗng không truy vấn, total=%d filter=%q", c.name, out.Total, repo.filter.TargetID)
+			}
+		} else if repo.filter.TargetID != c.wantRepoID {
+			t.Errorf("%s: phải truy vấn với target_id, có %q", c.name, repo.filter.TargetID)
+		}
 	}
 }
