@@ -113,6 +113,6 @@ func (s *AIPlatformToolService) validateLeaveRequest(ctx context.Context, actor 
 		return dto.AIChatAction{}, false
 	}
 	return dto.AIChatAction{Kind: aiActionCreateLeave, TargetID: sessionID.String(), Href: "/teacher/classes/" + sess.ClassID.String(),
-		Label:   "Xin nghỉ buổi " + aiClockLabel(start, end) + " lớp " + s.className(ctx, sess.ClassID),
+		Label:   "Xin nghỉ buổi " + aiClockLabel(start, end) + " " + aiClassLabel(s.className(ctx, sess.ClassID)),
 		Payload: map[string]interface{}{"session_id": sessionID.String(), "class_id": sess.ClassID.String(), "reason": reason}}, true
 }

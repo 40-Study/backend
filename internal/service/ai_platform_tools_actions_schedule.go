@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
@@ -46,7 +47,7 @@ func (s *AIPlatformToolService) validateScheduleAction(ctx context.Context, acto
 		return dto.AIChatAction{}, false
 	}
 	className := s.className(ctx, sess.ClassID)
-	label := "buổi " + strconv.Itoa(sess.SessionNumber) + " lớp " + className + " (" + aiClockLabel(oldStart, oldEnd) + ")"
+	label := "buổi " + strconv.Itoa(sess.SessionNumber) + " " + aiClassLabel(className) + " (" + aiClockLabel(oldStart, oldEnd) + ")"
 	base := map[string]interface{}{"class_id": sess.ClassID.String(), "session_id": sess.ID.String()}
 	href := "/teacher/classes/" + sess.ClassID.String()
 	if kind == aiActionCancelSession {
@@ -79,7 +80,16 @@ func (s *AIPlatformToolService) validateCreateSession(ctx context.Context, actor
 		payload["topic"] = topic
 	}
 	return dto.AIChatAction{Kind: aiActionCreateSession, TargetID: classID.String(), Href: "/teacher/classes/" + classID.String(), Payload: payload,
-		Label: "Thêm buổi học lớp " + s.className(ctx, classID) + " (" + aiClockLabel(start, end) + ")"}, true
+		Label: "Thêm buổi học " + aiClassLabel(s.className(ctx, classID)) + " (" + aiClockLabel(start, end) + ")"}, true
+}
+
+// aiClassLabel: "lớp X" cho nhãn thẻ; tên lớp đã mở đầu bằng "Lớp" thì giữ nguyên để không thành "lớp Lớp X".
+func aiClassLabel(name string) string {
+	name = strings.TrimSpace(name)
+	if strings.HasPrefix(strings.ToLower(name), "lớp ") {
+		return name
+	}
+	return "lớp " + name
 }
 
 func (s *AIPlatformToolService) className(ctx context.Context, classID uuid.UUID) string {
@@ -114,5 +124,5 @@ func (s *AIPlatformToolService) validateStartNow(ctx context.Context, actor AIAc
 		payload["topic"] = title
 	}
 	return dto.AIChatAction{Kind: aiActionStartNow, TargetID: classID.String(), Href: "/teacher/classes/" + classID.String(), Payload: payload,
-		Label: "Dạy ngay lớp " + s.className(ctx, classID) + " (" + strconv.Itoa(minutes) + " phút)"}, true
+		Label: "Dạy ngay " + aiClassLabel(s.className(ctx, classID)) + " (" + strconv.Itoa(minutes) + " phút)"}, true
 }
