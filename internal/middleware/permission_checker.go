@@ -22,7 +22,17 @@ type PermissionChecker struct {
 	systemRoleRepo     repository.SystemRoleRepositoryInterface
 	userOrgRoleRepo    repository.UserOrganizationRoleRepositoryInterface
 	roleRepo           repository.RoleRepositoryInterface
+	orgs               OrgStatusReader
 }
+
+// OrgStatusReader: đọc tổ chức (bỏ qua tổ chức đã xoá mềm), để quyền org role chỉ có hiệu lực ở tổ chức còn hoạt động.
+type OrgStatusReader interface {
+	GetOrganizationByID(ctx context.Context, id uuid.UUID) (*model.Organization, error)
+}
+
+// SetOrgStatusReader (GD0): bật kiểm tổ chức còn hoạt động (chưa xoá mềm, status = active) khi tính quyền org role. Gọi một
+// lần lúc khởi tạo. Không gọi (test dùng repo giả) thì không kiểm.
+func (pc *PermissionChecker) SetOrgStatusReader(orgs OrgStatusReader) { pc.orgs = orgs }
 
 // NewPermissionChecker khởi tạo PermissionChecker từ các repository đã có sẵn trong app.
 func NewPermissionChecker(
@@ -81,6 +91,7 @@ func (pc *PermissionChecker) resolvePermissions(ctx context.Context, userID uuid
 	if err != nil {
 		return nil, err
 	}
+	perms = stripOrgPermsUnlessAdmin(perms)
 
 	if activeOrgID != nil {
 		orgPerms, err := pc.resolveOrgRolePermissions(ctx, userID, *activeOrgID)
@@ -135,6 +146,23 @@ func (pc *PermissionChecker) resolveActiveSystemRolePermissions(ctx context.Cont
 		return pc.systemRolePermissionsIfHeld(ctx, userID, "TEACHER")
 	}
 	return pc.systemRolePermissionsIfHeld(ctx, userID, activeRole)
+}
+
+// stripOrgPermsUnlessAdmin (GD0): quyền phạm vi tổ chức (data.IsOrgPermission) đến từ SYSTEM role chỉ được giữ khi đó là quản
+// trị hệ thống (SYSTEM_SETTINGS_MANAGE hoặc "*"). System role ORG_OWNER (data/roles.json) mang sẵn quyền tổ chức nhưng không gắn
+// với tổ chức nào; người không phải admin chỉ có quyền tổ chức từ org role của tổ chức đang chọn (cùng luật RequireOrgPermission,
+// và GET /auth/me/permissions báo đúng tập này).
+func stripOrgPermsUnlessAdmin(perms []string) []string {
+	if hasAllPermissions(perms, []string{systemAdminPermission}) {
+		return perms
+	}
+	out := perms[:0:0]
+	for _, p := range perms {
+		if !data.IsOrgPermission(p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // heldSystemRoleID: id của system role tên name nếu user đang giữ nó ở trạng thái ACTIVE.
@@ -205,6 +233,20 @@ func (pc *PermissionChecker) holdsOrgRoleNamed(ctx context.Context, userID, orgI
 // không chép lại.
 func (pc *PermissionChecker) resolveOrgRolePermissions(ctx context.Context, userID, orgID uuid.UUID) ([]string, error) {
 	var perms []string
+	if pc.userOrgRoleRepo == nil || pc.roleRepo == nil { // không cấu hình repo org role: không có quyền tổ chức
+		return nil, nil
+	}
+	// GD0: tổ chức đã xoá mềm hoặc không còn hoạt động (status khác active) không cấp quyền tổ chức nào. Quản trị hệ thống
+	// không đi qua đây (quyền đến từ system role).
+	if pc.orgs != nil {
+		org, err := pc.orgs.GetOrganizationByID(ctx, orgID)
+		if err != nil {
+			return nil, err
+		}
+		if org == nil || org.Status != model.OrganizationStatusActive {
+			return nil, nil
+		}
+	}
 	orgRoles, err := pc.userOrgRoleRepo.FindByUserAndOrganization(ctx, userID, orgID, model.UserOrgRoleStatusActive)
 	if err != nil {
 		return nil, err

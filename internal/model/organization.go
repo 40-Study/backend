@@ -16,3 +16,6 @@ type Organization struct {
 func (Organization) TableName() string {
 	return "organizations"
 }
+
+// OrganizationStatusActive: tổ chức đang hoạt động (giá trị mặc định của cột status).
+const OrganizationStatusActive = "active"

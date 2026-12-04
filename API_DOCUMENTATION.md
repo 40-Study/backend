@@ -193,24 +193,46 @@ Mỗi tổ chức có 6 vai mặc định: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEM
 | `REPORTS_VIEW_ORG` | Xem báo cáo tổng quan về doanh thu và tăng trưởng của tổ chức | có | x | x |  | x |
 
 - **Tạo tổ chức** (`POST /api/organizations`): **đổi hành vi**, tạo đủ 6 vai mặc định (trước: 3) với quyền như bảng trên.
-- **Khởi động server** (backfill, idempotent, an toàn khi hai instance chạy cùng lúc): mọi tổ chức chưa xoá được bổ sung vai
-  mặc định còn thiếu; vai mặc định được cấp quyền trong bộ mặc định **chưa từng được cấp** (bảng dấu
-  `org_role_permission_seeds`), quyền người quản trị đã gỡ không bị cấp lại; riêng `ORG_OWNER` luôn được giữ đủ 30 quyền. Vai
-  có sẵn từ trước mà đang mang `ORG_MEMBERS_MANAGE` được cấp thêm **một lần** `ORG_CLASSES_VIEW`, `ORG_CLASSES_MANAGE`,
+- **Khởi động server** (backfill, idempotent, an toàn khi hai instance chạy cùng lúc, giới hạn 2 phút; lỗi chỉ ghi log): một
+  câu truy vấn tìm tổ chức còn việc, chỉ xử lý các tổ chức đó. Tổ chức được bổ sung vai mặc định còn thiếu. Bộ quyền mặc định chỉ
+  được cấp cho vai **do hệ thống tạo** (có dấu trong `org_role_permission_seeds`); vai cùng tên có sẵn từ trước (tổ chức tự tạo
+  vai tên `ORG_ADMIN`..., vai mặc định đổi tên rồi tạo lại) bị bỏ qua và ghi log, không được nâng quyền. Quyền chưa từng cấp
+  được cấp một lần, quyền người quản trị đã gỡ không bị cấp lại; riêng `ORG_OWNER` luôn được giữ đủ 30 quyền. Vai có sẵn từ
+  trước mà đang mang `ORG_MEMBERS_MANAGE` được cấp thêm **một lần** `ORG_CLASSES_VIEW`, `ORG_CLASSES_MANAGE`,
   `ORG_ASSIGNMENTS_MANAGE`, `ORG_SCHEDULE_MANAGE`, `ORG_STUDENTS_VIEW`, `TRACKING_VIEW_ORG_STUDENTS`,
   `ORG_STUDENT_ALERTS_MANAGE`, `ORG_LEAVE_APPROVE` (các cổng lớp/học viên sẽ chuyển khỏi `ORG_MEMBERS_MANAGE`); vai tạo hoặc
   đặt quyền qua `/api/org-roles` từ bản này trở đi không nhận bước tương thích đó.
+- **Tên vai giữ riêng**: `POST /api/org-roles` và `PUT /api/org-roles/:id` (đổi tên) với tên `ORG_OWNER`, `ORG_ADMIN`,
+  `ORG_ACADEMIC`, `ORG_ACCOUNTANT`, `ORG_TEACHER`, `ORG_STUDENT` (không phân biệt hoa thường) bởi người không phải quản trị hệ
+  thống: `400 ROLE_NAME_RESERVED`. Tạo/đổi tên **system role** thành các tên đó: `409 ERR_ROLE_NAME_EXISTS` (cả admin).
+- **`PUT /api/organizations/:id`**: **đổi hành vi**, cần `ORG_PROFILE_MANAGE` (org role trong đúng tổ chức, đang chọn tổ chức
+  đó) hoặc quản trị hệ thống; trước đây là `ORG_ROLES_MANAGE`.
+- **`DELETE /api/organizations/:id`** (kể cả `hard_delete=true`): **đổi hành vi**, chỉ quản trị hệ thống
+  (`SYSTEM_SETTINGS_MANAGE`). Chủ tổ chức và `ORG_ADMIN` nhận `403`.
+- **Gán/gỡ vai `ORG_OWNER` qua API thành viên** (`POST /api/users/:user_id/org-roles`, `DELETE
+  /api/users/:user_id/org-roles/:org_role_id`): **đổi hành vi**, người không phải quản trị hệ thống (kể cả chủ tổ chức,
+  `ORG_ADMIN`) nhận `403 {"code": "USE_OWNERSHIP_TRANSFER"}` (chuyển quyền sở hữu là luồng riêng, sắp có). Gỡ bản gán
+  `ORG_OWNER` đang hiệu lực **cuối cùng** của một tổ chức còn hoạt động trả `409 {"code": "LAST_ORG_OWNER"}`, kể cả quản trị
+  hệ thống (xoá tổ chức không bị ảnh hưởng).
+- **`DELETE /api/auth/me`** (xoá tài khoản): **đổi hành vi**, người là chủ tổ chức duy nhất của một tổ chức còn hoạt động
+  nhận `409 {"code": "LAST_ORG_OWNER"}`.
+- **Tổ chức không còn hoạt động**: tổ chức đã xoá hoặc `status` khác `active` không cấp quyền tổ chức nào (cả
+  `RequireOrgPermission` lẫn quyền theo `active_org_id`); quản trị hệ thống không bị ảnh hưởng.
 - **Khoá vai `ORG_OWNER`** (`PUT /api/org-roles/:id` đổi tên, `DELETE /api/org-roles/:id`, `POST|PUT|DELETE
   /api/org-roles/:id/permissions`): **đổi hành vi**, trên org role tên `ORG_OWNER` người gọi không phải quản trị hệ thống
   (kể cả `ORG_ADMIN`/người có `ORG_ROLES_MANAGE`) nhận `403 {"code": "ORG_OWNER_ROLE_LOCKED", "message": "..."}`. Sửa mô tả
   (gửi lại đúng tên cũ) vẫn được. Quản trị hệ thống (`SYSTEM_SETTINGS_MANAGE`) không bị khoá. Các org role khác người có
   `ORG_ROLES_MANAGE` trong tổ chức (gồm `ORG_ADMIN`) sửa được, trong phạm vi 30 quyền tổ chức.
-- **`RequireOrgPermission`** (`PUT|DELETE /api/organizations/:id`, `GET /api/organizations/:organization_id/classes`,
+- **`RequireOrgPermission`** (`PUT /api/organizations/:id`, `GET /api/organizations/:organization_id/classes`,
   `.../members`, `.../roles/:role_id/users`, `.../user-lookup`): **đổi hành vi**, chỉ qua khi (1) vai đang chọn là quản trị hệ
   thống (system role đang chọn mang `SYSTEM_SETTINGS_MANAGE` và quyền yêu cầu), hoặc (2) người dùng có quyền yêu cầu qua
   **org role đang active trong đúng tổ chức trên URL** và `active_org_id` trong token là tổ chức đó. Trước đây quyền tổ chức
   đến từ **system role** (vd system role `ORG_OWNER`) được cho qua ở mọi tổ chức; nay bị `403`. Chủ tổ chức thật (org role
   `ORG_OWNER`/`ORG_ADMIN` của tổ chức đó, đã chọn tổ chức) không bị ảnh hưởng.
+- **Quyền tổ chức từ system role** (`GET /api/auth/me/permissions`, `RequirePermissions`, kiểm quyền trong handler): **đổi
+  hành vi**, quyền phạm vi tổ chức (bảng trên) đến từ system role chỉ được tính khi vai đang chọn là quản trị hệ thống
+  (`SYSTEM_SETTINGS_MANAGE`). Người giữ system role `ORG_OWNER` mà không có org role ở tổ chức đang chọn không còn thấy/không
+  còn dùng được quyền `ORG_*`; quyền system khác (vd của `TEACHER`) giữ nguyên.
 - **Đăng nhập / đổi vai**: `ORG_ADMIN`, `ORG_ACADEMIC`, `ORG_ACCOUNTANT` chọn được qua `switch-role`/`select-role`
   (`role_type: "organization"`), thành claim `active_role`. Chúng không mang quyền system role nào (kể cả khi người dùng giữ
   `TEACHER`) và **bị** khoá phí sàn của tổ chức đang chọn như `ORG_OWNER` (`403 PLATFORM_FEE_EXPIRED`).

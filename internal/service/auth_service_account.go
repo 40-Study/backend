@@ -191,6 +191,16 @@ func (s *AuthService) DeleteAccount(ctx context.Context, userID uuid.UUID, req d
 	if err := s.ensureNoTeacherMoney(userID); err != nil {
 		return err
 	}
+	// GD0: chủ tổ chức duy nhất của một tổ chức còn hoạt động không xoá được tài khoản (tổ chức sẽ không còn ai quản lý).
+	if s.userOrgRoleRepo != nil {
+		owned, err := s.userOrgRoleRepo.SoleOwnedLiveOrganizations(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("failed to check organization ownership: %w", err)
+		}
+		if len(owned) > 0 {
+			return ErrLastOrgOwner
+		}
+	}
 	if !userHasPassword(user.PasswordHash) {
 		if err := s.claimAccountDeleteOTP(ctx, userID); err != nil {
 			return err

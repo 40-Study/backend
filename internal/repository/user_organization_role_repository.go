@@ -32,6 +32,9 @@ type UserOrganizationRoleRepositoryInterface interface {
 
 	// Trang thai
 	UpdateStatus(ctx context.Context, id uuid.UUID, status string, revokedBy *uuid.UUID) error
+	// RevokeGuardingLastOwner / SoleOwnedLiveOrganizations: chặn để tổ chức còn sống mất chủ cuối cùng (org_owner_guard.go).
+	RevokeGuardingLastOwner(ctx context.Context, id uuid.UUID, revokedBy *uuid.UUID) error
+	SoleOwnedLiveOrganizations(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 
 	// Hang loat
 	DeleteByUserID(ctx context.Context, userID uuid.UUID) error

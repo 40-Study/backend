@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/constants"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
@@ -152,6 +153,12 @@ func (s *UserOrganizationRoleService) GetUserOrgRoles(ctx context.Context, userI
 	return result, nil
 }
 
+// ErrUseOwnershipTransfer (GD0): gán/gỡ vai ORG_OWNER qua API thành viên chỉ dành cho quản trị hệ thống.
+var ErrUseOwnershipTransfer = apperr.ForbiddenCode("USE_OWNERSHIP_TRANSFER", "Không thể gán hoặc gỡ vai Chủ tổ chức tại đây. Hãy dùng chức năng chuyển quyền sở hữu tổ chức.")
+
+// ErrLastOrgOwner (GD0): thao tác sẽ để tổ chức còn hoạt động không còn chủ tổ chức nào.
+var ErrLastOrgOwner = apperr.ConflictCode("LAST_ORG_OWNER", "Đây là chủ tổ chức cuối cùng của tổ chức. Hãy chuyển quyền sở hữu cho người khác trước.")
+
 // AssignOrgRolesToUser gan organization roles cho user
 func (s *UserOrganizationRoleService) AssignOrgRolesToUser(ctx context.Context, userID uuid.UUID, req dto.AssignOrgRolesToUserDTO, grantedBy uuid.UUID, activeOrgID *uuid.UUID, isAdmin bool) ([]dto.UserOrgRoleResponseDTO, error) {
 	// H-01 residual: organization_id đến từ body, không phải URL -> so với active_org_id ở đây.
@@ -187,6 +194,11 @@ func (s *UserOrganizationRoleService) AssignOrgRolesToUser(ctx context.Context, 
 	}
 
 	for _, role := range validRoles {
+		// GD0: trao quyền chủ tổ chức qua API thành viên chỉ dành cho quản trị hệ thống; chủ tổ chức chuyển quyền bằng luồng
+		// chuyển quyền sở hữu (B0d). Nếu không, ai có ORG_MEMBERS_MANAGE (gồm ORG_ADMIN) tự biến mình/người khác thành chủ.
+		if !isAdmin && isOrgOwnerRole(&role) {
+			return nil, ErrUseOwnershipTransfer
+		}
 		if role.Status != "active" {
 			return nil, errors.New("role is not active: " + role.Name)
 		}
@@ -307,8 +319,20 @@ func (s *UserOrganizationRoleService) RevokeOrgRoleFromUser(ctx context.Context,
 		return errors.New("organization role already inactive for this user")
 	}
 
-	// Update status in database
-	if err := s.repo.UpdateStatus(ctx, orgRoleID, model.UserOrgRoleStatusInactive, &revokedBy); err != nil {
+	// GD0: gỡ quyền chủ tổ chức qua API thành viên chỉ dành cho quản trị hệ thống (xem AssignOrgRolesToUser).
+	role, err := s.roleRepo.GetRoleByIDIncludingDeleted(ctx, userOrgRole.RoleID)
+	if err != nil {
+		return err
+	}
+	if role != nil && isOrgOwnerRole(role) && !isAdmin {
+		return ErrUseOwnershipTransfer
+	}
+
+	// Thu hồi; chủ tổ chức cuối cùng của tổ chức còn sống thì không gỡ được, kể cả quản trị hệ thống (409 LAST_ORG_OWNER).
+	if err := s.repo.RevokeGuardingLastOwner(ctx, orgRoleID, &revokedBy); err != nil {
+		if errors.Is(err, repository.ErrLastOrgOwner) {
+			return ErrLastOrgOwner
+		}
 		return err
 	}
 

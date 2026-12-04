@@ -1384,16 +1384,12 @@ func (s *AuthService) determineEntryContext(systemRoles []dto.SystemRoleDto) *dt
 		return nil
 	}
 
-	// Priority mapping: ORG_OWNER > ORG_ADMIN > ORG_ACADEMIC > ORG_ACCOUNTANT > PARENT > TEACHER > STUDENT. Ba vai tổ chức
-	// mới (GD0) là org role, bình thường không xuất hiện ở đây; có trong bảng để vai trùng tên (nếu có) dẫn về chọn tổ chức.
+	// Priority mapping: ORG_OWNER > PARENT > TEACHER > STUDENT
 	priorityMap := map[string]int{
-		"ORG_OWNER":      7,
-		"ORG_ADMIN":      6,
-		"ORG_ACADEMIC":   5,
-		"ORG_ACCOUNTANT": 4,
-		"PARENT":         3,
-		"TEACHER":        2,
-		"STUDENT":        1,
+		"ORG_OWNER": 4,
+		"PARENT":    3,
+		"TEACHER":   2,
+		"STUDENT":   1,
 	}
 
 	var primaryRole string
@@ -1416,7 +1412,7 @@ func (s *AuthService) determineEntryContext(systemRoles []dto.SystemRoleDto) *dt
 	case "PARENT":
 		ctx.RequiresSetup = true
 		ctx.SetupEndpoint = "/me/children"
-	case "ORG_OWNER", "ORG_ADMIN", "ORG_ACADEMIC", "ORG_ACCOUNTANT":
+	case "ORG_OWNER":
 		ctx.RequiresSetup = true
 		ctx.SetupEndpoint = "/me/organizations"
 	default:

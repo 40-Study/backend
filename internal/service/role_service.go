@@ -48,6 +48,11 @@ var ErrRoleNameTaken = errors.New("Tên vai trò đã tồn tại trong tổ ch�
 // quyền chủ tổ chức. Chỉ quản trị hệ thống được. Sửa mô tả vẫn được.
 var ErrOrgOwnerRoleLocked = apperr.ForbiddenCode("ORG_OWNER_ROLE_LOCKED", "Vai trò Chủ tổ chức (ORG_OWNER) do hệ thống quản lý: không thể đổi tên, xoá hay sửa quyền")
 
+// ErrOrgRoleNameDefault (GD0): người trong tổ chức không tạo/đổi tên org role thành tên vai mặc định (ORG_ADMIN...): backfill
+// nhận diện vai mặc định theo tên. Quản trị hệ thống thì được (vd tạo lại vai đã đổi tên); vai đó vẫn không được backfill
+// cấp quyền mặc định vì không do backfill tạo.
+var ErrOrgRoleNameDefault = apperr.BadRequestCode("ROLE_NAME_RESERVED", "Tên vai trò trùng vai mặc định của tổ chức (ORG_OWNER, ORG_ADMIN, ORG_ACADEMIC, ORG_ACCOUNTANT, ORG_TEACHER, ORG_STUDENT), hãy chọn tên khác")
+
 // isOrgOwnerRole: role là vai chủ tổ chức (so sau trim + viết hoa như OrgRoleNameReserved, phòng dữ liệu cũ khác hoa thường).
 func isOrgOwnerRole(role *model.Role) bool {
 	return strings.ToUpper(strings.TrimSpace(role.Name)) == repository.OrgOwnerRoleName
@@ -96,6 +101,9 @@ func (s *RoleService) CreateRole(ctx context.Context, activeOrgID *uuid.UUID, is
 
 	if model.OrgRoleNameReserved(req.Name) {
 		return nil, ErrRoleNameReserved
+	}
+	if !isAdmin && model.IsDefaultOrgRoleName(req.Name) {
+		return nil, ErrOrgRoleNameDefault
 	}
 
 	role := &model.Role{
@@ -211,6 +219,9 @@ func (s *RoleService) UpdateRole(ctx context.Context, id uuid.UUID, activeOrgID 
 		// Chỉ chặn khi ĐỔI tên: form sửa gửi lại tên cũ (vd vai ORG_OWNER do hệ thống tạo) không được 400.
 		if *req.Name != role.Name && model.OrgRoleNameReserved(*req.Name) {
 			return nil, ErrRoleNameReserved
+		}
+		if *req.Name != role.Name && !isAdmin && model.IsDefaultOrgRoleName(*req.Name) {
+			return nil, ErrOrgRoleNameDefault
 		}
 		role.Name = *req.Name
 	}

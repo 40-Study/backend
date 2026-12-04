@@ -62,6 +62,7 @@ func New() (*App, error) {
 	// SectionHandler/LessonHandler/ClassHandler — các handler này cần permChecker để tính
 	// "actor có phải SYSTEM_ADMIN không" (override quyền owner/teacher).
 	permChecker := middleware.NewPermissionChecker(repos.UserSystemRole, repos.SystemRole, repos.UserOrganizationRole, repos.Role)
+	permChecker.SetOrgStatusReader(repos.Organization) // GD0: quyền org role chỉ ở tổ chức còn hoạt động
 
 	seeder := seeds.NewSeeder(resources.DB)
 	if err := seeder.SeedAll("./data"); err != nil {
@@ -71,11 +72,18 @@ func New() (*App, error) {
 	// quyền mới chưa từng cấp, vai mang ORG_MEMBERS_MANAGE nhận quyền tách khỏi nó (một lần). Chạy SAU SeedAll để quyền mới
 	// đã có trong bảng permissions. Không gán vai cho ai, chạy lại không đổi gì (repository/default_org_roles.go). Lỗi chỉ
 	// cảnh báo, không chặn khởi động.
-	if rep, err := repository.BackfillOrgRolePermissions(context.Background(), resources.DB); err != nil {
-		log.Printf("Warning: backfill organization roles/permissions failed: %v", err)
-	} else if rep.RolesCreated+rep.DefaultGrants+rep.CompatGrants > 0 {
-		log.Printf("Backfilled organization roles: %d roles created, %d default grants, %d compat grants",
-			rep.RolesCreated, rep.DefaultGrants, rep.CompatGrants)
+	// Đồng bộ, có giới hạn thời gian: hết giờ/lỗi chỉ cảnh báo, server vẫn chạy (vai/quyền mới chưa cấp = thiếu quyền, không
+	// thừa quyền). Lần khởi động bình thường chỉ tốn một câu truy vấn (orgsNeedingRoleBackfill).
+	backfillCtx, cancelBackfill := context.WithTimeout(context.Background(), 2*time.Minute)
+	backfillStart := time.Now()
+	rep, err := repository.BackfillOrgRolePermissions(backfillCtx, resources.DB)
+	cancelBackfill()
+	if err != nil {
+		log.Printf("Warning: backfill organization roles/permissions failed after %s: %v", time.Since(backfillStart), err)
+	}
+	if rep.OrgsProcessed > 0 || err != nil {
+		log.Printf("Org role backfill: %d orgs processed, %d roles created, %d default grants, %d compat grants, %d skipped (%s)",
+			rep.OrgsProcessed, rep.RolesCreated, rep.DefaultGrants, rep.CompatGrants, rep.Skipped, time.Since(backfillStart))
 	}
 
 	services := InitServices(resources, repos, notifier, permChecker)
