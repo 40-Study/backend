@@ -109,12 +109,11 @@ WHERE session_attendances.status = ?`,
 	return res.RowsAffected > 0, res.Error
 }
 
-// absenceMarkSQL: buổi cs.id là "vắng" của học sinh (tham số thứ nhất và thứ hai đều là student id): điểm danh absent/
-// excused HOẶC có đơn pending/approved. Mỗi buổi chỉ là một dòng class_sessions nên đếm một lần dù có cả hai dấu hiệu.
-const absenceMarkSQL = `(EXISTS (SELECT 1 FROM session_attendances sa WHERE sa.session_id = cs.id AND sa.student_id = ?
-		AND sa.status IN ('absent', 'excused'))
-	OR EXISTS (SELECT 1 FROM absence_requests ar WHERE ar.session_id = cs.id AND ar.student_user_id = ?
-		AND ar.status IN ('pending', 'approved')))`
+// absenceMarksSQL: id các buổi học sinh có dấu hiệu vắng — điểm danh absent/excused HOẶC đơn pending/approved. Đi từ dòng
+// của CHÍNH học sinh (index student_id / student_user_id), UNION khử trùng nên một buổi có cả hai dấu hiệu chỉ là một dòng.
+// Hai tham số đều là student id.
+const absenceMarksSQL = `SELECT session_id FROM session_attendances WHERE student_id = ? AND status IN ('absent', 'excused')
+	UNION SELECT session_id FROM absence_requests WHERE student_user_id = ? AND status IN ('pending', 'approved')`
 
 // ClassSessionAbsence — một buổi chưa huỷ của lớp, theo thứ tự diễn ra, kèm cờ vắng của học sinh.
 type ClassSessionAbsence struct {
@@ -126,20 +125,24 @@ type ClassSessionAbsence struct {
 // kèm cờ vắng của học sinh.
 func (r *AbsenceRequestRepository) ClassSessionAbsences(ctx context.Context, classID, studentID uuid.UUID) ([]ClassSessionAbsence, error) {
 	var rows []ClassSessionAbsence
-	err := r.db.WithContext(ctx).Raw(`SELECT cs.id, `+absenceMarkSQL+` AS absent
+	err := r.db.WithContext(ctx).Raw(`SELECT cs.id, (m.session_id IS NOT NULL) AS absent
 FROM class_sessions cs
+LEFT JOIN (`+absenceMarksSQL+`) m ON m.session_id = cs.id
 WHERE cs.class_id = ? AND cs.deleted_at IS NULL AND cs.status <> 'cancelled'
 ORDER BY cs.date, cs.start_time, cs.session_number, cs.id`, studentID, studentID, classID).Scan(&rows).Error
 	return rows, err
 }
 
-// CountAbsencesInRange: số buổi vắng của học sinh (mọi lớp) có ngày trong [from, to), tính luôn buổi includeSessionID
-// (buổi đang xin) dù chưa có dấu hiệu vắng. Buổi đã huỷ/xoá không tính. from/to dạng YYYY-MM-DD.
+// CountAbsencesInRange: số buổi vắng (khác nhau) của học sinh, mọi lớp, có ngày trong [from, to), tính luôn buổi
+// includeSessionID (buổi đang xin) dù chưa có dấu hiệu vắng. Đi từ dòng điểm danh/đơn của học sinh rồi mới nối class_sessions
+// (không quét mọi buổi trong tháng). Buổi đã huỷ/xoá không tính. from/to dạng YYYY-MM-DD.
 func (r *AbsenceRequestRepository) CountAbsencesInRange(ctx context.Context, studentID uuid.UUID, from, to string, includeSessionID uuid.UUID) (int, error) {
 	var n int64
-	err := r.db.WithContext(ctx).Raw(`SELECT count(*) FROM class_sessions cs
-WHERE cs.deleted_at IS NULL AND cs.status <> 'cancelled' AND cs.date >= ? AND cs.date < ?
-  AND (cs.id = ? OR `+absenceMarkSQL+`)`, from, to, includeSessionID, studentID, studentID).Scan(&n).Error
+	err := r.db.WithContext(ctx).Raw(`SELECT count(DISTINCT cs.id)
+FROM (`+absenceMarksSQL+` UNION SELECT CAST(? AS uuid)) m
+JOIN class_sessions cs ON cs.id = m.session_id
+WHERE cs.deleted_at IS NULL AND cs.status <> 'cancelled' AND cs.date >= ? AND cs.date < ?`,
+		studentID, studentID, includeSessionID, from, to).Scan(&n).Error
 	return int(n), err
 }
 

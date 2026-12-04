@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
 )
 
@@ -89,13 +90,18 @@ func (s *AbsenceRequestService) absenceStats(ctx context.Context, studentID, ses
 	return stats, nil
 }
 
-// attachStats gắn absence_stats cho từng đơn (để giảng viên thấy học sinh đã nghỉ bao nhiêu khi duyệt). Buổi của lớp được đọc
+// attachStats gắn absence_stats cho từng đơn PENDING (để giảng viên thấy học sinh đã nghỉ bao nhiêu khi duyệt). Buổi của lớp được đọc
 // một lần cho mỗi cặp (lớp, học sinh). Lỗi chỉ ghi log và bỏ trống stats: danh sách đơn vẫn phải trả được.
 func (s *AbsenceRequestService) attachStats(ctx context.Context, items []*dto.AbsenceRequestDTO) {
 	type key struct{ class, student uuid.UUID }
 	cache := map[key][]repository.ClassSessionAbsence{}
 	repo := s.repo(s.db)
 	for _, it := range items {
+		// Chỉ đơn còn chờ duyệt: thống kê "tính cả buổi này" chỉ có nghĩa khi buổi đang/sẽ được tính vắng, và giảng viên
+		// chỉ cần nó lúc quyết định. Đơn đã xử lý/huỷ không tính lại (đỡ truy vấn, không thổi phồng số liệu).
+		if it.Status != model.AbsenceRequestPending {
+			continue
+		}
 		k := key{it.ClassID, it.StudentID}
 		rows, ok := cache[k]
 		if !ok {

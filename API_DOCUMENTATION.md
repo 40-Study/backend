@@ -1647,9 +1647,10 @@ huynh (trước đây phụ huynh xin được cả buổi đã qua). Duyệt th
 **chỉ khi** chưa điểm danh hoặc đang `absent`; đã `present`/`late` thì giữ nguyên (đơn vẫn chuyển `approved`). Ghi chú
 điểm danh cũ giữ nguyên. Trạng thái đơn: `pending`, `approved`, `rejected`, `cancelled`.
 
-Học sinh tự gửi: phụ huynh đang liên kết **chỉ nhận thông báo** (không duyệt/từ chối); không có phụ huynh thì đơn đi thẳng
-tới giảng viên. Học sinh huỷ được đơn **mình gửi** khi còn `pending`. Phụ huynh huỷ được mọi đơn `pending` của con (kể cả
-đơn con tự gửi).
+Học sinh tự gửi: phụ huynh đang liên kết **chỉ nhận thông báo** (không duyệt/từ chối/huỷ); không có phụ huynh thì đơn đi
+thẳng tới giảng viên. Mỗi bên chỉ huỷ được đơn `pending` **do bên mình gửi**: học sinh huỷ đơn phụ huynh gửi hoặc phụ huynh
+huỷ đơn con tự gửi đều `403 ERR_ABSENCE_NOT_REQUESTER`. Lớp đã lưu trữ không nhận đơn mới (`409 ERR_CLASS_ARCHIVED`), vì
+giảng viên không duyệt được đơn của lớp lưu trữ.
 
 | Method | Path | Ai | Body / query | Thành công |
 |---|---|---|---|---|
@@ -1689,12 +1690,18 @@ xét buổi chưa huỷ, chưa xoá.
                   { "code": "CONSECUTIVE_ABSENCES", "message": "Đây sẽ là 3 buổi vắng liên tiếp ở lớp Toán 9A." } ] } }
 ```
 
-Gửi đơn khi `warnings` không rỗng mà `confirm_warnings` không phải `true`: `409 ERR_ABSENCE_CONFIRM_REQUIRED`, body
-`{ code, message, absence_stats }` (không lưu gì). Gửi lại với `confirm_warnings: true` là được.
+Gửi đơn khi `warnings` không rỗng mà chưa xác nhận: `409 ERR_ABSENCE_CONFIRM_REQUIRED`, body
+`{ code, message, absence_stats }` (không lưu gì). Gửi lại với `confirm_warnings: true` là được. "Chưa xác nhận":
+
+- Route học sinh: `confirm_warnings` thiếu hoặc `false`.
+- Route phụ huynh: chỉ khi gửi **rõ** `confirm_warnings: false`. **Thiếu** trường (app mobile phụ huynh bản cũ chưa có
+  luồng xác nhận) được coi là đã xác nhận, để bản cũ không bị 409. Client mới luôn gửi trường này (web gửi `false` ở lần
+  đầu, `true` sau khi người dùng bấm "Vẫn gửi đơn").
 
 Một đơn (`data`, danh sách là `data.items[]` kèm `total`, `page`, `page_size`; `page_size` tối đa 50). `parent_id` chỉ có
 khi phụ huynh gửi (`parent_name` rỗng khi học sinh tự gửi); `requester_*` là người gửi; `absence_stats` như trên, tính cho
-buổi của đơn (giảng viên dùng khi duyệt; có ở mọi danh sách):
+buổi của đơn, **chỉ có ở đơn `pending`** (giảng viên dùng khi duyệt; đơn đã xử lý/huỷ không có). Phản hồi của `approve` có
+thêm `attendance_updated` (bool): `false` khi điểm danh đã là có mặt/đi muộn/có phép nên giữ nguyên:
 
 ```json
 { "id": "uuid", "student_id": "uuid", "student_name": "Nguyễn An", "parent_id": "uuid", "parent_name": "Nguyễn Bình",
@@ -1722,6 +1729,13 @@ Thông báo: `absence_request_created` cho giảng viên được phân công v�
 `child_absence_requested` (mới) cho phụ huynh đang liên kết khi con tự gửi đơn; `absence_request_approved` /
 `absence_request_rejected` cho phụ huynh đang liên kết **và** cho chính học sinh (hai thông báo, câu chữ riêng).
 `reference_type = "absence_request"`, `reference_id` = id đơn, `data = { child_id, child_name, session_id, request_id }`.
+
+Lưu ý triển khai `child_absence_requested`: loại này nằm trong CHECK `chk_notifications_notification_type`, được
+RunPostMigrations đồng bộ theo `model.NotificationTypes` lúc khởi động. Nếu một backend bản CŨ (chưa có loại này) khởi động
+lại trên DB dùng chung, nó đồng bộ CHECK về danh sách cũ (NOT VALID rồi VALIDATE; các dòng `child_absence_requested` đã có
+làm VALIDATE thất bại nên constraint giữ trạng thái NOT VALID, backend cũ vẫn chạy). Trong khoảng đó INSERT thông báo
+`child_absence_requested` mới bị DB từ chối (backend chỉ ghi log, đơn vẫn lưu) cho tới khi bản mới khởi động lại và đồng bộ
+CHECK. Cùng rủi ro với mọi loại thông báo mới trước đây.
 
 Dữ liệu (`absence_requests`): thêm `requester_user_id` (uuid, nullable) và `requester_role` (`PARENT`|`STUDENT`, NOT NULL
 DEFAULT `'PARENT'`); `parent_user_id` thành nullable. Migration lúc khởi động chỉ thêm cột/nới ràng buộc: dòng cũ được điền

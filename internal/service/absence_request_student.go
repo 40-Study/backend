@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -24,7 +25,8 @@ type absenceRequester struct {
 var (
 	errAbsenceSessionStarted = &apperr.KnownError{Status: 422, Code: ErrSessionAlreadyStartedCode,
 		Message: "Buổi học đã bắt đầu hoặc đã diễn ra, chỉ xin phép được trước giờ bắt đầu."}
-	errAbsenceNotRequester = apperr.ForbiddenCode(ErrAbsenceRequestNotRequesterCode, "Đơn này do phụ huynh gửi, chỉ phụ huynh huỷ được.")
+	errAbsenceNotRequester       = apperr.ForbiddenCode(ErrAbsenceRequestNotRequesterCode, "Đơn này do phụ huynh gửi, chỉ phụ huynh huỷ được.")
+	errAbsenceParentCannotCancel = apperr.ForbiddenCode(ErrAbsenceRequestNotRequesterCode, "Đơn này do học sinh tự gửi, chỉ học sinh huỷ được; giảng viên lớp sẽ duyệt.")
 )
 
 // absenceNow: đồng hồ của service (test thay để kiểm mốc giờ bắt đầu buổi).
@@ -64,6 +66,17 @@ func (s *AbsenceRequestService) requestableSession(ctx context.Context, studentI
 	}
 	if !inClass {
 		return nil, errAbsenceSessionNotFound
+	}
+	// Lớp đã lưu trữ thì giảng viên không duyệt được (Review đòi lớp ghi được) nên đơn sẽ kẹt pending: chặn ngay lúc gửi.
+	// Lớp đã xoá như buổi không tồn tại.
+	if err := ensureClassWritable(ctx, s.classRepo, session.ClassID); err != nil {
+		if errors.Is(err, ErrClassNotFound) {
+			return nil, errAbsenceSessionNotFound
+		}
+		if errors.Is(err, ErrClassArchived) {
+			return nil, apperr.ConflictCode("ERR_CLASS_ARCHIVED", "Lớp đã lưu trữ, không xin phép vắng được.")
+		}
+		return nil, err
 	}
 	if session.Status == model.SessionCancelled {
 		return nil, apperr.ConflictCode(ErrSessionCancelledCode, "Buổi học đã bị huỷ, không cần xin phép.")
@@ -130,7 +143,7 @@ func (s *AbsenceRequestService) create(ctx context.Context, by absenceRequester,
 	if err != nil {
 		return nil, err
 	}
-	if len(stats.Warnings) > 0 && !req.ConfirmWarnings {
+	if len(stats.Warnings) > 0 && !warningsConfirmed(by, req) {
 		return nil, apperr.ConflictCode(ErrAbsenceConfirmRequiredCode,
 			"Học sinh đã nghỉ nhiều. Vui lòng xem cảnh báo và xác nhận nếu vẫn muốn gửi đơn.").
 			WithFields(map[string]any{"absence_stats": stats})
@@ -213,6 +226,15 @@ func (s *AbsenceRequestService) cancelPending(ctx context.Context, requestID uui
 		return nil, errAbsenceNotPending
 	}
 	return s.load(ctx, requestID)
+}
+
+// warningsConfirmed: route học sinh chặt (thiếu = chưa xác nhận); route phụ huynh coi THIẾU trường là đã xác nhận để app
+// mobile phụ huynh bản cũ (không gửi confirm_warnings) không bị 409; gửi rõ false vẫn phải xác nhận.
+func warningsConfirmed(by absenceRequester, req dto.CreateAbsenceRequestDTO) bool {
+	if req.ConfirmWarnings == nil {
+		return by.role == model.AbsenceRequesterParent
+	}
+	return *req.ConfirmWarnings
 }
 
 // excusedAttendanceNote: tiền tố ghi chú điểm danh khi duyệt (chỉ dùng khi dòng điểm danh chưa có ghi chú).

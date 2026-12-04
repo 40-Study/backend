@@ -7,12 +7,13 @@ import (
 )
 
 // CreateAbsenceRequestDTO — POST /parent/children/:id/absence-requests (Discord #6) và POST /student/absence-requests.
-// ConfirmWarnings: người gửi đã xem cảnh báo nghỉ nhiều (GET .../preview) và vẫn gửi. Có cảnh báo mà false thì 409
-// ERR_ABSENCE_CONFIRM_REQUIRED kèm absence_stats; không bao giờ chặn hẳn.
+// ConfirmWarnings: người gửi đã xem cảnh báo nghỉ nhiều (GET .../preview) và vẫn gửi. Có cảnh báo mà chưa xác nhận thì 409
+// ERR_ABSENCE_CONFIRM_REQUIRED kèm absence_stats; không bao giờ chặn hẳn. Route học sinh: thiếu = false. Route phụ huynh:
+// THIẾU trường (app mobile bản cũ chưa biết luồng xác nhận) = đã xác nhận; gửi rõ false mới bị 409.
 type CreateAbsenceRequestDTO struct {
 	SessionID       string `json:"session_id" validate:"required,uuid"`
 	Reason          string `json:"reason" validate:"required,max=1000"`
-	ConfirmWarnings bool   `json:"confirm_warnings"`
+	ConfirmWarnings *bool  `json:"confirm_warnings,omitempty"`
 }
 
 // Mã cảnh báo nghỉ nhiều (AbsenceStatsDTO.Warnings[].Code).
@@ -82,8 +83,10 @@ type AbsenceRequestDTO struct {
 	ReviewedBy    *uuid.UUID `json:"reviewed_by,omitempty"`
 	ReviewedAt    *time.Time `json:"reviewed_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
-	// AbsenceStats: thống kê vắng của học sinh tính cả buổi của đơn (xem AbsenceStatsDTO). Có ở mọi danh sách/đơn trả về.
+	// AbsenceStats: thống kê vắng của học sinh tính cả buổi của đơn (xem AbsenceStatsDTO). Chỉ có ở đơn pending.
 	AbsenceStats *AbsenceStatsDTO `json:"absence_stats,omitempty"`
+	// AttendanceUpdated: chỉ có ở phản hồi duyệt (approve). false = điểm danh đã là có mặt/đi muộn/có phép nên giữ nguyên.
+	AttendanceUpdated *bool `json:"attendance_updated,omitempty"`
 }
 
 // AbsenceRequestListDTO — danh sách đơn có phân trang.

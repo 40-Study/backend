@@ -150,7 +150,8 @@ func (s *AbsenceRequestService) list(ctx context.Context, f repository.AbsenceRe
 	return &dto.AbsenceRequestListDTO{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
-// Cancel: phụ huynh (bất kỳ phụ huynh nào đang liên kết với con) huỷ đơn còn chờ duyệt của con, kể cả đơn con tự gửi.
+// Cancel: phụ huynh (bất kỳ phụ huynh nào đang liên kết với con) huỷ đơn còn chờ duyệt do phụ huynh gửi. Đơn con tự gửi
+// -> 403 ERR_ABSENCE_NOT_REQUESTER (phụ huynh chỉ nhận thông báo, giảng viên duyệt).
 func (s *AbsenceRequestService) Cancel(ctx context.Context, parentID, childID, requestID uuid.UUID) (*dto.AbsenceRequestDTO, error) {
 	if _, err := verifyParentChildRelation(ctx, s.links, parentID, childID); err != nil {
 		return nil, err
@@ -161,6 +162,10 @@ func (s *AbsenceRequestService) Cancel(ctx context.Context, parentID, childID, r
 	}
 	if row == nil || row.StudentUserID != childID {
 		return nil, errAbsenceRequestNotFound
+	}
+	// Đơn con tự gửi: phụ huynh chỉ được báo, không quyết định (huỷ = từ chối thay giảng viên).
+	if row.RequesterRole == model.AbsenceRequesterStudent {
+		return nil, errAbsenceParentCannotCancel
 	}
 	return s.cancelPending(ctx, requestID)
 }
@@ -249,6 +254,7 @@ func (s *AbsenceRequestService) Review(ctx context.Context, actorID uuid.UUID, i
 		status = model.AbsenceRequestApproved
 	}
 	now := time.Now()
+	attendanceUpdated := false
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.repo(tx)
 		if approve {
@@ -273,7 +279,7 @@ func (s *AbsenceRequestService) Review(ctx context.Context, actorID uuid.UUID, i
 			return nil
 		}
 		// Chỉ đổi khi chưa điểm danh hoặc đang "absent"; có mặt/đi muộn giữ nguyên (đơn vẫn được duyệt).
-		_, err = repo.UpsertExcusedAttendance(ctx, row.SessionID, row.StudentUserID, actorID, excusedAttendanceNote(row)+row.Reason)
+		attendanceUpdated, err = repo.UpsertExcusedAttendance(ctx, row.SessionID, row.StudentUserID, actorID, excusedAttendanceNote(row)+row.Reason)
 		return err
 	})
 	if err != nil {
@@ -286,6 +292,9 @@ func (s *AbsenceRequestService) Review(ctx context.Context, actorID uuid.UUID, i
 	out, err := s.load(ctx, requestID)
 	if err != nil {
 		return nil, err
+	}
+	if approve {
+		out.AttendanceUpdated = &attendanceUpdated
 	}
 	s.notifyReviewResult(ctx, out, approve)
 	return out, nil
