@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/apperr"
+	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
 )
@@ -39,6 +40,10 @@ var ErrCourseInstructorNotTeacher = apperr.BadRequestCode("COURSE_INSTRUCTOR_NOT
 // ErrCourseReassignNotAllowed: đổi người phụ trách chỉ dành cho khoá của tổ chức và người quản lý tổ chức đó (hoặc admin).
 var ErrCourseReassignNotAllowed = apperr.ForbiddenCode("COURSE_REASSIGN_FORBIDDEN",
 	"Chỉ người quản lý tổ chức mới đổi được giảng viên phụ trách của khoá học tổ chức.")
+
+// ErrCoursePersonalReassign: khoá cá nhân thuộc về giảng viên, không có "người phụ trách" để đổi.
+var ErrCoursePersonalReassign = apperr.BadRequestCode("COURSE_PERSONAL_REASSIGN",
+	"Khoá học cá nhân không đổi được giảng viên phụ trách.")
 
 // ErrCourseArchiveForbidden: lưu trữ (ẩn) khoá của tổ chức cần COURSES_DELETE_ORG.
 var ErrCourseArchiveForbidden = apperr.ForbiddenCode("COURSE_ARCHIVE_FORBIDDEN",
@@ -136,4 +141,36 @@ func (s *CourseService) validateNewCourseInstructor(ctx context.Context, course 
 		return ErrCourseInstructorNotOrgMember
 	}
 	return nil
+}
+
+// applyOrgCourseChanges: phần của PUT /courses/:id chỉ có ý nghĩa với khoá của tổ chức, chạy SAU khi đã kiểm quyền sửa.
+//   - đổi người phụ trách (instructor_id): chỉ khoá của tổ chức, bởi người quản lý tổ chức (byOrg) hoặc admin; tác giả không tự
+//     chuyển khoá cho người khác. Gửi lại đúng người hiện tại không đổi gì. Trả reassigned = true khi đã đổi.
+//   - lưu trữ (ẩn) khoá của tổ chức bởi người quản lý tổ chức cần COURSES_DELETE_ORG (giáo vụ sửa được thông tin, không lưu trữ).
+//
+// course.InstructorID được đặt tại đây; việc ghi vào DB do UpdateCourse làm cùng các trường khác.
+func (s *CourseService) applyOrgCourseChanges(ctx context.Context, course *model.Course, actorID uuid.UUID, isAdmin, byOrg bool, req dto.UpdateCourseDTO) (reassigned bool, err error) {
+	if byOrg && req.Status != nil && *req.Status == model.CourseStatusArchived && course.Status != model.CourseStatusArchived {
+		ok, err := orgManagesCourse(ctx, s.orgLiveness(), s.authz, actorID, course, orgCourseDeletePerms...)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, ErrCourseArchiveForbidden
+		}
+	}
+	if req.InstructorID == nil || *req.InstructorID == course.InstructorID {
+		return false, nil
+	}
+	if course.OrganizationID == nil {
+		return false, ErrCoursePersonalReassign
+	}
+	if !byOrg && !isAdmin {
+		return false, ErrCourseReassignNotAllowed
+	}
+	if err := s.validateNewCourseInstructor(ctx, course, *req.InstructorID, isAdmin); err != nil {
+		return false, err
+	}
+	course.InstructorID = *req.InstructorID
+	return true, nil
 }
