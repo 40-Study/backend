@@ -239,6 +239,14 @@ func TestAITools_Manage_MyContactsOnlyOwnClasses(t *testing.T) {
 	if children, _ := rows[0]["children"].([]map[string]interface{}); len(children) != 1 || children[0]["student_id"] != w.child.ID {
 		t.Fatalf("thiếu con của phụ huynh: %s", aiToolJSON(rows))
 	}
+	// Phụ huynh mang tên lớp của con (danh bạ chỉ cho tên con), để phân biệt phụ huynh của hai bạn trùng tên khác lớp.
+	parentClasses, _ := rows[0]["classes"].([]map[string]interface{})
+	kids, _ := rows[0]["children"].([]map[string]interface{})
+	kidClasses, _ := kids[0]["classes"].([]map[string]interface{})
+	if len(parentClasses) != 1 || parentClasses[0]["class_id"] != class.ID || parentClasses[0]["class_name"] != "Lớp Sinh 7D" ||
+		len(kidClasses) != 1 || kidClasses[0]["class_name"] != "Lớp Sinh 7D" {
+		t.Fatalf("phụ huynh và con phải kèm tên lớp: %s", aiToolJSON(rows))
+	}
 	w.wantNoLeak(got, w.parent.Email, w.child.Email, "@")
 	if all := w.wantOK(w.call("TEACHER", w.teacher, "get_my_contacts", map[string]interface{}{"class_id": class.ID.String()}))["contacts"].([]map[string]interface{}); len(all) != 2 {
 		t.Fatalf("lớp có 1 học sinh và 1 phụ huynh, nhận %s", aiToolJSON(all))
@@ -278,4 +286,41 @@ func TestAITools_ChildRecentLearning_ExposesEvaluationIDOnlyForLinkedChild(t *te
 	res := w.call("PARENT", unlinked, "get_child_recent_learning", args)
 	w.wantCode(res, AIToolNotLinked)
 	w.wantNoLeak(res, mine.ID.String())
+}
+
+// Hai học sinh trùng tên ở hai lớp: phụ huynh của từng bạn mang đúng tên lớp của con mình, và lọc theo lớp chỉ còn phụ huynh lớp đó.
+func TestAITools_Manage_MyContactsDisambiguatesSameNameChildrenByClass(t *testing.T) {
+	w := newAIToolWorld(t)
+	w.withManage()
+	w.link(true, true)
+	course := w.course(w.teacher, "Toán 9", "published", 0)
+	classA := w.class("Lớp 9A", "active", &course.ID)
+	classB := w.class("Lớp 9B", "active", &course.ID)
+	w.must(w.db.Where("student_id = ? AND class_id = ?", w.child.ID, classB.ID).Delete(&model.StudentClass{}).Error)
+	twin := w.user("twin-student", "STUDENT")
+	twinParent := w.user("twin-parent", "PARENT")
+	w.must(w.db.Model(&model.User{}).Where("id IN ?", []uuid.UUID{w.child.ID, twin.ID}).Update("full_name", "Nguyễn An").Error)
+	w.must(w.db.Create(&model.StudentClass{StudentID: twin.ID, ClassID: classB.ID, Status: "active"}).Error)
+	rel := model.ParentStudentRelation{ParentUserID: twinParent.ID, StudentUserID: twin.ID, Status: model.ParentStudentStatusActive, CanViewProgress: true}
+	w.must(w.db.Create(&rel).Error)
+	classNamesOf := func(res map[string]interface{}, parent uuid.UUID) []string {
+		for _, c := range res["contacts"].([]map[string]interface{}) {
+			if c["user_id"] == parent {
+				var names []string
+				for _, k := range c["classes"].([]map[string]interface{}) {
+					names = append(names, k["class_name"].(string))
+				}
+				return names
+			}
+		}
+		return nil
+	}
+	all := w.wantOK(w.call("TEACHER", w.teacher, "get_my_contacts", map[string]interface{}{"kind": "parent", "query": "An"}))
+	if a, b := classNamesOf(all, w.parent.ID), classNamesOf(all, twinParent.ID); len(a) != 1 || a[0] != "Lớp 9A" || len(b) != 1 || b[0] != "Lớp 9B" {
+		t.Fatalf("mỗi phụ huynh phải mang đúng lớp của con: %s / %s (%s)", a, b, aiToolJSON(all))
+	}
+	onlyB := w.wantOK(w.call("TEACHER", w.teacher, "get_my_contacts", map[string]interface{}{"kind": "parent", "class_id": classB.ID.String()}))
+	if len(onlyB["contacts"].([]map[string]interface{})) != 1 || classNamesOf(onlyB, twinParent.ID) == nil {
+		t.Fatalf("lọc theo lớp 9B chỉ còn phụ huynh của bạn ở lớp 9B: %s", aiToolJSON(onlyB))
+	}
 }
