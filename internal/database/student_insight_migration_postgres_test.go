@@ -16,7 +16,7 @@ func TestStudentInsightTables_MigrateIdempotent_Postgres(t *testing.T) {
 		t.Fatalf("migrate lần 2: %v", err)
 	}
 	for _, idx := range []string{"uq_student_alerts_open", "uq_student_alerts_occurrence", "uq_alert_threshold_teacher",
-		"uq_alert_threshold_class", "uq_alert_threshold_student", "idx_learning_inactivity_notices_notice_key"} {
+		"uq_alert_threshold_class", "uq_alert_threshold_student", "idx_learning_inactivity_notices_notice_key", "idx_session_attendances_updated_at"} {
 		var def string
 		if err := db.Raw(`SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?`, idx).Scan(&def).Error; err != nil || def == "" {
 			t.Fatalf("thiếu index %s (%v)", idx, err)

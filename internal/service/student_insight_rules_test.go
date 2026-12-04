@@ -119,6 +119,12 @@ func TestEvalScoreDrop(t *testing.T) {
 	if e := evalScoreDrop(mk(10, 10, 10, 10, 10), 3, 20, true); e.active {
 		t.Fatal("chưa đủ 2W bài thì không cảnh báo")
 	}
+	if e := evalScoreDrop(mk(0, 0, 0, 0, 0, 0), 3, 20, true); e.active {
+		t.Fatal("TB trước = 0 thì không tính được mức giảm, không cảnh báo")
+	}
+	if e := evalScoreDrop(mk(0, 0, 0, 0, 0, 0), 3, 5, true); e.active {
+		t.Fatal("TB trước = 0 với ngưỡng thấp vẫn không cảnh báo")
+	}
 	meta, _ := json.Marshal(map[string]any{"previous_avg": 80.0})
 	if !evalScoreDrop(mk(80, 85, 75), 3, 20, true).isRecovered(meta) {
 		t.Fatal("TB gần nhất về lại mức trước (80) phải tự đóng")
@@ -193,4 +199,43 @@ func dtoThreshold(set func(v *thresholdValues)) thresholdValues {
 	var v thresholdValues
 	set(&v)
 	return v
+}
+
+func TestActiveUnderStoredThreshold(t *testing.T) {
+	today := "2026-12-04"
+	th := defaultAlertThresholds
+	th.InactiveDays = 10
+	in := studentSignalInput{lastActive: "2026-11-26"} // nghỉ 8 ngày
+	meta, _ := json.Marshal(map[string]any{"threshold_days": 7})
+	if !activeUnderStoredThreshold(model.StudentAlertSignalInactive, in, th, today, meta) {
+		t.Fatal("đúng theo ngưỡng cũ 7, sai theo ngưỡng mới 10 -> ngưỡng đã đổi")
+	}
+	same, _ := json.Marshal(map[string]any{"threshold_days": 10})
+	if activeUnderStoredThreshold(model.StudentAlertSignalInactive, in, th, today, same) {
+		t.Fatal("ngưỡng không đổi thì không phải threshold_changed")
+	}
+	s1, s2 := uuid.New(), uuid.New()
+	// Vắng 2 rồi có mặt 1 buổi: lưng chừng tự nhiên, ngưỡng không đổi -> không đóng vì đổi ngưỡng.
+	inAbs := studentSignalInput{attendance: []attendanceSignalRow{{s1, "2026-12-03", "present"}, {s2, "2026-12-02", "absent"}}}
+	m2, _ := json.Marshal(map[string]any{"threshold": 2})
+	if activeUnderStoredThreshold(model.StudentAlertSignalAbsentStreak, inAbs, defaultAlertThresholds, today, m2) {
+		t.Fatal("lưng chừng tự nhiên không phải đổi ngưỡng")
+	}
+	if activeUnderStoredThreshold(model.StudentAlertSignalNoParent, in, th, today, meta) {
+		t.Fatal("tín hiệu không có ngưỡng số luôn false")
+	}
+}
+
+func TestAlertBaselineAndSameJSON(t *testing.T) {
+	stored := json.RawMessage(`{"previous_avg": 80, "recent_avg": 60}`)
+	out, err := keepAlertBaseline(model.StudentAlertSignalScoreDrop, stored, []byte(`{"previous_avg":70,"recent_avg":55}`))
+	if err != nil || !sameJSON(json.RawMessage(out), []byte(`{"recent_avg":55,"previous_avg":80}`)) {
+		t.Fatalf("giữ previous_avg lúc phát hiện: %s %v", out, err)
+	}
+	if out, _ := keepAlertBaseline(model.StudentAlertSignalInactive, stored, []byte(`{"a":1}`)); string(out) != `{"a":1}` {
+		t.Fatal("tín hiệu khác giữ nguyên metadata mới")
+	}
+	if sameJSON(json.RawMessage(`{"a": 1}`), []byte(`{"a":2}`)) || !sameJSON(json.RawMessage(`{"b": 2, "a": 1}`), []byte(`{"a":1,"b":2}`)) {
+		t.Fatal("sameJSON so giá trị, không so chuỗi")
+	}
 }

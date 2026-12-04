@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -265,8 +266,19 @@ func TestStudentInsight_MissedAssignmentsAndScoreDrop(t *testing.T) {
 	// 2 bài gần nhất hết hạn không nộp.
 	m1 := f.assignment(f.class, "Bỏ lỡ 1", day(5))
 	f.assignment(f.class, "Bỏ lỡ 2", day(2))
-	// Bài hết hạn trước khi vào lớp không tính.
+	// Bài hết hạn trước khi vào lớp không tính: học viên vào lớp 3 ngày trước chỉ có "Bỏ lỡ 2" (hạn 2 ngày trước).
+	late := f.user("late", "STUDENT")
+	f.enroll(late, f.class, f.now.AddDate(0, 0, -3))
+	f.linkParent(late)
 	f.recompute()
+	if a := f.openAlert(late, model.StudentAlertSignalMissedAssignments); a != nil {
+		t.Fatalf("bài hết hạn trước ngày vào lớp không được tính: %+v", a)
+	}
+	f.assignment(f.class, "Bỏ lỡ 3", day(1))
+	f.recompute()
+	if a := f.openAlert(late, model.StudentAlertSignalMissedAssignments); a == nil || !strings.Contains(a.Reason, "Không nộp 2 bài") {
+		t.Fatalf("2 bài hết hạn sau ngày vào lớp không nộp phải cảnh báo: %+v", a)
+	}
 	missed := f.openAlert(st, model.StudentAlertSignalMissedAssignments)
 	if missed == nil || missed.OccurrenceKey != "missed:"+m1.ID.String() {
 		t.Fatalf("không nộp 2 bài liên tiếp: %+v", missed)
@@ -275,9 +287,9 @@ func TestStudentInsight_MissedAssignmentsAndScoreDrop(t *testing.T) {
 	if drop == nil {
 		t.Fatal("điểm giảm 25% phải cảnh báo")
 	}
-	// Nộp muộn 2 bài bỏ lỡ với điểm cao -> nộp 2 bài liên tiếp (tự đóng) + TB 3 bài gần nhất = (60+95+95)/3 = 83.3 >= 80.
+	// Nộp muộn các bài bỏ lỡ với điểm cao -> nộp các bài gần nhất liên tiếp (tự đóng) + TB 3 bài gần nhất = 95 >= 80.
 	var latest []model.Assignment
-	f.must(f.db.Where("title IN ?", []string{"Bỏ lỡ 1", "Bỏ lỡ 2"}).Find(&latest).Error)
+	f.must(f.db.Where("title IN ?", []string{"Bỏ lỡ 1", "Bỏ lỡ 2", "Bỏ lỡ 3"}).Find(&latest).Error)
 	for _, a := range latest {
 		f.submit(a, st, 95, f.now)
 	}
@@ -308,8 +320,8 @@ func TestStudentInsight_InactiveAIAndThresholdPrecedence(t *testing.T) {
 	if err != nil || list.Total != 2 || list.Items[0].StudentAlertLevel != "high" || list.ByLevel["high"] != 2 || len(list.Items[0].Parents) != 1 {
 		t.Fatalf("danh sách cần chú ý: %+v %v", list, err)
 	}
-	// Ngưỡng: giảng viên đặt 10 ngày (cấp giảng viên) -> cảnh báo không học đóng vì tắt? Không: chỉ đổi ngưỡng; nghỉ 8 < 10
-	// không còn "đang đúng" nhưng chưa đạt lại (chưa học 2 ngày) -> vẫn mở.
+	// Ngưỡng: giảng viên đặt 10 ngày (cấp giảng viên). Nghỉ 8 ngày đúng theo ngưỡng cũ (7) nhưng không đạt ngưỡng mới, chưa
+	// học lại -> đóng với threshold_changed (không chặn lần sau).
 	ten := 10
 	if _, err := f.svc.PutTeacherThresholds(ctx, f.teacher.ID, dto.AlertThresholdValuesDTO{InactiveDays: &ten}); err != nil {
 		t.Fatal(err)
@@ -329,6 +341,10 @@ func TestStudentInsight_InactiveAIAndThresholdPrecedence(t *testing.T) {
 	if f.openAlert(st, model.StudentAlertSignalAINeedsAttention) == nil {
 		t.Fatal("cấp học viên thắng cấp lớp")
 	}
+	inRows := f.alerts(st, model.StudentAlertSignalInactive)
+	if len(inRows) != 1 || inRows[0].Status != model.StudentAlertAutoResolved || *inRows[0].ResolutionReason != alertResolutionThreshold {
+		t.Fatalf("đổi ngưỡng phải đóng với threshold_changed: %+v", inRows)
+	}
 	// Xoá ghi đè học viên -> lớp tắt AI -> cảnh báo AI đóng với signal_disabled.
 	if _, err := f.svc.DeleteStudentThresholds(ctx, f.teacher.ID, f.class.ID, st.ID); err != nil {
 		t.Fatal(err)
@@ -337,6 +353,20 @@ func TestStudentInsight_InactiveAIAndThresholdPrecedence(t *testing.T) {
 	rows := f.alerts(st, model.StudentAlertSignalAINeedsAttention)
 	if len(rows) != 1 || rows[0].Status != model.StudentAlertAutoResolved || *rows[0].ResolutionReason != alertResolutionDisabled {
 		t.Fatalf("tắt tín hiệu phải đóng cảnh báo: %+v", rows)
+	}
+	// Bật lại ở cấp lớp -> cùng bản đánh giá (cùng occurrence) mở lại cảnh báo: chỉ cảnh báo ĐÃ BỎ QUA mới chặn.
+	if _, err := f.svc.PutClassThresholds(ctx, f.teacher.ID, f.class.ID, dto.AlertThresholdValuesDTO{AINeedsAttentionEnabled: &on}); err != nil {
+		t.Fatal(err)
+	}
+	f.recompute()
+	if a := f.openAlert(st, model.StudentAlertSignalAINeedsAttention); a == nil || a.OccurrenceKey != "ai:"+ev.ID.String() {
+		t.Fatalf("tắt rồi bật lại tín hiệu phải mở lại cảnh báo: %+v", f.alerts(st, model.StudentAlertSignalAINeedsAttention))
+	}
+	// Nghỉ tiếp tới 10 ngày (đạt ngưỡng mới) -> cùng đợt nghỉ mở lại cảnh báo (threshold_changed không chặn).
+	f.now = f.now.AddDate(0, 0, 2)
+	f.recompute()
+	if a := f.openAlert(st, model.StudentAlertSignalInactive); a == nil || a.OccurrenceKey != inRows[0].OccurrenceKey[:len("inactive:2006-01-02")] {
+		t.Fatalf("đạt ngưỡng mới phải mở lại cảnh báo không học: %+v", f.alerts(st, model.StudentAlertSignalInactive))
 	}
 	// Học lại hôm qua + hôm nay (chuỗi 2) -> cảnh báo không học tự đóng.
 	f.studyOn(st, 1)
@@ -355,9 +385,25 @@ func TestStudentInsight_InactiveAIAndThresholdPrecedence(t *testing.T) {
 	wantKnown(t, err, 404, "ERR_NOT_FOUND")
 	_, err = f.svc.GetStudentThresholds(ctx, st.ID, f.class.ID, st.ID)
 	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	// Không quản lý lớp: PUT/DELETE cấp lớp và cấp học viên đều 404.
+	_, err = f.svc.PutClassThresholds(ctx, f.other.ID, f.class.ID, dto.AlertThresholdValuesDTO{InactiveDays: &ten})
+	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	_, err = f.svc.DeleteClassThresholds(ctx, f.other.ID, f.class.ID)
+	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	_, err = f.svc.PutStudentThresholds(ctx, f.other.ID, f.class.ID, st.ID, dto.AlertThresholdValuesDTO{InactiveDays: &ten})
+	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	_, err = f.svc.DeleteStudentThresholds(ctx, f.other.ID, f.class.ID, st.ID)
+	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	if c, _ := f.svc.GetClassThresholds(ctx, f.teacher.ID, f.class.ID); c.Effective.InactiveDays != 10 || !c.Effective.AINeedsAttentionEnabled {
+		t.Fatalf("người ngoài không được đổi ngưỡng lớp: %+v", c.Effective)
+	}
+	// Ngưỡng cấp giảng viên cần năng lực giảng viên: không vai TEACHER, không quản lý lớp nào -> 403.
+	nobody := f.user("nb")
+	_, err = f.svc.PutTeacherThresholds(ctx, nobody.ID, dto.AlertThresholdValuesDTO{InactiveDays: &ten})
+	wantKnown(t, err, 403, "NOT_TEACHER")
 	f.must(f.db.Model(&model.Class{}).Where("id = ?", f.class.ID).Update("status", "archived").Error)
 	_, err = f.svc.PutClassThresholds(ctx, f.teacher.ID, f.class.ID, dto.AlertThresholdValuesDTO{})
-	wantKnown(t, err, 409, "ERR_CLASS_ARCHIVED")
+	wantKnown(t, err, 409, "CLASS_ARCHIVED")
 	// Ngưỡng của giảng viên khác không ảnh hưởng lớp (chỉ giảng viên chính).
 	three := 3
 	if _, err := f.svc.PutTeacherThresholds(ctx, f.other.ID, dto.AlertThresholdValuesDTO{AbsentConsecutive: &three}); err != nil {
@@ -381,6 +427,12 @@ func TestStudentInsight_LeftClassClosesAlertsAndHidden(t *testing.T) {
 	rows := f.alerts(st, model.StudentAlertSignalNoParent)
 	if len(rows) != 1 || rows[0].Status != model.StudentAlertAutoResolved || *rows[0].ResolutionReason != alertResolutionLeft {
 		t.Fatalf("rời lớp phải đóng cảnh báo: %+v", rows)
+	}
+	// Vào lại lớp cùng ngày (cùng occurrence no_parent:<hôm nay>) -> cảnh báo mới được mở.
+	f.must(f.db.Model(&model.StudentClass{}).Where("student_id = ?", st.ID).Update("status", "active").Error)
+	f.recompute()
+	if n := len(f.alerts(st, model.StudentAlertSignalNoParent)); n != 2 || f.openAlert(st, model.StudentAlertSignalNoParent) == nil {
+		t.Fatalf("rời rồi vào lại lớp phải mở lại cảnh báo, có %d dòng", n)
 	}
 }
 
@@ -418,7 +470,93 @@ func (l *insightWindowLocker) TryLock(_ context.Context, key string, _ time.Dura
 		return nil, false, nil
 	}
 	l.held[key] = true
-	return func() {}, true, nil
+	return func() { delete(l.held, key) }, true, nil
+}
+
+func TestStudentInsight_DailySweepLockReleasedOnFailure(t *testing.T) {
+	f := newInsightFx(t)
+	st := f.student(f.class)
+	locker := &insightWindowLocker{held: map[string]bool{}}
+	f.svc.SetSweepLocker(locker)
+	// Lượt bị huỷ giữa chừng: trả lỗi, nhả khoá chạy, KHÔNG đặt dấu đã xong -> retry chạy được ngay.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := f.svc.RunAlertSweep(cancelled, f.now); err == nil {
+		t.Fatal("lượt bị huỷ phải trả lỗi để asynq retry")
+	}
+	if len(locker.held) != 0 {
+		t.Fatalf("lượt lỗi phải nhả mọi khoá: %v", locker.held)
+	}
+	r, err := f.svc.RunAlertSweep(context.Background(), f.now)
+	if err != nil || r.Skipped || f.openAlert(st, model.StudentAlertSignalNoParent) == nil {
+		t.Fatalf("retry phải chạy: %+v %v", r, err)
+	}
+	// Đã xong trong ngày: task trùng (instance khác) bỏ qua; khoá chạy đã nhả, chỉ còn dấu đã xong.
+	if r, err := f.svc.RunAlertSweep(context.Background(), f.now.Add(time.Hour)); err != nil || !r.Skipped {
+		t.Fatalf("đã quét xong hôm nay phải bỏ qua: %+v %v", r, err)
+	}
+	if len(locker.held) != 1 || !locker.held["lock:student-alert-sweep:done:"+learningDayOf(f.now)] {
+		t.Fatalf("chỉ giữ dấu đã xong: %v", locker.held)
+	}
+}
+
+func TestStudentInsight_DismissAndRecomputeGuards(t *testing.T) {
+	f := newInsightFx(t)
+	ctx := context.Background()
+	st, gone := f.student(f.class), f.student(f.class)
+	f.recompute()
+	a, g := f.openAlert(st, model.StudentAlertSignalNoParent), f.openAlert(gone, model.StudentAlertSignalNoParent)
+	if a == nil || g == nil {
+		t.Fatal("thiếu cảnh báo no_parent")
+	}
+	// Học viên đã rời lớp (job chưa kịp đóng): bỏ qua -> 404 như danh sách không hiện.
+	f.must(f.db.Model(&model.StudentClass{}).Where("student_id = ?", gone.ID).Update("status", "dropped").Error)
+	_, err := f.svc.DismissAlert(ctx, f.teacher.ID, g.ID, nil)
+	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	_, err = f.svc.DismissAlert(ctx, f.teacher.ID, uuid.New(), nil)
+	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	// Lớp lưu trữ: bỏ qua và tính lại đều 409 CLASS_ARCHIVED (người ngoài vẫn 404).
+	f.must(f.db.Model(&model.Class{}).Where("id = ?", f.class.ID).Update("status", "archived").Error)
+	_, err = f.svc.DismissAlert(ctx, f.teacher.ID, a.ID, nil)
+	wantKnown(t, err, 409, "CLASS_ARCHIVED")
+	_, err = f.svc.DismissAlert(ctx, f.other.ID, a.ID, nil)
+	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	_, err = f.svc.RecomputeClassAlerts(ctx, f.teacher.ID, f.class.ID)
+	wantKnown(t, err, 409, "CLASS_ARCHIVED")
+	f.must(f.db.Model(&model.Class{}).Where("id = ?", f.class.ID).Update("status", "active").Error)
+	// Tính lại tay: mỗi lớp 1 lần/phút.
+	f.svc.SetSweepLocker(&insightWindowLocker{held: map[string]bool{}})
+	if _, err := f.svc.RecomputeClassAlerts(ctx, f.teacher.ID, f.class.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.svc.RecomputeClassAlerts(ctx, f.teacher.ID, f.class.ID)
+	wantKnown(t, err, 429, "ERR_RATE_LIMITED")
+	_, err = f.svc.RecomputeClassAlerts(ctx, f.other.ID, f.class.ID)
+	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	// Lượt quét không đổi gì thì không ghi lại cảnh báo (updated_at giữ nguyên).
+	var before, after model.StudentAlert
+	f.must(f.db.Take(&before, "id = ?", a.ID).Error)
+	f.svc.SetSweepLocker(nil)
+	out := f.recompute()
+	f.must(f.db.Take(&after, "id = ?", a.ID).Error)
+	if out.Updated != 0 || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("không đổi gì thì không UPDATE: %+v %v %v", out, before.UpdatedAt, after.UpdatedAt)
+	}
+}
+
+// Lớp của đối tác hết hạn phí sàn: người quản lý nhận 403, người ngoài vẫn 404 (không dò được lớp bị khoá).
+func TestStudentInsight_AuthzBeforePlatformFeeLock(t *testing.T) {
+	f := newInsightFx(t)
+	st := f.student(f.class)
+	ctx := WithPartnerGate(context.Background(), lockedClassGate{class: f.class.ID})
+	_, err := f.svc.GetClassThresholds(ctx, f.other.ID, f.class.ID)
+	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	_, err = f.svc.GetClassThresholds(ctx, f.teacher.ID, f.class.ID)
+	wantKnown(t, err, 403, "PLATFORM_FEE_EXPIRED")
+	if l, err := f.svc.ListStudents(ctx, f.teacher.ID, StudentInsightFilter{}); err != nil || l.Total != 0 {
+		t.Fatalf("lớp bị khoá không hiện trong danh sách: %+v %v", l, err)
+	}
+	_ = st
 }
 
 func (f *insightFx) notices(userID uuid.UUID, typ string) []model.Notification {
@@ -437,6 +575,10 @@ func TestStudentInsight_InactivityReminderCadence(t *testing.T) {
 	f.must(f.db.Create(&model.NotificationSettings{UserID: muted.ID, PushStreakReminders: false}).Error)
 	f.must(f.db.Model(&model.NotificationSettings{}).Where("user_id = ?", muted.ID).Update("push_streak_reminders", false).Error)
 	base := time.Date(2026, 12, 4, 20, 0, 0, 0, vnZone)
+	// Học viên vào lớp 7 ngày trước, chưa học lần nào: phụ huynh nhận câu "kể từ khi vào lớp".
+	fresh := f.user("fr", "STUDENT")
+	f.enroll(fresh, f.class, base.AddDate(0, 0, -7))
+	freshParent := f.linkParent(fresh)
 	// Học 3 ngày liền tới 03/12.
 	for i := 1; i <= 3; i++ {
 		f.studyOn(st, i)
@@ -492,8 +634,13 @@ func TestStudentInsight_InactivityReminderCadence(t *testing.T) {
 	if n := len(f.notices(parent.ID, model.NotificationTypeChildInactive)); n != 1 {
 		t.Fatalf("phụ huynh chỉ một lần mỗi đợt, có %d", n)
 	}
-	if n := len(f.notices(muted.ID, "streak")); n != 0 {
-		t.Fatalf("học viên tắt nhắc chuỗi không nhận nhắc, có %d", n)
+	// Tắt push_streak_reminders: vẫn lưu thông báo (hộp thư), chỉ không đẩy realtime (quy ước notification_push_preferences).
+	if n := len(f.notices(muted.ID, "streak")); n == 0 {
+		t.Fatal("học viên tắt nhắc chuỗi vẫn phải có bản ghi thông báo")
+	}
+	fn := f.notices(freshParent.ID, model.NotificationTypeChildInactive)
+	if len(fn) != 1 || !strings.Contains(fn[0].Content, "chưa có hoạt động học kể từ khi vào lớp ngày") {
+		t.Fatalf("phụ huynh của học viên chưa học lần nào: %+v", fn)
 	}
 	// Khoá phân tán: instance thứ hai cùng khung giờ bỏ qua.
 	f.svc.SetSweepLocker(&insightWindowLocker{held: map[string]bool{}})
@@ -553,6 +700,20 @@ func TestStudentInsight_ListMetricsFiltersSortAuthz(t *testing.T) {
 	q, err := f.svc.ListStudents(ctx, f.teacher.ID, StudentInsightFilter{Query: weak.UserName})
 	if err != nil || q.Total != 1 || q.Items[0].Student.ID != weak.ID {
 		t.Fatalf("tìm tên: %+v %v", q, err)
+	}
+	// Sắp xếp theo ngày học gần nhất dùng đúng giá trị hiển thị: good học gần nhất 4 ngày trước, weak 8 ngày trước.
+	byLast, err := f.svc.ListStudents(ctx, f.teacher.ID, StudentInsightFilter{Sort: "last_active", Order: "desc"})
+	if err != nil || byLast.Items[0].Student.ID != good.ID || *byLast.Items[0].InactiveDays != 4 || *byLast.Items[1].InactiveDays != 8 {
+		t.Fatalf("sắp theo last_active: %+v %v", byLast, err)
+	}
+	asc, _ := f.svc.ListStudents(ctx, f.teacher.ID, StudentInsightFilter{Sort: "last_active", Order: "asc"})
+	if asc.Items[0].Student.ID != weak.ID {
+		t.Fatalf("last_active asc: %+v", asc)
+	}
+	// Trang vượt quá cuối vẫn trả tổng đúng.
+	beyond, err := f.svc.ListStudents(ctx, f.teacher.ID, StudentInsightFilter{PageSize: 1, Page: 5})
+	if err != nil || beyond.Total != 2 || len(beyond.Items) != 0 {
+		t.Fatalf("trang vượt quá cuối: %+v %v", beyond, err)
 	}
 	// Sai tham số.
 	_, err = f.svc.ListStudents(ctx, f.teacher.ID, StudentInsightFilter{Sort: "password"})
@@ -660,7 +821,7 @@ func (a fakeOrgAuthz) HasOrgRolePermission(_ context.Context, userID, orgID uuid
 
 func TestStudentInsight_OrgManagerSeesOrgClasses(t *testing.T) {
 	f := newInsightFx(t)
-	owner := f.user("own", "TEACHER")
+	owner := f.user("own") // không có vai TEACHER: năng lực giảng viên đến từ việc quản lý lớp của tổ chức
 	org := model.Organization{Name: "Org " + uuid.NewString()[:8]}
 	f.must(f.db.Create(&org).Error)
 	role := model.Role{Name: "OWNER_" + uuid.NewString()[:4], OrganizationID: &org.ID}
@@ -675,6 +836,28 @@ func TestStudentInsight_OrgManagerSeesOrgClasses(t *testing.T) {
 	}
 	if _, err := f.svc.GetStudentProfile(context.Background(), owner.ID, st.ID, nil); err != nil {
 		t.Fatal(err)
+	}
+	// Chủ tổ chức ghi ngưỡng (giảng viên/lớp/học viên), tính lại và bỏ qua cảnh báo.
+	ctx := context.Background()
+	five := 5
+	if _, err := f.svc.PutTeacherThresholds(ctx, owner.ID, dto.AlertThresholdValuesDTO{InactiveDays: &five}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.PutClassThresholds(ctx, owner.ID, f.class.ID, dto.AlertThresholdValuesDTO{InactiveDays: &five}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.PutStudentThresholds(ctx, owner.ID, f.class.ID, st.ID, dto.AlertThresholdValuesDTO{InactiveDays: &five}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RecomputeClassAlerts(ctx, owner.ID, f.class.ID); err != nil {
+		t.Fatal(err)
+	}
+	a := f.openAlert(st, model.StudentAlertSignalNoParent)
+	if a == nil {
+		t.Fatal("thiếu cảnh báo no_parent")
+	}
+	if out, err := f.svc.DismissAlert(ctx, owner.ID, a.ID, nil); err != nil || out.Status != model.StudentAlertDismissed || *out.DismissedBy != owner.ID {
+		t.Fatalf("chủ tổ chức bỏ qua cảnh báo: %+v %v", out, err)
 	}
 }
 
