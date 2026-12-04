@@ -25,6 +25,11 @@ func (a leaveOrgAuthz) HasAnyOrgRolePermission(_ context.Context, userID, orgID 
 	return userID == a.manager && orgID == a.orgID, nil
 }
 
+// listBy: List với bộ lọc lớp + trạng thái (dáng cũ của List), cho các test viết trước khi có TeacherLeaveReviewQuery.
+func (s *TeacherLeaveReviewService) listBy(ctx context.Context, actorID uuid.UUID, isAdmin bool, classID *uuid.UUID, status string, page, pageSize int) (*dto.TeacherLeaveRequestListDTO, error) {
+	return s.List(ctx, actorID, isAdmin, dto.TeacherLeaveReviewQuery{ClassID: classID, Status: status, Page: page, PageSize: pageSize})
+}
+
 type leaveNotifierSpy struct {
 	mu   sync.Mutex
 	sent []dto.CreateNotificationDTO
@@ -132,7 +137,7 @@ func TestTeacherLeaveReview_MaTranQuyenXemVaDuyet(t *testing.T) {
 		} else {
 			wantLeaveErr(t, c.name+" xem đơn", err, c.status, c.code)
 		}
-		list, err := e.review.List(ctx, c.actor.ID, c.isAdmin, nil, "pending", 1, 20)
+		list, err := e.review.listBy(ctx, c.actor.ID, c.isAdmin, nil, "pending", 1, 20)
 		if err != nil {
 			t.Errorf("%s danh sách: %v", c.name, err)
 			continue
@@ -147,14 +152,14 @@ func TestTeacherLeaveReview_MaTranQuyenXemVaDuyet(t *testing.T) {
 	}
 
 	// Lọc theo lớp: người không duyệt được lớp nhận 404, không đoán được lớp tồn tại.
-	_, err := e.review.List(ctx, e.stranger.ID, false, &e.class.ID, "", 1, 20)
+	_, err := e.review.listBy(ctx, e.stranger.ID, false, &e.class.ID, "", 1, 20)
 	wantLeaveErr(t, "người ngoài lọc theo lớp", err, 404, "ERR_NOT_FOUND")
-	_, err = e.review.List(ctx, e.assistant.ID, false, &e.class.ID, "", 1, 20)
+	_, err = e.review.listBy(ctx, e.assistant.ID, false, &e.class.ID, "", 1, 20)
 	wantLeaveErr(t, "trợ giảng lọc theo lớp", err, 404, "ERR_NOT_FOUND")
-	if l, err := e.review.List(ctx, e.coTeacher.ID, false, &e.class.ID, "", 1, 20); err != nil || l.Total != 1 {
+	if l, err := e.review.listBy(ctx, e.coTeacher.ID, false, &e.class.ID, "", 1, 20); err != nil || l.Total != 1 {
 		t.Fatalf("giảng viên chính lọc theo lớp: %+v err=%v", l, err)
 	}
-	wantLeaveErr(t, "lọc trạng thái lạ", func() error { _, err := e.review.List(ctx, e.coTeacher.ID, false, nil, "bogus", 1, 20); return err }(), 400, ErrTeacherLeaveInvalidStatus)
+	wantLeaveErr(t, "lọc trạng thái lạ", func() error { _, err := e.review.listBy(ctx, e.coTeacher.ID, false, nil, "bogus", 1, 20); return err }(), 400, ErrTeacherLeaveInvalidStatus)
 	// Đơn không tồn tại.
 	_, err = e.review.Approve(ctx, e.coTeacher.ID, false, uuid.New(), dto.ReviewTeacherLeaveRequestDTO{})
 	wantLeaveErr(t, "duyệt đơn không tồn tại", err, 404, "ERR_NOT_FOUND")
@@ -187,7 +192,7 @@ func TestTeacherLeaveReview_KhongTuDuyetDonCuaMinhKeCaAdmin(t *testing.T) {
 	wantLeaveErr(t, "tự duyệt dù là admin", err, 403, ErrTeacherLeaveSelfReviewCode)
 	_, err = e.review.Reject(ctx, e.coTeacher.ID, true, created.ID, "tự từ chối")
 	wantLeaveErr(t, "tự từ chối", err, 403, ErrTeacherLeaveSelfReviewCode)
-	if l, _ := e.review.List(ctx, e.coTeacher.ID, true, nil, "", 1, 20); l.Total != 0 {
+	if l, _ := e.review.listBy(ctx, e.coTeacher.ID, true, nil, "", 1, 20); l.Total != 0 {
 		t.Fatalf("danh sách duyệt của admin có %d đơn của chính mình", l.Total)
 	}
 	if r := e.leaveRow(t, created.ID); r.Status != model.TeacherLeavePending {
@@ -536,7 +541,7 @@ func TestTeacherLeaveReview_QuanTriToChucDuyetLopCuaToChuc(t *testing.T) {
 	_, err := mk(leaveOrgAuthz{manager: manager.ID, orgID: otherOrg.ID}).Get(ctx, manager.ID, false, created.ID)
 	wantLeaveErr(t, "quản trị tổ chức khác xem đơn", err, 404, "ERR_NOT_FOUND")
 
-	if l, err := e.review.List(ctx, manager.ID, false, nil, "pending", 1, 20); err != nil || l.Total != 1 || l.Items[0].ID != created.ID {
+	if l, err := e.review.listBy(ctx, manager.ID, false, nil, "pending", 1, 20); err != nil || l.Total != 1 || l.Items[0].ID != created.ID {
 		t.Fatalf("danh sách của quản trị tổ chức: %+v err=%v", l, err)
 	}
 	// Người dạy thay không thuộc tổ chức: 400.
@@ -570,7 +575,7 @@ func TestTeacherLeaveReview_DanhSachBoLopKhoaPhiSanGiuLopLuuTru(t *testing.T) {
 	e.f.db.Model(&model.Class{}).Where("id = ?", archivedClass.ID).Update("status", "archived")
 
 	ctx := WithPartnerGate(context.Background(), lockedClassGate{class: e.class.ID})
-	list, err := e.review.List(ctx, e.creator.ID, false, nil, "pending", 1, 20)
+	list, err := e.review.listBy(ctx, e.creator.ID, false, nil, "pending", 1, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,11 +589,11 @@ func TestTeacherLeaveReview_DanhSachBoLopKhoaPhiSanGiuLopLuuTru(t *testing.T) {
 		t.Fatal("xem được đơn của lớp khoá phí sàn")
 	}
 	// Admin không bị khoá phí sàn: thấy cả hai.
-	if l, err := e.review.List(ctx, e.admin.ID, true, nil, "pending", 1, 20); err != nil || l.Total < 2 {
+	if l, err := e.review.listBy(ctx, e.admin.ID, true, nil, "pending", 1, 20); err != nil || l.Total < 2 {
 		t.Fatalf("danh sách admin: %+v err=%v", l, err)
 	}
 	// Không có lớp nào duyệt được: danh sách rỗng, không lỗi.
-	if l, err := e.review.List(ctx, e.stranger.ID, false, nil, "", 1, 20); err != nil || l.Total != 0 || l.Items == nil {
+	if l, err := e.review.listBy(ctx, e.stranger.ID, false, nil, "", 1, 20); err != nil || l.Total != 0 || l.Items == nil {
 		t.Fatalf("danh sách người ngoài: %+v err=%v", l, err)
 	}
 }

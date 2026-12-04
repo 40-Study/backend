@@ -243,12 +243,12 @@ func TestOrgAccess_CheoToChuc_DuyetNghi_Postgres(t *testing.T) {
 		wantLeaveErr(t, u.name+" xem đơn", err, 404, "ERR_NOT_FOUND")
 		_, err = e.review.Reject(ctx, u.user.ID, false, created.ID, "Không có người dạy thay")
 		wantLeaveErr(t, u.name+" từ chối đơn", err, 404, "ERR_NOT_FOUND")
-		if l, err := e.review.List(ctx, u.user.ID, false, nil, "", 1, 20); err != nil || l.Total != 0 {
+		if l, err := e.review.listBy(ctx, u.user.ID, false, nil, "", 1, 20); err != nil || l.Total != 0 {
 			t.Errorf("%s: danh sách %+v err=%v, muốn rỗng", u.name, l, err)
 		}
 	}
 	// Giáo vụ B: thấy và quyết định được.
-	if l, err := e.review.List(ctx, academicB.ID, false, nil, "pending", 1, 20); err != nil || l.Total != 1 || l.Items[0].ID != created.ID {
+	if l, err := e.review.listBy(ctx, academicB.ID, false, nil, "pending", 1, 20); err != nil || l.Total != 1 || l.Items[0].ID != created.ID {
 		t.Fatalf("giáo vụ B danh sách: %+v err=%v", l, err)
 	}
 	if out, err := e.review.Reject(ctx, academicB.ID, false, created.ID, "Không có người dạy thay"); err != nil || out.Status != "rejected" {

@@ -31,6 +31,7 @@ type leaveReviewCall struct {
 	isAdmin   bool
 	requestID uuid.UUID
 	classID   *uuid.UUID
+	query     dto.TeacherLeaveReviewQuery
 	status    string
 	page      int
 	pageSize  int
@@ -41,12 +42,14 @@ type leaveReviewCall struct {
 type leaveReviewFakeService struct {
 	calls []leaveReviewCall
 	err   error
+	orgID *uuid.UUID // tổ chức của lớp trong đơn trả về (nil = lớp cá nhân)
 }
 
 var _ service.TeacherLeaveReviewServiceInterface = (*leaveReviewFakeService)(nil)
 
-func (f *leaveReviewFakeService) List(_ context.Context, actorID uuid.UUID, isAdmin bool, classID *uuid.UUID, status string, page, pageSize int) (*dto.TeacherLeaveRequestListDTO, error) {
-	f.calls = append(f.calls, leaveReviewCall{op: "list", actor: actorID, isAdmin: isAdmin, classID: classID, status: status, page: page, pageSize: pageSize})
+func (f *leaveReviewFakeService) List(_ context.Context, actorID uuid.UUID, isAdmin bool, q dto.TeacherLeaveReviewQuery) (*dto.TeacherLeaveRequestListDTO, error) {
+	page, pageSize := q.Page, q.PageSize
+	f.calls = append(f.calls, leaveReviewCall{op: "list", actor: actorID, isAdmin: isAdmin, classID: q.ClassID, query: q, status: q.Status, page: page, pageSize: pageSize})
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -66,7 +69,7 @@ func (f *leaveReviewFakeService) Approve(_ context.Context, actorID uuid.UUID, i
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &dto.TeacherLeaveRequestDTO{ID: requestID, Status: "approved"}, nil
+	return &dto.TeacherLeaveRequestDTO{ID: requestID, Status: "approved", OrganizationID: f.orgID, SubstituteTeacherID: f.substitute(req)}, nil
 }
 
 func (f *leaveReviewFakeService) Reject(_ context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID, note string) (*dto.TeacherLeaveRequestDTO, error) {
@@ -74,13 +77,33 @@ func (f *leaveReviewFakeService) Reject(_ context.Context, actorID uuid.UUID, is
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &dto.TeacherLeaveRequestDTO{ID: requestID, Status: "rejected"}, nil
+	return &dto.TeacherLeaveRequestDTO{ID: requestID, Status: "rejected", OrganizationID: f.orgID}, nil
+}
+
+func (f *leaveReviewFakeService) SubstituteCandidates(_ context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID, keyword string) ([]dto.LeaveSubstituteCandidateDTO, error) {
+	f.calls = append(f.calls, leaveReviewCall{op: "candidates", actor: actorID, isAdmin: isAdmin, requestID: requestID, note: keyword})
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []dto.LeaveSubstituteCandidateDTO{{ID: uuid.New(), UserName: "gv", Busy: true}}, nil
+}
+
+func (f *leaveReviewFakeService) substitute(req dto.ReviewTeacherLeaveRequestDTO) *uuid.UUID {
+	if req.SubstituteTeacherID == nil {
+		return nil
+	}
+	id, err := uuid.Parse(*req.SubstituteTeacherID)
+	if err != nil {
+		return nil
+	}
+	return &id
 }
 
 type leaveReviewRouteEnv struct {
 	t      *testing.T
 	app    *fiber.App
 	svc    *leaveReviewFakeService
+	audit  *auditSpyRouter
 	userID uuid.UUID
 	token  string
 }
@@ -102,8 +125,9 @@ func newLeaveReviewRouteEnv(t *testing.T) *leaveReviewRouteEnv {
 	svc := &leaveReviewFakeService{}
 	app := fiber.New()
 	// permChecker nil: isAdminActor fail-closed (false), nên mọi lời gọi tới service đều mang isAdmin=false.
-	SetupTeacherLeaveReviewRoutes(app.Group("/api"), cfg, handler.NewTeacherLeaveReviewHandler(svc, nil), rdb)
-	return &leaveReviewRouteEnv{t: t, app: app, svc: svc, userID: userID, token: tok}
+	spy := &auditSpyRouter{}
+	SetupTeacherLeaveReviewRoutes(app.Group("/api"), cfg, handler.NewTeacherLeaveReviewHandler(svc, nil), rdb, spy)
+	return &leaveReviewRouteEnv{t: t, app: app, svc: svc, audit: spy, userID: userID, token: tok}
 }
 
 func (e *leaveReviewRouteEnv) do(method, path, bearer, body string) (int, map[string]any) {
@@ -130,6 +154,7 @@ func TestLeaveReviewRoutes_ChuaDangNhapBi401VaKhongToiService(t *testing.T) {
 	for _, r := range []struct{ method, path string }{
 		{"GET", "/api/leave-requests"},
 		{"GET", "/api/leave-requests/" + id},
+		{"GET", "/api/leave-requests/" + id + "/substitute-candidates"},
 		{"POST", "/api/leave-requests/" + id + "/approve"},
 		{"POST", "/api/leave-requests/" + id + "/reject"},
 	} {
@@ -146,7 +171,11 @@ func TestLeaveReviewRoutes_IdSaiDinhDangBi400(t *testing.T) {
 	e := newLeaveReviewRouteEnv(t)
 	for _, r := range []struct{ method, path string }{
 		{"GET", "/api/leave-requests?class_id=khong-phai-uuid"},
+		{"GET", "/api/leave-requests?organization_id=khong-phai-uuid"},
+		{"GET", "/api/leave-requests?organization_id=" + uuid.Nil.String()},
+		{"GET", "/api/leave-requests?teacher_id=khong-phai-uuid"},
 		{"GET", "/api/leave-requests/khong-phai-uuid"},
+		{"GET", "/api/leave-requests/khong-phai-uuid/substitute-candidates"},
 		{"POST", "/api/leave-requests/khong-phai-uuid/approve"},
 		{"POST", "/api/leave-requests/khong-phai-uuid/reject"},
 	} {
@@ -251,5 +280,75 @@ func TestLeaveReviewRoutes_LoiNghiepVuGiuNguyenStatusVaMa(t *testing.T) {
 		if code != known.Status || body["code"] != known.Code {
 			t.Errorf("lỗi %s: %d %v, muốn %d %s", known.Code, code, body["code"], known.Status, known.Code)
 		}
+	}
+}
+
+func TestLeaveReviewRoutes_DanhSachLocTheoToChucGiangVienNgay(t *testing.T) {
+	e := newLeaveReviewRouteEnv(t)
+	orgID, teacherID := uuid.New(), uuid.New()
+	code, _ := e.do("GET", "/api/leave-requests?organization_id="+orgID.String()+"&teacher_id="+teacherID.String()+
+		"&from=2026-12-01&to=2026-12-31&status=approved", e.token, "")
+	if code != fiber.StatusOK || len(e.svc.calls) != 1 {
+		t.Fatalf("GET danh sách = %d, calls=%d", code, len(e.svc.calls))
+	}
+	q := e.svc.calls[0].query
+	if q.OrganizationID == nil || *q.OrganizationID != orgID || q.TeacherID == nil || *q.TeacherID != teacherID ||
+		q.From != "2026-12-01" || q.To != "2026-12-31" || q.Status != "approved" || q.ClassID != nil {
+		t.Fatalf("bộ lọc tới service = %+v", q)
+	}
+}
+
+// Nhật ký: quyết định trên lớp tổ chức ghi đúng 1 dòng gắn tổ chức của lớp; lớp cá nhân (người gọi không phải admin) không ghi;
+// lỗi nghiệp vụ không ghi.
+func TestLeaveReviewRoutes_NhatKyGanToChucCuaLop(t *testing.T) {
+	e := newLeaveReviewRouteEnv(t)
+	orgID, reqID, subID := uuid.New(), uuid.New(), uuid.New()
+	e.svc.orgID = &orgID
+	if code, _ := e.do("POST", "/api/leave-requests/"+reqID.String()+"/approve", e.token, `{"substitute_teacher_id":"`+subID.String()+`"}`); code != fiber.StatusOK {
+		t.Fatalf("duyệt = %d", code)
+	}
+	got := e.audit.take()
+	if len(got) != 1 {
+		t.Fatalf("duyệt lớp tổ chức: %d dòng nhật ký, muốn 1", len(got))
+	}
+	en := got[0]
+	if en.Action != "leave.approve" || en.TargetType != "teacher_leave_request" || en.TargetID != reqID.String() ||
+		en.OrganizationID == nil || *en.OrganizationID != orgID || en.ActorID != e.userID || en.Metadata["substitute_teacher_id"] != subID.String() {
+		t.Fatalf("dòng nhật ký = %+v", en)
+	}
+	if code, _ := e.do("POST", "/api/leave-requests/"+reqID.String()+"/reject", e.token, `{"note":"Không"}`); code != fiber.StatusOK {
+		t.Fatalf("từ chối = %d", code)
+	}
+	if got := e.audit.take(); len(got) != 1 || got[0].Action != "leave.reject" || got[0].OrganizationID == nil || *got[0].OrganizationID != orgID {
+		t.Fatalf("từ chối lớp tổ chức: %+v", got)
+	}
+
+	e.svc.orgID = nil
+	e.do("POST", "/api/leave-requests/"+reqID.String()+"/approve", e.token, "")
+	if got := e.audit.take(); len(got) != 0 {
+		t.Fatalf("lớp cá nhân, người gọi không phải admin: %d dòng nhật ký, muốn 0", len(got))
+	}
+
+	e.svc.orgID, e.svc.err = &orgID, apperr.ConflictCode(service.ErrTeacherLeaveSubstituteBusyCode, "x")
+	e.do("POST", "/api/leave-requests/"+reqID.String()+"/approve", e.token, "")
+	if got := e.audit.take(); len(got) != 0 {
+		t.Fatalf("lỗi nghiệp vụ: %d dòng nhật ký, muốn 0", len(got))
+	}
+}
+
+func TestLeaveReviewRoutes_UngVienDayThayTruyenTuKhoa(t *testing.T) {
+	e := newLeaveReviewRouteEnv(t)
+	reqID := uuid.New()
+	code, body := e.do("GET", "/api/leave-requests/"+reqID.String()+"/substitute-candidates?keyword=lan", e.token, "")
+	if code != fiber.StatusOK {
+		t.Fatalf("ứng viên = %d %v", code, body)
+	}
+	if c := e.svc.calls[0]; c.op != "candidates" || c.requestID != reqID || c.note != "lan" || c.actor != e.userID {
+		t.Fatalf("tham số tới service = %+v", c)
+	}
+	data, _ := body["data"].(map[string]any)
+	items, _ := data["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["busy"] != true {
+		t.Fatalf("data = %v", body["data"])
 	}
 }
