@@ -245,6 +245,10 @@ type TestCaseRepositoryInterface interface {
 	GetByAssignment(ctx context.Context, assignmentID uuid.UUID) ([]model.TestCase, error)
 	GetNonHiddenByAssignment(ctx context.Context, assignmentID uuid.UUID) ([]model.TestCase, error)
 	DeleteFromAssignment(ctx context.Context, assignmentID, id uuid.UUID) error
+	// GetFromAssignment: test case id của đúng assignmentID (nil nếu không có / thuộc bài khác).
+	GetFromAssignment(ctx context.Context, assignmentID, id uuid.UUID) (*model.TestCase, error)
+	// UpdateContent: ghi input / expected_output / is_hidden / display_order của test case (giới hạn trong assignment_id).
+	UpdateContent(ctx context.Context, testCase *model.TestCase) error
 	DeleteByAssignment(ctx context.Context, assignmentID uuid.UUID) error
 }
 
@@ -289,6 +293,21 @@ func (r *TestCaseRepository) GetNonHiddenByAssignment(ctx context.Context, assig
 // DELETE /assignments/:id/testcases/:tcId bỏ qua :id nên xoá được test case của assignment khác.
 func (r *TestCaseRepository) DeleteFromAssignment(ctx context.Context, assignmentID, id uuid.UUID) error {
 	return r.db.WithContext(ctx).Delete(&model.TestCase{}, "id = ? AND assignment_id = ?", id, assignmentID).Error
+}
+
+func (r *TestCaseRepository) GetFromAssignment(ctx context.Context, assignmentID, id uuid.UUID) (*model.TestCase, error) {
+	var tc model.TestCase
+	err := r.db.WithContext(ctx).Where("id = ? AND assignment_id = ?", id, assignmentID).Limit(1).Find(&tc).Error
+	if err != nil || tc.ID == uuid.Nil {
+		return nil, err
+	}
+	return &tc, nil
+}
+
+func (r *TestCaseRepository) UpdateContent(ctx context.Context, tc *model.TestCase) error {
+	return r.db.WithContext(ctx).Model(&model.TestCase{}).Where("id = ? AND assignment_id = ?", tc.ID, tc.AssignmentID).
+		Updates(map[string]interface{}{"input": tc.Input, "expected_output": tc.ExpectedOutput, "is_hidden": tc.IsHidden,
+			"display_order": tc.DisplayOrder}).Error
 }
 
 func (r *TestCaseRepository) DeleteByAssignment(ctx context.Context, assignmentID uuid.UUID) error {

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 
 	"github.com/gofiber/fiber/v2"
@@ -8,6 +9,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/service"
+	"study.com/v1/internal/utils"
 )
 
 type AssignmentHandlerInterface interface {
@@ -22,6 +24,7 @@ type AssignmentHandlerInterface interface {
 	Unpublish(c *fiber.Ctx) error
 	AddTestCase(c *fiber.Ctx) error
 	DeleteTestCase(c *fiber.Ctx) error
+	UpdateTestCase(c *fiber.Ctx) error
 	ImportTestCases(c *fiber.Ctx) error
 	GetTestCases(c *fiber.Ctx) error
 	GetSandbox(c *fiber.Ctx) error
@@ -31,7 +34,17 @@ type AssignmentHandler struct {
 	svc         service.AssignmentServiceInterface
 	livekitSvc  service.LivekitServiceInterface
 	permChecker *middleware.PermissionChecker
+	editAuth    assignmentEditAuthorizer
 }
+
+// assignmentEditAuthorizer: quyền sửa bài (AssignmentManageService.AuthorizeEdit: CanManage, admin, hoặc chủ tổ chức của
+// lớp + khoá phí sàn trên đường chủ tổ chức). Lỗi là apperr.KnownError (404 / 403 ERR_FORBIDDEN / 403 PLATFORM_FEE_EXPIRED).
+type assignmentEditAuthorizer interface {
+	AuthorizeEdit(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) error
+}
+
+// SetEditAuthorizer nối quyền sửa bài theo luật quản lý bài tập (nil = chỉ CanManage/admin như trước).
+func (h *AssignmentHandler) SetEditAuthorizer(a assignmentEditAuthorizer) { h.editAuth = a }
 
 func NewAssignmentHandler(svc service.AssignmentServiceInterface, livekitSvc service.LivekitServiceInterface, permChecker *middleware.PermissionChecker) *AssignmentHandler {
 	return &AssignmentHandler{svc: svc, livekitSvc: livekitSvc, permChecker: permChecker}
@@ -45,7 +58,12 @@ func (h *AssignmentHandler) canSeeHiddenTests(c *fiber.Ctx, assignmentID uuid.UU
 	if !ok {
 		return false
 	}
-	allowed, err := h.svc.CanManage(c.Context(), assignmentID, userID, isAdminActor(c, h.permChecker, userID))
+	isAdmin := isAdminActor(c, h.permChecker, userID)
+	if h.editAuth != nil {
+		// Người sửa được bài (kể cả chủ tổ chức) cần thấy test ẩn để sửa.
+		return h.editAuth.AuthorizeEdit(c.Context(), assignmentID, userID, isAdmin) == nil
+	}
+	allowed, err := h.svc.CanManage(c.Context(), assignmentID, userID, isAdmin)
 	return err == nil && allowed
 }
 
@@ -71,6 +89,12 @@ func (h *AssignmentHandler) requireAssignmentManager(c *fiber.Ctx, assignmentID 
 		return false, c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
 	}
 	isAdmin := isAdminActor(c, h.permChecker, userID)
+	if h.editAuth != nil {
+		if err := h.editAuth.AuthorizeEdit(c.Context(), assignmentID, userID, isAdmin); err != nil {
+			return false, RespondServiceError(c, err, internalErrorMessage)
+		}
+		return true, nil
+	}
 	manage, err := h.svc.CanManage(c.Context(), assignmentID, userID, isAdmin)
 	if err != nil {
 		return false, RespondServiceError(c, err, internalErrorMessage)
@@ -242,6 +266,9 @@ func (h *AssignmentHandler) Update(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return invalidBodyResponse(c, err, nil)
 	}
+	if errs := utils.ValidateStruct(req); len(errs) > 0 {
+		return fieldValidationFailed(c, errs...)
+	}
 
 	assignment, err := h.svc.Update(c.Context(), id, req)
 	if err != nil {
@@ -348,6 +375,33 @@ func (h *AssignmentHandler) DeleteTestCase(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{"message": "Test case deleted"})
+}
+
+// UpdateTestCase: PUT /api/assignments/:id/testcases/:tcId — sửa một test case (quyền sửa bài). Body UpdateTestCaseDTO.
+func (h *AssignmentHandler) UpdateTestCase(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid id"})
+	}
+	tcID, err := uuid.Parse(c.Params("tcId"))
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid test case id"})
+	}
+	if ok, err := h.requireAssignmentManager(c, id); !ok {
+		return err
+	}
+	var req dto.UpdateTestCaseDTO
+	if err := c.BodyParser(&req); err != nil {
+		return invalidBodyResponse(c, err, nil)
+	}
+	if errs := utils.ValidateStruct(req); len(errs) > 0 {
+		return fieldValidationFailed(c, errs...)
+	}
+	testCase, err := h.svc.UpdateTestCase(c.Context(), id, tcID, req)
+	if err != nil {
+		return assignmentWriteFail(c, err)
+	}
+	return c.JSON(fiber.Map{"message": "Test case updated", "data": testCase})
 }
 
 func (h *AssignmentHandler) ImportTestCases(c *fiber.Ctx) error {

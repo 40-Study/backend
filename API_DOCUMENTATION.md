@@ -946,6 +946,31 @@ path/body field nào — chỉ thêm kiểm quyền.
 | POST | `/api/assignments/:id/testcases` | AddTestCase | Thêm test case |
 | POST | `/api/assignments/:id/testcases/import` | ImportTestCases | Import test cases |
 | DELETE | `/api/assignments/:id/testcases/:tcId` | DeleteTestCase | Xóa test case |
+| PUT | `/api/assignments/:id/testcases/:tcId` | UpdateTestCase | Sửa một test case (2026-12-04) |
+
+**Quyền nhóm sửa bài (2026-12-04, quyết định PO 04/12: chủ tổ chức xem và sửa mọi thứ trong tổ chức):** `PUT /api/assignments/:id`,
+`DELETE /api/assignments/:id`, `POST .../publish`, `POST .../unpublish`, `POST .../testcases`, `POST .../testcases/import`,
+`PUT .../testcases/:tcId`, `DELETE .../testcases/:tcId` dùng cùng luật **ghi** của "Quản lý bài tập của giảng viên"
+(`AssignmentManageService.AuthorizeEdit`): chủ phiên live / giảng viên khoá / giảng viên lớp (`CanManage`), admin, hoặc **chủ tổ
+chức** (`ORG_OWNER` active) của lớp chứa bài. Quản trị tổ chức không phải chủ: không sửa được. Không xem được bài (người ngoài, chủ
+tổ chức khác) → 404 `ERR_NOT_FOUND`; xem được mà không có quyền (học viên) → 403 `ERR_FORBIDDEN`; quyền đến từ vai chủ tổ chức mà lớp
+của đối tác đang hết hạn phí sàn → 403 `PLATFORM_FEE_EXPIRED`. Thân lỗi quyền giờ là `{ code, message }` (trước là `{ error }`).
+`GET .../testcases` vẫn theo quyền xem; `include_hidden=true` có hiệu lực với người sửa được bài (kể cả chủ tổ chức).
+
+**PUT `/api/assignments/:id`** — mọi trường tuỳ chọn (bỏ trống = giữ nguyên): `title` (3..255), `description`, `difficulty`
+(`easy|medium|hard`), `language` (mảng, ≥ 1 phần tử), `starter_code`, `time_limit`, `memory_limit`, `start_time`, `end_time` (RFC3339),
+`allow_late_submission`, `late_penalty_percent`, `max_late_days`, `grace_period_minutes`. Không đổi được qua đây: `type`, lớp/phiên,
+`closed_at` (dùng `/close`, `/reopen`, `/extend`), công bố (dùng `/publish`, `/unpublish`). Lỗi:
+- 400 `ERR_VALIDATION` `{ code, message, errors: [{field, tag, message}] }` khi sai tag (tên quá ngắn, difficulty lạ, `language: []`).
+- 400 `ERR_INVALID_TIME` (kèm `field`: `start_time` | `end_time`) khi thời điểm không đúng RFC3339 — trước đây bị bỏ qua im lặng.
+- 400 `ERR_INVALID_TIME_RANGE` khi có gửi `start_time` hoặc `end_time` mà sau khi gộp với giá trị đang lưu `start_time` không trước
+  `end_time`.
+- 400 `ERR_DUE_DATE_IN_PAST` khi đổi `end_time` sang mốc đã qua (gửi lại `end_time` cũ thì không bị chặn).
+
+**PUT `/api/assignments/:id/testcases/:tcId`** — body `{ input?, expected_output?, is_hidden?, display_order? }` (bỏ trống = giữ
+nguyên; `input`/`expected_output` gửi thì không rỗng; `display_order` ≥ 0; sai → 400 `ERR_VALIDATION`). Test case không thuộc bài /
+không tồn tại → 404 `ERR_NOT_FOUND`. Đổi `input` hoặc `expected_output` thì chấm lại như thêm/xoá test case (xem "Chấm lại khi đổi
+test case"); chỉ đổi `is_hidden`/`display_order` thì không chấm lại. → `{ message, data: TestCase }`.
 
 **Schedule fields:**
 - `start_time` - Giờ mở assignment
@@ -1456,7 +1481,8 @@ Code: `internal/service/assignment_manage_*.go`, `grade_assignment_finalize.go`,
   `closed_at` ≤ bây giờ), `past_due` (`end_time` + `grace_period_minutes` đã qua; mặc định ân hạn 15 phút), `open`.
 - `kind`: `code` | `multiple_choice` (ngôn ngữ `json`) | `essay` (`text`).
 - Quyền:
-  - **Ghi** (nhắc nộp, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt/từ chối gia hạn, chốt điểm, cho 0 điểm) = chủ phiên live /
+  - **Ghi** (nhắc nộp, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt/từ chối gia hạn, chốt điểm, cho 0 điểm; và cả nhóm sửa bài
+    `PUT`/`DELETE /api/assignments/:id`, công bố/huỷ công bố, thêm/import/sửa/xoá test case — xem mục 14.1) = chủ phiên live /
     giảng viên khoá / giảng viên được gán lớp (`AssignmentService.CanManage`), admin (SYSTEM_SETTINGS_MANAGE), hoặc **chủ tổ
     chức** của lớp (vai `ORG_OWNER` active trong tổ chức của lớp; quyết định PO 04/12: chủ tổ chức xem và sửa mọi thứ trong tổ
     chức). Quản trị tổ chức khác (có `ORG_MEMBERS_MANAGE` nhưng không phải chủ) giữ luật cũ: chỉ đọc.
@@ -1657,8 +1683,9 @@ không chứa test case / expected output.
 
 Trước đây thêm / xoá / import test case **không** chấm lại gì (verdict cũ theo bộ test cũ). Nay:
 
-- Sau `POST /api/assignments/:id/testcases`, `POST /api/assignments/:id/testcases/import`, `DELETE /api/assignments/:id/testcases/:tcId`
-  thành công (các đường gọi `AssignmentService.AddTestCase/ImportTestCases/DeleteTestCase`): bài đang có dấu chấm lại được đặt lại
+- Sau `POST /api/assignments/:id/testcases`, `POST /api/assignments/:id/testcases/import`, `DELETE /api/assignments/:id/testcases/:tcId`,
+  `PUT /api/assignments/:id/testcases/:tcId` (khi đổi input/expected_output)
+  thành công (các đường gọi `AssignmentService.AddTestCase/ImportTestCases/DeleteTestCase/UpdateTestCase`): bài đang có dấu chấm lại được đặt lại
   mốc, bài nộp **mới nhất** chưa có dấu của từng người (chỉ bài code đã có kết quả) được đánh dấu theo lô 500, thứ tự cố định, lặp
   tới khi hết — không giới hạn tổng. Verdict cũ giữ nguyên tới khi có kết quả mới.
 - Một runner mỗi bài (khoá Redis `assignment:regrade:<id>` TTL 30 phút qua `SweepLocker`, khoá trong tiến trình khi không có Redis),

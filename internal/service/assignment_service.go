@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -61,10 +62,12 @@ type AssignmentServiceInterface interface {
 	Unpublish(ctx context.Context, id uuid.UUID) (*model.Assignment, error)
 	AddTestCase(ctx context.Context, assignmentID uuid.UUID, req dto.CreateTestCaseDTO) (*model.TestCase, error)
 	DeleteTestCase(ctx context.Context, assignmentID, testCaseID uuid.UUID) error
+	// UpdateTestCase: sửa một test case của bài; đổi input/expected_output thì chấm lại như thêm/xoá.
+	UpdateTestCase(ctx context.Context, assignmentID, testCaseID uuid.UUID, req dto.UpdateTestCaseDTO) (*model.TestCase, error)
 	ImportTestCases(ctx context.Context, assignmentID uuid.UUID, req dto.ImportTestCasesDTO) ([]model.TestCase, error)
 	GetTestCases(ctx context.Context, assignmentID uuid.UUID, includeHidden bool) ([]model.TestCase, error)
 	GetSandbox(ctx context.Context, assignmentID uuid.UUID, userID uuid.UUID) (*dto.SandboxResponseDTO, error)
-	// CanManage (S2): người được xem test case ẩn và sửa test case — chủ assignment hoặc admin.
+	// CanManage (S2): chủ assignment hoặc admin. Handler sửa bài dùng AssignmentManageService.AuthorizeEdit (thêm chủ tổ chức).
 	CanManage(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error)
 	// CanView (S3): chủ/admin, hoặc thành viên phiên/lớp của assignment ĐÃ publish.
 	CanView(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error)
@@ -494,22 +497,31 @@ func (s *AssignmentService) Update(ctx context.Context, id uuid.UUID, req dto.Up
 		return nil, err
 	}
 	if req.StartTime != nil {
-		if t, err := time.Parse(time.RFC3339, *req.StartTime); err == nil {
-			assignment.StartTime = &t
+		t, err := time.Parse(time.RFC3339, *req.StartTime)
+		if err != nil {
+			return nil, errManageInvalidTime.WithFields(map[string]any{"field": "start_time"})
 		}
+		assignment.StartTime = &t
 	}
 	if req.EndTime != nil {
-		if t, err := time.Parse(time.RFC3339, *req.EndTime); err == nil {
-			// QA4-T08: chỉ kiểm khi hạn nộp THAY ĐỔI — sửa tiêu đề một bài đã quá hạn (web gửi lại end_time cũ)
-			// không bị chặn, nhưng đặt một hạn mới đã qua thì bị chặn.
-			// So tới giây: API trả end_time dạng RFC3339 (giây), còn dòng đã lưu có thể có micro giây.
-			if assignment.EndTime == nil || !assignment.EndTime.Truncate(time.Second).Equal(t.Truncate(time.Second)) {
-				if err := ensureDueInFuture(&t, time.Now()); err != nil {
-					return nil, err
-				}
-			}
-			assignment.EndTime = &t
+		t, err := time.Parse(time.RFC3339, *req.EndTime)
+		if err != nil {
+			return nil, errManageInvalidTime.WithFields(map[string]any{"field": "end_time"})
 		}
+		// QA4-T08: chỉ kiểm khi hạn nộp THAY ĐỔI — sửa tiêu đề một bài đã quá hạn (web gửi lại end_time cũ)
+		// không bị chặn, nhưng đặt một hạn mới đã qua thì bị chặn.
+		// So tới giây: API trả end_time dạng RFC3339 (giây), còn dòng đã lưu có thể có micro giây.
+		if assignment.EndTime == nil || !assignment.EndTime.Truncate(time.Second).Equal(t.Truncate(time.Second)) {
+			if err := ensureDueInFuture(&t, time.Now()); err != nil {
+				return nil, err
+			}
+		}
+		assignment.EndTime = &t
+	}
+	// Đổi start_time / end_time: sau khi gộp với giá trị đang lưu, start_time phải trước end_time.
+	if (req.StartTime != nil || req.EndTime != nil) && assignment.StartTime != nil && assignment.EndTime != nil &&
+		!assignment.StartTime.Before(*assignment.EndTime) {
+		return nil, errStartAfterEnd
 	}
 
 	if err := s.repo.Update(ctx, assignment); err != nil {
@@ -654,6 +666,43 @@ func (s *AssignmentService) DeleteTestCase(ctx context.Context, assignmentID, te
 	return nil
 }
 
+var errTestCaseNotFound = apperr.NotFound("Không tìm thấy test case.")
+
+// UpdateTestCase: sửa input / expected_output / is_hidden / display_order của một test case thuộc đúng bài (test case bài khác
+// hoặc không tồn tại -> 404). Đổi input hoặc expected_output thì gọi cùng hook chấm lại như thêm/xoá test case.
+func (s *AssignmentService) UpdateTestCase(ctx context.Context, assignmentID, testCaseID uuid.UUID, req dto.UpdateTestCaseDTO) (*model.TestCase, error) {
+	if err := s.requireClassWritableFor(ctx, assignmentID); err != nil {
+		return nil, err
+	}
+	tc, err := s.testCaseRepo.GetFromAssignment(ctx, assignmentID, testCaseID)
+	if err != nil {
+		return nil, err
+	}
+	if tc == nil {
+		return nil, errTestCaseNotFound
+	}
+	contentChanged := false
+	if req.Input != nil && *req.Input != tc.Input {
+		tc.Input, contentChanged = *req.Input, true
+	}
+	if req.ExpectedOutput != nil && *req.ExpectedOutput != tc.ExpectedOutput {
+		tc.ExpectedOutput, contentChanged = *req.ExpectedOutput, true
+	}
+	if req.IsHidden != nil {
+		tc.IsHidden = *req.IsHidden
+	}
+	if req.DisplayOrder != nil {
+		tc.DisplayOrder = *req.DisplayOrder
+	}
+	if err := s.testCaseRepo.UpdateContent(ctx, tc); err != nil {
+		return nil, err
+	}
+	if contentChanged {
+		s.afterTestCasesChanged(ctx, assignmentID)
+	}
+	return tc, nil
+}
+
 // ensureTestCasesForCode: ErrAssignmentNoTestCases for a code assignment without any test case.
 func (s *AssignmentService) ensureTestCasesForCode(ctx context.Context, assignment *model.Assignment) error {
 	if !assignmentNeedsTestCases(assignment.Language) {
@@ -699,7 +748,8 @@ func (s *AssignmentService) orgManagesAssignment(ctx context.Context, assignment
 }
 
 // CanSeeAnswerKey: CanManage, hoặc chủ/quản trị tổ chức của lớp chứa bài (họ chấm bài của lớp tổ chức mình nên cần
-// đáp án). Chỉ dùng để quyết định gỡ đáp án khỏi bản TRẢ VỀ; không mở quyền sửa bài (vẫn theo CanManage).
+// đáp án). Chỉ dùng để quyết định gỡ đáp án khỏi bản TRẢ VỀ; không mở quyền sửa bài. Quyền sửa bài là
+// AssignmentManageService.AuthorizeEdit (CanManage, admin, hoặc CHỦ tổ chức của lớp — quản trị tổ chức không phải chủ thì không).
 func (s *AssignmentService) CanSeeAnswerKey(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error) {
 	if ok, err := s.CanManage(ctx, assignmentID, userID, isAdmin); err != nil || ok {
 		return ok, err

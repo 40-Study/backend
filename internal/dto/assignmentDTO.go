@@ -23,11 +23,12 @@ type CreateAssignmentDTO struct {
 	GracePeriodMinutes  *int `json:"grace_period_minutes"`
 }
 
+// UpdateAssignmentDTO: PUT /assignments/:id (nil = giữ nguyên). Handler chạy validator (400 ERR_VALIDATION kèm errors).
 type UpdateAssignmentDTO struct {
 	Title       *string   `json:"title" validate:"omitempty,min=3,max=255"`
 	Description *string   `json:"description"`
 	Difficulty  *string   `json:"difficulty" validate:"omitempty,oneof=easy medium hard"`
-	Language    *[]string `json:"language"`
+	Language    *[]string `json:"language" validate:"omitempty,min=1"`
 	StarterCode *string   `json:"starter_code"`
 	TimeLimit   *int      `json:"time_limit"`
 	MemoryLimit *int      `json:"memory_limit"`
@@ -108,6 +109,14 @@ type CreateTestCaseDTO struct {
 	ExpectedOutput string `json:"expected_output" validate:"required"`
 	IsHidden       bool   `json:"is_hidden"`
 	DisplayOrder   int    `json:"display_order"`
+}
+
+// UpdateTestCaseDTO: PUT /assignments/:id/testcases/:tcId (nil = giữ nguyên; input / expected_output gửi thì không rỗng).
+type UpdateTestCaseDTO struct {
+	Input          *string `json:"input" validate:"omitempty,min=1"`
+	ExpectedOutput *string `json:"expected_output" validate:"omitempty,min=1"`
+	IsHidden       *bool   `json:"is_hidden"`
+	DisplayOrder   *int    `json:"display_order" validate:"omitempty,min=0"`
 }
 
 type TestCaseResponseDTO struct {

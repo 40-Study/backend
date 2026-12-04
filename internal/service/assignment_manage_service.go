@@ -9,7 +9,8 @@ package service
 //     live, giảng viên lớp, giảng viên chủ khoá). scope=org (tuỳ chọn): mọi bài của lớp thuộc tổ chức đang chọn trong token,
 //     chỉ khi người gọi là CHỦ tổ chức đó (vai ORG_OWNER, kiểm lại trong DB); số đếm trả ở org_badge_count, không cộng vào
 //     badge cá nhân.
-//   - Thao tác GHI trên một bài (nhắc, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt gia hạn, chốt điểm, cho 0 điểm):
+//   - Thao tác GHI trên một bài (nhắc, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt gia hạn, chốt điểm, cho 0 điểm; và qua
+//     AuthorizeEdit cả nhóm sửa bài: PUT/DELETE /assignments/:id, công bố/huỷ công bố, thêm/import/sửa/xoá test case):
 //     CanManage, admin, hoặc CHỦ tổ chức của lớp (quyết định PO 04/12: ORG_OWNER xem và sửa mọi thứ trong tổ chức).
 //     Quản trị tổ chức khác (ORG_MEMBERS_MANAGE không phải chủ) giữ nguyên luật cũ: chỉ đọc.
 //   - ĐỌC số liệu một bài (thống kê, danh sách học viên, lịch sử nhắc, danh sách gia hạn): như trên, hoặc chủ/quản trị tổ
@@ -120,6 +121,14 @@ func (s *AssignmentManageService) authorizeWrite(ctx context.Context, assignment
 		}
 	}
 	return a, nil
+}
+
+// AuthorizeEdit: quyền SỬA bài của nhóm route /assignments/:id (PUT, xoá, công bố/huỷ công bố, thêm/import/sửa/xoá test
+// case) — cùng luật authorizeWrite (quyết định PO 04/12: chủ tổ chức sửa được mọi thứ trong tổ chức). Không có quyền mà
+// xem được bài: 403 ERR_FORBIDDEN; không xem được: 404; vai chủ tổ chức trên lớp đối tác hết hạn: 403 PLATFORM_FEE_EXPIRED.
+func (s *AssignmentManageService) AuthorizeEdit(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) error {
+	_, err := s.authorizeWrite(ctx, assignmentID, actorID, isAdmin)
+	return err
 }
 
 // ensureOrgPathUnlocked: quyền đến từ vai tổ chức (chủ / quản trị) -> lớp của bài thuộc đối tác hết hạn phí sàn thì
