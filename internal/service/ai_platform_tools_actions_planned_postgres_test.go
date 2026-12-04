@@ -251,3 +251,31 @@ func TestAITools_Manage_MyContactsOnlyOwnClasses(t *testing.T) {
 		w.wantCode(w.call(role, w.child, "get_my_contacts", nil), AIToolPermissionDenied)
 	}
 }
+
+// get_child_recent_learning trả evaluation_id của từng phiếu (đầu vào của thẻ add_evaluation_note), chỉ cho phụ huynh đã liên kết
+// và chỉ phiếu của đúng con đó.
+func TestAITools_ChildRecentLearning_ExposesEvaluationIDOnlyForLinkedChild(t *testing.T) {
+	w := newAIToolWorld(t)
+	w.link(true, true)
+	w.must(w.db.AutoMigrate(&model.SessionEvaluation{}))
+	unlinked := w.user("p2", "PARENT")
+	ended := parentChildNow.Add(-24 * time.Hour)
+	mk := func(student model.User, title string) model.SessionEvaluation {
+		e := model.SessionEvaluation{StudentID: student.ID, SourceType: model.SessionEvalSourceVideo, SourceSessionID: uuid.New(), SessionTitle: title,
+			SessionStartedAt: ended.Add(-time.Hour), SessionEndedAt: ended, OverallScore: 80, PerformanceBand: "good", RiskLevel: "low"}
+		w.must(w.db.Create(&e).Error)
+		return e
+	}
+	mine, theirs := mk(w.child, "Video của con"), mk(w.other, "Video của bạn khác")
+	args := map[string]interface{}{"child_id": w.child.ID.String()}
+	rows := w.wantOK(w.call("PARENT", w.parent, "get_child_recent_learning", args))["study_sessions"].([]map[string]interface{})
+	if len(rows) != 1 || rows[0]["evaluation_id"] != mine.ID {
+		t.Fatalf("thiếu evaluation_id của phiếu con: %s", aiToolJSON(rows))
+	}
+	w.wantNoLeak(rows, theirs.ID.String())
+	// Chính id đó dựng được thẻ ghi chú.
+	w.wantCards(1, w.cards(w.parent, "PARENT", "add_evaluation_note", mine.ID.String(), "Cảm ơn thầy cô", args), "id lấy từ tool")
+	res := w.call("PARENT", unlinked, "get_child_recent_learning", args)
+	w.wantCode(res, AIToolNotLinked)
+	w.wantNoLeak(res, mine.ID.String())
+}
