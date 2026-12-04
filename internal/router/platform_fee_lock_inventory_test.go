@@ -64,6 +64,7 @@ var platformFeeExtraSetups = map[string]any{
 	"SetupTeacherContactRoutes":       SetupTeacherContactRoutes,
 	"SetupTeacherLeaveRequestRoutes":  SetupTeacherLeaveRequestRoutes,
 	"SetupTeacherLeaveReviewRoutes":   SetupTeacherLeaveReviewRoutes,
+	"SetupOrgLeaveReviewRoutes":       SetupOrgLeaveReviewRoutes,
 	"SetupWishlistRoutes":             SetupWishlistRoutes,
 	"SetupWithdrawalRoutes":           SetupWithdrawalRoutes,
 }

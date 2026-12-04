@@ -23,6 +23,7 @@ import (
 // họ ngang hàng hoặc thấp hơn người xin nghỉ. Người xin nghỉ không bao giờ tự duyệt đơn của mình, kể cả khi là admin/chủ lớp.
 type TeacherLeaveReviewServiceInterface interface {
 	List(ctx context.Context, actorID uuid.UUID, isAdmin bool, classID *uuid.UUID, status string, page, pageSize int) (*dto.TeacherLeaveRequestListDTO, error)
+	ListForOrg(ctx context.Context, actorID uuid.UUID, isAdmin bool, orgID uuid.UUID, classID *uuid.UUID, status string, page, pageSize int) (*dto.TeacherLeaveRequestListDTO, error)
 	Get(ctx context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID) (*dto.TeacherLeaveRequestDTO, error)
 	Approve(ctx context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID, req dto.ReviewTeacherLeaveRequestDTO) (*dto.TeacherLeaveRequestDTO, error)
 	Reject(ctx context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID, note string) (*dto.TeacherLeaveRequestDTO, error)

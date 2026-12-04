@@ -53,6 +53,10 @@ func (f *leaveReviewFakeService) List(_ context.Context, actorID uuid.UUID, isAd
 	return &dto.TeacherLeaveRequestListDTO{Items: []dto.TeacherLeaveRequestDTO{}, Page: page, PageSize: pageSize}, nil
 }
 
+func (f *leaveReviewFakeService) ListForOrg(_ context.Context, actorID uuid.UUID, isAdmin bool, _ uuid.UUID, classID *uuid.UUID, status string, page, pageSize int) (*dto.TeacherLeaveRequestListDTO, error) {
+	return f.List(context.Background(), actorID, isAdmin, classID, status, page, pageSize)
+}
+
 func (f *leaveReviewFakeService) Get(_ context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID) (*dto.TeacherLeaveRequestDTO, error) {
 	f.calls = append(f.calls, leaveReviewCall{op: "get", actor: actorID, isAdmin: isAdmin, requestID: requestID})
 	if f.err != nil {

@@ -354,6 +354,12 @@ vẫn bị khoá toàn bộ như trước. Middleware `PlatformFeeLock` (theo t�
 
 ---
 
+#### 3b. Đơn xin nghỉ của giảng viên theo tổ chức (ORG-2.8)
+
+`GET /api/organizations/:organization_id/leave-requests?status=&class_id=&page=&page_size=` — đơn xin nghỉ của giảng viên thuộc các lớp **của tổ chức trên URL** (cho trang `/org/leave-requests`). Khác `GET /api/leave-requests` (mọi lớp người gọi duyệt được, kể cả lớp cá nhân và tổ chức khác): ở đây không lẫn đơn của lớp ngoài tổ chức. Quyền: `ORG_LEAVE_APPROVE` trong đúng tổ chức trên URL và là tổ chức đang chọn (chủ, `ORG_ADMIN`, `ORG_ACADEMIC` có sẵn; `ORG_ACCOUNTANT`, `ORG_TEACHER`, người ngoài, chủ tổ chức khác `403`), hoặc admin hệ thống. Chỉ đọc nên tổ chức hết hạn phí sàn vẫn xem được. Dạng trả về và bộ lọc giống `GET /api/leave-requests` (`200 data: { items[], total, page, page_size }`, `page_size` tối đa 50, `status` sai `400 ERR_INVALID_STATUS`, `class_id` của lớp ngoài tổ chức ra danh sách rỗng). Đơn của chính người gọi không bao giờ có trong danh sách; lớp của đối tác hết hạn phí sàn bị ẩn như ở `/leave-requests`.
+
+Duyệt/từ chối vẫn dùng `POST /api/leave-requests/:requestId/approve` (`{ substitute_teacher_id?, note? }`) và `.../reject` (`{ note }` bắt buộc); `ORG_LEAVE_APPROVE` trong tổ chức sở hữu lớp đủ quyền (kiểm ở service, mọi nhánh quyền không đổi). Danh sách giảng viên làm người dạy thay: `GET /api/organizations/:organization_id/teachers` (ORG-1.7).
+
 ### 4. Courses
 
 #### 4.1 Course CRUD
