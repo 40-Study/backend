@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"study.com/v1/internal/repository"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,6 +66,13 @@ type StudyTicket struct {
 type StudyAssistService struct {
 	rdb *redis.Client
 	llm *OpenDesignService
+	// history (tuỳ chọn): lịch sử hỏi đáp trong phòng live do server giữ, nạp lại khi checkpoint của harness trống.
+	history repository.AIChatTurnRepositoryInterface
+}
+
+// SetChatHistory nối kho lịch sử chat do server giữ (nil = hỏi đáp live chỉ dùng checkpoint của harness như trước).
+func (s *StudyAssistService) SetChatHistory(r repository.AIChatTurnRepositoryInterface) {
+	s.history = r
 }
 
 func NewStudyAssistService(cfg *config.Config, rdb *redis.Client) *StudyAssistService {

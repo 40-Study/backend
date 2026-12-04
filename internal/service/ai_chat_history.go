@@ -28,48 +28,67 @@ func (s *AIAssistantService) SetChatHistory(r repository.AIChatTurnRepositoryInt
 	s.history = r
 }
 
-// loadHistory đặt req.History = các lượt gần nhất của phiên này cho người đang đăng nhập. Harness chỉ dùng khi checkpoint của
-// thread trống, nên phiên đang chạy bình thường không bị ảnh hưởng. Lỗi đọc DB không chặn câu hỏi.
-func (s *AIAssistantService) loadHistory(ctx context.Context, userID uuid.UUID, req *dto.AIChatRequest) {
-	req.History = nil
-	if s.history == nil || req.SessionID == "" {
-		return
+// chatHistoryStore: đọc/ghi lịch sử chat theo (user, phiên) dùng chung cho chat chính và hỏi đáp trong phòng live.
+type chatHistoryStore struct {
+	repo repository.AIChatTurnRepositoryInterface
+}
+
+// load trả tối đa aiHistoryLoadTurns lượt gần nhất (cũ -> mới) của đúng user + phiên; lỗi đọc DB chỉ được log.
+func (h chatHistoryStore) load(ctx context.Context, userID uuid.UUID, sessionID string) []dto.AIChatTurn {
+	if h.repo == nil || sessionID == "" {
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, aiHistoryIOTimeout)
 	defer cancel()
-	rows, err := s.history.Recent(ctx, userID, req.SessionID, aiHistoryLoadTurns)
+	rows, err := h.repo.Recent(ctx, userID, sessionID, aiHistoryLoadTurns)
 	if err != nil {
 		log.Printf("[AI] đọc lịch sử chat: %v", err)
-		return
+		return nil
 	}
+	var out []dto.AIChatTurn
 	for _, row := range rows {
-		req.History = append(req.History, dto.AIChatTurn{Role: row.Role, Content: truncateRunes(row.Content, aiHistoryTurnRunes)})
+		out = append(out, dto.AIChatTurn{Role: row.Role, Content: truncateRunes(row.Content, aiHistoryTurnRunes)})
 	}
+	return out
 }
 
-// recordExchange ghi câu hỏi + câu trả lời cuối của một lượt (chỉ chữ; lượt bị dừng/lỗi không có câu trả lời nên không ghi).
-func (s *AIAssistantService) recordExchange(userID uuid.UUID, sessionID, question, answer string) {
+// record ghi câu hỏi + câu trả lời cuối của một lượt (chỉ chữ; lượt bị dừng/lỗi không có câu trả lời nên không ghi).
+func (h chatHistoryStore) record(userID uuid.UUID, sessionID, question, answer string) {
 	answer = strings.TrimSpace(answer)
-	if s.history == nil || sessionID == "" || strings.TrimSpace(question) == "" || answer == "" {
+	if h.repo == nil || sessionID == "" || strings.TrimSpace(question) == "" || answer == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), aiHistoryIOTimeout)
 	defer cancel()
-	if err := s.history.AppendExchange(ctx, userID, sessionID, question, truncateRunes(answer, aiHistoryAnswerRunes)); err != nil {
+	if err := h.repo.AppendExchange(ctx, userID, sessionID, question, truncateRunes(answer, aiHistoryAnswerRunes)); err != nil {
 		log.Printf("[AI] ghi lịch sử chat: %v", err)
 	}
 }
 
-// recordStream bọc luồng chat để ghi lượt khi gặp event cuối. Luồng harness (AIChatRichStream) được giữ nguyên là rich.
-func (s *AIAssistantService) recordStream(in grpcclient.AIChatStream, userID uuid.UUID, sessionID, question string) grpcclient.AIChatStream {
-	if s.history == nil {
+// wrap bọc luồng để ghi lượt khi gặp event cuối. Luồng harness (AIChatRichStream) được giữ nguyên là rich.
+func (h chatHistoryStore) wrap(in grpcclient.AIChatStream, userID uuid.UUID, sessionID, question string) grpcclient.AIChatStream {
+	if h.repo == nil {
 		return in
 	}
-	rec := &chatStreamRecorder{save: func(answer string) { s.recordExchange(userID, sessionID, question, answer) }}
+	rec := &chatStreamRecorder{save: func(answer string) { h.record(userID, sessionID, question, answer) }}
 	if rich, ok := in.(AIChatRichStream); ok {
 		return &recordingRichStream{inner: rich, rec: rec}
 	}
 	return &recordingStream{inner: in, rec: rec}
+}
+
+// loadHistory đặt req.History = các lượt gần nhất của phiên này cho người đang đăng nhập. Harness chỉ dùng khi checkpoint của
+// thread trống, nên phiên đang chạy bình thường không bị ảnh hưởng. Lỗi đọc DB không chặn câu hỏi.
+func (s *AIAssistantService) loadHistory(ctx context.Context, userID uuid.UUID, req *dto.AIChatRequest) {
+	req.History = chatHistoryStore{s.history}.load(ctx, userID, req.SessionID)
+}
+
+func (s *AIAssistantService) recordExchange(userID uuid.UUID, sessionID, question, answer string) {
+	chatHistoryStore{s.history}.record(userID, sessionID, question, answer)
+}
+
+func (s *AIAssistantService) recordStream(in grpcclient.AIChatStream, userID uuid.UUID, sessionID, question string) grpcclient.AIChatStream {
+	return chatHistoryStore{s.history}.wrap(in, userID, sessionID, question)
 }
 
 type chatStreamRecorder struct {

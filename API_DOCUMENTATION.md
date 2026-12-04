@@ -1348,6 +1348,7 @@ và câu trả lời (chỉ chữ) vào bảng `ai_chat_turns` theo `(user_id, s
 backend đọc ≤ 12 lượt gần nhất của chính người dùng đó và gửi sang harness (`history` trong `/v1/runs`); harness chỉ nạp khi
 checkpoint của thread trống (khởi động lại, đường dự phòng), còn lại bỏ qua. Client không gửi được lịch sử (body không có trường
 này), nên không giả được lượt `assistant`.
+Hỏi đáp trong phòng live (`POST /api/study-assist/ask/stream`, theo `chat_session_id`) dùng cùng bảng với khoá `liveqa:<băm của buổi/bài + chat_session_id>`, cũng chỉ đọc lại đúng user đó.
 - Phản hồi có thêm `actions?: [{ kind, target_id, label, href?, text?, recipient_user_id? }]` (JSON `/ai/chat`, và event cuối
   `is_final: true` của SSE). `kind` ∈ `open_course|open_lesson|message_child|message_teacher`. Backend đã kiểm đích hợp lệ với
   người đang chat nhưng **không thực hiện gì**: `open_*` chỉ điều hướng tới `href`; `message_*` chỉ gửi `text` tới
