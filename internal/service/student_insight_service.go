@@ -1,0 +1,193 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"study.com/v1/internal/apperr"
+	"study.com/v1/internal/repository"
+	"study.com/v1/internal/socket"
+)
+
+// StudentInsightService: quản lý học viên của giảng viên — ngưỡng và trạng thái cảnh báo, danh sách học viên kèm chỉ số,
+// hồ sơ học tập, chuỗi ngày học và nhắc học kiểu Duolingo.
+//
+// Phạm vi quyền (một luật duy nhất): giảng viên chỉ thấy học viên của lớp mình QUẢN LÝ — đúng tập người có quyền ghi vào
+// lớp của ensureClassManageWrite: giảng viên được phân công (teacher_classes, cả trợ giảng), người tạo lớp, giảng viên
+// chủ khoá của lớp, chủ/quản trị tổ chức sở hữu lớp (ORG_MEMBERS_MANAGE). Admin hệ thống KHÔNG được nâng quyền ở tính
+// năng này (đây là màn làm việc của giảng viên, không phải màn quản trị). Lớp của đối tác hết hạn phí sàn bị loại. Người
+// ngoài phạm vi luôn nhận 404 (không dò được id lớp/học viên/cảnh báo).
+type StudentInsightService struct {
+	db         *gorm.DB
+	classRepo  repository.ClassRepositoryInterface
+	courseRepo repository.CourseRepositoryInterface
+	authz      ClassAuthorizer
+	notifier   *socket.Notifier
+	locker     SweepLocker
+	now        func() time.Time
+}
+
+func NewStudentInsightService(db *gorm.DB, classRepo repository.ClassRepositoryInterface, courseRepo repository.CourseRepositoryInterface,
+	authz ClassAuthorizer, notifier *socket.Notifier) *StudentInsightService {
+	return &StudentInsightService{db: db, classRepo: classRepo, courseRepo: courseRepo, authz: authz, notifier: notifier, now: time.Now}
+}
+
+// SetSweepLocker gắn khoá phân tán (Redis) cho hai job nền; không gắn thì chỉ dựa vào chống trùng bằng DB.
+func (s *StudentInsightService) SetSweepLocker(l SweepLocker) { s.locker = l }
+
+var (
+	errInsightClassNotFound = apperr.NotFound("Không tìm thấy lớp học trong các lớp bạn quản lý.")
+	errInsightAlertNotFound = apperr.NotFound("Không tìm thấy cảnh báo.")
+	// ErrStudentAlertNotOpen: bỏ qua một cảnh báo đã đóng (tự đóng hoặc đã bỏ qua).
+	ErrStudentAlertNotOpen  = apperr.ConflictCode("STUDENT_ALERT_NOT_OPEN", "Cảnh báo này đã đóng.")
+	errInsightClassArchived = apperr.ConflictCode("CLASS_ARCHIVED", "Lớp đã lưu trữ, chỉ được xem.")
+	// errInsightNotTeacher: lưu ngưỡng cấp giảng viên khi không dạy/quản lý lớp nào và không có vai TEACHER.
+	errInsightNotTeacher = apperr.ForbiddenCode("NOT_TEACHER", "Chỉ giảng viên mới cài đặt được ngưỡng cảnh báo.")
+	// errInsightRecomputeRateLimited: tính lại tay quá dày (mỗi lớp tối đa 1 lần/phút).
+	errInsightRecomputeRateLimited = apperr.TooManyRequestsCode("ERR_RATE_LIMITED", "Lớp này vừa được tính lại, vui lòng thử lại sau 1 phút.")
+	// InvalidInsightFilterCode: tham số lọc/sắp xếp không hợp lệ.
+	errInsightBadFilter = func(msg string) error { return apperr.BadRequestCode(InvalidInsightFilterCode, msg) }
+)
+
+const InvalidInsightFilterCode = "INVALID_INSIGHT_FILTER"
+
+// insightActiveMembership: repository.StudentClassActiveCondition viết với alias sc (câu có JOIN).
+const insightActiveMembership = "(sc.status = 'active' OR sc.status = '' OR sc.status IS NULL)"
+
+// Lớp nằm trong phạm vi: active (đang dạy) cho danh sách/cảnh báo; thêm archived cho hồ sơ (xem lại lịch sử).
+var (
+	insightListClassStatuses    = []string{"active"}
+	insightProfileClassStatuses = []string{"active", "archived"}
+)
+
+// managedClassIDs: lớp người gọi quản lý (luật ở chú thích kiểu), lọc theo trạng thái lớp, bỏ lớp của đối tác hết hạn.
+func (s *StudentInsightService) managedClassIDs(ctx context.Context, actorID uuid.UUID, statuses []string) ([]uuid.UUID, error) {
+	orgs, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID)
+	if err != nil {
+		return nil, fmt.Errorf("load managed organizations: %w", err)
+	}
+	cond := `c.created_by = @u
+   OR EXISTS (SELECT 1 FROM teacher_classes tc WHERE tc.class_id = c.id AND tc.teacher_id = @u)
+   OR EXISTS (SELECT 1 FROM courses co WHERE co.id = c.course_id AND co.instructor_id = @u)`
+	args := map[string]interface{}{"u": actorID, "statuses": statuses}
+	if len(orgs) > 0 {
+		cond += ` OR c.organization_id IN @orgs`
+		args["orgs"] = orgs
+	}
+	var ids []uuid.UUID
+	if err := s.db.WithContext(ctx).Raw(`SELECT c.id FROM classes c WHERE c.deleted_at IS NULL AND c.status IN @statuses AND (`+cond+`)
+  ORDER BY c.id`, args).Scan(&ids).Error; err != nil {
+		return nil, fmt.Errorf("load managed classes: %w", err)
+	}
+	locked := classesPartnerLocked(ctx, ids) // một lượt cho cả danh sách (không N+1)
+	out := ids[:0]
+	for _, id := range ids {
+		if !locked[id] {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// ensureManagesClass: người gọi quản lý lớp (cùng luật ghi lớp ensureClassManageWrite, không nâng quyền admin). Kiểm
+// QUYỀN trước, khoá phí sàn sau: người ngoài phạm vi luôn 404 (không dò được lớp nào đang bị khoá), người quản lý lớp
+// của đối tác hết hạn nhận 403 PLATFORM_FEE_EXPIRED như mọi thao tác quản lý lớp.
+func (s *StudentInsightService) ensureManagesClass(ctx context.Context, actorID, classID uuid.UUID) error {
+	err := ensureClassManageWrite(WithPartnerGate(ctx, nil), s.classRepo, s.courseRepo, s.authz, actorID, classID, false)
+	switch {
+	case err == nil:
+		return ensureClassPartnerActive(ctx, classID, ErrPartnerFeeExpiredManage)
+	case errors.Is(err, ErrClassNotFound), errors.Is(err, ErrNotClassTeacher), errors.Is(err, ErrNotClassMember):
+		return errInsightClassNotFound
+	}
+	return err
+}
+
+// ensureTeacherCapable: người gọi là giảng viên — giữ vai hệ thống TEACHER đang hoạt động, hoặc đang quản lý ít nhất một
+// lớp (giảng viên được phân công, người tạo lớp, chủ khoá, chủ/quản trị tổ chức). Không thì 403 NOT_TEACHER.
+func (s *StudentInsightService) ensureTeacherCapable(ctx context.Context, actorID uuid.UUID) error {
+	var hasRole bool
+	if err := s.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM user_system_roles usr JOIN system_roles sr ON sr.id = usr.system_role_id
+  WHERE usr.user_id = ? AND usr.status = 'active' AND usr.deleted_at IS NULL AND sr.name = 'TEACHER')`, actorID).Scan(&hasRole).Error; err != nil {
+		return fmt.Errorf("check teacher role: %w", err)
+	}
+	if hasRole {
+		return nil
+	}
+	managed, err := s.managedClassIDs(ctx, actorID, insightProfileClassStatuses)
+	if err != nil {
+		return err
+	}
+	if len(managed) == 0 {
+		return errInsightNotTeacher
+	}
+	return nil
+}
+
+// ensureCanWriteClass: quản lý lớp và lớp chưa lưu trữ (lưu cấu hình ngưỡng là thao tác ghi vào lớp).
+func (s *StudentInsightService) ensureCanWriteClass(ctx context.Context, actorID, classID uuid.UUID) error {
+	if err := s.ensureManagesClass(ctx, actorID, classID); err != nil {
+		return err
+	}
+	if err := ensureClassWritable(ctx, s.classRepo, classID); err != nil {
+		if errors.Is(err, ErrClassArchived) {
+			return errInsightClassArchived
+		}
+		if errors.Is(err, ErrClassNotFound) {
+			return errInsightClassNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+// ensureStudentInClass: học viên đang học lớp (student_classes active). Không thì 404.
+func (s *StudentInsightService) ensureStudentInClass(ctx context.Context, classID, studentID uuid.UUID) error {
+	ok, err := s.classRepo.StudentClassExists(ctx, classID, studentID)
+	if err != nil {
+		return fmt.Errorf("verify class membership: %w", err)
+	}
+	if !ok {
+		return errInsightStudentNotFound
+	}
+	return nil
+}
+
+// studentClassesInScope: lớp (trong phạm vi hồ sơ của người gọi) mà học viên đang học. classID != nil thu hẹp về đúng lớp
+// đó. Rỗng -> 404 (học viên không thuộc lớp nào người gọi quản lý).
+func (s *StudentInsightService) studentClassesInScope(ctx context.Context, actorID, studentID uuid.UUID, classID *uuid.UUID) ([]uuid.UUID, error) {
+	managed, err := s.managedClassIDs(ctx, actorID, insightProfileClassStatuses)
+	if err != nil {
+		return nil, err
+	}
+	if classID != nil {
+		found := false
+		for _, id := range managed {
+			if id == *classID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, errInsightStudentNotFound
+		}
+		managed = []uuid.UUID{*classID}
+	}
+	if len(managed) == 0 {
+		return nil, errInsightStudentNotFound
+	}
+	var ids []uuid.UUID
+	if err := s.db.WithContext(ctx).Raw(`SELECT sc.class_id FROM student_classes sc JOIN users u ON u.id = sc.student_id AND u.deleted_at IS NULL
+  WHERE sc.student_id = ? AND sc.class_id IN ? AND `+insightActiveMembership+` ORDER BY sc.enrolled_at`, studentID, managed).
+		Scan(&ids).Error; err != nil {
+		return nil, fmt.Errorf("load student classes: %w", err)
+	}
+	if len(ids) == 0 {
+		return nil, errInsightStudentNotFound
+	}
+	return ids, nil
+}

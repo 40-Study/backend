@@ -290,6 +290,11 @@ func Migrate(db *gorm.DB) error {
 
 		// ===== 31. Student AI Portfolio / CV (phụ thuộc User) =====
 		&model.StudentPortfolio{},
+
+		// ===== 32. Quản lý học viên của giảng viên: ngưỡng/trạng thái cảnh báo, sổ nhắc học (phụ thuộc User, Class) =====
+		&model.StudentAlertThreshold{},
+		&model.StudentAlert{},
+		&model.LearningInactivityNotice{},
 	); err != nil {
 		return err
 	}
