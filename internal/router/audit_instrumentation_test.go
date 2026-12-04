@@ -126,6 +126,10 @@ var auditRoutes = []auditRoute{
 	{"POST", "/api/tags/", model.AuditActionTagCreate, "tag", ""},
 	{"PUT", "/api/tags/:id", model.AuditActionTagUpdate, "tag", "id"},
 	{"DELETE", "/api/tags/:id", model.AuditActionTagDelete, "tag", "id"},
+	// hồ sơ nhân sự tổ chức
+	{"POST", "/api/organizations/:organization_id/staff/", model.AuditActionStaffCreate, "org_staff", ""},
+	{"PUT", "/api/organizations/:organization_id/staff/:id", model.AuditActionStaffUpdate, "org_staff", "id"},
+	{"DELETE", "/api/organizations/:organization_id/staff/:id", model.AuditActionStaffDelete, "org_staff", "id"},
 	{"DELETE", "/api/courses/:id", model.AuditActionCourseDelete, "course", "id"},
 }
 
@@ -143,7 +147,7 @@ const stubStatusHeader = "X-Audit-Stub-Status"
 var auditRoutePerms = []string{
 	"ROLES_MANAGE_SYSTEM", "USERS_BAN", "COURSES_APPROVE_ALL", "REPORTS_MODERATE",
 	"PAYMENTS_MANAGE", "WALLET_WITHDRAWALS_MANAGE", "SYSTEM_SETTINGS_MANAGE",
-	"ORG_CREATE", "ORG_ROLES_MANAGE", "ORG_MEMBERS_MANAGE", "ORG_PROFILE_MANAGE", "CATEGORIES_SYSTEM_MANAGE", "CONTESTS_APPROVE_ALL",
+	"ORG_CREATE", "ORG_ROLES_MANAGE", "ORG_MEMBERS_MANAGE", "ORG_PROFILE_MANAGE", "ORG_STAFF_MANAGE", "CATEGORIES_SYSTEM_MANAGE", "CONTESTS_APPROVE_ALL",
 }
 
 type auditEnv struct {
@@ -188,6 +192,7 @@ func newAuditEnv(t *testing.T) *auditEnv {
 	SetupReportModerationRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupPlatformFeeRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupOrgOwnershipRoutes(app.Group("/api"), cfg, nil, rdb, rec)
+	SetupOrgStaffRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 
 	stub := func(c *fiber.Ctx) error {
 		status, err := strconv.Atoi(c.Get(stubStatusHeader))

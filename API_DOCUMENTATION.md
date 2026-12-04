@@ -2088,6 +2088,34 @@ dấu, lần quét sau thử lại.
 
 ---
 
+### 24. Nhân sự tổ chức (ORG_OWNER GD1, 05/12/2026)
+
+Mọi route nằm dưới `/api/organizations/:organization_id/...`, cần đăng nhập. Id (`:organization_id`, `:id`) sai định dạng: `400
+ERR_INVALID_ID`; body JSON hỏng: `400 ERR_INVALID_BODY`. Quyền kiểm hai lớp: `RequireOrgAnyPermission` ở router (org role active
+trong **đúng tổ chức trên URL** và đó là tổ chức đang chọn trong token, hoặc quản trị hệ thống) và `orgAllows` ở service (không
+bao giờ tính system role; tổ chức xoá mềm / đình chỉ không cấp quyền nào). Không đủ quyền: `403 ORG_FORBIDDEN`. Tổ chức hết hạn
+phí sàn là **chỉ đọc**: mọi thao tác ghi `403 PLATFORM_FEE_EXPIRED`.
+
+#### 24a. Hồ sơ nhân sự
+
+Bảng mới `org_staff_profiles` (`id, organization_id, user_id, title, department, joined_at date, status, note, created_by,
+created_at, updated_at`; unique `(organization_id, user_id)`; `status` thuộc `active | on_leave | inactive`; FK cascade tới
+`organizations` và `users`). Migration chỉ tạo bảng mới, idempotent (`database/org_staff_migration.go`).
+
+| Method | Path | Quyền | Mô tả |
+|--------|------|-------|-------|
+| GET | `/staff` | `ORG_STAFF_VIEW` hoặc `ORG_STAFF_MANAGE` | `?status=&department=&keyword=&page=&page_size=` (keyword tìm tên, email, chức danh; page_size ≤ 100) -> `data: {items[], total, page, page_size}` |
+| GET | `/staff/:id` | như trên | Một hồ sơ (kèm `full_name`, `user_name`, `email`, `avatar_url`) |
+| POST | `/staff` | `ORG_STAFF_MANAGE` | `{user_id, title?, department?, joined_at?: "YYYY-MM-DD", status?: "active", note?}` -> `201`. Người dùng phải là thành viên active của tổ chức (`400 ORG_STAFF_NOT_MEMBER`); đã có hồ sơ: `409 ORG_STAFF_EXISTS` |
+| PUT | `/staff/:id` | `ORG_STAFF_MANAGE` | **Thay thế** toàn bộ `title, department, joined_at, note` (vắng = xoá giá trị); `status` rỗng giữ nguyên; `user_id` không đổi được |
+| DELETE | `/staff/:id` | `ORG_STAFF_MANAGE` | Xoá hồ sơ |
+
+- Vai mặc định: `ORG_OWNER`, `ORG_ADMIN` đủ quyền; `ORG_ACADEMIC`, `ORG_ACCOUNTANT` chỉ xem; `ORG_TEACHER`, `ORG_STUDENT` không có.
+- Id hồ sơ của tổ chức khác không dùng được qua đường dẫn tổ chức mình: `404 ERR_NOT_FOUND`.
+- Nhật ký tổ chức (`/audit-logs`) ghi thêm `staff.create`, `staff.update`, `staff.delete` (`target_type = org_staff`, kèm `organization_id`).
+
+---
+
 ## Thay đổi hợp đồng QA3 (2026-11-04)
 
 ### Chính sách mật khẩu mới (P-04)

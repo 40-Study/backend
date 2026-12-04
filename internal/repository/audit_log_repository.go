@@ -59,6 +59,8 @@ var auditTargetNameSQL = map[string]string{
 	// QA6-A10: yêu cầu rút tiền (bảng instructor_payouts) gọi bằng tên giảng viên rút, cùng kiểu với "report".
 	"withdrawal": "SELECT 'Yêu cầu rút tiền của ' || COALESCE(NULLIF(u.full_name, ''), u.user_name) FROM instructor_payouts p JOIN users u ON u.id = p.instructor_id WHERE p.id = ?",
 	"user":       "SELECT COALESCE(NULLIF(full_name, ''), user_name) FROM users WHERE id = ?",
+	// hồ sơ nhân sự gọi bằng tên người của hồ sơ.
+	"org_staff": "SELECT COALESCE(NULLIF(u.full_name, ''), u.user_name) FROM org_staff_profiles p JOIN users u ON u.id = p.user_id WHERE p.id = ?",
 }
 
 func (r *AuditLogRepository) TargetName(ctx context.Context, targetType string, id uuid.UUID) (string, error) {

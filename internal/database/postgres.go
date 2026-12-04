@@ -305,6 +305,11 @@ func Migrate(db *gorm.DB) error {
 		return err
 	}
 
+	// Hồ sơ nhân sự, hợp đồng, bảng công của tổ chức, xem org_staff_migration.go.
+	if err := migrateOrgStaffTables(db); err != nil {
+		return err
+	}
+
 	// Chạy các câu SQL idempotent SAU AutoMigrate để sửa index/constraint mà
 	// AutoMigrate không tự sửa được (đổi tên/xoá index sai, partial index cho
 	// bảng soft-delete, CHECK constraint mới trên bảng đã có dữ liệu). Xem
