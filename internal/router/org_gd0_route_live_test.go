@@ -127,7 +127,6 @@ func newGD0RouteEnv(t *testing.T) *gd0RouteEnv {
 	roleRepo := repository.NewRoleRepository(db)
 	uorRepo := repository.NewUserOrganizationRoleRepository(db)
 	pc := middleware.NewPermissionChecker(repository.NewUserSystemRoleRepository(db), repository.NewSystemRoleRepository(db), uorRepo, roleRepo)
-	pc.SetOrgStatusReader(orgRepo)
 	uorSvc := service.NewUserOrganizationRoleService(uorRepo, repository.NewUserRepository(db), roleRepo, orgRepo, nil)
 
 	e.app = fiber.New()

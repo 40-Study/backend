@@ -11,6 +11,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"sort"
 	"sync"
@@ -662,5 +663,96 @@ func TestGD0_SystemRole_KhongDatTenVaiMacDinhToChuc_Postgres(t *testing.T) {
 	n := "ORG_ADMIN"
 	if _, err := svc.UpdateSystemRole(ctx, r.ID, dto.UpdateSystemRoleDTO{Name: &n}); !errors.Is(err, ErrSystemRoleNameExists) {
 		t.Errorf("đổi tên system role thành ORG_ADMIN: err = %v", err)
+	}
+}
+
+// Review lần 2: xoá tài khoản của một chủ chạy song song với gỡ vai chủ còn lại (hoặc hai chủ cùng xoá tài khoản) phải xếp
+// hàng: tổ chức luôn còn ít nhất một chủ đang hiệu lực. Bỏ khoá ở DeactivateUnlessSoleOwner thì ca này có lúc ĐỎ.
+func TestGD0_XoaTaiKhoanSongSong_ToChucLuonConChu_Postgres(t *testing.T) {
+	e := newGD0Env(t)
+	ctx := context.Background()
+	hash, err := utils.HashPassword(qa8Password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uorRepo := repository.NewUserOrganizationRoleRepository(e.db)
+	auth := NewAuthService(nil, repository.NewUserRepository(e.db), nil, uorRepo, nil, nil, nil, nil)
+	auth.SetTeacherMoneyReader(repository.NewWalletRepository(e.db))
+	members := NewUserOrganizationRoleService(uorRepo, repository.NewUserRepository(e.db), repository.NewRoleRepository(e.db), repository.NewOrganizationRepository(e.db), nil)
+	admin := e.user("admin")
+
+	activeOwners := func(org model.Organization) int64 {
+		var n int64
+		e.must(e.db.Raw(`SELECT count(*) FROM user_organization_roles uor
+JOIN roles r ON r.id = uor.role_id AND r.name = 'ORG_OWNER'
+JOIN users u ON u.id = uor.user_id AND u.is_active
+WHERE uor.organization_id = ? AND uor.status = 'active' AND uor.deleted_at IS NULL`, org.ID).Scan(&n).Error)
+		return n
+	}
+	setup := func() (model.Organization, [2]model.User, [2]model.UserOrganizationRole) {
+		org := e.org()
+		if _, err := repository.BackfillOrgRolePermissions(ctx, e.db); err != nil {
+			t.Fatal(err)
+		}
+		ownerRole := e.roleNamed(org, repository.OrgOwnerRoleName)
+		var us [2]model.User
+		var uors [2]model.UserOrganizationRole
+		for i := range us {
+			us[i] = e.user(fmt.Sprintf("co-owner-%d", i))
+			e.must(e.db.Model(&model.User{}).Where("id = ?", us[i].ID).Update("password_hash", hash).Error)
+			uors[i] = model.UserOrganizationRole{UserID: us[i].ID, RoleID: ownerRole.ID, OrganizationID: org.ID, Status: model.UserOrgRoleStatusActive}
+			mustCreate(t, e.db, &uors[i])
+		}
+		return org, us, uors
+	}
+	run := func(a, b func() error) [2]error {
+		var errs [2]error
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i, f := range []func() error{a, b} {
+			wg.Add(1)
+			go func(i int, f func() error) {
+				defer wg.Done()
+				<-start
+				errs[i] = f()
+			}(i, f)
+		}
+		close(start)
+		wg.Wait()
+		return errs
+	}
+	del := func(u model.User) func() error {
+		return func() error { return auth.DeleteAccount(ctx, u.ID, dto.DeleteAccountDto{Password: qa8Password}) }
+	}
+
+	for i := 0; i < 5; i++ {
+		// Hai chủ cùng xoá tài khoản: đúng một người được.
+		org, us, _ := setup()
+		errs := run(del(us[0]), del(us[1]))
+		blocked := 0
+		for _, err := range errs {
+			if errors.Is(err, ErrLastOrgOwner) {
+				blocked++
+			} else if err != nil {
+				t.Fatalf("lượt %d xoá tài khoản: %v", i, err)
+			}
+		}
+		if blocked != 1 || activeOwners(org) != 1 {
+			t.Fatalf("lượt %d hai chủ cùng xoá: chặn %d, còn %d chủ (muốn 1, 1) errs=%v", i, blocked, activeOwners(org), errs)
+		}
+
+		// Một chủ xoá tài khoản, admin gỡ vai chủ của người kia cùng lúc.
+		org, us, uors := setup()
+		errs = run(del(us[0]), func() error {
+			return members.RevokeOrgRoleFromUser(ctx, us[1].ID, uors[1].ID, admin.ID, nil, true)
+		})
+		for _, err := range errs {
+			if err != nil && !errors.Is(err, ErrLastOrgOwner) {
+				t.Fatalf("lượt %d xoá+gỡ: %v", i, err)
+			}
+		}
+		if n := activeOwners(org); n < 1 {
+			t.Fatalf("lượt %d xoá+gỡ song song: tổ chức còn %d chủ, errs=%v", i, n, errs)
+		}
 	}
 }
