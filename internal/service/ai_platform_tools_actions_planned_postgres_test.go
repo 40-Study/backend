@@ -43,7 +43,9 @@ func (w *aiToolWorld) scheduledSession(c model.Class, n int, start time.Time) mo
 func TestAIActions_MessageParent_OnlyParentsOfTaughtStudents(t *testing.T) {
 	w := newAIToolWorld(t)
 	w.link(true, true)
-	w.class("Lớp Toán 7A", "active", nil)
+	// Lớp phải gắn khoá (hoặc tổ chức) mới cấp quyền nhắn: lớp cá nhân không khoá không tính (luật của TeacherReach).
+	course := w.course(w.teacher, "Toán 7", "published", 0)
+	w.class("Lớp Toán 7A", "active", &course.ID)
 	outsider, stranger := w.user("t2", "TEACHER"), w.user("p2", "PARENT")
 	id := w.parent.ID.String()
 	got := w.cards(w.teacher, "TEACHER", "message_parent", id, "Mai lớp nghỉ", nil)
@@ -226,7 +228,8 @@ func TestAITools_Manage_MyContactsOnlyOwnClasses(t *testing.T) {
 	w := newAIToolWorld(t)
 	w.withManage()
 	w.link(true, true)
-	class := w.class("Lớp Sinh 7D", "active", nil)
+	course := w.course(w.teacher, "Sinh 7", "published", 0)
+	class := w.class("Lớp Sinh 7D", "active", &course.ID)
 	outsider := w.user("t2", "TEACHER")
 	got := w.wantOK(w.call("TEACHER", w.teacher, "get_my_contacts", map[string]interface{}{"kind": "parent"}))
 	rows := got["contacts"].([]map[string]interface{})
