@@ -82,6 +82,18 @@ func classPartnerLocked(ctx context.Context, classID uuid.UUID) bool {
 	return g != nil && g.ClassLocked(ctx, classID)
 }
 
+// orgFeeGate: phần mở rộng của cổng phí sàn cho tài nguyên thuộc tổ chức (PlatformFeeLock có; cổng giả trong test không bắt
+// buộc). Cổng không cài thì coi như không khoá.
+type orgFeeGate interface {
+	OrgLocked(ctx context.Context, orgID uuid.UUID) bool
+}
+
+// orgFeeLocked: tổ chức orgID đang hết hạn phí sàn.
+func orgFeeLocked(ctx context.Context, orgID uuid.UUID) bool {
+	g, ok := activePartnerGate(ctx).(orgFeeGate)
+	return ok && g.OrgLocked(ctx, orgID)
+}
+
 // ensureInstructorPartnerActive: thao tác SỬA khoá của giảng viên đang hết hạn (dù đang ở vai nào) bị chặn.
 func ensureInstructorPartnerActive(ctx context.Context, instructorID uuid.UUID) error {
 	if g := activePartnerGate(ctx); g != nil && g.TeacherLocked(ctx, instructorID) {

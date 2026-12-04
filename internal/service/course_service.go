@@ -72,11 +72,19 @@ func ensureCourseEditable(ctx context.Context, course *model.Course, isAdmin boo
 	if course.Status == model.CourseStatusPendingReview {
 		return ErrCourseLockedForReview
 	}
-	// Phí sàn: giảng viên chủ khoá hết hạn không sửa được khoá dù đang ở vai nào (đổi vai không né được khoá).
-	if !isAdmin {
-		return ensureInstructorPartnerActive(ctx, course.InstructorID)
+	if isAdmin {
+		return nil
 	}
-	return nil
+	// Khoá của tổ chức: phí sàn tính theo TỔ CHỨC (hết hạn thì khoá chỉ đọc với mọi người trừ admin), không theo đăng ký
+	// giảng viên cá nhân của tác giả.
+	if course.OrganizationID != nil {
+		if orgFeeLocked(ctx, *course.OrganizationID) {
+			return ErrPartnerFeeExpiredManage
+		}
+		return nil
+	}
+	// Phí sàn: giảng viên chủ khoá hết hạn không sửa được khoá dù đang ở vai nào (đổi vai không né được khoá).
+	return ensureInstructorPartnerActive(ctx, course.InstructorID)
 }
 
 // ErrCourseHidden — cùng thông điệp "course not found" mà các handler đọc khoá/chương/bài vốn đã
@@ -148,6 +156,10 @@ type CourseService struct {
 	intake IntakePendingCounter
 	// partnerGate: ẩn khoá của giảng viên hết hạn phí sàn với người chưa ghi danh. nil = không ẩn.
 	partnerGate PartnerGate
+	// orgs/authz/teachers (WithOrgAccess): quyền theo tổ chức trên khoá. nil = không ai được nâng quyền.
+	orgs     courseOrgStore
+	authz    ClassAuthorizer
+	teachers repository.TeacherRepositoryInterface
 }
 
 // IntakePendingCounter: số học viên đang chờ khai giảng của khoá (CourseIntakeService).
@@ -176,8 +188,13 @@ func NewCourseService(
 }
 
 func (s *CourseService) CreateCourse(ctx context.Context, req dto.CreateCourseDTO) (*dto.CourseResponseDTO, error) {
-	// Phí sàn: giảng viên hết hạn không tạo khoá mới (dù đang ở vai nào).
-	if err := ensureInstructorPartnerActive(ctx, req.InstructorID); err != nil {
+	// Khoá dưới danh nghĩa tổ chức: quyền theo đúng tổ chức, phí sàn tính theo tổ chức; khoá cá nhân giữ luật cũ
+	// (phí sàn: giảng viên hết hạn không tạo khoá mới, dù đang ở vai nào).
+	if req.OrganizationID != nil {
+		if err := s.ensureCanCreateOrgCourse(ctx, req.InstructorID, *req.OrganizationID, req.CreatorHasCoursesCreate); err != nil {
+			return nil, err
+		}
+	} else if err := ensureInstructorPartnerActive(ctx, req.InstructorID); err != nil {
 		return nil, err
 	}
 	// Q3-09: is_free bỏ trống nghĩa là khoá có phí (mặc định của model), nên giá phải > 0.
@@ -223,6 +240,7 @@ func (s *CourseService) CreateCourse(ctx context.Context, req dto.CreateCourseDT
 
 	course := &model.Course{
 		InstructorID:      req.InstructorID,
+		OrganizationID:    req.OrganizationID,
 		CategoryID:        req.CategoryID,
 		Title:             req.Title,
 		Slug:              slug,
@@ -652,6 +670,7 @@ func courseResponseDTO(course *model.Course) *dto.CourseResponseDTO {
 	resp := &dto.CourseResponseDTO{
 		ID:                course.ID,
 		InstructorID:      course.InstructorID,
+		OrganizationID:    course.OrganizationID,
 		CategoryID:        course.CategoryID,
 		Title:             course.Title,
 		Slug:              course.Slug,
