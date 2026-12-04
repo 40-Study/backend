@@ -960,7 +960,8 @@ ngoài) → 404 như bài không xem được (không lộ bài tồn tại / đ
 validator: `input`/`expected_output` bắt buộc, import ≥ 1 mục → 400 `ERR_VALIDATION` kèm `errors`.
 `GET .../testcases` vẫn theo quyền xem; `include_hidden=true` có hiệu lực với người sửa được bài (kể cả chủ tổ chức).
 `GET /api/assignments/:id` (theo quyền xem) trả thêm `data.can_write: bool` = người gọi qua luật sửa bài ở trên (`AuthorizeEdit`;
-lỗi tra cứu quyền coi như `false`). Chỉ để client ẩn/hiện nút sửa; các route ghi vẫn tự kiểm quyền.
+từ chối / khoá phí sàn → `false`; lỗi hạ tầng ghi log và `false`, vẫn 200). Vai đang dùng là `STUDENT` / `ORG_STUDENT` / `PARENT`
+luôn nhận `can_write: false` mà không kiểm quyền sửa. Chỉ để client ẩn/hiện nút sửa; các route ghi vẫn tự kiểm quyền.
 
 **PUT `/api/assignments/:id`** — mọi trường tuỳ chọn (bỏ trống = giữ nguyên): `title` (3..255), `description`, `difficulty`
 (`easy|medium|hard`), `language` (mảng, ≥ 1 phần tử), `starter_code`, `time_limit`, `memory_limit`, `start_time`, `end_time` (RFC3339;
@@ -1616,7 +1617,8 @@ số thập phân.
 `assignment.can_write` (2026-12-04): người gọi có quyền **ghi** trên bài (cùng luật `authorizeWrite`: `CanManage`, admin, hoặc
 chủ tổ chức của lớp khi lớp không khoá phí sàn) — client dùng để ẩn/hiện nút nhắc, gia hạn, đóng, chốt điểm, sửa bài. Thống kê chỉ
 cần quyền đọc nên quản trị tổ chức không phải chủ nhận `can_write: false` (không phải lỗi). Đường ghi của chủ tổ chức vướng khoá phí
-sàn → `can_write: false`; thực tế khi đó đường đọc qua vai tổ chức cũng bị khoá nên chủ tổ chức nhận 403 `PLATFORM_FEE_EXPIRED`.
+sàn → `can_write: false`; thực tế khi đó đường đọc qua vai tổ chức cũng bị khoá nên chủ tổ chức nhận 403 `PLATFORM_FEE_EXPIRED`. Lỗi
+hạ tầng khi kiểm quyền ghi (DB...) chỉ ghi log và trả `can_write: false`, không làm hỏng thống kê.
 
 Cảnh báo chất lượng (cần ≥ 5 bài đã chấm, bỏ qua bài tự luận): `LOW_ACCEPTED_RATE` (Accepted < 30%), `TEST_HOTSPOT` (một test
 trượt ≥ 60% với ≥ 5 lượt chạy), `MANY_COMPILE_ERRORS` (bài code, lỗi biên dịch ≥ 30%).

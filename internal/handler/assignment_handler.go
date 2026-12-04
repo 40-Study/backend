@@ -3,9 +3,11 @@ package handler
 import (
 	"context"
 	"errors"
+	"log"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/model"
@@ -59,13 +61,40 @@ func (h *AssignmentHandler) canSeeHiddenTests(c *fiber.Ctx, assignmentID uuid.UU
 	if !ok {
 		return false
 	}
-	isAdmin := isAdminActor(c, h.permChecker, userID)
+	return h.editAllowed(c, assignmentID, userID, isAdminActor(c, h.permChecker, userID))
+}
+
+// editAllowed: người gọi sửa được bài (AuthorizeEdit; chưa nối thì CanManage/admin). Mọi lỗi coi như KHÔNG (fail-closed):
+// lỗi quyền (404/403/khoá phí sàn, apperr.KnownError) là kết quả bình thường; lỗi khác (DB...) ghi log kèm id bài.
+func (h *AssignmentHandler) editAllowed(c *fiber.Ctx, assignmentID, userID uuid.UUID, isAdmin bool) bool {
+	var err error
+	allowed := false
 	if h.editAuth != nil {
 		// Người sửa được bài (kể cả chủ tổ chức) cần thấy test ẩn để sửa.
-		return h.editAuth.AuthorizeEdit(c.Context(), assignmentID, userID, isAdmin) == nil
+		err = h.editAuth.AuthorizeEdit(c.Context(), assignmentID, userID, isAdmin)
+		allowed = err == nil
+	} else {
+		allowed, err = h.svc.CanManage(c.Context(), assignmentID, userID, isAdmin)
 	}
-	allowed, err := h.svc.CanManage(c.Context(), assignmentID, userID, isAdmin)
-	return err == nil && allowed
+	if err != nil {
+		var known *apperr.KnownError
+		if !errors.As(err, &known) {
+			log.Printf("[assignment] kiểm quyền sửa bài %s: %v", assignmentID, err)
+		}
+		return false
+	}
+	return allowed
+}
+
+// learnerActiveRole: vai đang dùng là học viên / phụ huynh — không bao giờ sửa bài nên GET chi tiết bỏ qua chuỗi kiểm quyền
+// sửa (can_write=false, không truy vấn).
+func learnerActiveRole(c *fiber.Ctx) bool {
+	role, _ := middleware.ActorScope(c)
+	switch role {
+	case "STUDENT", "ORG_STUDENT", "PARENT":
+		return true
+	}
+	return false
 }
 
 // canSeeAnswerKey: chủ bài/admin hoặc chủ/quản trị tổ chức của lớp được thấy đáp án trắc nghiệm. Lỗi tra cứu coi như
@@ -75,7 +104,11 @@ func (h *AssignmentHandler) canSeeAnswerKey(c *fiber.Ctx, assignmentID uuid.UUID
 	if !ok {
 		return false
 	}
-	allowed, err := h.svc.CanSeeAnswerKey(c.Context(), assignmentID, userID, isAdminActor(c, h.permChecker, userID))
+	return h.answerKeyAllowed(c, assignmentID, userID, isAdminActor(c, h.permChecker, userID))
+}
+
+func (h *AssignmentHandler) answerKeyAllowed(c *fiber.Ctx, assignmentID, userID uuid.UUID, isAdmin bool) bool {
+	allowed, err := h.svc.CanSeeAnswerKey(c.Context(), assignmentID, userID, isAdmin)
 	return err == nil && allowed
 }
 
@@ -119,7 +152,12 @@ func (h *AssignmentHandler) requireAssignmentViewer(c *fiber.Ctx, assignmentID u
 	if !ok {
 		return false, c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
 	}
-	view, err := h.svc.CanView(c.Context(), assignmentID, userID, isAdminActor(c, h.permChecker, userID))
+	return h.requireViewerAs(c, assignmentID, userID, isAdminActor(c, h.permChecker, userID))
+}
+
+// requireViewerAs: requireAssignmentViewer với người gọi / isAdmin đã tra sẵn.
+func (h *AssignmentHandler) requireViewerAs(c *fiber.Ctx, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error) {
+	view, err := h.svc.CanView(c.Context(), assignmentID, userID, isAdmin)
 	if err != nil {
 		return false, RespondServiceError(c, err, internalErrorMessage)
 	}
@@ -163,17 +201,30 @@ func (h *AssignmentHandler) GetByID(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid id"})
 	}
 
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+	}
+	isAdmin := isAdminActor(c, h.permChecker, userID)
+
 	// S3: người không xem được assignment (chưa vào lớp/phiên, bản nháp của người khác) nhận 404.
-	if ok, err := h.requireAssignmentViewer(c, id); !ok {
+	if ok, err := h.requireViewerAs(c, id, userID, isAdmin); !ok {
 		return err
 	}
 
-	// S2: include_hidden chỉ có hiệu lực với chủ assignment/admin; người khác bị hạ về false
+	// Một lần kiểm quyền sửa dùng chung cho include_hidden, can_write và đáp án. Vai học viên/phụ huynh không bao giờ
+	// can_write nên chỉ kiểm khi họ tự bật include_hidden (như trước).
+	// S2: include_hidden chỉ có hiệu lực với người sửa được bài; người khác bị hạ về false
 	// (vẫn nhận bài, chỉ không có test case ẩn) thay vì báo lỗi để không lộ sự tồn tại của test ẩn.
-	// can_write: người gọi sửa được bài (cùng luật quyền sửa — AuthorizeEdit; lỗi tra cứu coi như không). Chỉ để client
-	// ẩn/hiện nút sửa; các route ghi vẫn tự kiểm quyền.
-	canWrite := h.canSeeHiddenTests(c, id)
-	includeHidden := c.QueryBool("include_hidden", false) && canWrite
+	// can_write: chỉ để client ẩn/hiện nút sửa; các route ghi vẫn tự kiểm quyền.
+	wantHidden := c.QueryBool("include_hidden", false)
+	learner := learnerActiveRole(c)
+	canEdit := false
+	if wantHidden || !learner {
+		canEdit = h.editAllowed(c, id, userID, isAdmin)
+	}
+	includeHidden := wantHidden && canEdit
+	canWrite := canEdit && !learner
 
 	assignment, err := h.svc.GetByID(c.Context(), id, includeHidden)
 	if err != nil {
@@ -183,8 +234,8 @@ func (h *AssignmentHandler) GetByID(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "assignment not found"})
 	}
 	// Đáp án trắc nghiệm trong starter_code chỉ dành cho chủ bài/admin và chủ/quản trị tổ chức của lớp. Bản trong DB
-	// giữ nguyên để chấm điểm; chỉ bản trả về bị gỡ.
-	if !h.canSeeAnswerKey(c, id) {
+	// giữ nguyên để chấm điểm; chỉ bản trả về bị gỡ. Sửa được bài thì sửa được cả starter_code nên thấy đáp án.
+	if !canEdit && !h.answerKeyAllowed(c, id, userID, isAdmin) {
 		assignment.StarterCode = service.RedactAnswerKey(assignment.StarterCode)
 	}
 

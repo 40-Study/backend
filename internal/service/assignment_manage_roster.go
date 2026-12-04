@@ -261,10 +261,7 @@ func (s *AssignmentManageService) Stats(ctx context.Context, assignmentID, actor
 	if err != nil {
 		return nil, err
 	}
-	canWrite, err := s.canWrite(ctx, assignmentID, actorID, isAdmin)
-	if err != nil {
-		return nil, err
-	}
+	canWrite := s.canWrite(ctx, assignmentID, actorID, isAdmin)
 	out := &dto.AssignmentStatsDTO{Assignment: dto.AssignmentStatsRef{TeacherAssignmentRef: s.assignmentRef(ctx, a, classID, now), CanWrite: canWrite},
 		StudentCount:     len(rows),
 		VerdictBreakdown: map[string]int{}, NotSubmitted: []dto.NotSubmittedStudentDTO{}, MostFailedTests: []dto.FailedTestDTO{},
