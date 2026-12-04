@@ -68,6 +68,10 @@ var platformFeeExtraSetups = map[string]any{
 	"SetupWithdrawalRoutes":           SetupWithdrawalRoutes,
 }
 
+// platformFeeDirectAppRoutes: route internal/app đăng ký thẳng trên fiberApp (không qua router.Setup*). Đối chiếu mã nguồn ở
+// TestPlatformFeeLockInventory_CoversAppRouterSetups.
+var platformFeeDirectAppRoutes = []string{"GET /api/ws"}
+
 // platformFeeAllowedWriteRoutes: route ghi mà đối tác đang khoá vẫn gọi được (nằm dưới tiền tố allow-list). Tập đóng.
 // Gồm: đóng phí (/platform-fee), admin phí sàn, đăng nhập / hồ sơ / đổi vai (/auth), thông báo.
 var platformFeeAllowedWriteRoutes = []string{
@@ -163,7 +167,10 @@ func allAppRoutes(t *testing.T) []fiber.Route {
 	for _, n := range names {
 		call(n, platformFeeExtraSetups[n])
 	}
-	app.Get("/api/ws", func(c *fiber.Ctx) error { return nil }) // app.go đăng ký thẳng
+	for _, r := range platformFeeDirectAppRoutes { // internal/app đăng ký thẳng trên fiberApp
+		method, path, _ := strings.Cut(r, " ")
+		app.Add(method, path, func(c *fiber.Ctx) error { return nil })
+	}
 	return app.GetRoutes(true)
 }
 
@@ -268,6 +275,11 @@ func TestPlatformFeeLockInventory_CoversAppRouterSetups(t *testing.T) {
 		t.Fatalf("không đọc được internal/app: %v", err)
 	}
 	re := regexp.MustCompile(`router\.(Setup[A-Za-z0-9_]+)\(`)
+	direct := regexp.MustCompile(`fiberApp\.(Get|Post|Put|Patch|Delete|All)\("(/api[^"]*)"`)
+	knownDirect := map[string]bool{}
+	for _, r := range platformFeeDirectAppRoutes {
+		knownDirect[r] = true
+	}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -280,6 +292,34 @@ func TestPlatformFeeLockInventory_CoversAppRouterSetups(t *testing.T) {
 			if m[1] != "SetupAllRoutes" && platformFeeExtraSetups[m[1]] == nil {
 				t.Errorf("%s gọi router.%s nhưng platformFeeExtraSetups chưa có: route của nó không được kiểm khoá phí sàn", filepath.Base(f), m[1])
 			}
+		}
+		for _, m := range direct.FindAllStringSubmatch(string(src), -1) {
+			key := strings.ToUpper(m[1]) + " " + m[2]
+			if m[1] == "All" || !knownDirect[key] {
+				t.Errorf("%s đăng ký thẳng %s nhưng platformFeeDirectAppRoutes chưa có: route không được kiểm khoá phí sàn", filepath.Base(f), key)
+			}
+		}
+	}
+}
+
+// Lớp khoá phải gắn (fiberApp.Use) TRƯỚC mọi route trong app.go: route đăng ký trước Use không đi qua middleware đó.
+func TestPlatformFeeLockInventory_LockMountedBeforeRoutes(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "app", "app.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := string(src)
+	lock := regexp.MustCompile(`fiberApp\.Use\(platformFee\.lockMiddleware\(`).FindStringIndex(code)
+	if lock == nil {
+		t.Fatal("app.go không còn gắn platformFee.lockMiddleware bằng fiberApp.Use")
+	}
+	routes := regexp.MustCompile(`fiberApp\.(Get|Post|Put|Patch|Delete|All|Add|Group|Route|Mount)\(|router\.Setup[A-Za-z0-9_]+\(|register[A-Za-z0-9_]*Routes\(fiberApp`).FindAllStringIndex(code, -1)
+	if len(routes) == 0 {
+		t.Fatal("không tìm thấy chỗ đăng ký route trong app.go")
+	}
+	for _, r := range routes {
+		if r[0] < lock[0] {
+			t.Errorf("app.go đăng ký route %q trước lớp khoá phí sàn", code[r[0]:r[1]])
 		}
 	}
 }
