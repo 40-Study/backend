@@ -82,11 +82,24 @@ func (e *s6OrgEnv) orgRole(org model.Organization, name string, perms ...string)
 		e.t.Fatalf("tạo role: %v", err)
 	}
 	for _, p := range perms {
+		if _, ok := e.permIDs[p]; !ok { // quyền tổ chức GD0 chưa seed sẵn trong s6AllPerms: tạo khi cần
+			perm := model.Permission{Name: p}
+			if err := e.db.Create(&perm).Error; err != nil {
+				e.t.Fatalf("tạo permission %s: %v", p, err)
+			}
+			e.permIDs[p] = perm.ID
+		}
 		if err := e.db.Create(&model.RolePermission{RoleID: r.ID, PermissionID: e.permIDs[p]}).Error; err != nil {
 			e.t.Fatalf("gán quyền %s: %v", p, err)
 		}
 	}
 	return r
+}
+
+// legacyOrgManagerPerms: quyền của một vai quản trị tổ chức tạo trước GD0 (ORG_MEMBERS_MANAGE) SAU khi backfill tương thích
+// cấp các quyền tách khỏi nó (repository.BackfillOrgRolePermissions, gd0CompatPerms). Fixture ghi thẳng DB không chạy backfill.
+func legacyOrgManagerPerms(extra ...string) []string {
+	return append(append([]string{"ORG_MEMBERS_MANAGE"}, gd0CompatPerms...), extra...)
 }
 
 func (e *s6OrgEnv) grant(user model.User, org model.Organization, role model.Role) {

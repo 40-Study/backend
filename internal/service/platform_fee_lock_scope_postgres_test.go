@@ -83,7 +83,7 @@ func TestPlatformFee_LockedClassManageBlockedRegardlessOfTokenContext(t *testing
 	if err := ensureClassManage(ctx, classRepo, courseRepo, o.teacher.ID, o.class.ID, false); err != nil {
 		t.Fatalf("còn hạn: giảng viên lớp quản lý được: %v", err)
 	}
-	if ok, err := classAccessAsAdmin(ctx, classRepo, authz, ownerUser.ID, o.class.ID, false); err != nil || !ok {
+	if ok, err := classAccessAsAdmin(ctx, classRepo, authz, ownerUser.ID, o.class.ID, false, orgClassWritePerms); err != nil || !ok {
 		t.Fatalf("còn hạn: chủ trung tâm quản lý được lớp: %v %v", ok, err)
 	}
 	if err := live.canManageSession(ctx, o.teacher.ID, false, session); err != nil {
@@ -97,7 +97,7 @@ func TestPlatformFee_LockedClassManageBlockedRegardlessOfTokenContext(t *testing
 	if err := ensureClassManageWrite(ctx, classRepo, courseRepo, authz, ownerUser.ID, o.class.ID, false); !errors.Is(err, ErrPartnerFeeExpiredManage) {
 		t.Fatalf("hết hạn: chủ trung tâm (bất kể vai / tổ chức đang chọn) phải bị chặn ghi: err=%v", err)
 	}
-	if ok, _ := classAccessAsAdmin(ctx, classRepo, authz, ownerUser.ID, o.class.ID, false); ok {
+	if ok, _ := classAccessAsAdmin(ctx, classRepo, authz, ownerUser.ID, o.class.ID, false, orgClassWritePerms); ok {
 		t.Fatal("hết hạn: chủ trung tâm không còn được nâng quyền trên lớp")
 	}
 	if err := live.canManageSession(ctx, o.teacher.ID, false, session); !errors.Is(err, ErrPartnerFeeExpiredManage) {

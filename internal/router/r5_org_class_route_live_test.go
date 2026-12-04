@@ -38,6 +38,7 @@ type r5RouteEnv struct {
 	orgA, orgB                   model.Organization
 	classA, classB, personal     model.Class
 	ownerATok, ownerBTok, stuTok string
+	membersOnlyTok, viewerTok    string
 	ownerAID, studentID          uuid.UUID
 	holderRole                   model.Role
 }
@@ -60,6 +61,12 @@ func newR5RouteEnv(t *testing.T) *r5RouteEnv {
 	must(db.Create(&perm).Error)
 	roleP := model.Permission{Name: "ORG_ROLES_MANAGE"}
 	must(db.Create(&roleP).Error)
+	// GD0 B0b: lớp của tổ chức đi theo ORG_CLASSES_*; chủ tổ chức có đủ (như sau backfill), không còn nhờ ORG_MEMBERS_MANAGE.
+	classView, classManage := model.Permission{Name: "ORG_CLASSES_VIEW"}, model.Permission{Name: "ORG_CLASSES_MANAGE"}
+	must(db.Create(&classView).Error)
+	must(db.Create(&classManage).Error)
+	scheduleManage := model.Permission{Name: "ORG_SCHEDULE_MANAGE"}
+	must(db.Create(&scheduleManage).Error)
 
 	e.orgA = model.Organization{Name: "R5 org A " + uuid.NewString()[:6]}
 	e.orgB = model.Organization{Name: "R5 org B " + uuid.NewString()[:6]}
@@ -81,8 +88,8 @@ func newR5RouteEnv(t *testing.T) *r5RouteEnv {
 	}
 	ownerA, ownerB, student, teacher := mkUser("ownera"), mkUser("ownerb"), mkUser("student"), mkUser("teacher")
 	e.ownerAID, e.studentID = ownerA.ID, student.ID
-	must(db.Create(&model.UserOrganizationRole{UserID: ownerA.ID, RoleID: mkRole(e.orgA, "ORG_OWNER", perm, roleP).ID, OrganizationID: e.orgA.ID, Status: model.UserOrgRoleStatusActive}).Error)
-	must(db.Create(&model.UserOrganizationRole{UserID: ownerB.ID, RoleID: mkRole(e.orgB, "ORG_OWNER", perm, roleP).ID, OrganizationID: e.orgB.ID, Status: model.UserOrgRoleStatusActive}).Error)
+	must(db.Create(&model.UserOrganizationRole{UserID: ownerA.ID, RoleID: mkRole(e.orgA, "ORG_OWNER", perm, roleP, classView, classManage, scheduleManage).ID, OrganizationID: e.orgA.ID, Status: model.UserOrgRoleStatusActive}).Error)
+	must(db.Create(&model.UserOrganizationRole{UserID: ownerB.ID, RoleID: mkRole(e.orgB, "ORG_OWNER", perm, roleP, classView, classManage, scheduleManage).ID, OrganizationID: e.orgB.ID, Status: model.UserOrgRoleStatusActive}).Error)
 	e.holderRole = mkRole(e.orgA, "TRO_GIANG")
 	must(db.Create(&model.UserOrganizationRole{UserID: teacher.ID, RoleID: e.holderRole.ID, OrganizationID: e.orgA.ID, Status: model.UserOrgRoleStatusActive}).Error)
 
@@ -118,6 +125,13 @@ func newR5RouteEnv(t *testing.T) *r5RouteEnv {
 	e.ownerATok = token(ownerA, "ORG_OWNER", &e.orgA.ID)
 	e.ownerBTok = token(ownerB, "ORG_OWNER", &e.orgB.ID)
 	e.stuTok = token(student, "STUDENT", nil)
+	// GD0 B0b: vai chỉ quản lý thành viên (ORG_MEMBERS_MANAGE, tạo sau GD0) không còn xem lớp; vai chỉ ORG_CLASSES_VIEW xem được.
+	membersOnly, viewer := mkUser("membersonly"), mkUser("viewer")
+	membersRole, viewerRole := mkRole(e.orgA, "QL_THANH_VIEN", perm), mkRole(e.orgA, "XEM_LOP", classView)
+	must(db.Create(&model.UserOrganizationRole{UserID: membersOnly.ID, RoleID: membersRole.ID, OrganizationID: e.orgA.ID, Status: model.UserOrgRoleStatusActive}).Error)
+	must(db.Create(&model.UserOrganizationRole{UserID: viewer.ID, RoleID: viewerRole.ID, OrganizationID: e.orgA.ID, Status: model.UserOrgRoleStatusActive}).Error)
+	e.membersOnlyTok = token(membersOnly, membersRole.Name, &e.orgA.ID)
+	e.viewerTok = token(viewer, viewerRole.Name, &e.orgA.ID)
 	return e
 }
 
@@ -151,6 +165,18 @@ func TestR5_OrgClassRoutes_ChuToChucQuanLyLopCuaToChuc(t *testing.T) {
 		}
 		if status, raw := e.do(t, e.stuTok, "GET", "/api/organizations/"+e.orgA.ID.String()+"/classes", ""); status != fiber.StatusForbidden {
 			t.Errorf("học viên xem lớp tổ chức: %d %s, muốn 403", status, raw)
+		}
+		if status, raw := e.do(t, e.membersOnlyTok, "GET", "/api/organizations/"+e.orgA.ID.String()+"/classes", ""); status != fiber.StatusForbidden {
+			t.Errorf("vai chỉ ORG_MEMBERS_MANAGE xem lớp tổ chức: %d %s, muốn 403", status, raw)
+		}
+		if status, raw := e.do(t, e.viewerTok, "GET", "/api/organizations/"+e.orgA.ID.String()+"/classes", ""); status != fiber.StatusOK || !strings.Contains(raw, e.classA.ID.String()) {
+			t.Errorf("vai ORG_CLASSES_VIEW xem lớp tổ chức: %d %s, muốn 200", status, raw)
+		}
+		if status, raw := e.do(t, e.viewerTok, "GET", "/api/classes/"+e.classA.ID.String(), ""); status != fiber.StatusOK || strings.Contains(raw, `"can_manage":true`) {
+			t.Errorf("vai ORG_CLASSES_VIEW xem chi tiết lớp: %d %s, muốn 200 can_manage=false", status, raw)
+		}
+		if status, raw := e.do(t, e.membersOnlyTok, "GET", "/api/classes/"+e.classA.ID.String(), ""); status != fiber.StatusNotFound {
+			t.Errorf("vai chỉ ORG_MEMBERS_MANAGE xem chi tiết lớp: %d %s, muốn 404", status, raw)
 		}
 	})
 

@@ -25,7 +25,6 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"study.com/v1/data"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -59,10 +58,10 @@ func newGradeOrgEnv(t *testing.T) *gradeOrgEnv {
 	// Instructor chủ khoá là thành viên active của tổ chức A (vai không mang quyền nào). Việc là thành viên KHÔNG
 	// kéo lớp của họ vào phạm vi tổ chức: chỉ lớp có classes.organization_id = A mới thuộc quyền chủ tổ chức A.
 	e.grant(e.instructor, e.orgA, e.orgRole(e.orgA, "GIANG_VIEN"))
-	e.grant(e.ownerA, e.orgA, e.orgRole(e.orgA, "ORG_OWNER", "ORG_MEMBERS_MANAGE", "ORG_ROLES_MANAGE"))
+	e.grant(e.ownerA, e.orgA, e.orgRole(e.orgA, "ORG_OWNER", legacyOrgManagerPerms("ORG_ROLES_MANAGE")...))
 	e.grant(e.memberA, e.orgA, e.orgRole(e.orgA, "THANH_VIEN"))
-	e.grant(e.ownerB, e.orgB, e.orgRole(e.orgB, "ORG_OWNER", "ORG_MEMBERS_MANAGE"))
-	e.grant(e.revokedOwnerA, e.orgA, e.orgRole(e.orgA, "ORG_OWNER", "ORG_MEMBERS_MANAGE"))
+	e.grant(e.ownerB, e.orgB, e.orgRole(e.orgB, "ORG_OWNER", legacyOrgManagerPerms()...))
+	e.grant(e.revokedOwnerA, e.orgA, e.orgRole(e.orgA, "ORG_OWNER", legacyOrgManagerPerms()...))
 	if err := e.db.Model(&model.UserOrganizationRole{}).Where("user_id = ?", e.revokedOwnerA.ID).
 		Update("status", model.UserOrgRoleStatusInactive).Error; err != nil {
 		t.Fatal(err)
@@ -356,14 +355,6 @@ func TestL2_ClassLane_Postgres(t *testing.T) {
 			}
 		}
 	})
-}
-
-// Quyền dùng để xác định "chủ/quản trị tổ chức" phải thuộc phạm vi tổ chức, nếu không bộ lọc S6 ở
-// PermissionChecker sẽ loại nó khỏi org role và chủ tổ chức mất quyền chấm một cách im lặng.
-func TestL2_OrgClassManagePermission_ThuocPhamViToChuc(t *testing.T) {
-	if !data.IsOrgPermission(orgClassManagePermission) {
-		t.Fatalf("%s không nằm trong data/permissions/org_owner_permissions.json", orgClassManagePermission)
-	}
 }
 
 // Khoá `leaderboard_visibility` (tên web dùng trước đây) không phải field của backend: nó không được ghi vào

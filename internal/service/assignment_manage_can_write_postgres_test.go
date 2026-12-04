@@ -20,9 +20,10 @@ func TestAssignmentManageStats_CanWrite(t *testing.T) {
 	orgA := orgOwnerOf(t, e, orgOwner)
 	e.f.db.Model(&model.Class{}).Where("id = ?", e.class.ID).Update("organization_id", orgA)
 	classRepo, courseRepo := repository.NewClassRepository(e.f.db), repository.NewCourseRepository(e.f.db)
-	// orgAdmin quản trị tổ chức A (đọc được) nhưng không có vai ORG_OWNER.
+	// orgAdmin xem được lớp của tổ chức A (ORG_CLASSES_VIEW, đọc được bài) nhưng không có ORG_ASSIGNMENTS_MANAGE.
 	e.assignments.SetOrgAccess(NewClassOrgAccess(classRepo, courseRepo,
-		manageOrgAuthz{managers: map[uuid.UUID]uuid.UUID{orgOwner.ID: orgA, orgAdmin.ID: orgA}}))
+		manageOrgAuthz{managers: map[uuid.UUID]uuid.UUID{orgOwner.ID: orgA, orgAdmin.ID: orgA},
+			perms: map[uuid.UUID][]string{orgAdmin.ID: {"ORG_CLASSES_VIEW"}}}))
 
 	a := e.assignment(t, model.Assignment{Title: "CW", IsPublished: true, EndTime: tptr(time.Now().Add(-time.Hour))})
 
@@ -33,7 +34,7 @@ func TestAssignmentManageStats_CanWrite(t *testing.T) {
 	}{
 		{"giảng viên quản lý bài", e.owner.ID, true},
 		{"chủ tổ chức", orgOwner.ID, true},
-		{"quản trị tổ chức không phải chủ", orgAdmin.ID, false},
+		{"chỉ xem lớp tổ chức (không có ORG_ASSIGNMENTS_MANAGE)", orgAdmin.ID, false},
 	} {
 		stats, err := e.svc.Stats(ctx, a.ID, tc.user, false)
 		if err != nil {

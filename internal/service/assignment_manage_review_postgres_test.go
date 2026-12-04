@@ -5,7 +5,6 @@ package service
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -17,15 +16,16 @@ import (
 	"study.com/v1/internal/repository"
 )
 
-// orgOwnerOf tạo tổ chức (có vai ORG_OWNER) với owner là chủ, trả id tổ chức.
+// orgOwnerOf tạo tổ chức có vai ORG_OWNER (đủ quyền tổ chức như sau backfill GD0) với owner là chủ, trả id tổ chức. Gắn bộ kiểm
+// quyền tổ chức thật (PermissionChecker) cho bài tập: từ GD0 B0b quyền ghi bài của tổ chức đi theo ORG_ASSIGNMENTS_MANAGE qua
+// org_access.go, không theo tên vai bằng SQL riêng. Test cần authorizer giả thì SetOrgAccess lại sau khi gọi hàm này.
 func orgOwnerOf(t *testing.T, e *manageEnv, owner model.User) uuid.UUID {
 	t.Helper()
-	org := model.Organization{Name: "QA org " + uuid.NewString()[:8], Status: "active"}
-	mustCreate(t, e.f.db, &org)
-	role := model.Role{Name: "ORG_OWNER", OrganizationID: &org.ID, Status: model.RoleStatusActive,
-		Description: sql.NullString{String: "chủ", Valid: true}}
-	mustCreate(t, e.f.db, &role)
-	mustCreate(t, e.f.db, &model.UserOrganizationRole{UserID: owner.ID, RoleID: role.ID, OrganizationID: org.ID, Status: model.UserOrgRoleStatusActive})
+	fx := newOrgPermFx(t, e.f.db)
+	org := fx.org("QA org")
+	fx.owner(owner, org)
+	classRepo, courseRepo := repository.NewClassRepository(e.f.db), repository.NewCourseRepository(e.f.db)
+	e.assignments.SetOrgAccess(NewClassOrgAccess(classRepo, courseRepo, fx.checker))
 	return org.ID
 }
 

@@ -39,13 +39,29 @@ func (g manageLockGate) OwnerLocked(_ context.Context, ownerType string, id uuid
 	return ownerType == model.PlatformFeeTargetOrg && g.orgs[id], nil
 }
 
-// manageOrgAuthz: managers[user] = tổ chức user quản trị lớp (đủ cho CanSeeAnswerKey qua vai tổ chức).
-type manageOrgAuthz struct{ managers map[uuid.UUID]uuid.UUID }
+// manageOrgAuthz: managers[user] = tổ chức user có vai trong đó. perms[user] (tuỳ chọn) = các quyền tổ chức user có ở đó;
+// user không có trong perms thì có mọi quyền (như ORG_OWNER).
+type manageOrgAuthz struct {
+	managers map[uuid.UUID]uuid.UUID
+	perms    map[uuid.UUID][]string
+}
 
 func (a manageOrgAuthz) IsSystemAdmin(context.Context, uuid.UUID) (bool, error) { return false, nil }
-func (a manageOrgAuthz) HasOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, _ string) (bool, error) {
+func (a manageOrgAuthz) HasOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, perm string) (bool, error) {
 	org, ok := a.managers[userID]
-	return ok && org == orgID, nil
+	if !ok || org != orgID {
+		return false, nil
+	}
+	granted, limited := a.perms[userID]
+	if !limited {
+		return true, nil
+	}
+	for _, p := range granted {
+		if p == perm {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func TestAssignmentManagePartnerLock_OrgOwnerPaths(t *testing.T) {
