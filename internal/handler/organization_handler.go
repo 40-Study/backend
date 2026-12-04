@@ -44,6 +44,7 @@ func (h *OrganizationHandler) CreateOrganization(c *fiber.Ctx) error {
 	req.Description = strings.TrimSpace(req.Description)
 	if errs := utils.ValidateStruct(req); len(errs) > 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"code":    "ERR_VALIDATION",
 			"message": "Validation failed",
 			"errors":  errs,
 		})
@@ -153,6 +154,7 @@ func (h *OrganizationHandler) UpdateOrganization(c *fiber.Ctx) error {
 	}
 	if errs := utils.ValidateStruct(req); len(errs) > 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"code":    "ERR_VALIDATION",
 			"message": "Validation failed",
 			"errors":  errs,
 		})
@@ -223,7 +225,7 @@ func (h *OrganizationHandler) GetOrganizationProfile(c *fiber.Ctx) error {
 	if err != nil {
 		return invalidIDResponse(c, "Mã tổ chức không hợp lệ")
 	}
-	profile, err := h.service.GetOrganizationProfile(c.Context(), id)
+	profile, err := h.service.GetOrganizationProfile(c.UserContext(), id)
 	if handled, sendErr := respondIfKnownError(c, err); handled {
 		return sendErr
 	}

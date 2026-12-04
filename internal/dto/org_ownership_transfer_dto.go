@@ -12,6 +12,9 @@ const (
 type OrgOwnershipTransferRequestDTO struct {
 	TargetUserID string `json:"target_user_id" validate:"required,uuid"`
 	KeepAs       string `json:"keep_as" validate:"required,oneof=ORG_ADMIN none"`
+	// Password (review M2): mật khẩu của người chuyển; bắt buộc khi tài khoản có mật khẩu (tài khoản chỉ đăng nhập
+	// Google/Facebook bỏ trống). Không bao giờ ghi log/nhật ký.
+	Password string `json:"password" validate:"omitempty,max=128"`
 }
 
 // OrgOwnershipTransferAcceptDTO: POST /organizations/:id/ownership-transfer/accept.

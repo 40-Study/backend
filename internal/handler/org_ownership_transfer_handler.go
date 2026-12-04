@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 
@@ -9,14 +10,16 @@ import (
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/middleware"
+	"study.com/v1/internal/model"
+	"study.com/v1/internal/service"
 	"study.com/v1/internal/utils"
 )
 
 // OrgOwnershipTransferService: phần của service.OrgOwnershipTransferService mà handler cần.
 type OrgOwnershipTransferService interface {
-	Request(ctx context.Context, orgID, initiatorID, targetID uuid.UUID, keepAs string) (*dto.OrgOwnershipTransferDTO, error)
+	Request(ctx context.Context, orgID, initiatorID, targetID uuid.UUID, keepAs, password string) (*dto.OrgOwnershipTransferDTO, error)
 	Get(ctx context.Context, orgID, callerID uuid.UUID) (*dto.OrgOwnershipTransferDTO, error)
-	Cancel(ctx context.Context, orgID, callerID uuid.UUID) (*dto.OrgOwnershipTransferDTO, error)
+	Cancel(ctx context.Context, orgID, callerID uuid.UUID) (out *dto.OrgOwnershipTransferDTO, declined bool, err error)
 	Accept(ctx context.Context, orgID, callerID uuid.UUID, otp string) (*dto.OrgOwnershipTransferDTO, error)
 }
 
@@ -83,7 +86,7 @@ func (h *OrgOwnershipTransferHandler) Request(c *fiber.Ctx) error {
 		return transferValidationFailed(c, errs)
 	}
 	targetID, _ := uuid.Parse(req.TargetUserID)
-	out, err := h.svc.Request(c.UserContext(), orgID, userID, targetID, req.KeepAs)
+	out, err := h.svc.Request(c.UserContext(), orgID, userID, targetID, req.KeepAs, req.Password)
 	if err != nil {
 		return transferServiceError(c, err)
 	}
@@ -107,18 +110,22 @@ func (h *OrgOwnershipTransferHandler) Get(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"data": out})
 }
 
-// Cancel: DELETE /organizations/:id/ownership-transfer (chủ tổ chức).
+// Cancel: DELETE /organizations/:id/ownership-transfer (chủ tổ chức huỷ, hoặc người nhận từ chối).
 func (h *OrgOwnershipTransferHandler) Cancel(c *fiber.Ctx) error {
 	userID, orgID, ok, err := transferContext(c)
 	if !ok {
 		return err
 	}
-	out, err := h.svc.Cancel(c.UserContext(), orgID, userID)
+	out, declined, err := h.svc.Cancel(c.UserContext(), orgID, userID)
 	if err != nil {
 		return transferServiceError(c, err)
 	}
 	auditTransfer(c, orgID, out)
-	return c.JSON(fiber.Map{"message": "Đã huỷ yêu cầu chuyển quyền sở hữu."})
+	if declined {
+		middleware.SetAuditAction(c, model.AuditActionOrganizationOwnershipTransferDecline)
+		return c.JSON(fiber.Map{"message": "Đã từ chối nhận quyền sở hữu tổ chức.", "declined": true})
+	}
+	return c.JSON(fiber.Map{"message": "Đã huỷ yêu cầu chuyển quyền sở hữu.", "declined": false})
 }
 
 // Accept: POST /organizations/:id/ownership-transfer/accept {otp} (người nhận).
@@ -137,6 +144,13 @@ func (h *OrgOwnershipTransferHandler) Accept(c *fiber.Ctx) error {
 	}
 	out, err := h.svc.Accept(c.UserContext(), orgID, userID, req.OTP)
 	if err != nil {
+		// Review L6: lần nhập mã sai / hết lượt cũng ghi nhật ký tổ chức (người gọi chắc chắn là người nhận của yêu cầu
+		// trong tổ chức này: người khác nhận 404 trước bước so mã). Không ghi mã.
+		if result := failedAcceptResult(err); result != "" {
+			middleware.SetAuditRecordOnFailure(c)
+			middleware.SetAuditOrganization(c, orgID)
+			middleware.SetAuditMeta(c, map[string]any{"result": result, "target_user_id": userID.String()})
+		}
 		return transferServiceError(c, err)
 	}
 	auditTransfer(c, orgID, out)
@@ -144,4 +158,15 @@ func (h *OrgOwnershipTransferHandler) Accept(c *fiber.Ctx) error {
 		"message": "Bạn đã trở thành chủ tổ chức. Phiên đăng nhập sẽ được làm mới để cập nhật quyền.",
 		"data":    out,
 	})
+}
+
+// failedAcceptResult: kết quả ghi vào nhật ký cho lần nhận thất bại do mã ("" = không ghi).
+func failedAcceptResult(err error) string {
+	switch {
+	case errors.Is(err, service.ErrDeleteOTPInvalid):
+		return "invalid_otp"
+	case errors.Is(err, service.ErrDeleteOTPTooManyTries):
+		return "too_many_attempts"
+	}
+	return ""
 }

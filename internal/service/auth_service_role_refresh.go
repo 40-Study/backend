@@ -10,6 +10,7 @@ import (
 	"study.com/v1/internal/constants"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
 	"study.com/v1/internal/utils"
 )
 
@@ -70,11 +71,16 @@ func (s *AuthService) isRoleChangeRefresh(ctx context.Context, userID uuid.UUID,
 //   - Vai đang chọn là STUDENT/TEACHER_APPLICANT mà user nay giữ TEACHER: chuyển sang TEACHER. Trước khi quyền tính
 //     theo active_role, phiên học viên vừa được duyệt dùng ngay được quyền giáo viên (quyền gộp mọi vai); giữ trải
 //     nghiệm "duyệt xong là vào khu giáo viên" mà không bắt người dùng tự đổi vai.
+//   - Token ORG_OWNER mà user không còn là chủ tổ chức đó (vừa chuyển quyền sở hữu, GD0 B0d): rơi về ORG_ADMIN cùng tổ
+//     chức nếu đang giữ (keep_as = ORG_ADMIN), không thì về vai vào cửa (determineEntryContext, bỏ active_org) — để chủ cũ
+//     làm mới token được thay vì bị bắt đăng nhập lại.
 //   - Còn lại: giữ vai cũ nếu còn giữ; không thì vai ưu tiên cao nhất đang có (determineEntryContext).
-func (s *AuthService) resolveActiveRoleAfterRoleChange(ctx context.Context, claims *utils.Claims) (string, error) {
+//
+// Trả về vai và active_org cho token mới (nil khi rời ngữ cảnh tổ chức).
+func (s *AuthService) resolveActiveRoleAfterRoleChange(ctx context.Context, claims *utils.Claims) (string, *uuid.UUID, error) {
 	roles, err := s.GetMySystemRoles(ctx, claims.UserID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	holds := func(name string) bool {
 		for _, r := range roles {
@@ -84,42 +90,57 @@ func (s *AuthService) resolveActiveRoleAfterRoleChange(ctx context.Context, clai
 		}
 		return false
 	}
+	entryRole := func() (string, *uuid.UUID, error) {
+		entry := s.determineEntryContext(roles)
+		if entry == nil || entry.PrimaryRole == "" {
+			return "", nil, errors.New("no active role left - please login again")
+		}
+		return entry.PrimaryRole, nil, nil
+	}
 	if claims.ActiveOrgID != nil {
 		if holds(claims.ActiveRole) {
-			return claims.ActiveRole, nil
+			return claims.ActiveRole, claims.ActiveOrgID, nil
 		}
 		orgRoles, err := s.userOrgRoleRepo.FindByUserAndOrganization(ctx, claims.UserID, *claims.ActiveOrgID, model.UserOrgRoleStatusActive)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		for _, uor := range orgRoles {
-			if uor.Role != nil && uor.Role.Status == model.RoleStatusActive && uor.Role.Name == claims.ActiveRole {
-				return claims.ActiveRole, nil
+		holdsOrg := func(name string) bool {
+			for _, uor := range orgRoles {
+				if uor.Role != nil && uor.Role.Status == model.RoleStatusActive && uor.Role.Name == name {
+					return true
+				}
 			}
+			return false
 		}
-		return "", errors.New("active role no longer held - please login again")
+		if holdsOrg(claims.ActiveRole) {
+			return claims.ActiveRole, claims.ActiveOrgID, nil
+		}
+		if claims.ActiveRole == repository.OrgOwnerRoleName {
+			if holdsOrg(repository.OrgAdminRoleName) {
+				return repository.OrgAdminRoleName, claims.ActiveOrgID, nil
+			}
+			return entryRole()
+		}
+		return "", nil, errors.New("active role no longer held - please login again")
 	}
 	if (claims.ActiveRole == "STUDENT" || claims.ActiveRole == "TEACHER_APPLICANT") && holds("TEACHER") {
-		return "TEACHER", nil
+		return "TEACHER", nil, nil
 	}
 	if holds(claims.ActiveRole) {
-		return claims.ActiveRole, nil
+		return claims.ActiveRole, nil, nil
 	}
-	entry := s.determineEntryContext(roles)
-	if entry == nil || entry.PrimaryRole == "" {
-		return "", errors.New("no active role left - please login again")
-	}
-	return entry.PrimaryRole, nil
+	return entryRole()
 }
 
 // refreshTokensAfterRoleChange sinh cặp token mới (version hiện tại, active_role đã tính lại) —
 // phần còn lại của RefreshToken (lưu refresh token vào Redis) dùng chung đường cũ.
 func (s *AuthService) refreshTokensAfterRoleChange(ctx context.Context, claims *utils.Claims, currentVersion int64) (*dto.RefreshTokenResponseDto, error) {
-	activeRole, err := s.resolveActiveRoleAfterRoleChange(ctx, claims)
+	activeRole, activeOrgID, err := s.resolveActiveRoleAfterRoleChange(ctx, claims)
 	if err != nil {
 		return nil, err
 	}
-	access, refresh, err := utils.GenerateTokens(s.cfg, claims.UserID, claims.DeviceID, activeRole, claims.ActiveOrgID, currentVersion)
+	access, refresh, err := utils.GenerateTokens(s.cfg, claims.UserID, claims.DeviceID, activeRole, activeOrgID, currentVersion)
 	if err != nil {
 		return nil, err
 	}

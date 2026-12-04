@@ -145,6 +145,17 @@ func (s *AuditLogService) ListForOrganization(ctx context.Context, orgID uuid.UU
 			return dto.NewAuditLogListDTO(nil, 0, f.Page, f.PageSize), nil
 		}
 	}
+	// Review L7: tương tự cho target_id khi đích là người dùng (target_type = "user", hoặc bỏ trống mà id là một tài khoản):
+	// người ngoài tổ chức -> rỗng. Đích khác (vai trò, tổ chức...) lọc như cũ.
+	if targetID, perr := uuid.Parse(f.TargetID); perr == nil && (f.TargetType == "user" || f.TargetType == "") {
+		outsider, err := s.isOutsiderUser(ctx, orgID, targetID, f.TargetType == "user")
+		if err != nil {
+			return dto.AuditLogListDTO{}, err
+		}
+		if outsider {
+			return dto.NewAuditLogListDTO(nil, 0, f.Page, f.PageSize), nil
+		}
+	}
 	out, err := s.list(ctx, f)
 	if err != nil {
 		return out, err
@@ -153,6 +164,26 @@ func (s *AuditLogService) ListForOrganization(ctx context.Context, orgID uuid.UU
 		return dto.AuditLogListDTO{}, err
 	}
 	return out, nil
+}
+
+// isOutsiderUser: id là tài khoản người dùng ngoài tổ chức. knownUser=false thì chỉ coi là người dùng khi id có trong bảng
+// users (target_id bỏ trống target_type có thể là id vai trò/tổ chức).
+func (s *AuditLogService) isOutsiderUser(ctx context.Context, orgID, id uuid.UUID, knownUser bool) (bool, error) {
+	members, err := s.repo.OrgMemberIDs(ctx, orgID, []uuid.UUID{id})
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(members, id) {
+		return false, nil
+	}
+	if knownUser {
+		return true, nil
+	}
+	name, err := s.repo.TargetName(ctx, "user", id)
+	if err != nil {
+		return false, err
+	}
+	return name != "", nil
 }
 
 // auditOutsiderActorName: tên hiển thị thay cho người thực hiện không thuộc tổ chức (thường là quản trị hệ thống).

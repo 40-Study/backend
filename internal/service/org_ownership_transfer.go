@@ -1,9 +1,10 @@
 package service
 
 // Chuyển quyền sở hữu tổ chức (GD0 B0d). Chủ tổ chức (vai tên ORG_OWNER, không phải quyền: ORG_ADMIN có đủ 30 quyền tổ chức
-// nhưng không chuyển được) tạo yêu cầu cho một thành viên đang hoạt động, đã xác minh email; người nhận xác nhận bằng OTP
-// gửi tới email của họ. Yêu cầu nằm ở Redis (mỗi tổ chức một yêu cầu, yêu cầu mới ghi đè), chỉ lưu hash của OTP. Bước
-// chuyển chạy trong một transaction giữ khoá dòng chủ tổ chức (repository.TransferOrgOwnership).
+// nhưng không chuyển được) tạo yêu cầu cho một thành viên đang hoạt động, đã xác minh email, xác nhận lại bằng mật khẩu của
+// mình (tài khoản có mật khẩu); người nhận xác nhận bằng OTP gửi tới email của họ. Yêu cầu nằm ở Redis (mỗi tổ chức một yêu
+// cầu, yêu cầu mới ghi đè), chỉ lưu hash của OTP. Mọi chủ tổ chức nhận email báo khi có yêu cầu và khi đã chuyển. Bước chuyển
+// chạy trong một transaction giữ khoá dòng users + dòng chủ tổ chức (repository.TransferOrgOwnership).
 
 import (
 	"context"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/crypto/bcrypt"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/constants"
@@ -52,6 +54,14 @@ var (
 		"Yêu cầu chuyển quyền sở hữu không còn hợp lệ (người chuyển không còn là chủ, hoặc người nhận không còn trong tổ chức). Hãy tạo yêu cầu mới.")
 	ErrOwnershipTransferInvalidKeepAs = apperr.BadRequestCode("ERR_VALIDATION",
 		"keep_as phải là ORG_ADMIN hoặc none.")
+	// ErrOwnershipTransferRoleMissing (review L5): tổ chức thiếu vai mặc định cần cho bước chuyển (ORG_OWNER, hoặc ORG_ADMIN
+	// khi keep_as = ORG_ADMIN). Chặn ngay khi tạo yêu cầu thay vì để người nhận nhập mã rồi mới lỗi.
+	ErrOwnershipTransferRoleMissing = apperr.ConflictCode("ORG_DEFAULT_ROLE_MISSING",
+		"Tổ chức đang thiếu vai mặc định cần cho việc chuyển quyền sở hữu. Vui lòng liên hệ quản trị hệ thống.")
+	// Review M2: xác nhận lại bằng mật khẩu của người chuyển (cùng mã với xoá tài khoản).
+	ErrOwnershipTransferPasswordRequired = apperr.BadRequestCode("ERR_PASSWORD_REQUIRED",
+		"Vui lòng nhập mật khẩu của bạn để xác nhận chuyển quyền sở hữu.")
+	ErrOwnershipTransferInvalidPassword = apperr.BadRequestCode("ERR_INVALID_PASSWORD", "Mật khẩu không đúng.")
 )
 
 // OrgFeeLockChecker: phần của PlatformFeeLock mà chuyển quyền cần (tổ chức đang hết hạn phí sàn).
@@ -62,6 +72,8 @@ type OrgFeeLockChecker interface {
 // OrgOwnershipStore: phần của UserOrganizationRoleRepository mà chuyển quyền cần.
 type OrgOwnershipStore interface {
 	IsActiveOrgOwner(ctx context.Context, orgID, userID uuid.UUID) (bool, error)
+	ActiveOrgOwnerIDs(ctx context.Context, orgID uuid.UUID) ([]uuid.UUID, error)
+	OrgDefaultRoleExists(ctx context.Context, orgID uuid.UUID, name string) (bool, error)
 	OwnershipTransferTargetStatus(ctx context.Context, orgID, userID uuid.UUID) (repository.OwnershipTransferTarget, error)
 	TransferOrgOwnership(ctx context.Context, orgID, fromUserID, toUserID uuid.UUID, keepAsAdmin bool) error
 }
@@ -84,6 +96,12 @@ type orgOwnerTransfer struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// OwnershipTransferNotice: email báo cho một chủ tổ chức (không có OTP). Accepted=false: có yêu cầu; true: đã chuyển.
+type OwnershipTransferNotice struct {
+	To, OrgName, FromName, ToName string
+	Accepted                      bool
+}
+
 type OrgOwnershipTransferService struct {
 	store       OrgOwnershipStore
 	orgs        orgReader
@@ -91,25 +109,63 @@ type OrgOwnershipTransferService struct {
 	redis       *redis.Client
 	feeLock     OrgFeeLockChecker
 	roleChanged RoleChangeNotifier
-	// sendOTP gửi mã tới người nhận (chạy trong SafeGo). Test thay để bắt mã.
-	sendOTP func(to, orgName, fromName, otp string) error
-	now     func() time.Time
+	// sendOTP gửi mã tới người nhận, sendNotice báo cho các chủ tổ chức (đều chạy trong SafeGo). Test thay để bắt.
+	sendOTP    func(orgID uuid.UUID, to, orgName, fromName, otp string) error
+	sendNotice func(n OwnershipTransferNotice) error
+	now        func() time.Time
 }
 
 func NewOrgOwnershipTransferService(store OrgOwnershipStore, orgs orgReader, users userReader, rdb *redis.Client,
 	feeLock OrgFeeLockChecker, roleChanged RoleChangeNotifier, cfg *config.Config) *OrgOwnershipTransferService {
 	return &OrgOwnershipTransferService{
 		store: store, orgs: orgs, users: users, redis: rdb, feeLock: feeLock, roleChanged: roleChanged,
-		sendOTP: func(to, orgName, fromName, otp string) error {
-			return utils.SendOrgOwnerTransferOTP(cfg, to, orgName, fromName, otp, int(orgOwnerTransferTTL/time.Minute))
+		sendOTP: func(orgID uuid.UUID, to, orgName, fromName, otp string) error {
+			frontendURL := ""
+			if cfg != nil {
+				frontendURL = cfg.FrontendURL
+			}
+			acceptURL := utils.OrgOwnerTransferAcceptURL(frontendURL, orgID)
+			return utils.SendOrgOwnerTransferOTP(cfg, to, orgName, fromName, otp, acceptURL, int(orgOwnerTransferTTL/time.Minute))
+		},
+		sendNotice: func(n OwnershipTransferNotice) error {
+			return utils.SendOrgOwnerTransferNotice(cfg, n.To, n.OrgName, n.FromName, n.ToName, n.Accepted)
 		},
 		now: time.Now,
 	}
 }
 
 // SetOTPSender thay hàm gửi mã (test).
-func (s *OrgOwnershipTransferService) SetOTPSender(f func(to, orgName, fromName, otp string) error) {
+func (s *OrgOwnershipTransferService) SetOTPSender(f func(orgID uuid.UUID, to, orgName, fromName, otp string) error) {
 	s.sendOTP = f
+}
+
+// SetNoticeSender thay hàm gửi email báo cho chủ tổ chức (test).
+func (s *OrgOwnershipTransferService) SetNoticeSender(f func(n OwnershipTransferNotice) error) {
+	s.sendNotice = f
+}
+
+// Lua (review L1/L2/L3): mọi thao tác xoá/đếm trên yêu cầu là nguyên tử và chỉ tác động khi yêu cầu vẫn là bản đã đọc, để
+// một yêu cầu mới ghi đè giữa chừng không bị xoá nhầm (kể cả bộ đếm lần sai của nó).
+var (
+	// KEYS[1]=yêu cầu, KEYS[2]=bộ đếm; ARGV[1]=giá trị đã đọc. Xoá cả hai khi yêu cầu còn đúng giá trị đó; trả 1/0.
+	transferDeleteIfSame = redis.NewScript(`if redis.call('GET', KEYS[1]) == ARGV[1] then
+redis.call('DEL', KEYS[1]) redis.call('DEL', KEYS[2]) return 1 end return 0`)
+	// KEYS[1]=bộ đếm; ARGV[1]=TTL (ms). INCR + đặt hạn trong một bước (không còn bộ đếm thiếu TTL nếu tiến trình dừng giữa).
+	transferIncrAttempts = redis.NewScript(`local n = redis.call('INCR', KEYS[1])
+if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end return n`)
+)
+
+func transferKeys(orgID uuid.UUID) []string {
+	return []string{constants.KeyOrgOwnerTransfer(orgID.String()), constants.KeyOrgOwnerTransferFails(orgID.String())}
+}
+
+// deleteIfSame: xoá yêu cầu (và bộ đếm) nếu nó vẫn là raw. Trả true khi đã xoá.
+func (s *OrgOwnershipTransferService) deleteIfSame(ctx context.Context, orgID uuid.UUID, raw string) (bool, error) {
+	n, err := transferDeleteIfSame.Run(ctx, s.redis, transferKeys(orgID), raw).Int64()
+	if err != nil {
+		return false, ErrDeleteOTPUnavailable
+	}
+	return n == 1, nil
 }
 
 // liveActiveOrg: tổ chức chưa xoá và đang hoạt động.
@@ -148,16 +204,43 @@ func (s *OrgOwnershipTransferService) requireOwner(ctx context.Context, orgID, u
 	return nil
 }
 
-// Request: chủ tổ chức tạo (hoặc ghi đè) yêu cầu chuyển quyền cho targetID; OTP gửi tới email người nhận.
-func (s *OrgOwnershipTransferService) Request(ctx context.Context, orgID, initiatorID, targetID uuid.UUID, keepAs string) (*dto.OrgOwnershipTransferDTO, error) {
+// verifyInitiatorPassword (review M2): phiên của chủ tổ chức bị lấy cắp không đủ để chuyển quyền. Tài khoản có mật khẩu phải
+// nhập đúng mật khẩu; tài khoản chỉ đăng nhập bằng Google/Facebook (chưa có mật khẩu) bỏ qua bước này.
+func verifyInitiatorPassword(u *model.User, password string) error {
+	if !userHasPassword(u.PasswordHash) {
+		return nil
+	}
+	if password == "" {
+		return ErrOwnershipTransferPasswordRequired
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
+		return ErrOwnershipTransferInvalidPassword
+	}
+	return nil
+}
+
+// Request: chủ tổ chức tạo (hoặc ghi đè) yêu cầu chuyển quyền cho targetID; OTP gửi tới email người nhận, email báo gửi tới
+// mọi chủ tổ chức đang hiệu lực. Thứ tự kiểm (review L4): chủ tổ chức trước (người khác luôn nhận 403, không dò được tình
+// trạng tổ chức), rồi mật khẩu, rồi tổ chức/phí sàn/người nhận/vai mặc định.
+func (s *OrgOwnershipTransferService) Request(ctx context.Context, orgID, initiatorID, targetID uuid.UUID, keepAs, password string) (*dto.OrgOwnershipTransferDTO, error) {
 	if keepAs != dto.OwnershipKeepAsAdmin && keepAs != dto.OwnershipKeepAsNone {
 		return nil, ErrOwnershipTransferInvalidKeepAs
 	}
-	org, err := s.liveActiveOrg(ctx, orgID)
+	if err := s.requireOwner(ctx, orgID, initiatorID); err != nil {
+		return nil, err
+	}
+	from, err := s.users.FindUserByID(ctx, initiatorID)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.requireOwner(ctx, orgID, initiatorID); err != nil {
+	if from == nil {
+		return nil, ErrOwnershipTransferOwnerOnly
+	}
+	if err := verifyInitiatorPassword(from, password); err != nil {
+		return nil, err
+	}
+	org, err := s.liveActiveOrg(ctx, orgID)
+	if err != nil {
 		return nil, err
 	}
 	if err := s.ensureNotFeeLocked(ctx, orgID); err != nil {
@@ -178,15 +261,24 @@ func (s *OrgOwnershipTransferService) Request(ctx context.Context, orgID, initia
 	case !st.Verified:
 		return nil, ErrOwnershipTransferTargetUnverified
 	}
-	from, err := s.users.FindUserByID(ctx, initiatorID)
-	if err != nil {
-		return nil, err
+	roles := []string{repository.OrgOwnerRoleName}
+	if keepAs == dto.OwnershipKeepAsAdmin {
+		roles = append(roles, repository.OrgAdminRoleName)
+	}
+	for _, name := range roles {
+		ok, err := s.store.OrgDefaultRoleExists(ctx, orgID, name)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ErrOwnershipTransferRoleMissing
+		}
 	}
 	to, err := s.users.FindUserByID(ctx, targetID)
 	if err != nil {
 		return nil, err
 	}
-	if from == nil || to == nil {
+	if to == nil {
 		return nil, ErrOwnershipTransferTargetNotMember
 	}
 	if s.redis == nil {
@@ -203,26 +295,60 @@ func (s *OrgOwnershipTransferService) Request(ctx context.Context, orgID, initia
 	if err != nil {
 		return nil, err
 	}
-	key, failsKey := constants.KeyOrgOwnerTransfer(orgID.String()), constants.KeyOrgOwnerTransferFails(orgID.String())
+	keys := transferKeys(orgID)
 	pipe := s.redis.TxPipeline()
-	pipe.Set(ctx, key, raw, orgOwnerTransferTTL)
-	pipe.Del(ctx, failsKey)
+	pipe.Set(ctx, keys[0], raw, orgOwnerTransferTTL)
+	pipe.Del(ctx, keys[1])
 	if _, err := pipe.Exec(ctx); err != nil {
 		return nil, ErrDeleteOTPUnavailable
 	}
-	orgName, fromName := org.Name, displayName(from)
+	orgName, fromName, toName := org.Name, displayName(from), displayName(to)
 	utils.SafeGo(func() {
-		if err := s.sendOTP(email, orgName, fromName, otp); err != nil {
+		if err := s.sendOTP(orgID, email, orgName, fromName, otp); err != nil {
 			log.Printf("[WARN] Failed to send ownership transfer OTP for organization %s: %v", orgID, err)
 		}
 	})
+	s.notifyOwners(ctx, orgID, []uuid.UUID{initiatorID}, targetID, OwnershipTransferNotice{OrgName: orgName, FromName: fromName, ToName: toName})
 	return transferDTO(orgID, pending, from, to), nil
+}
+
+// notifyOwners (review M2): email báo cho extra + mọi chủ tổ chức đang hiệu lực, trừ người nhận. Lỗi chỉ ghi log.
+func (s *OrgOwnershipTransferService) notifyOwners(ctx context.Context, orgID uuid.UUID, extra []uuid.UUID, exclude uuid.UUID, n OwnershipTransferNotice) {
+	ids, err := s.store.ActiveOrgOwnerIDs(ctx, orgID)
+	if err != nil {
+		log.Printf("[WARN] ownership transfer %s: cannot list owners for notice: %v", orgID, err)
+	}
+	seen := map[uuid.UUID]bool{exclude: true}
+	var emails []string
+	for _, id := range append(append([]uuid.UUID{}, extra...), ids...) {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		u, err := s.users.FindUserByID(ctx, id)
+		if err != nil || u == nil || !u.IsActive || u.Email == "" {
+			continue
+		}
+		emails = append(emails, utils.NormalizeEmail(u.Email))
+	}
+	if len(emails) == 0 || s.sendNotice == nil {
+		return
+	}
+	utils.SafeGo(func() {
+		for _, to := range emails {
+			msg := n
+			msg.To = to
+			if err := s.sendNotice(msg); err != nil {
+				log.Printf("[WARN] Failed to send ownership transfer notice for organization %s: %v", orgID, err)
+			}
+		}
+	})
 }
 
 // Get: yêu cầu đang chờ của tổ chức. Chỉ chủ tổ chức hoặc chính người nhận thấy; người khác (và khi không có yêu cầu)
 // nhận TRANSFER_NOT_FOUND.
 func (s *OrgOwnershipTransferService) Get(ctx context.Context, orgID, callerID uuid.UUID) (*dto.OrgOwnershipTransferDTO, error) {
-	pending, err := s.load(ctx, orgID)
+	pending, _, err := s.load(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -246,55 +372,61 @@ func (s *OrgOwnershipTransferService) Get(ctx context.Context, orgID, callerID u
 	return transferDTO(orgID, *pending, from, to), nil
 }
 
-// Cancel: chủ tổ chức (bất kỳ chủ đang hiệu lực nào) huỷ yêu cầu đang chờ. Trả về yêu cầu vừa huỷ để ghi nhật ký.
-func (s *OrgOwnershipTransferService) Cancel(ctx context.Context, orgID, callerID uuid.UUID) (*dto.OrgOwnershipTransferDTO, error) {
-	if err := s.requireOwner(ctx, orgID, callerID); err != nil {
-		return nil, err
+// Cancel: chủ tổ chức (bất kỳ chủ đang hiệu lực nào) huỷ yêu cầu đang chờ, hoặc người nhận từ chối (review L8,
+// declined = true). Người khác: 403 ORG_OWNER_ONLY. Trả về yêu cầu vừa huỷ để ghi nhật ký.
+func (s *OrgOwnershipTransferService) Cancel(ctx context.Context, orgID, callerID uuid.UUID) (*dto.OrgOwnershipTransferDTO, bool, error) {
+	if s.redis == nil {
+		return nil, false, ErrDeleteOTPUnavailable
 	}
-	pending, err := s.load(ctx, orgID)
+	pending, raw, err := s.load(ctx, orgID)
+	if err != nil && !errors.Is(err, ErrOwnershipTransferNotFound) {
+		return nil, false, err
+	}
+	declined := pending != nil && pending.To == callerID
+	if !declined {
+		if err := s.requireOwner(ctx, orgID, callerID); err != nil {
+			return nil, false, err
+		}
+	}
+	if pending == nil {
+		return nil, false, ErrOwnershipTransferNotFound
+	}
+	ok, err := s.deleteIfSame(ctx, orgID, raw)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	key, failsKey := constants.KeyOrgOwnerTransfer(orgID.String()), constants.KeyOrgOwnerTransferFails(orgID.String())
-	n, err := s.redis.Del(ctx, key).Result()
-	if err != nil {
-		return nil, fmt.Errorf("cancel ownership transfer: %w", err)
+	if !ok {
+		return nil, false, ErrOwnershipTransferNotFound
 	}
-	_ = s.redis.Del(ctx, failsKey).Err()
-	if n != 1 {
-		return nil, ErrOwnershipTransferNotFound
-	}
-	return transferDTO(orgID, *pending, nil, nil), nil
+	return transferDTO(orgID, *pending, nil, nil), declined, nil
 }
 
-// claimScript: xoá key CHỈ KHI giá trị vẫn là bản đã đọc (yêu cầu mới ghi đè giữa chừng thì không dùng nhầm).
-var claimScript = redis.NewScript(`if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0`)
-
-// Accept: người nhận nhập OTP. Mỗi lần thử giữ một lượt bằng INCR TRƯỚC khi so mã (tối đa 5 lượt mỗi yêu cầu), so mã bằng
-// hash constant-time, dùng mã một lần (compare-and-delete), rồi chuyển trong transaction có khoá. Phiên của cả hai người bị
-// làm mới (user_version + marker đổi vai trò) để quyền mới có hiệu lực ngay.
+// Accept: người nhận nhập OTP. Mỗi lần thử giữ một lượt (INCR nguyên tử kèm hạn) TRƯỚC khi so mã (tối đa 5 lượt mỗi yêu
+// cầu), so mã bằng hash constant-time, dùng mã một lần (compare-and-delete), rồi chuyển trong transaction có khoá. Phiên
+// của cả hai người bị làm mới (user_version + marker đổi vai trò) để quyền mới có hiệu lực ngay; các chủ cũ nhận email báo.
 func (s *OrgOwnershipTransferService) Accept(ctx context.Context, orgID, callerID uuid.UUID, otp string) (*dto.OrgOwnershipTransferDTO, error) {
 	if s.redis == nil {
 		return nil, ErrDeleteOTPUnavailable
 	}
-	key, failsKey := constants.KeyOrgOwnerTransfer(orgID.String()), constants.KeyOrgOwnerTransferFails(orgID.String())
-	raw, err := s.redis.Get(ctx, key).Result()
+	keys := transferKeys(orgID)
+	raw, err := s.redis.Get(ctx, keys[0]).Result()
 	if errors.Is(err, redis.Nil) {
 		return nil, ErrOwnershipTransferNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read ownership transfer: %w", err)
+		return nil, ErrDeleteOTPUnavailable
 	}
 	var pending orgOwnerTransfer
 	if json.Unmarshal([]byte(raw), &pending) != nil {
-		_ = s.redis.Del(ctx, key, failsKey).Err()
+		_, _ = s.deleteIfSame(ctx, orgID, raw)
 		return nil, ErrOwnershipTransferNotFound
 	}
 	// Người khác không được biết có yêu cầu, và không tiêu lượt thử của người nhận.
 	if pending.To != callerID {
 		return nil, ErrOwnershipTransferNotFound
 	}
-	if _, err := s.liveActiveOrg(ctx, orgID); err != nil {
+	org, err := s.liveActiveOrg(ctx, orgID)
+	if err != nil {
 		return nil, err
 	}
 	if err := s.ensureNotFeeLocked(ctx, orgID); err != nil {
@@ -306,31 +438,32 @@ func (s *OrgOwnershipTransferService) Accept(ctx context.Context, orgID, callerI
 	}
 	if to == nil || utils.NormalizeEmail(to.Email) != pending.Email {
 		// Email người nhận đã đổi sau khi gửi mã: mã gửi tới email cũ không còn giá trị.
-		_ = s.redis.Del(ctx, key, failsKey).Err()
+		_, _ = s.deleteIfSame(ctx, orgID, raw)
 		return nil, ErrOwnershipTransferNotFound
 	}
 
-	tries, err := s.redis.Incr(ctx, failsKey).Result()
+	tries, err := transferIncrAttempts.Run(ctx, s.redis, keys[1:], orgOwnerTransferTTL.Milliseconds()).Int64()
 	if err != nil {
-		return nil, fmt.Errorf("count ownership transfer attempts: %w", err)
+		return nil, ErrDeleteOTPUnavailable
 	}
-	_ = s.redis.Expire(ctx, failsKey, orgOwnerTransferTTL).Err()
 	if tries > orgOwnerTransferMaxAttempts {
-		_ = s.redis.Del(ctx, key, failsKey).Err()
+		_, _ = s.deleteIfSame(ctx, orgID, raw)
 		return nil, ErrDeleteOTPTooManyTries
 	}
 	if !utils.VerifyOTP(otp, pending.OTPHash, pending.Email) {
 		if tries >= orgOwnerTransferMaxAttempts {
-			_ = s.redis.Del(ctx, key, failsKey).Err()
+			_, _ = s.deleteIfSame(ctx, orgID, raw)
 			return nil, ErrDeleteOTPTooManyTries
 		}
 		return nil, ErrDeleteOTPInvalid
 	}
-	n, err := claimScript.Run(ctx, s.redis, []string{key}, raw).Int64()
-	if err != nil || n != 1 {
+	claimed, err := s.deleteIfSame(ctx, orgID, raw)
+	if err != nil {
+		return nil, err
+	}
+	if !claimed {
 		return nil, ErrOwnershipTransferNotFound
 	}
-	_ = s.redis.Del(ctx, failsKey).Err()
 
 	err = s.store.TransferOrgOwnership(ctx, orgID, pending.From, pending.To, pending.KeepAs == dto.OwnershipKeepAsAdmin)
 	switch {
@@ -353,25 +486,32 @@ func (s *OrgOwnershipTransferService) Accept(ctx context.Context, orgID, callerI
 	if err != nil {
 		from = nil
 	}
+	fromName := ""
+	if from != nil {
+		fromName = displayName(from)
+	}
+	s.notifyOwners(ctx, orgID, []uuid.UUID{pending.From}, pending.To,
+		OwnershipTransferNotice{OrgName: org.Name, FromName: fromName, ToName: displayName(to), Accepted: true})
 	return transferDTO(orgID, pending, from, to), nil
 }
 
-func (s *OrgOwnershipTransferService) load(ctx context.Context, orgID uuid.UUID) (*orgOwnerTransfer, error) {
+// load đọc yêu cầu đang chờ và giá trị thô (để xoá kiểu compare-and-delete).
+func (s *OrgOwnershipTransferService) load(ctx context.Context, orgID uuid.UUID) (*orgOwnerTransfer, string, error) {
 	if s.redis == nil {
-		return nil, ErrOwnershipTransferNotFound
+		return nil, "", ErrOwnershipTransferNotFound
 	}
 	raw, err := s.redis.Get(ctx, constants.KeyOrgOwnerTransfer(orgID.String())).Result()
 	if errors.Is(err, redis.Nil) {
-		return nil, ErrOwnershipTransferNotFound
+		return nil, "", ErrOwnershipTransferNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read ownership transfer: %w", err)
+		return nil, "", ErrDeleteOTPUnavailable
 	}
 	var pending orgOwnerTransfer
 	if err := json.Unmarshal([]byte(raw), &pending); err != nil {
-		return nil, ErrOwnershipTransferNotFound
+		return nil, "", ErrOwnershipTransferNotFound
 	}
-	return &pending, nil
+	return &pending, raw, nil
 }
 
 func transferUserDTO(id uuid.UUID, u *model.User) dto.OrgOwnershipTransferUserDTO {

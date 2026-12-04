@@ -90,6 +90,13 @@ func (r *UserOrganizationRoleRepository) RevokeGuardingLastOwner(ctx context.Con
 // xoá tài khoản, hoặc xoá tài khoản song song gỡ vai chủ còn lại, xếp hàng nên tổ chức luôn còn ít nhất một chủ.
 func (r *UserOrganizationRoleRepository) DeactivateUnlessSoleOwner(ctx context.Context, userID uuid.UUID, deactivate func(tx *gorm.DB) error) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// GD0 B0d (review M1): khoá dòng users TRƯỚC khi tính danh sách tổ chức. Chuyển quyền sở hữu khoá (chia sẻ) dòng users
+		// của người chuyển và người nhận trước khi khoá dòng chủ, nên xoá tài khoản người nhận và chuyển quyền cho người đó
+		// xếp hàng: xoá chạy sau thì thấy người đó đã là chủ duy nhất (chặn), chạy trước thì chuyển quyền thấy tài khoản đã khoá.
+		var locked []uuid.UUID
+		if err := tx.Raw(`SELECT id FROM users WHERE id = ? FOR UPDATE`, userID).Scan(&locked).Error; err != nil {
+			return err
+		}
 		var orgIDs []uuid.UUID
 		if err := tx.Raw(`SELECT DISTINCT uor.organization_id FROM user_organization_roles uor
 JOIN roles r ON r.id = uor.role_id AND upper(btrim(r.name)) = 'ORG_OWNER'

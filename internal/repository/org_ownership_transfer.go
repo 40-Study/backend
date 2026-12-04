@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -96,6 +97,12 @@ FROM users u WHERE u.id = ?`, model.RoleStatusActive, orgID, userID).Scan(&row).
 // Điều kiện không còn đúng ở bước 1-2: ErrOwnershipTransferStale, không đổi gì.
 func (r *UserOrganizationRoleRepository) TransferOrgOwnership(ctx context.Context, orgID, fromUserID, toUserID uuid.UUID, keepAsAdmin bool) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Review M1: khoá chia sẻ dòng users của hai người (thứ tự id cố định) TRƯỚC khoá dòng chủ, cùng thứ tự với
+		// DeactivateUnlessSoleOwner (users rồi dòng chủ). Xoá/khoá tài khoản một trong hai người phải chờ transaction này.
+		var lockedUsers []uuid.UUID
+		if err := tx.Raw(`SELECT id FROM users WHERE id IN ? ORDER BY id FOR SHARE`, []uuid.UUID{fromUserID, toUserID}).Scan(&lockedUsers).Error; err != nil {
+			return err
+		}
 		// Thứ tự khoá như xoá mềm tổ chức (dòng gán trước, dòng tổ chức sau) để hai bên không khoá chéo nhau.
 		if err := lockOrgOwnerRows(tx, []uuid.UUID{orgID}); err != nil {
 			return err
@@ -154,6 +161,7 @@ WHERE r.id = uor.role_id AND upper(btrim(r.name)) = 'ORG_OWNER'
 			}
 		}
 
+		// activeOrgOwners chỉ tính tài khoản đang hoạt động: người nhận bị khoá giữa chừng thì không thành chủ -> huỷ.
 		after, err := activeOrgOwners(tx, orgID)
 		if err != nil {
 			return err
@@ -174,7 +182,7 @@ WHERE r.id = uor.role_id AND upper(btrim(r.name)) = 'ORG_OWNER'
 // orgDefaultRoleID: vai mặc định tên name (đang hoạt động, chưa xoá) của tổ chức; nhiều vai trùng tên thì lấy vai cũ nhất.
 func orgDefaultRoleID(tx *gorm.DB, orgID uuid.UUID, name string) (uuid.UUID, error) {
 	var role model.Role
-	err := tx.Where("organization_id = ? AND name = ? AND status = ?", orgID, name, model.RoleStatusActive).
+	err := tx.Where("organization_id = ? AND upper(btrim(name)) = ? AND status = ?", orgID, strings.ToUpper(strings.TrimSpace(name)), model.RoleStatusActive).
 		Order("created_at, id").First(&role).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return uuid.Nil, ErrOwnershipTransferStale
@@ -204,4 +212,26 @@ func activateOrgRole(tx *gorm.DB, userID, roleID, orgID, grantedBy uuid.UUID, no
 		"status": model.UserOrgRoleStatusActive, "deleted_at": nil, "revoked_by": nil, "revoked_at": nil,
 		"granted_at": now, "granted_by": grantedBy, "updated_at": now,
 	}).Error
+}
+
+// OrgDefaultRoleExists: tổ chức có vai mặc định tên name (đang hoạt động, chưa xoá; cùng cách so tên với bước chuyển).
+func (r *UserOrganizationRoleRepository) OrgDefaultRoleExists(ctx context.Context, orgID uuid.UUID, name string) (bool, error) {
+	_, err := orgDefaultRoleID(r.db.WithContext(ctx), orgID, name)
+	if errors.Is(err, ErrOwnershipTransferStale) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ActiveOrgOwnerIDs: chủ tổ chức đang hiệu lực của orgID (để gửi thông báo).
+func (r *UserOrganizationRoleRepository) ActiveOrgOwnerIDs(ctx context.Context, orgID uuid.UUID) ([]uuid.UUID, error) {
+	owners, err := activeOrgOwners(r.db.WithContext(ctx), orgID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(owners))
+	for _, o := range owners {
+		ids = append(ids, o.UserID)
+	}
+	return ids, nil
 }
