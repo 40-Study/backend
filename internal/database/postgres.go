@@ -301,6 +301,10 @@ func Migrate(db *gorm.DB) error {
 		&model.StudentAlertThreshold{},
 		&model.StudentAlert{},
 		&model.LearningInactivityNotice{},
+
+		// ===== 33. Chi nhánh và phòng học của tổ chức (ORG-1.6, phụ thuộc Organization; classes/class_sessions.room_id trỏ tới) =====
+		&model.OrgBranch{},
+		&model.OrgRoom{},
 	); err != nil {
 		return err
 	}
@@ -311,6 +315,10 @@ func Migrate(db *gorm.DB) error {
 	// migrations.go — thay thế tạm thời cho tới khi có công cụ migration
 	// versioned thật (golang-migrate/goose/atlas).
 	if err := RunPostMigrations(db); err != nil {
+		return err
+	}
+	// Unique index một phần cho chi nhánh/phòng (ORG-1.6), xem org_branches_rooms_migration.go.
+	if err := ensureOrgBranchRoomIndexes(db); err != nil {
 		return err
 	}
 	// Index nhật ký theo tổ chức: CREATE INDEX CONCURRENTLY, ngoài giao dịch (GD0 B0c).

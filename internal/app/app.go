@@ -368,6 +368,8 @@ func New() (*App, error) {
 	waitBackground := registerLiveGameRoutes(fiberApp, resources, services, permChecker, backgroundCtx)
 	// Discord #8 học phí phụ huynh + #6 xin phép vắng - xem parent_tuition_absence_routes.go.
 	registerParentTuitionAbsenceRoutes(fiberApp, resources, repos, services, permChecker)
+	// ORG-1.6 / ORG-1.7 chi nhánh, phòng học, lịch tổng của tổ chức - xem org_facility_routes.go.
+	registerOrgFacilityRoutes(fiberApp, resources, services, permChecker)
 	// Lane BE-TRACK (contract C1) phiên học, focus, báo cáo phụ huynh, heatmap - xem learning_session_routes.go.
 	registerLearningSessionRoutes(fiberApp, resources, repos, services, permChecker)
 	registerStudyAssistRoutes(fiberApp, resources, repos, services, permChecker)

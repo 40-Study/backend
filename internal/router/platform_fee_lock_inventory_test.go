@@ -52,6 +52,7 @@ var platformFeeExtraSetups = map[string]any{
 	"SetupMessageAttachmentRoutes":    SetupMessageAttachmentRoutes,
 	"SetupOpenClassesRoutes":          SetupOpenClassesRoutes,
 	"SetupOpenDesignRoutes":           SetupOpenDesignRoutes,
+	"SetupOrgFacilityRoutes":          SetupOrgFacilityRoutes,
 	"SetupParentLinkRoutes":           SetupParentLinkRoutes,
 	"SetupParentTuitionRoutes":        SetupParentTuitionRoutes,
 	"SetupPlatformFeeRoutes":          SetupPlatformFeeRoutes,

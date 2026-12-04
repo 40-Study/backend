@@ -54,7 +54,8 @@ func classErrorStatus(err error) int {
 		errors.Is(err, service.ErrNotTeacher),
 		errors.Is(err, service.ErrClassDeleteAdminOnly):
 		return fiber.StatusForbidden
-	case errors.Is(err, service.ErrTeacherNotOrgMember), errors.Is(err, service.ErrStudentNotEnrolledInCourse):
+	case errors.Is(err, service.ErrTeacherNotOrgMember), errors.Is(err, service.ErrStudentNotEnrolledInCourse),
+		errors.Is(err, service.ErrRoomNotInOrg), errors.Is(err, service.ErrRoomNeedsOrgClass):
 		// 400 kèm mã ổn định (classErrorBody): lỗi dữ liệu đầu vào của người gọi, không phải vi phạm luật nghiệp vụ của lớp.
 		return fiber.StatusBadRequest
 	case errors.Is(err, service.ErrClassArchived):
@@ -104,6 +105,10 @@ func classErrorBody(err error) fiber.Map {
 		body["code"] = "TEACHER_NOT_ORG_MEMBER"
 	case errors.Is(err, service.ErrStudentNotEnrolledInCourse):
 		body["code"] = "STUDENT_NOT_ENROLLED_IN_COURSE"
+	case errors.Is(err, service.ErrRoomNotInOrg):
+		body["code"] = "ROOM_NOT_IN_ORG"
+	case errors.Is(err, service.ErrRoomNeedsOrgClass):
+		body["code"] = "ROOM_NEEDS_ORG_CLASS"
 	case errors.Is(err, service.ErrClassDeleteAdminOnly):
 		body["code"] = "CLASS_DELETE_ADMIN_ONLY"
 	case errors.Is(err, service.ErrClassArchived):

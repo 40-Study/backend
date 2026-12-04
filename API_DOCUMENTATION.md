@@ -354,6 +354,38 @@ vẫn bị khoá toàn bộ như trước. Middleware `PlatformFeeLock` (theo t�
 
 ---
 
+#### 3b. Chi nhánh và phòng học của tổ chức (ORG-1.6)
+
+Bảng mới `org_branches` (chi nhánh) và `org_rooms` (phòng học thuộc chi nhánh), xoá mềm, tên không trùng (không phân biệt hoa thường, bỏ qua bản ghi đã xoá) trong tổ chức (chi nhánh) / trong chi nhánh (phòng): unique index một phần `uq_org_branches_org_name`, `uq_org_rooms_branch_name`. Cột mới **nullable** `classes.room_id` (phòng mặc định của lớp) và `class_sessions.room_id` (phòng riêng của buổi), FK `ON DELETE SET NULL`; migrate idempotent, không backfill. Lớp cá nhân (không thuộc tổ chức) không xếp phòng được.
+
+| Method | Path | Quyền (org role trong ĐÚNG tổ chức trên URL và là tổ chức đang chọn, hoặc admin hệ thống) | Thành công |
+|---|---|---|---|
+| GET | `/api/organizations/:organization_id/branches` | `ORG_BRANCHES_MANAGE`, `ORG_CLASSES_VIEW`, `ORG_CLASSES_MANAGE` hoặc `ORG_SCHEDULE_MANAGE` | `200 data: [{ id, organization_id, name, address?, is_active, created_at, rooms: [{ id, organization_id, branch_id, name, capacity?, is_active, created_at }] }]` (cả cây, gồm chi nhánh/phòng ngừng hoạt động, theo tên) |
+| POST | `/api/organizations/:organization_id/branches` | `ORG_BRANCHES_MANAGE` | `201` body `{ name (1-255), address? (<= 500) }` |
+| PUT | `.../branches/:branch_id` | `ORG_BRANCHES_MANAGE` | `200` body `{ name?, address? ("" = xoá), is_active? }` |
+| DELETE | `.../branches/:branch_id` | `ORG_BRANCHES_MANAGE` | `200`; `409 BRANCH_HAS_ROOMS` khi còn phòng |
+| POST | `.../branches/:branch_id/rooms` | `ORG_BRANCHES_MANAGE` | `201` body `{ name (1-255), capacity? (> 0) }`; `409 BRANCH_INACTIVE` khi chi nhánh ngừng hoạt động |
+| PUT | `.../rooms/:room_id` | `ORG_BRANCHES_MANAGE` | `200` body `{ name?, capacity? (0 = bỏ giới hạn), is_active? }` |
+| DELETE | `.../rooms/:room_id` | `ORG_BRANCHES_MANAGE` | `200`; `409 ROOM_IN_USE` khi lớp hoặc buổi học (kể cả đã xoá mềm) còn tham chiếu: hãy `is_active=false` |
+
+Lỗi chung: `404` chi nhánh/phòng không thuộc tổ chức trên URL (id của tổ chức khác không dò được), `409 BRANCH_NAME_TAKEN` / `409 ROOM_NAME_TAKEN`, `400` tên/sức chứa không hợp lệ, `403` thiếu quyền hoặc không phải tổ chức đang chọn. Tổ chức hết hạn phí sàn: GET đọc được, mọi route ghi `403 PLATFORM_FEE_EXPIRED` (middleware chung); tổ chức không còn hoạt động: `403`.
+
+**Xếp phòng**: `POST /api/courses/:courseId/classes` (và `POST /api/classes`) nhận thêm `room_id`; `PUT /api/classes/:id` nhận `room_id` (vắng = giữ, `""` = bỏ phòng); `POST /api/classes/:classId/sessions` và `PUT .../sessions/:id` nhận `room_id` cùng nghĩa (buổi không có phòng riêng dùng phòng của lớp). Phòng phải thuộc tổ chức của lớp và đang hoạt động: `400 ROOM_NOT_IN_ORG`; lớp cá nhân: `400 ROOM_NEEDS_ORG_CLASS`; id sai định dạng: `400 INVALID_ROOM_ID`. Gửi lại đúng phòng đang gán thì không kiểm lại (phòng có thể đã ngừng hoạt động). Phản hồi lớp thêm `room_id`, phản hồi buổi thêm `room_id`.
+
+#### 3c. Lịch tổng và xung đột lịch của tổ chức (ORG-1.7)
+
+`GET /api/organizations/:organization_id/schedule?from=YYYY-MM-DD&to=YYYY-MM-DD&teacher_id=&room_id=&branch_id=&class_id=` — mọi **buổi học chưa huỷ** của **mọi lớp thuộc tổ chức** trong khoảng (gồm hai đầu). Quyền: `ORG_CLASSES_VIEW`, `ORG_CLASSES_MANAGE` hoặc `ORG_SCHEDULE_MANAGE` (org role trong đúng tổ chức trên URL và là tổ chức đang chọn, hoặc admin hệ thống). Tổ chức lấy từ URL, không từ query; buổi của lớp tổ chức khác và lớp cá nhân không bao giờ có mặt. `from`/`to` bắt buộc, `to` không trước `from`, tối đa 120 ngày, bộ lọc uuid sai: `400`. Chỉ liệt kê **buổi thật** (`class_sessions`): lớp có lịch tuần mà chưa sinh buổi thì chưa hiện.
+
+`200 data: { from, to, entries[], conflicts[] }`:
+
+- `entries[]` (cùng tên trường với mục buổi của `/me/timetable`): `{ session_id, class_id, class_name, day_of_week, date, start_time, end_time, status (suy từ giờ), topic?, teacher_id?, teacher_name?, is_substitute, room_id?, room? ("Phòng · Chi nhánh"), branch_id?, branch_name?, has_conflict }`. Giảng viên của buổi = người dạy thay nếu có, không thì giảng viên chính của lớp; phòng của buổi = phòng riêng, không có thì phòng mặc định của lớp.
+- `conflicts[]`: `{ type: "teacher" | "room", date, resource_id, resource_name, sessions: [A, B] }` với `A/B = { session_id, class_id, class_name, start_time, end_time }`. Hai buổi xung đột khi cùng ngày, giờ giao nhau (kề nhau 10:00-10:00 không tính) và cùng giảng viên / cùng phòng; một cặp vừa cùng giảng viên vừa cùng phòng cho hai dòng. Xung đột luôn tính trên TOÀN BỘ lịch của tổ chức trong khoảng; bộ lọc chỉ lọc `entries`, và `conflicts` giữ những dòng có ít nhất một buổi nằm trong `entries` đã lọc.
+
+**Cảnh báo khi tạo/sửa buổi**: phản hồi `POST /api/classes/:classId/sessions` và `PUT .../sessions/:id` của lớp thuộc tổ chức thêm `warnings: [{ type, resource_name, message, other: { session_id, class_id, class_name, start_time, end_time } }]` khi buổi vừa lưu trùng giờ với buổi khác cùng giảng viên hoặc cùng phòng. Chỉ cảnh báo: buổi đã được lưu (trùng giờ của chính lớp/giảng viên lớp vẫn là `409` như cũ). Vắng khi không có xung đột, khi lớp cá nhân hay buổi đã huỷ.
+
+`GET /api/organizations/:organization_id/teachers?keyword=` — giảng viên (vai hệ thống TEACHER) là thành viên active của tổ chức, theo tên, tối đa 50: `200 data: { teachers: [{ id, user_name, full_name?, avatar_url? }] }` (không email). Quyền: `ORG_CLASSES_VIEW`, `ORG_CLASSES_MANAGE`, `ORG_SCHEDULE_MANAGE` hoặc `ORG_LEAVE_APPROVE`. Dùng cho bộ lọc lịch tổng và ô chọn người dạy thay.
+
+
 ### 4. Courses
 
 #### 4.1 Course CRUD

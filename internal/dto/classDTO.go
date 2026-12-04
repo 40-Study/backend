@@ -18,6 +18,8 @@ type CreateClassDTO struct {
 	MaxStudents    *int       `json:"max_students" validate:"omitempty,min=1"`
 	StartDate      *string    `json:"start_date"`
 	EndDate        *string    `json:"end_date"`
+	// RoomID: phòng học mặc định của lớp (chỉ lớp thuộc tổ chức, phòng cùng tổ chức đang hoạt động).
+	RoomID *string `json:"room_id"`
 }
 
 type UpdateClassDTO struct {
@@ -28,6 +30,8 @@ type UpdateClassDTO struct {
 	MaxStudents *int       `json:"max_students" validate:"omitempty,min=1"`
 	StartDate   *string    `json:"start_date"`
 	EndDate     *string    `json:"end_date"`
+	// RoomID: vắng = không đổi; chuỗi rỗng = bỏ phòng; uuid = đổi sang phòng đó.
+	RoomID *string `json:"room_id"`
 }
 
 type ClassResponseDTO struct {
@@ -36,14 +40,16 @@ type ClassResponseDTO struct {
 	Description    *string    `json:"description,omitempty"`
 	CourseID       *uuid.UUID `json:"course_id,omitempty"`
 	OrganizationID *uuid.UUID `json:"organization_id,omitempty"`
-	Status         string     `json:"status"`
-	MaxStudents    *int       `json:"max_students,omitempty"`
-	StartDate      *time.Time `json:"start_date,omitempty"`
-	EndDate        *time.Time `json:"end_date,omitempty"`
-	TeacherCount   int64      `json:"teacher_count"`
-	StudentCount   int64      `json:"student_count"`
-	CreatedAt      string     `json:"created_at"`
-	UpdatedAt      string     `json:"updated_at"`
+	// RoomID: phòng học mặc định của lớp (lớp tổ chức); vắng = chưa xếp phòng.
+	RoomID       *uuid.UUID `json:"room_id,omitempty"`
+	Status       string     `json:"status"`
+	MaxStudents  *int       `json:"max_students,omitempty"`
+	StartDate    *time.Time `json:"start_date,omitempty"`
+	EndDate      *time.Time `json:"end_date,omitempty"`
+	TeacherCount int64      `json:"teacher_count"`
+	StudentCount int64      `json:"student_count"`
+	CreatedAt    string     `json:"created_at"`
+	UpdatedAt    string     `json:"updated_at"`
 	// IsEnded (QA-B-12): lớp "active" đã qua end_date (theo ngày giờ VN), tính lúc đọc, không có cột lưu. Status giữ
 	// nguyên giá trị đã lưu (draft/active/archived) để bộ lọc và luồng lưu trữ không đổi nghĩa.
 	IsEnded bool `json:"is_ended"`

@@ -75,6 +75,9 @@ type ScheduleService struct {
 	sessionNotice sessionChangeNotifier
 	// liveRoomSync: xem SetLiveRoomSync (schedule_live_room_hook.go).
 	liveRoomSync func(ctx context.Context, session *model.ClassSession, now time.Time, reactivated bool) error
+	// rooms / orgConflicts: xếp phòng và cảnh báo xung đột lịch của lớp tổ chức (org_room_assignment.go); nil = không có.
+	rooms        RoomLookup
+	orgConflicts *OrgScheduleService
 }
 
 func NewScheduleService(
@@ -516,6 +519,9 @@ func (s *ScheduleService) CreateSession(ctx context.Context, classID, actorID uu
 		EndTime:       endTime,
 		Status:        model.SessionScheduled,
 	}
+	if _, err := s.applySessionRoom(ctx, session, req.RoomID); err != nil {
+		return nil, err
+	}
 
 	if req.Topic != "" {
 		session.Topic = &req.Topic
@@ -533,7 +539,7 @@ func (s *ScheduleService) CreateSession(ctx context.Context, classID, actorID uu
 	}
 
 	s.invalidateSessionCache(ctx, classID)
-	return s.sessionResponse(ctx, session)
+	return s.sessionResponseWithWarnings(ctx, session)
 }
 
 func (s *ScheduleService) GetSessionsByClass(ctx context.Context, classID, actorID uuid.UUID, isAdmin bool, page, pageSize int, opts repository.SessionListOptions) (*dto.ClassSessionListDTO, error) {
@@ -678,6 +684,13 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 		session.Notes = req.Notes
 		columns = append(columns, "notes")
 	}
+	roomChanged, err := s.applySessionRoom(ctx, session, req.RoomID)
+	if err != nil {
+		return nil, err
+	}
+	if roomChanged {
+		columns = append(columns, "room_id")
+	}
 
 	if cancelling {
 		// Huỷ qua PUT cũng dồn bài và thêm buổi bù như DELETE; các sửa khác của request áp lên dòng đọc lại trong khoá, chỉ ghi cột đã đổi.
@@ -697,6 +710,9 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 			}
 			if req.Notes != nil {
 				fresh.Notes, cols = req.Notes, append(cols, "notes")
+			}
+			if roomChanged {
+				fresh.RoomID, cols = session.RoomID, append(cols, "room_id")
 			}
 			return cols
 		}
@@ -727,7 +743,7 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 	}
 
 	s.invalidateSessionCache(ctx, session.ClassID)
-	return s.sessionResponse(ctx, session)
+	return s.sessionResponseWithWarnings(ctx, session)
 }
 
 func (s *ScheduleService) CancelSession(ctx context.Context, id, actorID uuid.UUID, isAdmin bool, reason string) error {
@@ -1552,6 +1568,7 @@ func (s *ScheduleService) mapSessionToDTO(sess *model.ClassSession) *dto.ClassSe
 		EndTime:             sess.EndTime.String(),
 		Status:              string(effectiveSessionStatus(sess, time.Now())),
 		SubstituteTeacherID: sess.SubstituteTeacherID,
+		RoomID:              sess.RoomID,
 		LessonID:            sess.LessonID,
 		SectionID:           sess.SectionID,
 		MakeupForSessionID:  sess.MakeupForSessionID,

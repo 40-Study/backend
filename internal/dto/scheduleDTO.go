@@ -66,6 +66,8 @@ type CreateClassSessionDTO struct {
 	EndTime   string `json:"end_time" validate:"required"`
 	Topic     string `json:"topic,omitempty"`
 	Notes     string `json:"notes,omitempty"`
+	// RoomID: phòng của riêng buổi (lớp thuộc tổ chức); vắng/rỗng = dùng phòng mặc định của lớp.
+	RoomID *string `json:"room_id,omitempty"`
 }
 
 type UpdateClassSessionDTO struct {
@@ -76,6 +78,8 @@ type UpdateClassSessionDTO struct {
 	Topic        *string `json:"topic"`
 	Notes        *string `json:"notes"`
 	CancelReason *string `json:"cancel_reason"`
+	// RoomID: vắng = không đổi; chuỗi rỗng = bỏ phòng riêng (dùng phòng của lớp); uuid = đổi sang phòng đó.
+	RoomID *string `json:"room_id"`
 }
 
 // CreateSessionFromScheduleDTO: tạo MỘT buổi thật từ đúng một ngày của lịch lặp (POST /classes/:classId/sessions/from-schedule).
@@ -131,6 +135,11 @@ type ClassSessionResponseDTO struct {
 	SectionID   *uuid.UUID `json:"section_id,omitempty"`
 	// MakeupForSessionID: buổi này là buổi bù cho buổi đã huỷ có id này.
 	MakeupForSessionID *uuid.UUID `json:"makeup_for_session_id,omitempty"`
+	// RoomID: phòng riêng của buổi (lớp tổ chức); vắng = dùng phòng mặc định của lớp.
+	RoomID *uuid.UUID `json:"room_id,omitempty"`
+	// Warnings: chỉ ở phản hồi tạo/sửa buổi của lớp thuộc tổ chức: buổi vừa lưu trùng giờ với buổi khác cùng giảng viên hoặc cùng
+	// phòng. Chỉ cảnh báo, buổi đã được lưu.
+	Warnings []SessionConflictWarningDTO `json:"warnings,omitempty"`
 	// Viewer: quyền của người đang gọi trên buổi này; chỉ có ở chi tiết và danh sách buổi của lớp.
 	Viewer    *SessionViewerDTO `json:"viewer,omitempty"`
 	CreatedAt time.Time         `json:"created_at"`

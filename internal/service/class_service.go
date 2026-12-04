@@ -155,6 +155,8 @@ type ClassService struct {
 	joinNotifier ClassJoinNotifier
 	// openNotifier: báo người chờ khai giảng khi khoá có lớp mở còn chỗ (nil = không báo). Xem WithOpenNotifier.
 	openNotifier ClassOpenedNotifier
+	// rooms: kiểm phòng học khi xếp phòng cho lớp (nil = không xếp phòng được). Xem WithRoomLookup.
+	rooms RoomLookup
 }
 
 // ClassOpenedNotifier: báo học viên đã đăng ký nhận thông báo khai giảng khi khoá GIỜ mua được (CourseIntakeService). Tự kiểm
@@ -281,6 +283,11 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 
 		OrganizationID: req.OrganizationID,
 	}
+	roomID, err := resolveRoomRef(ctx, s.rooms, req.OrganizationID, nil, req.RoomID)
+	if err != nil {
+		return nil, err
+	}
+	class.RoomID = roomID
 
 	if req.StartDate != nil {
 		t, err := time.Parse("2006-01-02", *req.StartDate)
@@ -524,6 +531,9 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 	}
 	if req.Status != nil {
 		class.Status = *req.Status
+	}
+	if class.RoomID, err = resolveRoomRef(ctx, s.rooms, class.OrganizationID, class.RoomID, req.RoomID); err != nil {
+		return nil, err
 	}
 	if req.MaxStudents != nil {
 		// Số chỗ mới không được thấp hơn số học viên đang giữ chỗ (cùng cách đếm với lúc xếp lớp, EnrollStudentWithLock). Chỉ kiểm khi
@@ -986,6 +996,7 @@ func (s *ClassService) toClassResponseDTO(ctx context.Context, class *model.Clas
 		Description:    class.Description,
 		CourseID:       class.CourseID,
 		OrganizationID: class.OrganizationID,
+		RoomID:         class.RoomID,
 		Status:         class.Status,
 		MaxStudents:    class.MaxStudents,
 		StartDate:      class.StartDate,

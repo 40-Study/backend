@@ -22,6 +22,9 @@ type Class struct {
 	// bởi thành viên active của tổ chức đó (ClassService.CreateClass); KHÔNG backfill theo suy luận thành viên.
 	// Chủ/quản trị tổ chức chỉ chấm điểm được lớp có organization_id bằng tổ chức của mình (ensureClassGrade).
 	OrganizationID *uuid.UUID `gorm:"type:uuid;index;column:organization_id" json:"organization_id,omitempty"`
+	// RoomID: phòng học mặc định của lớp (chỉ lớp thuộc tổ chức, phòng cùng tổ chức). NULL = chưa xếp phòng. Buổi học không
+	// có phòng riêng (class_sessions.room_id NULL) dùng phòng này. Xoá cứng phòng thì về NULL.
+	RoomID *uuid.UUID `gorm:"type:uuid;index;column:room_id" json:"room_id,omitempty"`
 
 	// Relationships
 	Course *Course `gorm:"foreignKey:CourseID" json:"-"`
@@ -29,6 +32,7 @@ type Class struct {
 	// DeleteOrganization) KHÔNG chạy FK nên organization_id vẫn giữ id: mọi chỗ kiểm quyền theo tổ chức phải tự
 	// loại tổ chức đã xoá (ClassRepository.ActiveOrgMemberExists, orgManagesClass).
 	Organization *Organization  `gorm:"foreignKey:OrganizationID;constraint:OnDelete:SET NULL" json:"-"`
+	Room         *OrgRoom       `gorm:"foreignKey:RoomID;constraint:OnDelete:SET NULL" json:"-"`
 	Teachers     []TeacherClass `gorm:"foreignKey:ClassID;constraint:OnDelete:CASCADE" json:"-"`
 	Students     []StudentClass `gorm:"foreignKey:ClassID;constraint:OnDelete:CASCADE" json:"-"`
 }
