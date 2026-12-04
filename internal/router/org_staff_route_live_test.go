@@ -63,6 +63,9 @@ func newOrgStaffRouteEnv(t *testing.T) *orgStaffRouteEnv {
 	api := e.app.Group("/api")
 	staffSvc := service.NewOrgStaffService(repository.NewOrgStaffRepository(db), classRepo, pc)
 	SetupOrgStaffRoutes(api, e.cfg, handler.NewOrgStaffHandler(staffSvc, pc), rdb, pc, audit)
+	contractSvc := service.NewOrgContractService(repository.NewOrgContractRepository(db), repository.NewOrgStaffRepository(db), classRepo, pc,
+		newRouteMemStore(), "private-bucket")
+	SetupOrgContractRoutes(api, e.cfg, handler.NewOrgContractHandler(contractSvc, pc), rdb, pc, audit)
 
 	e.orgA = model.Organization{Name: "Staff A " + uuid.NewString()[:6]}
 	e.must(db.Create(&e.orgA).Error)

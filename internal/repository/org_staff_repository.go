@@ -70,6 +70,13 @@ func (r *OrgStaffRepository) Save(ctx context.Context, p *model.OrgStaffProfile)
 	return r.db.WithContext(ctx).Save(p).Error
 }
 
+// ContractCount: số hợp đồng của hồ sơ (chặn xoá hồ sơ còn hợp đồng).
+func (r *OrgStaffRepository) ContractCount(ctx context.Context, staffID uuid.UUID) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.OrgContract{}).Where("staff_profile_id = ?", staffID).Count(&n).Error
+	return n, err
+}
+
 func (r *OrgStaffRepository) Delete(ctx context.Context, orgID, id uuid.UUID) error {
 	return r.db.WithContext(ctx).Where("organization_id = ? AND id = ?", orgID, id).Delete(&model.OrgStaffProfile{}).Error
 }

@@ -2108,11 +2108,44 @@ created_at, updated_at`; unique `(organization_id, user_id)`; `status` thuộc `
 | GET | `/staff/:id` | như trên | Một hồ sơ (kèm `full_name`, `user_name`, `email`, `avatar_url`) |
 | POST | `/staff` | `ORG_STAFF_MANAGE` | `{user_id, title?, department?, joined_at?: "YYYY-MM-DD", status?: "active", note?}` -> `201`. Người dùng phải là thành viên active của tổ chức (`400 ORG_STAFF_NOT_MEMBER`); đã có hồ sơ: `409 ORG_STAFF_EXISTS` |
 | PUT | `/staff/:id` | `ORG_STAFF_MANAGE` | **Thay thế** toàn bộ `title, department, joined_at, note` (vắng = xoá giá trị); `status` rỗng giữ nguyên; `user_id` không đổi được |
-| DELETE | `/staff/:id` | `ORG_STAFF_MANAGE` | Xoá hồ sơ |
+| DELETE | `/staff/:id` | `ORG_STAFF_MANAGE` | Xoá hồ sơ. Còn hợp đồng: `409 ORG_STAFF_HAS_CONTRACTS` |
 
 - Vai mặc định: `ORG_OWNER`, `ORG_ADMIN` đủ quyền; `ORG_ACADEMIC`, `ORG_ACCOUNTANT` chỉ xem; `ORG_TEACHER`, `ORG_STUDENT` không có.
 - Id hồ sơ của tổ chức khác không dùng được qua đường dẫn tổ chức mình: `404 ERR_NOT_FOUND`.
 - Nhật ký tổ chức (`/audit-logs`) ghi thêm `staff.create`, `staff.update`, `staff.delete` (`target_type = org_staff`, kèm `organization_id`).
+
+#### 24b. Hợp đồng nhân sự
+
+Bảng mới `org_contracts` (`id, organization_id, staff_profile_id, contract_type, start_date, end_date null, pay_scheme, amount
+numeric(14,2), revenue_share_percent numeric(5,2), status, terminated_at, file_key, file_name, file_size_bytes, note, created_by,
+created_at, updated_at`; FK cascade tới `organizations` và `org_staff_profiles`). `contract_type` thuộc `full_time` (cơ hữu) |
+`visiting` (thỉnh giảng) | `collaborator` (cộng tác viên); `pay_scheme` thuộc `monthly_salary` (lương tháng) | `per_session`
+(theo buổi) | `revenue_share` (% doanh thu). Với `revenue_share` bắt buộc `revenue_share_percent` trong (0, 100] và `amount` bị đặt
+về 0; hai cách còn lại bắt buộc `amount > 0` (VND) và `revenue_share_percent` về 0. `status` thuộc `active | terminated`.
+
+| Method | Path | Quyền | Mô tả |
+|--------|------|-------|-------|
+| GET | `/contracts` | `ORG_CONTRACTS_VIEW` hoặc `ORG_CONTRACTS_MANAGE` | `?staff_profile_id=&status=&contract_type=&expiry=expiring_soon\|expired&page=&page_size=` -> `{items[], total, page, page_size}` |
+| GET | `/contracts/summary` | như trên | `{expiring_soon, expired, active, window_days}` cho thẻ cảnh báo ở trang tổng quan |
+| GET | `/contracts/me` | chỉ cần đăng nhập, là nhân sự của tổ chức | Hợp đồng của CHÍNH người gọi (chỉ đọc), cùng bộ lọc |
+| GET | `/contracts/:id` | như `GET /contracts`, hoặc chủ hợp đồng | Một hợp đồng |
+| GET | `/contracts/:id/file-url` | như trên | `{url, url_expires_at, file_name}`; link ký sẵn hết hạn sau 15 phút, gọi lại để lấy link mới. Chưa có tệp: `404` |
+| POST | `/contracts` | `ORG_CONTRACTS_MANAGE` | `{staff_profile_id, contract_type, start_date, end_date?, pay_scheme, amount, revenue_share_percent, note?}` (ngày `YYYY-MM-DD`) -> `201` |
+| PUT | `/contracts/:id` | `ORG_CONTRACTS_MANAGE` | Thay thế nội dung (không đổi `staff_profile_id`). Hợp đồng đã chấm dứt: `409 ORG_CONTRACT_TERMINATED` |
+| POST | `/contracts/:id/terminate` | `ORG_CONTRACTS_MANAGE` | Chấm dứt: `status = terminated`, ghi `terminated_at`, hết cảnh báo hạn |
+| DELETE | `/contracts/:id` | `ORG_CONTRACTS_MANAGE` | Xoá hợp đồng (kèm xoá tệp trên MinIO, lỗi xoá tệp chỉ ghi log) |
+| POST | `/contracts/:id/file` | `ORG_CONTRACTS_MANAGE` | `multipart/form-data`, field `file`; tối đa 4 MB; cùng whitelist loại tệp với tài liệu bài học (kiểm bằng magic bytes). Thay tệp cũ; hợp đồng đã chấm dứt vẫn bổ sung được bản scan |
+| DELETE | `/contracts/:id/file` | `ORG_CONTRACTS_MANAGE` | Gỡ tệp |
+
+- Phản hồi hợp đồng có `staff_name`, `has_file`, `file_name`, `file_size_bytes` (không bao giờ trả `file_key`) và cờ hạn:
+  `expiry_state` = `none` (không có ngày kết thúc) | `ok` | `expiring_soon` (còn <= 30 ngày) | `expired` | `terminated`, cùng
+  `days_until_expiry` khi có ngày kết thúc. Ngày tính theo múi giờ Asia/Ho_Chi_Minh.
+- Tệp nằm ở bucket **private** `MINIO_BUCKET_NAME`, DB chỉ giữ object key; chỉ tải qua link ký (endpoint công khai của MinIO).
+- Nhân sự luôn xem được hợp đồng của chính mình (kể cả không có quyền tổ chức nào) nhưng không sửa được; hợp đồng người khác bị `403 ORG_FORBIDDEN`.
+- Xoá hồ sơ nhân sự còn hợp đồng: `409 ORG_STAFF_HAS_CONTRACTS` (xoá hợp đồng trước hoặc chuyển hồ sơ sang `inactive`).
+- Vai mặc định: `ORG_OWNER`, `ORG_ADMIN` đủ quyền; `ORG_ACCOUNTANT` chỉ xem; `ORG_ACADEMIC`, `ORG_TEACHER`, `ORG_STUDENT` không xem hợp đồng của người khác.
+- Nhật ký tổ chức ghi thêm `contract.create`, `contract.update` (cả khi đổi hay gỡ tệp), `contract.terminate`, `contract.delete`
+  (`target_type = org_contract`, kèm `organization_id`).
 
 ---
 

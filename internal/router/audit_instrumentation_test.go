@@ -130,6 +130,12 @@ var auditRoutes = []auditRoute{
 	{"POST", "/api/organizations/:organization_id/staff/", model.AuditActionStaffCreate, "org_staff", ""},
 	{"PUT", "/api/organizations/:organization_id/staff/:id", model.AuditActionStaffUpdate, "org_staff", "id"},
 	{"DELETE", "/api/organizations/:organization_id/staff/:id", model.AuditActionStaffDelete, "org_staff", "id"},
+	{"POST", "/api/organizations/:organization_id/contracts/", model.AuditActionContractCreate, "org_contract", ""},
+	{"PUT", "/api/organizations/:organization_id/contracts/:id", model.AuditActionContractUpdate, "org_contract", "id"},
+	{"POST", "/api/organizations/:organization_id/contracts/:id/file", model.AuditActionContractUpdate, "org_contract", "id"},
+	{"DELETE", "/api/organizations/:organization_id/contracts/:id/file", model.AuditActionContractUpdate, "org_contract", "id"},
+	{"POST", "/api/organizations/:organization_id/contracts/:id/terminate", model.AuditActionContractTerminate, "org_contract", "id"},
+	{"DELETE", "/api/organizations/:organization_id/contracts/:id", model.AuditActionContractDelete, "org_contract", "id"},
 	{"DELETE", "/api/courses/:id", model.AuditActionCourseDelete, "course", "id"},
 }
 
@@ -147,7 +153,7 @@ const stubStatusHeader = "X-Audit-Stub-Status"
 var auditRoutePerms = []string{
 	"ROLES_MANAGE_SYSTEM", "USERS_BAN", "COURSES_APPROVE_ALL", "REPORTS_MODERATE",
 	"PAYMENTS_MANAGE", "WALLET_WITHDRAWALS_MANAGE", "SYSTEM_SETTINGS_MANAGE",
-	"ORG_CREATE", "ORG_ROLES_MANAGE", "ORG_MEMBERS_MANAGE", "ORG_PROFILE_MANAGE", "ORG_STAFF_MANAGE", "CATEGORIES_SYSTEM_MANAGE", "CONTESTS_APPROVE_ALL",
+	"ORG_CREATE", "ORG_ROLES_MANAGE", "ORG_MEMBERS_MANAGE", "ORG_PROFILE_MANAGE", "ORG_STAFF_MANAGE", "ORG_CONTRACTS_MANAGE", "CATEGORIES_SYSTEM_MANAGE", "CONTESTS_APPROVE_ALL",
 }
 
 type auditEnv struct {
@@ -193,6 +199,7 @@ func newAuditEnv(t *testing.T) *auditEnv {
 	SetupPlatformFeeRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupOrgOwnershipRoutes(app.Group("/api"), cfg, nil, rdb, rec)
 	SetupOrgStaffRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
+	SetupOrgContractRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 
 	stub := func(c *fiber.Ctx) error {
 		status, err := strconv.Atoi(c.Get(stubStatusHeader))

@@ -133,6 +133,7 @@ var AuditActions = []string{
 	AuditActionOrganizationOwnershipTransferRequest, AuditActionOrganizationOwnershipTransferAccept,
 	AuditActionOrganizationOwnershipTransferCancel, AuditActionOrganizationOwnershipTransferDecline,
 	AuditActionStaffCreate, AuditActionStaffUpdate, AuditActionStaffDelete,
+	AuditActionContractCreate, AuditActionContractUpdate, AuditActionContractTerminate, AuditActionContractDelete,
 }
 
 // OrgAuditActions: mã hành động mà nhật ký TỔ CHỨC (GET /organizations/:organization_id/audit-logs) liệt kê và nhận làm
@@ -145,6 +146,7 @@ var OrgAuditActions = []string{
 	AuditActionOrganizationOwnershipTransferRequest, AuditActionOrganizationOwnershipTransferAccept,
 	AuditActionOrganizationOwnershipTransferCancel, AuditActionOrganizationOwnershipTransferDecline,
 	AuditActionStaffCreate, AuditActionStaffUpdate, AuditActionStaffDelete,
+	AuditActionContractCreate, AuditActionContractUpdate, AuditActionContractTerminate, AuditActionContractDelete,
 }
 
 // AuditLog là một dòng nhật ký hoạt động quản trị. Chỉ-thêm (append-only): không có đường update

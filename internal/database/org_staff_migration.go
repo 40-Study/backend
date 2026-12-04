@@ -14,6 +14,7 @@ import (
 func migrateOrgStaffTables(db *gorm.DB) error {
 	if err := db.AutoMigrate(
 		&model.OrgStaffProfile{},
+		&model.OrgContract{},
 	); err != nil {
 		return fmt.Errorf("migrate org staff tables: %w", err)
 	}

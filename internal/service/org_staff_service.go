@@ -128,7 +128,7 @@ func (s *OrgStaffService) Update(ctx context.Context, actor OrgActor, orgID, id 
 	return s.get(ctx, orgID, id)
 }
 
-// Delete: xoá hồ sơ nhân sự.
+// Delete: hồ sơ còn hợp đồng thì 409 (xoá hợp đồng trước, hoặc chuyển sang inactive).
 func (s *OrgStaffService) Delete(ctx context.Context, actor OrgActor, orgID, id uuid.UUID) error {
 	if err := s.access.require(ctx, actor, orgID, orgStaffWritePerms, true); err != nil {
 		return err
@@ -139,6 +139,13 @@ func (s *OrgStaffService) Delete(ctx context.Context, actor OrgActor, orgID, id 
 	}
 	if p == nil {
 		return ErrOrgStaffNotFound
+	}
+	n, err := s.repo.ContractCount(ctx, id)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrOrgStaffHasContact
 	}
 	return s.repo.Delete(ctx, orgID, id)
 }
