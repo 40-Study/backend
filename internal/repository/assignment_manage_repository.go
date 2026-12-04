@@ -76,8 +76,11 @@ type ManagedAssignmentRow struct {
 	EndTime            *time.Time
 	ClosedAt           *time.Time
 	GracePeriodMinutes int
-	CreatedAt          time.Time
-	StudentCount       int64
+	// AllowLateSubmission / MaxLateDays: luật nộp muộn của bài (max_late_days = 0: không giới hạn ngày).
+	AllowLateSubmission bool
+	MaxLateDays         int
+	CreatedAt           time.Time
+	StudentCount        int64
 	// UnresolvedMissingCount: học viên chưa nộp, chưa có điểm của bài và không có gia hạn riêng còn hiệu lực.
 	UnresolvedMissingCount int64
 	SubmittedCount         int64
@@ -98,6 +101,7 @@ func managedAssignmentsSQL(extra string, org bool) string {
 WITH managed AS (
   SELECT a.id, a.title, a.type, a.session_id, c.id AS class_id, c.name AS class_name, c.status AS class_status,
          a.is_published, a.start_time, a.end_time, a.closed_at, a.grace_period_minutes, a.created_at,
+         COALESCE(a.allow_late_submission, false) AS allow_late_submission, COALESCE(a.max_late_days, 0) AS max_late_days,
          CASE WHEN EXISTS (SELECT 1 FROM unnest(a.language) l WHERE lower(trim(l)) = 'json') THEN 'multiple_choice'
               WHEN EXISTS (SELECT 1 FROM unnest(a.language) l WHERE lower(trim(l)) = 'text') THEN 'essay'
               ELSE 'code' END AS kind
@@ -156,7 +160,7 @@ ext AS (
 ),
 result AS (
   SELECT m.id, m.title, m.type, m.kind, m.session_id, m.class_id, m.class_name, m.class_status, m.is_published,
-         m.start_time, m.end_time, m.closed_at, m.grace_period_minutes, m.created_at,
+         m.start_time, m.end_time, m.closed_at, m.grace_period_minutes, m.allow_late_submission, m.max_late_days, m.created_at,
          CASE WHEN NOT m.is_published THEN 'draft'
               WHEN m.start_time IS NOT NULL AND m.start_time > @now THEN 'scheduled'
               WHEN m.closed_at IS NOT NULL AND m.closed_at <= @now THEN 'closed'

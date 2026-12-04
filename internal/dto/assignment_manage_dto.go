@@ -27,11 +27,19 @@ type TeacherAssignmentRef struct {
 // TeacherAssignmentItem: một dòng của danh sách bài (GET /teacher/assignments) và của các nhóm việc cần làm.
 type TeacherAssignmentItem struct {
 	TeacherAssignmentRef
-	IsPublished       bool      `json:"is_published"`
-	CreatedAt         time.Time `json:"created_at"`
-	StudentCount      int64     `json:"student_count"`
-	SubmittedCount    int64     `json:"submitted_count"`
-	NotSubmittedCount int64     `json:"not_submitted_count"`
+	IsPublished bool      `json:"is_published"`
+	CreatedAt   time.Time `json:"created_at"`
+	// Luật hạn nộp của bài: cho nộp muộn, số ngày nộp muộn tối đa (null = không giới hạn ngày; chỉ có nghĩa khi cho nộp
+	// muộn), ân hạn (phút).
+	AllowLateSubmission bool `json:"allow_late_submission"`
+	MaxLateDays         *int `json:"max_late_days"`
+	GracePeriodMinutes  int  `json:"grace_period_minutes"`
+	// ZeroGradeAllowed: POST /assignments/:id/zero-grades sẽ không bị chặn bởi luật thời gian (bài đã công bố và hết cửa sổ
+	// nộp bài chung); tính tại generated_at / lúc trả lời. Không xét quyền sổ điểm hay hạn riêng của từng học viên.
+	ZeroGradeAllowed  bool  `json:"zero_grade_allowed"`
+	StudentCount      int64 `json:"student_count"`
+	SubmittedCount    int64 `json:"submitted_count"`
+	NotSubmittedCount int64 `json:"not_submitted_count"`
 	// UnresolvedMissingCount: chưa nộp, chưa có điểm của bài (vd chưa cho 0 điểm), không có gia hạn riêng còn hiệu lực.
 	UnresolvedMissingCount int64 `json:"unresolved_missing_count"`
 	AwaitingFinalization   int64 `json:"awaiting_finalization_count"`

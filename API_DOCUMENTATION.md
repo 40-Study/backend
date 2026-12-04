@@ -1526,9 +1526,21 @@ không tính học viên đã rời lớp hay tài khoản đã xoá mềm.
 `{ data: { items: [TeacherAssignmentItem], total, page, page_size } }` với
 
 `TeacherAssignmentItem` = `{ id, title, type, kind, status, class_id, class_name, session_id, start_time, end_time, closed_at,
-is_published, created_at, student_count, submitted_count, not_submitted_count, unresolved_missing_count,
-awaiting_finalization_count, needs_manual_grading_count, finalized_count, stuck_pending_count, judge_error_count,
-pending_extension_count }`.
+is_published, created_at, allow_late_submission, max_late_days, grace_period_minutes, zero_grade_allowed, student_count,
+submitted_count, not_submitted_count, unresolved_missing_count, awaiting_finalization_count, needs_manual_grading_count,
+finalized_count, stuck_pending_count, judge_error_count, pending_extension_count }`.
+
+Luật hạn nộp trên mỗi `TeacherAssignmentItem` (cả danh sách và mọi nhóm của "Việc cần làm"; lấy từ cột `assignments` trong cùng câu
+SQL tổng hợp, không truy vấn thêm) — để web quyết định nút "Cho 0 điểm" không cần gọi thêm:
+
+- `allow_late_submission` (bool), `max_late_days` (số ngày nộp muộn tối đa; **`null` = không giới hạn ngày** — cột lưu 0; chỉ có
+  nghĩa khi `allow_late_submission=true`), `grace_period_minutes` (ân hạn, phút), `closed_at` (đóng sớm; vắng nếu không đặt).
+- `zero_grade_allowed` (bool, tính lúc trả lời): `POST /api/assignments/:id/zero-grades` sẽ KHÔNG bị chặn bởi luật thời gian — dùng
+  đúng hàm của endpoint đó: bài đã công bố VÀ đã hết cửa sổ nộp bài chung (đóng sớm; hoặc qua `end_time` + ân hạn khi không cho nộp
+  muộn; hoặc qua `end_time` + `max_late_days` ngày khi cho nộp muộn có giới hạn; cho nộp muộn không giới hạn → chỉ khi đã đóng sớm;
+  không có `end_time` → chỉ khi đã đóng sớm). `false` ↔ endpoint trả 409 `ASSIGNMENT_NOT_PUBLISHED` / `ASSIGNMENT_NOT_OVERDUE`. Cờ
+  KHÔNG xét quyền chấm sổ điểm, lớp đã chốt tổng kết, hay hạn riêng từng học viên (học viên còn hạn riêng vẫn bị bỏ qua với
+  `extension_active`).
 
 Giá trị lọc lạ → 400 `ERR_INVALID_FILTER`.
 
@@ -1600,7 +1612,8 @@ student_ids?: [uuid], dry_run?: bool }`.
 **POST `/api/assignments/:id/zero-grades`** (quyền ghi + quyền chấm sổ điểm lớp) — body `{ student_ids?: [uuid] }` (rỗng = mọi
 học viên chưa nộp). Chỉ khi **đã hết cửa sổ nộp bài**: bài đã đóng sớm, hoặc đã qua `end_time` + ân hạn mà không cho nộp muộn,
 hoặc đã qua `end_time` + `max_late_days` khi cho nộp muộn (cho nộp muộn không giới hạn ngày thì chỉ khi đóng sớm) — cùng luật với
-đường nộp bài; không thì 409 `ASSIGNMENT_NOT_OVERDUE`. Bài phải đã công bố.
+đường nộp bài; không thì 409 `ASSIGNMENT_NOT_OVERDUE`. Bài phải đã công bố. Web đọc trước được qua `zero_grade_allowed` của
+`TeacherAssignmentItem` (danh sách / việc cần làm).
 
 - Ghi điểm 0 **chưa chốt** (`is_final=false`) có dấu `grades.auto_zero_at`, cùng tên/loại/cột như chốt điểm. Không báo phụ huynh.
 - Bỏ qua: `already_submitted`, `extension_active` (hạn riêng đã duyệt muộn nhất — `active_until` của roster — vẫn cho nộp),

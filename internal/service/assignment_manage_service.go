@@ -218,10 +218,24 @@ func clampTodoLimit(limit int) int {
 	return limit
 }
 
-func toTeacherAssignmentItem(r repository.ManagedAssignmentRow) dto.TeacherAssignmentItem {
+// zeroGradeAllowedForRow: zeroGradeBlocked trên các cột luật hạn nộp của dòng gộp (không truy vấn thêm).
+func zeroGradeAllowedForRow(r repository.ManagedAssignmentRow, now time.Time) bool {
+	a := model.Assignment{
+		IsPublished: r.IsPublished, EndTime: r.EndTime, ClosedAt: r.ClosedAt, GracePeriodMinutes: r.GracePeriodMinutes,
+		AllowLateSubmission: r.AllowLateSubmission, MaxLateDays: r.MaxLateDays,
+	}
+	return zeroGradeBlocked(&a, now) == nil
+}
+
+func toTeacherAssignmentItem(r repository.ManagedAssignmentRow, now time.Time) dto.TeacherAssignmentItem {
 	notSubmitted := r.StudentCount - r.SubmittedCount
 	if notSubmitted < 0 {
 		notSubmitted = 0
+	}
+	var maxLateDays *int
+	if r.MaxLateDays > 0 {
+		d := r.MaxLateDays
+		maxLateDays = &d
 	}
 	return dto.TeacherAssignmentItem{
 		TeacherAssignmentRef: dto.TeacherAssignmentRef{
@@ -229,7 +243,9 @@ func toTeacherAssignmentItem(r repository.ManagedAssignmentRow) dto.TeacherAssig
 			SessionID: r.SessionID, StartTime: utcPtr(r.StartTime), EndTime: utcPtr(r.EndTime), ClosedAt: utcPtr(r.ClosedAt),
 		},
 		IsPublished: r.IsPublished, CreatedAt: r.CreatedAt.UTC(),
-		StudentCount: r.StudentCount, SubmittedCount: r.SubmittedCount, NotSubmittedCount: notSubmitted,
+		AllowLateSubmission: r.AllowLateSubmission, MaxLateDays: maxLateDays, GracePeriodMinutes: r.GracePeriodMinutes,
+		ZeroGradeAllowed: zeroGradeAllowedForRow(r, now),
+		StudentCount:     r.StudentCount, SubmittedCount: r.SubmittedCount, NotSubmittedCount: notSubmitted,
 		UnresolvedMissingCount: r.UnresolvedMissingCount,
 		AwaitingFinalization:   r.AwaitingCount, NeedsManualGrading: r.ManualCount, FinalizedCount: r.FinalizedCount,
 		StuckPendingCount: r.StuckPendingCount, JudgeErrorCount: r.JudgeErrorCount, PendingExtensionCount: r.PendingExtensionCount,
@@ -299,13 +315,13 @@ func splitTodo(rows []repository.ManagedAssignmentRow, now time.Time) todoBucket
 	return b
 }
 
-func todoBucketOf(rows []repository.ManagedAssignmentRow, limit int) dto.TodoBucket[dto.TeacherAssignmentItem] {
+func todoBucketOf(rows []repository.ManagedAssignmentRow, limit int, now time.Time) dto.TodoBucket[dto.TeacherAssignmentItem] {
 	out := dto.TodoBucket[dto.TeacherAssignmentItem]{Count: int64(len(rows)), Items: []dto.TeacherAssignmentItem{}}
 	for i, r := range rows {
 		if i >= limit {
 			break
 		}
-		out.Items = append(out.Items, toTeacherAssignmentItem(r))
+		out.Items = append(out.Items, toTeacherAssignmentItem(r, now))
 	}
 	return out
 }
@@ -382,11 +398,11 @@ func (s *AssignmentManageService) Todo(ctx context.Context, actorID uuid.UUID, s
 		GeneratedAt:          now.UTC(),
 		Scope:                scopeName(scope),
 		PendingExtensions:    dto.TodoBucket[dto.TodoExtensionItem]{Count: extTotal, Items: []dto.TodoExtensionItem{}},
-		AwaitingFinalization: todoBucketOf(b.awaiting, limit),
-		OverdueMissing:       todoBucketOf(b.overdue, limit),
-		DueSoon:              todoBucketOf(b.dueSoon, limit),
-		StuckSubmissions:     todoBucketOf(b.stuck, limit),
-		Unpublished:          todoBucketOf(b.unpublished, limit),
+		AwaitingFinalization: todoBucketOf(b.awaiting, limit, now),
+		OverdueMissing:       todoBucketOf(b.overdue, limit, now),
+		DueSoon:              todoBucketOf(b.dueSoon, limit, now),
+		StuckSubmissions:     todoBucketOf(b.stuck, limit, now),
+		Unpublished:          todoBucketOf(b.unpublished, limit, now),
 	}
 	if badge := todoBadge(extTotal, b); scope.OrgID != nil {
 		out.OrgBadgeCount = &badge
@@ -514,7 +530,7 @@ func (s *AssignmentManageService) ListAssignments(ctx context.Context, actorID u
 	}
 	out := &dto.TeacherAssignmentListDTO{Items: make([]dto.TeacherAssignmentItem, 0, len(rows)), Total: total, Page: page, PageSize: pageSize}
 	for _, r := range rows {
-		out.Items = append(out.Items, toTeacherAssignmentItem(r))
+		out.Items = append(out.Items, toTeacherAssignmentItem(r, now))
 	}
 	return out, nil
 }
