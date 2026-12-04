@@ -34,6 +34,9 @@ func (orgMemberAuditStub) OrgMemberAuditMeta(context.Context, uuid.UUID, uuid.UU
 func (orgMemberAuditStub) OrgAssignmentAuditMeta(context.Context, uuid.UUID) (map[string]any, error) {
 	return map[string]any{"role_name": "thu hồi"}, nil
 }
+func (orgMemberAuditStub) AssignmentOrganizationID(context.Context, uuid.UUID) (*uuid.UUID, error) {
+	return nil, nil
+}
 
 func TestOrgMemberAudit_HandlersAttachMeta(t *testing.T) {
 	h := NewUserOrganizationRoleHandler(orgMemberAuditStub{}, nil)

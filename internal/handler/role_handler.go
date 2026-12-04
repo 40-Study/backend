@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"log"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -68,6 +69,25 @@ func (h *RoleHandler) roleActor(c *fiber.Ctx) (activeOrgID *uuid.UUID, isAdmin b
 	return activeOrgID, isAdminActor(c, h.permChecker, userID), true
 }
 
+// setAuditRoleOrg (GD0 B0c) gắn tổ chức của role vào dòng nhật ký /org-roles/*. Chỉ gọi khi service đã xác nhận người gọi
+// được thao tác role đó (cùng tổ chức đang chọn, hoặc quản trị hệ thống), nên tổ chức của role là tổ chức của hành động.
+func setAuditRoleOrg(c *fiber.Ctx, orgID *uuid.UUID) {
+	if orgID != nil {
+		middleware.SetAuditOrganization(c, *orgID)
+	}
+}
+
+// tagAuditRoleOrg tra tổ chức của role theo id rồi gắn vào dòng nhật ký. Lỗi tra chỉ log: dòng nhật ký vẫn được ghi, chỉ
+// thiếu organization_id (thao tác quản trị không bao giờ hỏng vì nhật ký, D5).
+func (h *RoleHandler) tagAuditRoleOrg(c *fiber.Ctx, roleID uuid.UUID) {
+	orgID, err := h.service.RoleOrganizationID(c.Context(), roleID)
+	if err != nil {
+		log.Printf("[Audit] KHÔNG tra được tổ chức của role %s (%s %s): %v", roleID, c.Method(), c.Path(), err)
+		return
+	}
+	setAuditRoleOrg(c, orgID)
+}
+
 // respondRoleError trả 403/404 cho lỗi phân quyền/không tìm thấy, còn lại dùng fallback (400/500 cũ).
 func respondRoleError(c *fiber.Ctx, err error, fallbackStatus int, message string) error {
 	// Lỗi nghiệp vụ có mã (vd ORG_OWNER_ROLE_LOCKED) trả đúng status/code của nó.
@@ -119,6 +139,7 @@ func (h *RoleHandler) CreateRole(c *fiber.Ctx) error {
 
 	// Id nằm trong response chứ không ở URL: đặt đích cho middleware Audit.
 	middleware.SetAuditTarget(c, role.ID.String())
+	setAuditRoleOrg(c, role.OrganizationID)
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"message": "Role created successfully",
@@ -224,6 +245,7 @@ func (h *RoleHandler) UpdateRole(c *fiber.Ctx) error {
 	if err != nil {
 		return respondRoleError(c, err, fiber.StatusBadRequest, "Failed to update role")
 	}
+	setAuditRoleOrg(c, role.OrganizationID)
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Role updated successfully",
@@ -249,6 +271,8 @@ func (h *RoleHandler) DeleteRole(c *fiber.Ctx) error {
 		return nil
 	}
 
+	// Tra tổ chức TRƯỚC khi xoá: xoá cứng thì sau đó không còn dòng role để tra. Chỉ được ghi khi xoá thành công.
+	h.tagAuditRoleOrg(c, id)
 	if err := h.service.DeleteRole(c.Context(), id, activeOrgID, isAdmin, hardDelete); err != nil {
 		return respondRoleError(c, err, fiber.StatusBadRequest, "Failed to delete role")
 	}
@@ -275,6 +299,7 @@ func (h *RoleHandler) RestoreRole(c *fiber.Ctx) error {
 	if err := h.service.RestoreRole(c.Context(), id, activeOrgID, isAdmin); err != nil {
 		return respondRoleError(c, err, fiber.StatusBadRequest, "Failed to restore role")
 	}
+	h.tagAuditRoleOrg(c, id)
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Role restored successfully",
@@ -317,6 +342,7 @@ func (h *RoleHandler) AddPermissionsToRole(c *fiber.Ctx) error {
 	if err := h.service.AddPermissionsToRole(c.Context(), roleID, activeOrgID, isAdmin, req); err != nil {
 		return respondRoleError(c, err, fiber.StatusBadRequest, "Failed to add permissions to role")
 	}
+	h.tagAuditRoleOrg(c, roleID)
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Permissions added to role successfully",
@@ -357,6 +383,7 @@ func (h *RoleHandler) RemovePermissionsFromRole(c *fiber.Ctx) error {
 	if err := h.service.RemovePermissionsFromRole(c.Context(), roleID, activeOrgID, isAdmin, req); err != nil {
 		return respondRoleError(c, err, fiber.StatusBadRequest, "Failed to remove permissions from role")
 	}
+	h.tagAuditRoleOrg(c, roleID)
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Permissions removed from role successfully",
@@ -397,6 +424,7 @@ func (h *RoleHandler) SetRolePermissions(c *fiber.Ctx) error {
 	if err := h.service.SetRolePermissions(c.Context(), roleID, activeOrgID, isAdmin, req); err != nil {
 		return respondRoleError(c, err, fiber.StatusBadRequest, "Failed to set role permissions")
 	}
+	h.tagAuditRoleOrg(c, roleID)
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Role permissions set successfully",

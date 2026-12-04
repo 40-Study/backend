@@ -31,6 +31,9 @@ type UserOrganizationRoleServiceInterface interface {
 	// QA4-A02: metadata nhật ký cho gán / thu hồi vai trò tổ chức (user_org_role_audit_meta.go).
 	OrgMemberAuditMeta(ctx context.Context, targetUserID, organizationID uuid.UUID, roleIDs []uuid.UUID) (map[string]any, error)
 	OrgAssignmentAuditMeta(ctx context.Context, assignmentID uuid.UUID) (map[string]any, error)
+	// AssignmentOrganizationID (GD0 B0c): tổ chức của một bản gán (nil, nil khi không có). CHỈ để gắn organization_id
+	// cho dòng nhật ký thu hồi, không phải kiểm tra quyền.
+	AssignmentOrganizationID(ctx context.Context, assignmentID uuid.UUID) (*uuid.UUID, error)
 }
 
 // ErrLookupEmailInvalid / ErrLookupUserNotFound (QA-C-01): handler trả 400 INVALID_EMAIL / 404 USER_NOT_FOUND.

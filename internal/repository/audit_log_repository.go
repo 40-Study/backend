@@ -18,6 +18,9 @@ type AuditLogFilter struct {
 	TargetType     string
 	TargetID       string
 	From, To       *time.Time // khoảng đóng [From, To] trên created_at
+	// OrganizationID (GD0 B0c): chỉ dòng của tổ chức này. Do server ép theo URL đã phân quyền
+	// (GET /organizations/:organization_id/audit-logs), client không đặt được.
+	OrganizationID *uuid.UUID
 }
 
 // AuditLogRow = dòng nhật ký + tên/email người thực hiện JOIN từ users (nil khi không còn user).
@@ -33,6 +36,10 @@ type AuditLogRepositoryInterface interface {
 	// TargetName (QA5-A02, contract C4): tên người đọc được của đối tượng đích, kể cả đã xoá mềm; "" khi loại đối
 	// tượng chưa có tên (hoặc không tìm thấy).
 	TargetName(ctx context.Context, targetType string, id uuid.UUID) (string, error)
+	// OrgMemberIDs (GD0 B0c): những id trong userIDs đang hoặc ĐÃ TỪNG có bản gán vai trò trong tổ chức orgID (mọi trạng
+	// thái, kể cả đã xoá mềm; bản gán đã mất thì dựa vào dòng nhật ký gán của tổ chức). Nhật ký tổ chức chỉ hiện tên/email
+	// của những người này.
+	OrgMemberIDs(ctx context.Context, orgID uuid.UUID, userIDs []uuid.UUID) ([]uuid.UUID, error)
 }
 
 // auditTargetNameSQL: loại đối tượng -> truy vấn tên theo id. Chuỗi cố định trong mã (không bao giờ từ input);
@@ -69,6 +76,27 @@ func (r *AuditLogRepository) TargetName(ctx context.Context, targetType string, 
 	return names[0], nil
 }
 
+func (r *AuditLogRepository) OrgMemberIDs(ctx context.Context, orgID uuid.UUID, userIDs []uuid.UUID) ([]uuid.UUID, error) {
+	out := []uuid.UUID{}
+	if len(userIDs) == 0 {
+		return out, nil
+	}
+	idStrs := make([]string, len(userIDs))
+	for i, id := range userIDs {
+		idStrs[i] = id.String()
+	}
+	// Bản gán có thể đã mất (xoá cứng vai trò kéo theo bản gán), nên "đã từng" còn tính cả người là đối tượng của một dòng
+	// nhật ký gán vai trò THÀNH CÔNG trong chính tổ chức này (dòng nhật ký chỉ ghi khi gán thành công).
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT user_id FROM user_organization_roles WHERE organization_id = ? AND user_id IN ?
+		UNION
+		SELECT CAST(target_id AS uuid) FROM audit_logs
+		WHERE organization_id = ? AND action = ? AND target_type = 'user' AND target_id IN ?`,
+		orgID, userIDs, orgID, model.AuditActionUserOrgRoleAssign, idStrs).
+		Scan(&out).Error
+	return out, err
+}
+
 type AuditLogRepository struct {
 	db *gorm.DB
 }
@@ -88,6 +116,9 @@ func (r *AuditLogRepository) Create(ctx context.Context, log *model.AuditLog) er
 // trước, id DESC làm tie-break để phân trang ổn định khi nhiều dòng cùng created_at.
 func (r *AuditLogRepository) List(ctx context.Context, f AuditLogFilter) ([]AuditLogRow, int64, error) {
 	q := r.db.WithContext(ctx).Table("audit_logs AS a")
+	if f.OrganizationID != nil {
+		q = q.Where("a.organization_id = ?", *f.OrganizationID)
+	}
 	if f.Action != "" {
 		q = q.Where("a.action = ?", f.Action)
 	}

@@ -181,6 +181,8 @@ func (h *UserOrganizationRoleHandler) AssignOrgRolesToUser(c *fiber.Ctx) error {
 		})
 	}
 
+	// organization_id trong body đã được service đối chiếu với tổ chức đang chọn (hoặc người gọi là quản trị hệ thống).
+	middleware.SetAuditOrganization(c, req.OrganizationID)
 	h.setOrgMemberAuditMeta(c, func() (map[string]any, error) {
 		return h.service.OrgMemberAuditMeta(c.Context(), userID, req.OrganizationID, req.RoleIDs)
 	})
@@ -222,6 +224,13 @@ func (h *UserOrganizationRoleHandler) RevokeOrgRoleFromUser(c *fiber.Ctx) error 
 	}
 	isAdmin := isAdminActor(c, h.permChecker, revokerID)
 
+	// GD0 B0c: tổ chức của dòng nhật ký lấy từ chính bản gán (tra trước khi thu hồi), không phụ thuộc metadata tên.
+	// Chỉ được ghi khi thu hồi thành công, tức service đã kiểm người gọi được thao tác trong tổ chức đó.
+	if orgID, lookupErr := h.service.AssignmentOrganizationID(c.Context(), orgRoleID); lookupErr != nil {
+		log.Printf("[Audit] KHÔNG tra được tổ chức của bản gán %s: %v", orgRoleID, lookupErr)
+	} else if orgID != nil {
+		middleware.SetAuditOrganization(c, *orgID)
+	}
 	err = h.service.RevokeOrgRoleFromUser(c.Context(), userID, orgRoleID, revokerID, activeOrgID, isAdmin)
 	if handled, sendErr := respondIfKnownError(c, err); handled { // USE_OWNERSHIP_TRANSFER, LAST_ORG_OWNER
 		return sendErr
