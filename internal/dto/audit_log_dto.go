@@ -10,10 +10,11 @@ import (
 // Chỉ là kiểu dữ liệu — đổi json tag = đổi contract, phải sửa contract.md trước.
 
 // AuditActorDTO — người thực hiện hành động; null trong AuditLogItemDTO khi hành động không có actor.
+// ID null chỉ ở nhật ký tổ chức khi người thực hiện ở ngoài tổ chức (GD0 B0d, actor_masked).
 type AuditActorDTO struct {
-	ID    uuid.UUID `json:"id"`
-	Name  string    `json:"name"`
-	Email string    `json:"email"`
+	ID    *uuid.UUID `json:"id"`
+	Name  string     `json:"name"`
+	Email string     `json:"email"`
 }
 
 // AuditLogItemDTO — một dòng nhật ký. actor/target_id/ip/metadata là null (KHÔNG omitempty) khi vắng.
@@ -27,6 +28,10 @@ type AuditLogItemDTO struct {
 	StatusCode int            `json:"status_code"`
 	IP         *string        `json:"ip"`
 	Metadata   map[string]any `json:"metadata"`
+	// ActorMasked / TargetMasked (GD0 B0d): chỉ nhật ký tổ chức đặt; true = người thực hiện / người dùng là đối tượng ở
+	// ngoài tổ chức nên thông tin đã bị che (web hiện "người ngoài tổ chức"). Nhật ký admin không bao giờ có hai khoá này.
+	ActorMasked  bool `json:"actor_masked,omitempty"`
+	TargetMasked bool `json:"target_masked,omitempty"`
 }
 
 // AuditLogListDTO — GET /api/admin/audit-logs. items luôn là mảng (xem NewAuditLogListDTO).

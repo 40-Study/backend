@@ -17,6 +17,7 @@ type OrganizationHandlerInterface interface {
 	GetAllOrganizations(c *fiber.Ctx) error
 	UpdateOrganization(c *fiber.Ctx) error
 	DeleteOrganization(c *fiber.Ctx) error
+	GetOrganizationProfile(c *fiber.Ctx) error
 }
 
 type OrganizationHandler struct {
@@ -146,6 +147,10 @@ func (h *OrganizationHandler) UpdateOrganization(c *fiber.Ctx) error {
 		trimmed := strings.TrimSpace(*req.Description)
 		req.Description = &trimmed
 	}
+	if req.Timezone != nil {
+		trimmed := strings.TrimSpace(*req.Timezone)
+		req.Timezone = &trimmed
+	}
 	if errs := utils.ValidateStruct(req); len(errs) > 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Validation failed",
@@ -162,6 +167,10 @@ func (h *OrganizationHandler) UpdateOrganization(c *fiber.Ctx) error {
 			"message": "Failed to update organization",
 			"error":   err.Error(),
 		})
+	}
+	// GD0 B0d: nhật ký ghi các trường hồ sơ đã gửi (không ghi giá trị).
+	if fields := updatedOrgFields(req); len(fields) > 0 {
+		middleware.SetAuditMeta(c, map[string]any{"fields": fields})
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -192,4 +201,34 @@ func (h *OrganizationHandler) DeleteOrganization(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Organization deleted successfully",
 	})
+}
+
+func updatedOrgFields(req dto.UpdateOrganizationDTO) []string {
+	var fields []string
+	if req.Name != nil {
+		fields = append(fields, "name")
+	}
+	if req.Description != nil {
+		fields = append(fields, "description")
+	}
+	if req.Timezone != nil {
+		fields = append(fields, "timezone")
+	}
+	return fields
+}
+
+// GetOrganizationProfile: GET /organizations/:id/profile (GD0 B0d, ORG_PROFILE_MANAGE ở router).
+func (h *OrganizationHandler) GetOrganizationProfile(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return invalidIDResponse(c, "Mã tổ chức không hợp lệ")
+	}
+	profile, err := h.service.GetOrganizationProfile(c.Context(), id)
+	if handled, sendErr := respondIfKnownError(c, err); handled {
+		return sendErr
+	}
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"message": "Không đọc được hồ sơ tổ chức"})
+	}
+	return c.JSON(fiber.Map{"data": profile})
 }

@@ -37,6 +37,26 @@ type OrganizationServiceInterface interface {
 	GetAllOrganizations(ctx context.Context, page, pageSize int, keyword string, status string) (*dto.OrganizationListResponseDTO, error)
 	UpdateOrganization(ctx context.Context, id uuid.UUID, req dto.UpdateOrganizationDTO) (*dto.OrganizationResponseDTO, error)
 	DeleteOrganization(ctx context.Context, id uuid.UUID, hardDelete bool) error
+	// GetOrganizationProfile (GD0 B0d): hồ sơ tổ chức cho màn cài đặt tổ chức (ORG_PROFILE_MANAGE).
+	GetOrganizationProfile(ctx context.Context, id uuid.UUID) (*dto.OrganizationProfileDTO, error)
+}
+
+// ErrOrgTimezoneInvalid (GD0 B0d): múi giờ không phải tên IANA hợp lệ.
+var ErrOrgTimezoneInvalid = apperr.BadRequestCode("ERR_VALIDATION", "Múi giờ không hợp lệ (cần tên IANA, vd Asia/Ho_Chi_Minh).")
+
+// ErrOrganizationNotFound (GD0 B0d): tổ chức không tồn tại hoặc đã xoá.
+var ErrOrganizationNotFound = apperr.NotFound("Không tìm thấy tổ chức.")
+
+// normalizeOrgTimezone: tên IANA đã cắt khoảng trắng, nạp được bằng time.LoadLocation. "Local" và chuỗi rỗng bị từ chối.
+func normalizeOrgTimezone(tz string) (string, error) {
+	tz = strings.TrimSpace(tz)
+	if tz == "" || tz == "Local" {
+		return "", ErrOrgTimezoneInvalid
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return "", ErrOrgTimezoneInvalid
+	}
+	return tz, nil
 }
 
 type OrganizationService struct {
@@ -186,6 +206,14 @@ func (s *OrganizationService) UpdateOrganization(ctx context.Context, id uuid.UU
 		org.Description.Valid = true
 	}
 
+	if req.Timezone != nil {
+		tz, err := normalizeOrgTimezone(*req.Timezone)
+		if err != nil {
+			return nil, err
+		}
+		org.Timezone = &tz
+	}
+
 	if err := s.repo.UpdateOrganization(ctx, org); err != nil {
 		if isUniqueViolation(err) {
 			return nil, ErrOrgNameExists
@@ -218,6 +246,19 @@ func (s *OrganizationService) DeleteOrganization(ctx context.Context, id uuid.UU
 	return nil
 }
 
+func (s *OrganizationService) GetOrganizationProfile(ctx context.Context, id uuid.UUID) (*dto.OrganizationProfileDTO, error) {
+	org, err := s.repo.GetOrganizationByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if org == nil {
+		return nil, ErrOrganizationNotFound
+	}
+	r := toOrganizationResponseDTO(org)
+	return &dto.OrganizationProfileDTO{ID: r.ID, Name: r.Name, Description: r.Description, Status: r.Status,
+		Timezone: r.Timezone, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}, nil
+}
+
 // ============ Helper Methods ============
 
 func toOrganizationResponseDTO(org *model.Organization) *dto.OrganizationResponseDTO {
@@ -231,6 +272,7 @@ func toOrganizationResponseDTO(org *model.Organization) *dto.OrganizationRespons
 		Name:        org.Name,
 		Description: desc,
 		Status:      org.Status,
+		Timezone:    org.Timezone,
 		CreatedAt:   utils.FormatTimestamp(org.CreatedAt),
 		UpdatedAt:   utils.FormatTimestamp(org.UpdatedAt),
 	}

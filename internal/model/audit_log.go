@@ -127,6 +127,9 @@ var AuditActions = []string{
 	AuditActionContestPrizesUpdate, AuditActionContestFinalize,
 	AuditActionTagCreate, AuditActionTagUpdate, AuditActionTagDelete, AuditActionCourseDelete,
 	AuditActionPlatformFeeAssign, AuditActionPlatformFeeUnassign, AuditActionPlatformFeeReviewResolve,
+	// GD0 B0d
+	AuditActionOrganizationOwnershipTransferRequest, AuditActionOrganizationOwnershipTransferAccept,
+	AuditActionOrganizationOwnershipTransferCancel,
 }
 
 // OrgAuditActions: mã hành động mà nhật ký TỔ CHỨC (GET /organizations/:organization_id/audit-logs) liệt kê và nhận làm
@@ -136,6 +139,8 @@ var OrgAuditActions = []string{
 	AuditActionOrgRoleCreate, AuditActionOrgRoleUpdate, AuditActionOrgRoleDelete, AuditActionOrgRoleRestore,
 	AuditActionOrgRolePermissions,
 	AuditActionUserOrgRoleAssign, AuditActionUserOrgRoleRevoke,
+	AuditActionOrganizationOwnershipTransferRequest, AuditActionOrganizationOwnershipTransferAccept,
+	AuditActionOrganizationOwnershipTransferCancel,
 }
 
 // AuditLog là một dòng nhật ký hoạt động quản trị. Chỉ-thêm (append-only): không có đường update

@@ -134,6 +134,17 @@ func (s *AuditLogService) ListForOrganization(ctx context.Context, orgID uuid.UU
 		return dto.AuditLogListDTO{}, err
 	}
 	f.OrganizationID = &orgID
+	// GD0 B0d: lọc theo actor_id của người ngoài tổ chức trả danh sách rỗng, để người trong tổ chức không dò được id của
+	// quản trị hệ thống (hay người ngoài khác) bằng cách thử từng id.
+	if f.ActorID != nil {
+		members, err := s.repo.OrgMemberIDs(ctx, orgID, []uuid.UUID{*f.ActorID})
+		if err != nil {
+			return dto.AuditLogListDTO{}, err
+		}
+		if !slices.Contains(members, *f.ActorID) {
+			return dto.NewAuditLogListDTO(nil, 0, f.Page, f.PageSize), nil
+		}
+	}
 	out, err := s.list(ctx, f)
 	if err != nil {
 		return out, err
@@ -147,9 +158,10 @@ func (s *AuditLogService) ListForOrganization(ctx context.Context, orgID uuid.UU
 // auditOutsiderActorName: tên hiển thị thay cho người thực hiện không thuộc tổ chức (thường là quản trị hệ thống).
 const auditOutsiderActorName = "Quản trị hệ thống"
 
-// maskOutsiders (GD0 B0c): nhật ký tổ chức không lộ thông tin cá nhân của người NGOÀI tổ chức (chưa từng có bản gán vai trò
-// trong tổ chức). Người thực hiện ngoài tổ chức (vd quản trị hệ thống): tên thành "Quản trị hệ thống", email và IP bỏ trống.
-// Đối tượng là người dùng ngoài tổ chức: bỏ target_user_name (và target_name khi target_type = "user").
+// maskOutsiders (GD0 B0c, B0d): nhật ký tổ chức không lộ thông tin cá nhân của người NGOÀI tổ chức (chưa từng có bản gán vai
+// trò trong tổ chức). Người thực hiện ngoài tổ chức (vd quản trị hệ thống): tên thành "Quản trị hệ thống", id/email/IP bỏ
+// trống, actor_masked = true. Đối tượng là người dùng ngoài tổ chức: bỏ target_user_name, target_user_id (và target_name,
+// target_id khi target_type = "user"), target_masked = true.
 func (s *AuditLogService) maskOutsiders(ctx context.Context, orgID uuid.UUID, items []dto.AuditLogItemDTO) error {
 	seen := map[uuid.UUID]bool{}
 	var ids []uuid.UUID
@@ -160,8 +172,8 @@ func (s *AuditLogService) maskOutsiders(ctx context.Context, orgID uuid.UUID, it
 		}
 	}
 	for _, it := range items {
-		if it.Actor != nil {
-			add(it.Actor.ID)
+		if it.Actor != nil && it.Actor.ID != nil {
+			add(*it.Actor.ID)
 		}
 		if id, ok := auditTargetUserID(it); ok {
 			add(id)
@@ -180,16 +192,26 @@ func (s *AuditLogService) maskOutsiders(ctx context.Context, orgID uuid.UUID, it
 	}
 	for i := range items {
 		it := &items[i]
-		if it.Actor != nil && !member[it.Actor.ID] {
-			it.Actor = &dto.AuditActorDTO{ID: it.Actor.ID, Name: auditOutsiderActorName}
+		if it.Actor != nil && (it.Actor.ID == nil || !member[*it.Actor.ID]) {
+			it.Actor = &dto.AuditActorDTO{Name: auditOutsiderActorName}
 			it.IP = nil
+			it.ActorMasked = true
+		}
+		id, ok := auditTargetUserID(*it)
+		if ok && !member[id] {
+			it.TargetMasked = true
+			if it.TargetType == "user" {
+				it.TargetID = nil
+			}
 		}
 		if it.Metadata == nil {
 			continue
 		}
-		id, ok := auditTargetUserID(*it)
 		if _, hasName := it.Metadata["target_user_name"]; hasName && (!ok || !member[id]) {
 			delete(it.Metadata, "target_user_name")
+		}
+		if ok && !member[id] {
+			delete(it.Metadata, "target_user_id")
 		}
 		if it.TargetType == "user" && (!ok || !member[id]) {
 			delete(it.Metadata, "target_name")
@@ -309,7 +331,8 @@ func toAuditItemDTO(r repository.AuditLogRow) (dto.AuditLogItemDTO, error) {
 		if r.ActorName != nil {
 			name = *r.ActorName
 		}
-		item.Actor = &dto.AuditActorDTO{ID: r.ActorID, Name: name, Email: *r.ActorEmail}
+		actorID := r.ActorID
+		item.Actor = &dto.AuditActorDTO{ID: &actorID, Name: name, Email: *r.ActorEmail}
 	}
 	if len(r.Metadata) > 0 {
 		var meta map[string]any

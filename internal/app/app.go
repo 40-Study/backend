@@ -386,6 +386,8 @@ func New() (*App, error) {
 	registerCourseIntakeRoutes(fiberApp, resources, services)
 	// Quản lý bài tập của giảng viên (việc cần làm, nhắc nộp, chốt điểm, gia hạn...) - xem assignment_manage_routes.go.
 	registerAssignmentManageRoutes(fiberApp, resources, services, permChecker, handlers.Assignment)
+	// GD0 B0d: chuyển quyền sở hữu tổ chức (OTP gửi người nhận) - xem org_ownership_routes.go.
+	registerOrgOwnershipRoutes(fiberApp, resources, repos, services, platformFee)
 
 	return &App{
 		Resources: resources,

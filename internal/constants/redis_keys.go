@@ -121,3 +121,16 @@ const PrefixRoleChanged = "auth:role_changed_version"
 func KeyRoleChanged(userID string) string {
 	return fmt.Sprintf("%s:%s", PrefixRoleChanged, userID)
 }
+
+// PrefixOrgOwnerTransfer (GD0 B0d): yêu cầu chuyển quyền sở hữu tổ chức đang chờ người nhận xác nhận bằng OTP, MỘT yêu cầu
+// mỗi tổ chức (yêu cầu mới ghi đè). Giá trị JSON {from,to,keep_as,otp_hash,email,expires_at}, chỉ lưu hash của OTP.
+// Key ...:fails đếm lần nhập sai.
+const PrefixOrgOwnerTransfer = "org_owner_transfer"
+
+func KeyOrgOwnerTransfer(orgID string) string {
+	return fmt.Sprintf("%s:%s", PrefixOrgOwnerTransfer, orgID)
+}
+
+func KeyOrgOwnerTransferFails(orgID string) string {
+	return fmt.Sprintf("%s:%s:fails", PrefixOrgOwnerTransfer, orgID)
+}
