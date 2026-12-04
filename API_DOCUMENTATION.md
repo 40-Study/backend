@@ -235,7 +235,8 @@ Mỗi tổ chức có 6 vai mặc định: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEM
   còn dùng được quyền `ORG_*`; quyền system khác (vd của `TEACHER`) giữ nguyên.
 - **Đăng nhập / đổi vai**: `ORG_ADMIN`, `ORG_ACADEMIC`, `ORG_ACCOUNTANT` chọn được qua `switch-role`/`select-role`
   (`role_type: "organization"`), thành claim `active_role`. Chúng không mang quyền system role nào (kể cả khi người dùng giữ
-  `TEACHER`) và **bị** khoá phí sàn của tổ chức đang chọn như `ORG_OWNER` (`403 PLATFORM_FEE_EXPIRED`).
+  `TEACHER`) và **bị** khoá phí sàn của tổ chức đang chọn như `ORG_OWNER`: tổ chức hết hạn thì chỉ đọc (GET/HEAD qua, ghi
+  `403 PLATFORM_FEE_EXPIRED`), xem mục "Phí sàn theo kỳ".
 
 #### 2.3 User-Role Mapping
 
@@ -1705,7 +1706,8 @@ số thập phân.
 `assignment.can_write` (2026-12-04): người gọi có quyền **ghi** trên bài (cùng luật `authorizeWrite`: `CanManage`, admin, hoặc
 chủ tổ chức của lớp khi lớp không khoá phí sàn) — client dùng để ẩn/hiện nút nhắc, gia hạn, đóng, chốt điểm, sửa bài. Thống kê chỉ
 cần quyền đọc nên quản trị tổ chức không phải chủ nhận `can_write: false` (không phải lỗi). Đường ghi của chủ tổ chức vướng khoá phí
-sàn → `can_write: false`; thực tế khi đó đường đọc qua vai tổ chức cũng bị khoá nên chủ tổ chức nhận 403 `PLATFORM_FEE_EXPIRED`. Lỗi
+sàn → `can_write: false`. Từ 04/12 (GD0 B0e) lớp khoá ở middleware cho vai tổ chức chỉ đọc nên GET tới được service; cổng khoá theo
+lớp ở service giữ nguyên (thao tác ghi vẫn `403 PLATFORM_FEE_EXPIRED`). Lỗi
 hạ tầng khi kiểm quyền ghi (DB...) chỉ ghi log và trả `can_write: false`, không làm hỏng thống kê.
 
 Cảnh báo chất lượng (cần ≥ 5 bài đã chấm, bỏ qua bài tự luận): `LOW_ACCEPTED_RATE` (Accepted < 30%), `TEST_HOTSPOT` (một test
@@ -2007,12 +2009,19 @@ học (cửa hàng, học viên tự học) vẫn theo đăng ký của giảng 
 
 **Khoá khi hết hạn** (`now >= paid_until`, tính trực tiếp, không chờ job; cache 30 giây, xoá ngay khi trả tiền / gán lại):
 
-- Vai đối tác (middleware): mọi API `/api/*` trả `403 { code: "PLATFORM_FEE_EXPIRED", message, owner_type,
+- Vai đối tác (middleware): API `/api/*` trả `403 { code: "PLATFORM_FEE_EXPIRED", message, owner_type,
   paid_until }`, **trừ** `/api/platform-fee/*`, `/api/admin/platform-fee/*`, `/api/auth/*` (đăng nhập, hồ sơ, đổi
   vai/tổ chức), `/api/me/organizations`, `/api/me/org-roles`, `/api/me/system-roles`, `/api/notifications/*`, `/api/ws`,
-  `/api/health`. Ai bị chặn: vai `TEACHER` có đăng ký hết hạn, và mọi vai làm việc cho tổ chức đang chọn
-  (`active_org_id`, trừ `ORG_STUDENT`, `STUDENT`, `PARENT`, `SYSTEM_ADMIN`, `TEACHER_APPLICANT`) theo đăng ký của tổ
-  chức. Chỉ vai đối tác bị khoá: giảng viên hết hạn vẫn học ở vai học viên. So đường dẫn không phân biệt hoa thường.
+  `/api/health` (danh sách tiền tố là tập đóng, có test snapshot). Ai bị chặn:
+  - vai `TEACHER` có đăng ký hết hạn: **khoá toàn bộ**, mọi method kể cả GET (luật 02/12, không đổi);
+  - mọi vai làm việc cho tổ chức đang chọn (`active_org_id`, trừ `ORG_STUDENT`, `STUDENT`, `PARENT`, `SYSTEM_ADMIN`,
+    `TEACHER_APPLICANT`) theo đăng ký của tổ chức: **chỉ đọc** (chốt 04/12/2026): `GET`/`HEAD` đi tiếp, method ghi
+    (`POST`/`PUT`/`PATCH`/`DELETE`...) bị chặn. Gồm `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEMIC`, `ORG_ACCOUNTANT`, `ORG_TEACHER`
+    và vai tuỳ chỉnh. Đóng phí (`/api/platform-fee/*`) vẫn được. Cổng khoá theo lớp / khoá ở service (mục dưới) không đổi:
+    GET qua middleware vẫn có thể bị service trả `403 PLATFORM_FEE_EXPIRED` ở những chỗ service đã khoá cả đọc.
+  Vai `TEACHER` đang chọn một tổ chức hết hạn chịu cả hai luật (giảng viên hết hạn thì khoá toàn bộ). Chỉ vai đối tác bị
+  khoá: giảng viên hết hạn vẫn học ở vai học viên; học viên / phụ huynh bị khoá theo nội dung (`PARTNER_FEE_EXPIRED`, dưới).
+  So đường dẫn không phân biệt hoa thường.
 - Theo chính lớp / khoá (service, không phụ thuộc vai hay tổ chức trong token, nên đổi vai / rời tổ chức không né
   được): mọi thao tác quản lý lớp của đối tác hết hạn (sửa lớp, ghi danh, buổi học, điểm danh (xem, điểm, sửa, điểm
   hàng loạt, kể cả người dạy thay), bài tập, chấm điểm, nội dung lớp, điều hành phiên live, kể cả host) và mọi thao tác
@@ -2038,7 +2047,15 @@ học (cửa hàng, học viên tự học) vẫn theo đăng ký của giảng 
   với người chưa ghi danh (học viên đã ghi danh vẫn thấy trang khoá, bài học trả `PARTNER_FEE_EXPIRED`).
 - Trả tiền xong mở khoá ngay.
 
-**Đối tác** (cần đăng nhập; vai `TEACHER` hoặc `ORG_OWNER` đang chọn tổ chức, vai khác `403 PLATFORM_FEE_NOT_PARTNER`).
+**Đối tác** (cần đăng nhập). Ai xem / đóng phí (GD0 B0e, 04/12/2026):
+
+- vai `TEACHER`: phí sàn của chính mình;
+- vai khác đang chọn tổ chức: phí sàn của tổ chức đó, theo quyền của **org role** trong tổ chức đang chọn (không tính system
+  role): `ORG_PLATFORM_FEE_MANAGE` (mặc định `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACCOUNTANT`) xem và tạo / kiểm tra thanh toán hoá
+  đơn; chỉ có `ORG_FINANCE_VIEW` thì chỉ xem (3 route `GET`), `POST` trả `403 PLATFORM_FEE_NOT_PARTNER`;
+- còn lại (vd `ORG_ACADEMIC`, `ORG_STUDENT`, không chọn tổ chức): `403 PLATFORM_FEE_NOT_PARTNER` ở mọi route dưới.
+
+Thông báo "đã nhận phí" của tổ chức vẫn gửi cho các chủ tổ chức đang hoạt động.
 Envelope `{ "data": ... }`.
 
 | Method | Path | Mô tả |

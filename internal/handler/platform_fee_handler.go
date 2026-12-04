@@ -26,7 +26,8 @@ func NewPlatformFeeHandler(svc *service.PlatformFeeService) *PlatformFeeHandler 
 
 const platformFeeGenericError = "Không xử lý được yêu cầu phí sàn, vui lòng thử lại."
 
-// owner: đối tác đang thao tác, suy từ vai đang chọn trong token (TEACHER -> giảng viên, ORG_OWNER -> tổ chức đang chọn).
+// owner: đối tác đang thao tác. Vai TEACHER -> giảng viên; vai khác -> tổ chức đang chọn, chỉ khi
+// middleware.PlatformFeeOrgAccess đã kiểm quyền phí sàn của org role (Locals PlatformFeeOrgLocal).
 func (h *PlatformFeeHandler) owner(c *fiber.Ctx) (service.PlatformFeeOwner, uuid.UUID, error) {
 	userID, ok := c.Locals("user_id").(uuid.UUID)
 	if !ok {
@@ -34,7 +35,7 @@ func (h *PlatformFeeHandler) owner(c *fiber.Ctx) (service.PlatformFeeOwner, uuid
 	}
 	role, _ := c.Locals("active_role").(string)
 	var orgID *uuid.UUID
-	if id, ok := c.Locals("active_org_id").(uuid.UUID); ok {
+	if id, ok := c.Locals(middleware.PlatformFeeOrgLocal).(uuid.UUID); ok {
 		orgID = &id
 	}
 	owner, err := service.ResolvePlatformFeeOwner(role, userID, orgID)
