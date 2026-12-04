@@ -173,7 +173,7 @@ func TestR5_OrgOwner_QuanLyLopCuaToChuc_Postgres(t *testing.T) {
 		}
 	})
 
-	t.Run("chủ tổ chức A: gán/gỡ giảng viên, ghi danh/gỡ học viên", func(t *testing.T) {
+	t.Run("chủ tổ chức A: gán/gỡ giảng viên, ghi danh học viên, không gỡ được học viên", func(t *testing.T) {
 		class := e.classInOrgA(t)
 		// Quyết định 04/10: chỉ gán được giảng viên ĐÃ là thành viên tổ chức (xem w2a_authz_org_postgres_test.go).
 		e.grant(e.newTeacher, e.orgA, e.orgRole(e.orgA, "GIANG_VIEN"))
@@ -192,8 +192,12 @@ func TestR5_OrgOwner_QuanLyLopCuaToChuc_Postgres(t *testing.T) {
 		if err != nil || students.Total != 2 {
 			t.Fatalf("danh sách học viên sau ghi danh: %+v err=%v, muốn 2", students, err)
 		}
-		if err := e.classes.RemoveStudentFromClass(ctx, class.ID, e.newStudent.ID, e.ownerA.ID, false); err != nil {
-			t.Errorf("gỡ học viên: %v", err)
+		// Chốt 05/12/2026: chủ/quản trị tổ chức không được gỡ học viên khỏi lớp (class_student_remove_rules.go).
+		if err := e.classes.RemoveStudentFromClass(ctx, class.ID, e.newStudent.ID, e.ownerA.ID, false); !errors.Is(err, ErrClassStudentRemoveForbidden) {
+			t.Errorf("chủ tổ chức gỡ học viên: err=%v, muốn ErrClassStudentRemoveForbidden", err)
+		}
+		if after, err := e.classes.GetStudentsByClass(ctx, class.ID, e.ownerA.ID, false, 1, 20); err != nil || after.Total != 2 {
+			t.Errorf("học viên bị gỡ dù phải bị chặn: %+v err=%v", after, err)
 		}
 		if err := e.classes.RemoveTeacherFromClass(ctx, class.ID, e.newTeacher.ID, e.ownerA.ID, false); err != nil {
 			t.Errorf("gỡ giảng viên: %v", err)

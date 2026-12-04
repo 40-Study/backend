@@ -905,6 +905,21 @@ func (s *ClassService) RemoveStudentFromClass(ctx context.Context, classID, stud
 		return errors.New("student is not enrolled in this class")
 	}
 
+	// Chốt 05/12/2026 (class_student_remove_rules.go): kiểm SAU quyền quản lý lớp (người lạ vẫn nhận 404) và sau khi biết học
+	// viên có trong lớp. Chỉ admin hệ thống được gỡ, và chỉ học viên chưa thanh toán khoá của lớp.
+	if !isAdmin {
+		return ErrClassStudentRemoveForbidden
+	}
+	if class.CourseID != nil {
+		paid, err := s.classRepo.StudentPaidForCourse(ctx, studentID, *class.CourseID)
+		if err != nil {
+			return err
+		}
+		if paid {
+			return ErrClassStudentPaid
+		}
+	}
+
 	if err := s.classRepo.RemoveStudent(ctx, classID, studentID); err != nil {
 		return err
 	}
