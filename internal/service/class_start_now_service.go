@@ -30,10 +30,12 @@ const (
 )
 
 var (
-	errStartNowClassInactive = apperr.ConflictCode("ERR_CLASS_NOT_ACTIVE", "Lớp chưa hoạt động nên chưa mở phòng được.")
-	errStartNowTooLate       = apperr.BadRequestCode("ERR_START_NOW_TOO_LATE", "Sát nửa đêm nên không mở được buổi học ngay. Hãy xếp lịch cho ngày mai.")
-	errStartNowNoHost        = apperr.ConflictCode("ERR_CLASS_NO_TEACHER", "Lớp chưa có giảng viên dạy nên chưa mở phòng được. Hãy phân công giảng viên cho lớp.")
-	errStartNowRoomNotOpen   = &apperr.KnownError{Status: http.StatusServiceUnavailable, Code: "ERR_ROOM_NOT_OPEN", Message: "Chưa mở được phòng học. Hãy thử lại sau ít giây."}
+	errStartNowClassInactive  = apperr.ConflictCode("ERR_CLASS_NOT_ACTIVE", "Lớp chưa hoạt động nên chưa mở phòng được.")
+	errStartNowTooLate        = apperr.BadRequestCode("ERR_START_NOW_TOO_LATE", "Sát nửa đêm nên không mở được buổi học ngay. Hãy xếp lịch cho ngày mai.")
+	errStartNowOverlapClass   = apperr.ConflictCode("ERR_SESSION_OVERLAP_CLASS", "Lớp đã có buổi học sắp diễn ra trong khung giờ này. Hãy chọn thời lượng ngắn hơn.")
+	errStartNowOverlapTeacher = apperr.ConflictCode("ERR_SESSION_OVERLAP_TEACHER", "Giảng viên của lớp đang có một buổi dạy khác (ở lớp khác) trong khung giờ này nên chưa mở được phòng.")
+	errStartNowNoHost         = apperr.ConflictCode("ERR_CLASS_NO_TEACHER", "Lớp chưa có giảng viên dạy nên chưa mở phòng được. Hãy phân công giảng viên cho lớp.")
+	errStartNowRoomNotOpen    = &apperr.KnownError{Status: http.StatusServiceUnavailable, Code: "ERR_ROOM_NOT_OPEN", Message: "Chưa mở được phòng học. Hãy thử lại sau ít giây."}
 )
 
 type ClassStartNowService struct {
@@ -73,13 +75,15 @@ func (s *ClassStartNowService) StartNow(ctx context.Context, classID, actorID uu
 		if classSessionHostMissing(s.db.WithContext(ctx), &model.ClassSession{ClassID: classID}) {
 			return nil, errStartNowNoHost
 		}
-		if sessionID, err = s.createSession(ctx, classID, actorID, isAdmin, now, minutes, req.Topic); err != nil {
-			if !errors.Is(err, ErrSessionOverlap) {
-				return nil, err
+		var createErr error
+		if sessionID, createErr = s.createSession(ctx, classID, actorID, isAdmin, now, minutes, req.Topic); createErr != nil {
+			if !errors.Is(createErr, ErrSessionOverlap) {
+				return nil, createErr
 			}
-			// Yêu cầu đồng thời đã tạo buổi trước ta: lấy buổi đó. Trùng với buổi SẮP diễn ra thì giữ nguyên lỗi trùng giờ.
+			// Yêu cầu đồng thời đã tạo buổi trước ta: lấy buổi đó. Trùng với buổi SẮP diễn ra (của lớp hoặc của giảng viên ở lớp khác)
+			// thì trả lỗi trùng giờ có mã phân biệt hai nguyên nhân.
 			if sessionID, running, err = s.runningSession(ctx, classID, now); err != nil || !running {
-				return nil, firstErr(err, ErrSessionOverlap)
+				return nil, firstErr(err, createErr)
 			}
 		}
 	}
@@ -172,10 +176,35 @@ func (s *ClassStartNowService) createSession(ctx context.Context, classID, actor
 	}
 	created, err := s.schedule.CreateSession(ctx, classID, actorID, isAdmin, dto.CreateClassSessionDTO{
 		Date: day.Format("2006-01-02"), StartTime: start.Format("15:04"), EndTime: end.Format("15:04"), Topic: topic})
+	if errors.Is(err, ErrSessionOverlap) {
+		return uuid.Nil, s.overlapError(ctx, classID, day, start.Format("15:04"), end.Format("15:04"))
+	}
 	if err != nil {
 		return uuid.Nil, err
 	}
 	return created.ID, nil
+}
+
+// startNowOverlap: lỗi trùng giờ có mã (class hay giảng viên) mà vẫn là ErrSessionOverlap để StartNow nhận ra cuộc đua tạo buổi.
+type startNowOverlap struct{ *apperr.KnownError }
+
+func (e startNowOverlap) Unwrap() error        { return e.KnownError }
+func (e startNowOverlap) Is(target error) bool { return target == ErrSessionOverlap }
+
+// overlapError: ErrSessionOverlap gộp hai nguyên nhân (buổi/lịch tuần của CHÍNH lớp, hoặc buổi của giảng viên ở lớp khác).
+// Dạy ngay chỉ rút ngắn thời lượng được với nguyên nhân thứ nhất nên tách mã để web nói đúng việc cần làm.
+func (s *ClassStartNowService) overlapError(ctx context.Context, classID uuid.UUID, day time.Time, start, end string) error {
+	var sameClass bool
+	err := s.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM class_sessions cs WHERE cs.class_id = ? AND cs.deleted_at IS NULL
+  AND cs.status <> 'cancelled' AND cs.date = ? AND cs.start_time < ?::time AND cs.end_time > ?::time)`, classID, day.Format("2006-01-02"), end, start).Scan(&sameClass).Error
+	if err == nil && !sameClass {
+		var tod = func(v string) model.TimeOfDay { t, _ := model.ParseTimeOfDay(v); return t }
+		sameClass, err = s.schedule.repo.HasOverlappingWeeklyOccurrence(ctx, classID, day, tod(start), tod(end))
+	}
+	if err == nil && !sameClass {
+		return startNowOverlap{errStartNowOverlapTeacher}
+	}
+	return startNowOverlap{errStartNowOverlapClass}
 }
 
 func (s *ClassStartNowService) openRoom(ctx context.Context, classID, sessionID uuid.UUID, now time.Time, already bool) (*dto.StartClassNowResponseDTO, error) {

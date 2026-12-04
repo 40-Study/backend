@@ -334,11 +334,11 @@ func TestAIActions_StartClassNow_OnlyManagersOfActiveClasses(t *testing.T) {
 	}
 	got := start(w.teacher, "TEACHER", map[string]interface{}{"duration_minutes": float64(45), "topic": "Ôn tập"})
 	w.wantCards(1, got, "giảng viên của lớp")
-	if got[0].Label != "Dạy ngay lớp Lớp Văn 8B (45 phút)" || got[0].TargetID != class.ID.String() || got[0].Payload["class_id"] != class.ID.String() ||
+	if got[0].Label != "Dạy ngay Lớp Văn 8B (45 phút)" || got[0].TargetID != class.ID.String() || got[0].Payload["class_id"] != class.ID.String() ||
 		got[0].Payload["duration_minutes"] != 45 || got[0].Payload["topic"] != "Ôn tập" {
 		t.Fatalf("thẻ Dạy ngay sai: %s", aiToolJSON(got))
 	}
-	if def := start(w.teacher, "TEACHER", nil); len(def) != 1 || def[0].Payload["duration_minutes"] != 60 || def[0].Label != "Dạy ngay lớp Lớp Văn 8B (60 phút)" {
+	if def := start(w.teacher, "TEACHER", nil); len(def) != 1 || def[0].Payload["duration_minutes"] != 60 || def[0].Label != "Dạy ngay Lớp Văn 8B (60 phút)" {
 		t.Fatalf("mặc định 60 phút: %s", aiToolJSON(def))
 	}
 	w.wantCards(0, start(outsider, "TEACHER", nil), "giảng viên lớp khác")
