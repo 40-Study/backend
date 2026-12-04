@@ -73,6 +73,10 @@ func Migrate(db *gorm.DB) error {
 	if err := migrateAbsenceRequestRequesterColumns(db); err != nil {
 		return err
 	}
+	// audit_logs.organization_id (GD0 B0c): thêm cột với lock_timeout trước AutoMigrate, xem audit_log_org_migration.go.
+	if err := migrateAuditLogOrganizationColumn(db); err != nil {
+		return err
+	}
 
 	if err := db.AutoMigrate(
 		// ===== 1. Base Tables (độc lập) =====
@@ -306,7 +310,11 @@ func Migrate(db *gorm.DB) error {
 	// bảng soft-delete, CHECK constraint mới trên bảng đã có dữ liệu). Xem
 	// migrations.go — thay thế tạm thời cho tới khi có công cụ migration
 	// versioned thật (golang-migrate/goose/atlas).
-	return RunPostMigrations(db)
+	if err := RunPostMigrations(db); err != nil {
+		return err
+	}
+	// Index nhật ký theo tổ chức: CREATE INDEX CONCURRENTLY, ngoài giao dịch (GD0 B0c).
+	return ensureAuditLogOrgIndex(db)
 }
 
 func Close(db *gorm.DB) error {

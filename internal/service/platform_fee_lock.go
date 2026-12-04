@@ -159,6 +159,20 @@ func (l *PlatformFeeLock) ClassLocked(ctx context.Context, classID uuid.UUID) bo
 	return l.teacherLocked(ctx, owner.TeacherID)
 }
 
+// OrgClassLocked: lớp thuộc tổ chức và tổ chức đó đang hết hạn phí sàn (lớp cá nhân luôn false). Dùng cho đường đọc của
+// người dạy lớp tổ chức (tổ chức hết hạn chỉ đọc, 04/12/2026).
+func (l *PlatformFeeLock) OrgClassLocked(ctx context.Context, classID uuid.UUID) bool {
+	if l == nil {
+		return false
+	}
+	owner, err := l.repo.ClassOwner(ctx, classID)
+	if err != nil || owner.OrganizationID == nil {
+		return false
+	}
+	locked, _ := l.OwnerLocked(ctx, model.PlatformFeeTargetOrg, *owner.OrganizationID)
+	return locked
+}
+
 // SessionLocked: lớp của phiên live bị khoá.
 func (l *PlatformFeeLock) SessionLocked(ctx context.Context, sessionID uuid.UUID) bool {
 	if l == nil {

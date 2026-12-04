@@ -618,6 +618,10 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	s.Group.SetChannelEvictor(notifier)
 	wirePaymentCompletion(s, notifier)
 	// Phụ huynh có liên kết active được xem chứng chỉ của con (GET /certificates/:id).
+	// Học viên dưới 18 / ngày sinh do phụ huynh khai (chốt 2026-12-04): khoá sửa ngày sinh khi đang liên
+	// kết, và xoá cache /auth/me khi phụ huynh ghi đè ngày sinh lúc con chấp nhận liên kết.
+	authSvc.SetActiveParentLinkReader(repos.ParentStudent)
+	s.ParentLink.SetUserCacheInvalidator(authSvc.InvalidateUserCache)
 	s.Certificate.SetParentLinkChecker(repos.ParentStudent)
 	s.Exercise.SetLessonJudge(s.Submission.JudgeClient(), s.LessonContent)
 	wireContest(s, repos)

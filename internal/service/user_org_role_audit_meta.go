@@ -66,3 +66,12 @@ func (s *UserOrganizationRoleService) OrgAssignmentAuditMeta(ctx context.Context
 	}
 	return s.OrgMemberAuditMeta(ctx, a.UserID, a.OrganizationID, []uuid.UUID{a.RoleID})
 }
+
+func (s *UserOrganizationRoleService) AssignmentOrganizationID(ctx context.Context, assignmentID uuid.UUID) (*uuid.UUID, error) {
+	a, err := s.repo.FindByID(ctx, assignmentID)
+	if err != nil || a == nil {
+		return nil, err
+	}
+	org := a.OrganizationID
+	return &org, nil
+}

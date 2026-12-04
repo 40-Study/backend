@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/constants"
 	"study.com/v1/internal/dto"
@@ -71,6 +72,37 @@ type AuthService struct {
 	parentInvitationSvc ParentInvitationServiceInterface
 	teacherMoney        TeacherMoneyReader
 	chatPurger          AIChatHistoryPurger
+	parentLinks         ActiveParentLinkReader
+}
+
+// ActiveParentLinkReader đọc các liên kết phụ huynh đang active của một học viên.
+type ActiveParentLinkReader interface {
+	GetParentsByStudentID(ctx context.Context, studentID uuid.UUID) ([]model.ParentStudentRelation, error)
+}
+
+// SetActiveParentLinkReader nối kho liên kết phụ huynh để khoá sửa ngày sinh khi học viên đang liên kết
+// (nil = không khoá).
+func (s *AuthService) SetActiveParentLinkReader(r ActiveParentLinkReader) { s.parentLinks = r }
+
+// errDateOfBirthLocked — học viên đang liên kết phụ huynh tự sửa ngày sinh (chốt 2026-12-04): phụ huynh
+// khai ngày sinh khi liên kết và giá trị đó quyết định con dưới 18 có tự huỷ liên kết được không.
+var errDateOfBirthLocked = apperr.ForbiddenCode("DOB_LOCKED_BY_PARENT_LINK",
+	"Bạn đang liên kết với phụ huynh nên không thể tự sửa ngày sinh. Nếu ngày sinh sai, hãy nhờ phụ huynh hoặc quản trị viên hỗ trợ.")
+
+// hasActiveParentLink: học viên có ít nhất một liên kết phụ huynh active.
+func (s *AuthService) hasActiveParentLink(ctx context.Context, userID uuid.UUID) (bool, error) {
+	if s.parentLinks == nil {
+		return false, nil
+	}
+	rels, err := s.parentLinks.GetParentsByStudentID(ctx, userID)
+	return len(rels) > 0, err
+}
+
+// InvalidateUserCache xoá cache GET /auth/me của một user (gọi khi dữ liệu hồ sơ đổi từ luồng khác).
+func (s *AuthService) InvalidateUserCache(ctx context.Context, userID uuid.UUID) {
+	if s.redisClient != nil {
+		_ = s.redisClient.Del(ctx, constants.KeyUserCache(userID.String())).Err()
+	}
 }
 
 // AIChatHistoryPurger xoá lịch sử chat AI của một user khi tài khoản bị xoá.
@@ -1102,6 +1134,18 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldRefreshToken string) 
 }
 
 func (s *AuthService) GetMe(ctx context.Context, userID uuid.UUID) (*dto.UserResponseDto, error) {
+	out, err := s.getMeCached(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	// Trạng thái khoá ngày sinh đổi theo liên kết phụ huynh (luồng khác, không xoá cache này), nên luôn
+	// tính lại. Lỗi đọc thì coi như không khoá: server vẫn chặn ở UpdateMe.
+	locked, lerr := s.hasActiveParentLink(ctx, userID)
+	out.DateOfBirthLocked = lerr == nil && locked
+	return out, nil
+}
+
+func (s *AuthService) getMeCached(ctx context.Context, userID uuid.UUID) (*dto.UserResponseDto, error) {
 	userCacheKey := constants.KeyUserCache(userID.String())
 
 	// ===== 1. Check Redis cache first (if redis is available) =====
@@ -1270,11 +1314,26 @@ func (s *AuthService) UpdateMe(ctx context.Context, userID uuid.UUID, req dto.Up
 		if err != nil {
 			return nil, errors.New("invalid date_of_birth format, expected YYYY-MM-DD")
 		}
-		updates["date_of_birth"] = dob
+		changed, err := s.dateOfBirthChanges(ctx, userID, dob)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			if locked, err := s.hasActiveParentLink(ctx, userID); err != nil {
+				return nil, fmt.Errorf("failed to check parent links: %w", err)
+			} else if locked {
+				return nil, errDateOfBirthLocked
+			}
+			updates["date_of_birth"] = dob
+		}
 	}
 
 	// ===== 2. Check if there's anything to update =====
 	if len(updates) == 0 {
+		// Chỉ gửi lại đúng ngày sinh cũ: không có gì để ghi nhưng không phải lỗi.
+		if req.DateOfBirth != nil {
+			return s.GetMe(ctx, userID)
+		}
 		return nil, errors.New("no fields to update")
 	}
 
@@ -2207,4 +2266,17 @@ func (s *AuthService) LoginWithOAuth(ctx context.Context, user *model.User, devi
 		ActiveRole:    &singleRole,
 		CurrentDevice: result.CurrentDevice,
 	}, nil
+}
+
+// dateOfBirthChanges: ngày sinh gửi lên khác ngày đang lưu. Form sửa hồ sơ gửi lại cả ngày sinh cũ, nên
+// gửi trùng không được tính là sửa (không bị chặn khi đang liên kết phụ huynh).
+func (s *AuthService) dateOfBirthChanges(ctx context.Context, userID uuid.UUID, dob time.Time) (bool, error) {
+	current, err := s.userRepo.FindUserByID(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("failed to get user: %w", err)
+	}
+	if current == nil || current.DateOfBirth == nil {
+		return true, nil
+	}
+	return current.DateOfBirth.Format("2006-01-02") != dob.Format("2006-01-02"), nil
 }

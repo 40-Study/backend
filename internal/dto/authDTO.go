@@ -17,7 +17,6 @@ type DeviceInfoDTO struct {
 	UserAgent  string `json:"user_agent,omitempty" validate:"omitempty,max=512" example:"Mozilla/5.0..."`
 }
 
-
 type LoginRequestDto struct {
 	Email      string        `json:"email" validate:"required,email" example:"student@example.com"`
 	Password   string        `json:"password" validate:"required,min=8" example:"ResilientPass123!"`
@@ -39,6 +38,10 @@ type UserResponseDto struct {
 	// HasPassword: false với tài khoản tạo qua Google/Facebook chưa đặt mật khẩu (xoá tài khoản dùng OTP email thay mật khẩu).
 	// Con trỏ để nhận ra bản cache cũ thiếu trường này (GetMe khi đó đọc lại DB).
 	HasPassword *bool `json:"has_password"`
+	// DateOfBirthLocked: học viên đang liên kết với ít nhất một phụ huynh nên không tự sửa ngày sinh được
+	// (ngày sinh quyết định con có tự huỷ liên kết được không). Chỉ GET /auth/me tính trường này, mỗi lần
+	// gọi đọc lại từ DB, không lấy từ cache.
+	DateOfBirthLocked bool `json:"date_of_birth_locked"`
 }
 
 type DeviceSessionDto struct {
@@ -70,22 +73,22 @@ type OrgRoleDto struct {
 // ProfileDto - Unified profile (gộp từ SystemRole và OrgRole)
 // Type: "system" = SystemRole, "org" = OrgRole
 type ProfileDto struct {
-	ID               string     `json:"id" example:"550e8400-e29b-41d4-a716-446655440000"`
-	Type             string     `json:"type,omitempty" example:"system"`
-	SystemRoleID     string     `json:"system_role_id,omitempty" example:"550e8400-e29b-41d4-a716-446655440000"`
-	DisplayName      string     `json:"display_name,omitempty" example:"Giáo viên Trung tâm A"`
-	RoleName         string     `json:"role_name" example:"TEACHER"`
-	Description      *string    `json:"description,omitempty" example:"Giáo viên trong hệ thống"`
-	Status           string     `json:"status,omitempty" example:"active"`
-	CreatedAt        string     `json:"created_at,omitempty" example:"2024-01-01T00:00:00Z"`
-	OrganizationID   *string    `json:"organization_id,omitempty" example:"550e8400-e29b-41d4-a716-446655440000"`
-	OrganizationName *string    `json:"organization_name,omitempty" example:"Trung tâm A"`
+	ID               string  `json:"id" example:"550e8400-e29b-41d4-a716-446655440000"`
+	Type             string  `json:"type,omitempty" example:"system"`
+	SystemRoleID     string  `json:"system_role_id,omitempty" example:"550e8400-e29b-41d4-a716-446655440000"`
+	DisplayName      string  `json:"display_name,omitempty" example:"Giáo viên Trung tâm A"`
+	RoleName         string  `json:"role_name" example:"TEACHER"`
+	Description      *string `json:"description,omitempty" example:"Giáo viên trong hệ thống"`
+	Status           string  `json:"status,omitempty" example:"active"`
+	CreatedAt        string  `json:"created_at,omitempty" example:"2024-01-01T00:00:00Z"`
+	OrganizationID   *string `json:"organization_id,omitempty" example:"550e8400-e29b-41d4-a716-446655440000"`
+	OrganizationName *string `json:"organization_name,omitempty" example:"Trung tâm A"`
 }
 
 // LastProfileDto - Lưu vào Redis để track profile cuối cùng
 type LastProfileDto struct {
 	Type string    `json:"type"`
-	ID   uuid.UUID `json:"id"` 
+	ID   uuid.UUID `json:"id"`
 }
 
 // OrgContextDto - Organization context trong login flow
@@ -120,8 +123,8 @@ type LoginResponseDto struct {
 	AccessToken   string            `json:"access_token,omitempty"`
 	RefreshToken  string            `json:"refresh_token,omitempty"`
 	User          *UserResponseDto  `json:"user,omitempty"`
-	ActiveRole    *UnifiedRoleDto   `json:"active_role,omitempty"` // Changed to UnifiedRoleDto
-	EntryContext  *EntryContext     `json:"entry_context,omitempty"` // Gợi ý FE nên vào đâu sau login
+	ActiveRole    *UnifiedRoleDto   `json:"active_role,omitempty"`    // Changed to UnifiedRoleDto
+	EntryContext  *EntryContext     `json:"entry_context,omitempty"`  // Gợi ý FE nên vào đâu sau login
 	CurrentDevice *DeviceSessionDto `json:"current_device,omitempty"` // Thông tin thiết bị đang login, để FE hiển thị và quản lý phiên đăng nhập
 }
 
@@ -178,7 +181,6 @@ type RefreshTokenResponseDto struct {
 	ActiveRole  string `json:"active_role,omitempty"`
 }
 
-
 type RequestPasswordResetDto struct {
 	Email string `json:"email" validate:"required,email" example:"student@example.com"`
 }
@@ -190,7 +192,6 @@ type ResetPasswordRequestDto struct {
 	ConfirmPassword string `json:"confirm_password" validate:"required,eqfield=NewPassword"`
 }
 
-
 type ChangePasswordRequestDto struct {
 	OldPassword     string        `json:"old_password" validate:"required,min=8,max=72" example:"OldPass123!"`
 	NewPassword     string        `json:"new_password" validate:"required,max=72,nefield=OldPassword,strong_password" example:"NewSecurePass123!"`
@@ -198,7 +199,6 @@ type ChangePasswordRequestDto struct {
 	DeviceInfo      DeviceInfoDTO `json:"device_info" validate:"required"`
 	RevokeOthers    bool          `json:"revoke_others" example:"true"`
 }
-
 
 // RegisterRequestDto - Request body for POST /auth/register/request
 // Gửi thông tin đăng ký và nhận OTP qua email.
@@ -340,4 +340,3 @@ type DeleteAccountDto struct {
 	Password string `json:"password" validate:"omitempty,max=128"`
 	OTP      string `json:"otp" validate:"omitempty,len=6,numeric"`
 }
-

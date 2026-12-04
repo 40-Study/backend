@@ -105,8 +105,16 @@ func (f *parentLinkFixture) canSeeChild(parentID, childID uuid.UUID) bool {
 	return errOverview == nil
 }
 
+// adultLinkDOB — ngày sinh mặc định phụ huynh khai trong test: đã đủ 18 tuổi, để các test cũ (con tự tắt
+// quyền / tự huỷ liên kết) giữ nguyên hành vi. Test luật dưới 18 tuổi tự truyền ngày sinh riêng.
+const adultLinkDOB = "2000-01-01"
+
 func linkReq(email string) dto.CreateParentLinkRequestDto {
-	return dto.CreateParentLinkRequestDto{StudentEmail: email, Relationship: "parent"}
+	return linkReqDOB(email, adultLinkDOB)
+}
+
+func linkReqDOB(email, dob string) dto.CreateParentLinkRequestDto {
+	return dto.CreateParentLinkRequestDto{StudentEmail: email, Relationship: "parent", StudentDateOfBirth: dob}
 }
 
 // wantLinkCode khẳng định err là ParentLinkError đúng mã.

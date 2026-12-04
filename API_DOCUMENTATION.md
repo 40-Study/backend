@@ -235,7 +235,8 @@ Mỗi tổ chức có 6 vai mặc định: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEM
   còn dùng được quyền `ORG_*`; quyền system khác (vd của `TEACHER`) giữ nguyên.
 - **Đăng nhập / đổi vai**: `ORG_ADMIN`, `ORG_ACADEMIC`, `ORG_ACCOUNTANT` chọn được qua `switch-role`/`select-role`
   (`role_type: "organization"`), thành claim `active_role`. Chúng không mang quyền system role nào (kể cả khi người dùng giữ
-  `TEACHER`) và **bị** khoá phí sàn của tổ chức đang chọn như `ORG_OWNER` (`403 PLATFORM_FEE_EXPIRED`).
+  `TEACHER`) và **bị** khoá phí sàn của tổ chức đang chọn như `ORG_OWNER`: tổ chức hết hạn thì chỉ đọc (GET/HEAD qua, ghi
+  `403 PLATFORM_FEE_EXPIRED`), xem mục "Phí sàn theo kỳ".
 
 #### 2.2b Ai quản lý lớp, bài tập, lịch, đơn nghỉ, học viên của tổ chức (GD0 B0b, 04/12/2026)
 
@@ -312,6 +313,44 @@ vẫn bị khoá toàn bộ như trước. Middleware `PlatformFeeLock` (theo t�
 | DELETE | `/api/organizations/:id` | DeleteOrganization | Xóa organization |
 | GET | `/api/organizations/:organization_id/members` | GetOrganizationMembers | Lấy members |
 | GET | `/api/organizations/:organization_id/roles/:role_id/users` | GetUsersWithOrgRole | Lấy users với role |
+| GET | `/api/organizations/:organization_id/audit-logs` | AuditLogHandler.List | Nhật ký hoạt động của tổ chức (`ORG_AUDIT_VIEW`) |
+| GET | `/api/organizations/:organization_id/audit-logs/actions` | AuditLogHandler.Actions | Mã hành động lọc được của nhật ký tổ chức |
+
+#### 3a. Nhật ký hoạt động tổ chức (GD0 B0c, 04/12/2026)
+
+- **Cột mới** `audit_logs.organization_id` (uuid, **nullable**, thêm lúc khởi động với `lock_timeout` 5s, chỉ sửa catalog) +
+  index `idx_audit_logs_org_created (organization_id, created_at DESC)` tạo bằng `CREATE INDEX CONCURRENTLY` ngoài giao dịch
+  (index INVALID còn sót từ lần tạo bị ngắt thì drop concurrently rồi tạo lại). Chạy lại không lỗi. Dòng cũ **không** được điền
+  lại: chúng là `NULL` và không hiện trong nhật ký tổ chức.
+- **Dòng nào có `organization_id`**: chỉ hành động tổ chức mà server biết chắc tổ chức (URL đã được phân quyền, hoặc tổ chức của
+  chính đối tượng sau khi service đã kiểm tổ chức). **Không** suy ra từ `active_org_id` của token: hành động cá nhân/hệ thống
+  làm lúc đang chọn một tổ chức vẫn ghi `NULL`. Hiện ghi kèm tổ chức:
+
+  | Route | action | Tổ chức lấy từ |
+  |-------|--------|----------------|
+  | `PUT /api/organizations/:id` | `organization.update` | `:id` |
+  | `POST /api/org-roles` | `org_role.create` | `organization_id` của vai vừa tạo |
+  | `PUT /api/org-roles/:id`, `DELETE /api/org-roles/:id`, `PATCH /api/org-roles/:id/restore` | `org_role.update` / `org_role.delete` / `org_role.restore` | tổ chức của vai (xoá cứng: tra trước khi xoá) |
+  | `POST\|PUT\|DELETE /api/org-roles/:id/permissions` | `org_role.permissions_change` | tổ chức của vai |
+  | `POST /api/users/:user_id/org-roles` | `user.org_role_assign` | `organization_id` trong body (đã đối chiếu tổ chức đang chọn) |
+  | `DELETE /api/users/:user_id/org-roles/:org_role_id` | `user.org_role_revoke` | tổ chức của bản gán |
+
+  Phân quyền các route trên **không đổi**. Quản trị hệ thống làm các thao tác này thì dòng cũng mang tổ chức tương ứng.
+- **`GET /api/organizations/:organization_id/audit-logs`**: quản trị hệ thống, hoặc org role có `ORG_AUDIT_VIEW` (mặc định
+  `ORG_OWNER`, `ORG_ADMIN`) trong **đúng tổ chức trên URL** và đang chọn tổ chức đó (`RequireOrgPermission`); khác: `403`
+  (vd chủ tổ chức A đọc tổ chức B, `ORG_ACADEMIC`). `:organization_id` sai định dạng: `400 INVALID_ORGANIZATION_ID`.
+  Query và response giống `GET /api/admin/audit-logs` (`page`, `page_size` ≤ 100, `actor_id`, `action`, `target_type`,
+  `target_id`, `from`, `to`; `{data: {items, total, page, page_size}}`), nhưng **luôn** chỉ trả dòng của tổ chức trên URL: không
+  có tham số nào ghi đè tổ chức (gửi `organization_id` trong query bị bỏ qua). `action` phải thuộc danh sách của `/actions`,
+  khác: `400 INVALID_FILTER`.
+  **Che người ngoài tổ chức** (người chưa từng có bản gán vai trò trong tổ chức, mọi trạng thái, và chưa từng là đối tượng của dòng
+  `user.org_role_assign` của tổ chức): người thực hiện ngoài tổ chức
+  (vd quản trị hệ thống) hiện `actor: {id, name: "Quản trị hệ thống", email: ""}` và `ip: null`; đối tượng là người dùng ngoài
+  tổ chức thì `metadata.target_user_name` (và `metadata.target_name` khi `target_type = "user"`) bị bỏ. Nhật ký admin không che.
+- **`GET /api/organizations/:organization_id/audit-logs/actions`**: cùng quyền, trả các mã ở bảng trên (`organization.update`,
+  `org_role.create`, `org_role.update`, `org_role.delete`, `org_role.restore`, `org_role.permissions_change`,
+  `user.org_role_assign`, `user.org_role_revoke`). Các PR sau thêm mã khi bắt đầu ghi kèm tổ chức.
+- **`GET /api/admin/audit-logs`** (+ `/actions`): không đổi, vẫn trả mọi dòng (có hoặc không có tổ chức).
 
 ---
 
@@ -1751,7 +1790,8 @@ số thập phân.
 `assignment.can_write` (2026-12-04): người gọi có quyền **ghi** trên bài (cùng luật `authorizeWrite`: `CanManage`, admin, hoặc
 chủ tổ chức của lớp khi lớp không khoá phí sàn) — client dùng để ẩn/hiện nút nhắc, gia hạn, đóng, chốt điểm, sửa bài. Thống kê chỉ
 cần quyền đọc nên quản trị tổ chức không phải chủ nhận `can_write: false` (không phải lỗi). Đường ghi của chủ tổ chức vướng khoá phí
-sàn → `can_write: false`; đường đọc qua vai tổ chức vẫn mở (lớp khoá là chỉ đọc với vai tổ chức) nên thống kê vẫn trả. Lỗi
+sàn → `can_write: false`. Từ 04/12 (GD0 B0e) lớp khoá ở middleware cho vai tổ chức chỉ đọc nên GET tới được service; ở service
+(GD0 B0b) đường đọc qua vai tổ chức vẫn mở nên thống kê vẫn trả, thao tác ghi vẫn `403 PLATFORM_FEE_EXPIRED`. Lỗi
 hạ tầng khi kiểm quyền ghi (DB...) chỉ ghi log và trả `can_write: false`, không làm hỏng thống kê.
 
 Cảnh báo chất lượng (cần ≥ 5 bài đã chấm, bỏ qua bài tự luận): `LOW_ACCEPTED_RATE` (Accepted < 30%), `TEST_HOTSPOT` (một test
@@ -2053,18 +2093,28 @@ học (cửa hàng, học viên tự học) vẫn theo đăng ký của giảng 
 
 **Khoá khi hết hạn** (`now >= paid_until`, tính trực tiếp, không chờ job; cache 30 giây, xoá ngay khi trả tiền / gán lại):
 
-- Vai đối tác (middleware): mọi API `/api/*` trả `403 { code: "PLATFORM_FEE_EXPIRED", message, owner_type,
+- Vai đối tác (middleware): API `/api/*` trả `403 { code: "PLATFORM_FEE_EXPIRED", message, owner_type,
   paid_until }`, **trừ** `/api/platform-fee/*`, `/api/admin/platform-fee/*`, `/api/auth/*` (đăng nhập, hồ sơ, đổi
   vai/tổ chức), `/api/me/organizations`, `/api/me/org-roles`, `/api/me/system-roles`, `/api/notifications/*`, `/api/ws`,
-  `/api/health`. Ai bị chặn: vai `TEACHER` có đăng ký hết hạn, và mọi vai làm việc cho tổ chức đang chọn
-  (`active_org_id`, trừ `ORG_STUDENT`, `STUDENT`, `PARENT`, `SYSTEM_ADMIN`, `TEACHER_APPLICANT`) theo đăng ký của tổ
-  chức. Chỉ vai đối tác bị khoá: giảng viên hết hạn vẫn học ở vai học viên. So đường dẫn không phân biệt hoa thường.
+  `/api/health` (danh sách tiền tố là tập đóng, có test snapshot). Ai bị chặn:
+  - vai `TEACHER` có đăng ký hết hạn: **khoá toàn bộ**, mọi method kể cả GET (luật 02/12, không đổi);
+  - mọi vai làm việc cho tổ chức đang chọn (`active_org_id`, trừ `ORG_STUDENT`, `STUDENT`, `PARENT`, `SYSTEM_ADMIN`,
+    `TEACHER_APPLICANT`) theo đăng ký của tổ chức: **chỉ đọc** (chốt 04/12/2026): `GET`/`HEAD` đi tiếp, method ghi
+    (`POST`/`PUT`/`PATCH`/`DELETE`...) bị chặn. Gồm `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEMIC`, `ORG_ACCOUNTANT`, `ORG_TEACHER`
+    và vai tuỳ chỉnh. Đóng phí (`/api/platform-fee/*`) vẫn được. Cổng khoá theo lớp / khoá ở service (mục dưới) không đổi:
+    GET qua middleware vẫn có thể bị service trả `403 PLATFORM_FEE_EXPIRED` ở những chỗ service đã khoá cả đọc.
+  Vai `TEACHER` đang chọn một tổ chức hết hạn chịu cả hai luật (giảng viên hết hạn thì khoá toàn bộ). Chỉ vai đối tác bị
+  khoá: giảng viên hết hạn vẫn học ở vai học viên; học viên / phụ huynh bị khoá theo nội dung (`PARTNER_FEE_EXPIRED`, dưới).
+  So đường dẫn không phân biệt hoa thường.
 - Theo chính lớp / khoá (service, không phụ thuộc vai hay tổ chức trong token, nên đổi vai / rời tổ chức không né
   được): mọi thao tác quản lý lớp của đối tác hết hạn (sửa lớp, ghi danh, buổi học, điểm danh (xem, điểm, sửa, điểm
   hàng loạt, kể cả người dạy thay), bài tập, chấm điểm, nội dung lớp, điều hành phiên live, kể cả host) và mọi thao tác
   sửa / tạo khoá học của giảng viên hết hạn (kể cả sửa quiz / câu hỏi đã có) trả
   `403 PLATFORM_FEE_EXPIRED`. Chủ trung tâm hết hạn mất quyền quản trị (ghi) lớp của trung tâm; vai tổ chức có quyền đọc vẫn
   xem được lớp (chỉ đọc, mục 2.2b). Admin hệ thống không bị chặn.
+  Ngoại lệ chỉ đọc cho lớp của **tổ chức** hết hạn (04/12): đọc phiên live (chi tiết phiên, người tham gia, bản ghi) vẫn mở
+  cho người dạy của phiên (host, giảng viên lớp, người dạy thay); vào phòng, chat, bảng trắng vẫn `403 PLATFORM_FEE_EXPIRED`,
+  học viên vẫn `PARTNER_FEE_EXPIRED`. Lớp cá nhân của giảng viên hết hạn khoá cả đọc như trước.
 - Học viên của đối tác bị khoá: xem bài học / nội dung bài / tài liệu đính kèm / `GET /courses/:id`, quiz (xem, bắt
   đầu, lưu đáp án, nộp), nộp và chạy bài tập lớp, lịch nội dung lớp, vào phòng live, xem phiên / bản ghi / chat / bảng
   trắng của phiên, tự điểm danh vào / ra trả `403 { code: "PARTNER_FEE_EXPIRED", message }`. Job tự mở phòng live
@@ -2085,7 +2135,15 @@ học (cửa hàng, học viên tự học) vẫn theo đăng ký của giảng 
   với người chưa ghi danh (học viên đã ghi danh vẫn thấy trang khoá, bài học trả `PARTNER_FEE_EXPIRED`).
 - Trả tiền xong mở khoá ngay.
 
-**Đối tác** (cần đăng nhập; vai `TEACHER` hoặc `ORG_OWNER` đang chọn tổ chức, vai khác `403 PLATFORM_FEE_NOT_PARTNER`).
+**Đối tác** (cần đăng nhập). Ai xem / đóng phí (GD0 B0e, 04/12/2026):
+
+- vai `TEACHER`: phí sàn của chính mình;
+- vai khác đang chọn tổ chức: phí sàn của tổ chức đó, theo quyền của **org role** trong tổ chức đang chọn (không tính system
+  role): `ORG_PLATFORM_FEE_MANAGE` (mặc định `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACCOUNTANT`) xem và tạo / kiểm tra thanh toán hoá
+  đơn; chỉ có `ORG_FINANCE_VIEW` thì chỉ xem (3 route `GET`), `POST` trả `403 PLATFORM_FEE_NOT_PARTNER`;
+- còn lại (vd `ORG_ACADEMIC`, `ORG_STUDENT`, không chọn tổ chức): `403 PLATFORM_FEE_NOT_PARTNER` ở mọi route dưới.
+
+Thông báo "đã nhận phí" của tổ chức vẫn gửi cho các chủ tổ chức đang hoạt động.
 Envelope `{ "data": ... }`.
 
 | Method | Path | Mô tả |

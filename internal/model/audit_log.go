@@ -129,19 +129,35 @@ var AuditActions = []string{
 	AuditActionPlatformFeeAssign, AuditActionPlatformFeeUnassign, AuditActionPlatformFeeReviewResolve,
 }
 
+// OrgAuditActions: mã hành động mà nhật ký TỔ CHỨC (GET /organizations/:organization_id/audit-logs) liệt kê và nhận làm
+// bộ lọc — chỉ những mã đang được ghi kèm organization_id. Mỗi PR bắt đầu ghi mã tổ chức mới thì thêm vào đây.
+var OrgAuditActions = []string{
+	AuditActionOrganizationUpdate,
+	AuditActionOrgRoleCreate, AuditActionOrgRoleUpdate, AuditActionOrgRoleDelete, AuditActionOrgRoleRestore,
+	AuditActionOrgRolePermissions,
+	AuditActionUserOrgRoleAssign, AuditActionUserOrgRoleRevoke,
+}
+
 // AuditLog là một dòng nhật ký hoạt động quản trị. Chỉ-thêm (append-only): không có đường update
 // hay delete. Tên + email người thực hiện KHÔNG lưu ở đây mà JOIN từ users khi đọc (không có cột
 // dẫn xuất); cũng không khai báo FK tới users để lịch sử không bị ràng buộc bởi vòng đời tài khoản.
+//
+// OrganizationID (GD0 B0c): tổ chức mà hành động thuộc về, NULL = hành động hệ thống/cá nhân. Chỉ được gắn từ tổ chức
+// đã được phân quyền trên URL (middleware.AuditOrg) hoặc do handler biết từ chính đối tượng (SetAuditOrganization), KHÔNG
+// BAO GIỜ suy ra từ active_org_id của token. Dòng cũ không được điền lại (không backfill). Cột thêm và index
+// idx_audit_logs_org_created (organization_id, created_at DESC) tạo bằng SQL riêng (database/audit_log_org_migration.go):
+// bảng nhật ký lớn, index phải CONCURRENTLY nên không khai báo bằng tag GORM.
 type AuditLog struct {
-	ID         uuid.UUID      `gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
-	CreatedAt  time.Time      `gorm:"not null;index:idx_audit_logs_created_at,sort:desc;index:idx_audit_logs_actor_created,priority:2,sort:desc"`
-	ActorID    uuid.UUID      `gorm:"type:uuid;not null;index:idx_audit_logs_actor_created,priority:1"`
-	Action     string         `gorm:"type:varchar(60);not null;index"`
-	TargetType string         `gorm:"type:varchar(40);not null;default:'';index:idx_audit_logs_target,priority:1"`
-	TargetID   *string        `gorm:"type:varchar(64);index:idx_audit_logs_target,priority:2"`
-	StatusCode int            `gorm:"not null"`
-	IP         *string        `gorm:"type:varchar(45)"`
-	Metadata   datatypes.JSON `gorm:"type:jsonb"`
+	ID             uuid.UUID      `gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
+	CreatedAt      time.Time      `gorm:"not null;index:idx_audit_logs_created_at,sort:desc;index:idx_audit_logs_actor_created,priority:2,sort:desc"`
+	OrganizationID *uuid.UUID     `gorm:"type:uuid"`
+	ActorID        uuid.UUID      `gorm:"type:uuid;not null;index:idx_audit_logs_actor_created,priority:1"`
+	Action         string         `gorm:"type:varchar(60);not null;index"`
+	TargetType     string         `gorm:"type:varchar(40);not null;default:'';index:idx_audit_logs_target,priority:1"`
+	TargetID       *string        `gorm:"type:varchar(64);index:idx_audit_logs_target,priority:2"`
+	StatusCode     int            `gorm:"not null"`
+	IP             *string        `gorm:"type:varchar(45)"`
+	Metadata       datatypes.JSON `gorm:"type:jsonb"`
 }
 
 func (AuditLog) TableName() string { return "audit_logs" }
@@ -149,11 +165,13 @@ func (AuditLog) TableName() string { return "audit_logs" }
 // AuditEntry là dữ liệu middleware/handler gửi cho recorder; service làm sạch Metadata rồi mới
 // chuyển thành AuditLog. TargetID rỗng = không có đối tượng đích; IP rỗng = không xác định.
 type AuditEntry struct {
-	ActorID    uuid.UUID
-	Action     string
-	TargetType string
-	TargetID   string
-	StatusCode int
-	IP         string
-	Metadata   map[string]any
+	ActorID uuid.UUID
+	// OrganizationID: nil = không thuộc tổ chức nào (xem AuditLog.OrganizationID).
+	OrganizationID *uuid.UUID
+	Action         string
+	TargetType     string
+	TargetID       string
+	StatusCode     int
+	IP             string
+	Metadata       map[string]any
 }

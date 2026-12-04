@@ -32,11 +32,15 @@ type ParentLinkRequest struct {
 	StudentEmail string `gorm:"type:varchar(255);not null;default:'';index:idx_plr_student_email" json:"student_email"`
 	Relationship string `gorm:"type:varchar(50);not null;default:'parent'" json:"relationship"`
 	// Giá trị hợp lệ: ParentLinkRequestStatuses (CHECK sinh bằng buildCheckConstraintSQL).
-	Status      string     `gorm:"type:varchar(20);not null;default:'pending';index:idx_plr_status" json:"status"`
-	Message     *string    `gorm:"type:text" json:"message,omitempty"`
-	RespondedAt *time.Time `json:"responded_at,omitempty"`
-	CreatedAt   time.Time  `gorm:"index:idx_plr_created_at" json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	Status  string  `gorm:"type:varchar(20);not null;default:'pending';index:idx_plr_status" json:"status"`
+	Message *string `gorm:"type:text" json:"message,omitempty"`
+	// StudentDateOfBirth: ngày sinh của con do phụ huynh nhập khi gửi (bắt buộc từ 2026-12-04). Con chấp
+	// nhận thì giá trị này ghi đè users.date_of_birth của con: tuổi quyết định con dưới 18 có tự huỷ liên
+	// kết / tắt quyền xem được không, nên không để con tự khai. Nil ở các yêu cầu tạo trước đó.
+	StudentDateOfBirth *time.Time `gorm:"type:date" json:"student_date_of_birth,omitempty"`
+	RespondedAt        *time.Time `json:"responded_at,omitempty"`
+	CreatedAt          time.Time  `gorm:"index:idx_plr_created_at" json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 
 	Parent  *User `gorm:"foreignKey:ParentUserID;constraint:OnDelete:CASCADE" json:"parent,omitempty"`
 	Student *User `gorm:"foreignKey:StudentUserID;constraint:OnDelete:SET NULL" json:"student,omitempty"`

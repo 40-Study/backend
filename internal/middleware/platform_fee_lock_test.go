@@ -3,6 +3,8 @@ package middleware
 import (
 	"context"
 	"net/http/httptest"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +27,7 @@ func (f fakeLockChecker) OwnerLocked(_ context.Context, ownerType string, id uui
 func TestPlatformFeeLockMiddleware(t *testing.T) {
 	cfg := &config.Config{JWTSecret: "test-secret-platform-fee", JWTAccessExpiration: time.Hour, JWTRefreshExpiration: time.Hour}
 	teacher, orgOwner, student := uuid.New(), uuid.New(), uuid.New()
-	org := uuid.New()
+	org, other := uuid.New(), uuid.New()
 	checker := fakeLockChecker{locked: map[string]bool{"TEACHER:" + teacher.String(): true, "ORG:" + org.String(): true}}
 
 	app := fiber.New()
@@ -48,8 +50,20 @@ func TestPlatformFeeLockMiddleware(t *testing.T) {
 		{"giảng viên hết hạn vẫn đăng nhập/đổi vai", "POST", "/api/auth/switch-role", token(teacher, "TEACHER", nil), 200},
 		{"giảng viên hết hạn vẫn đọc thông báo", "GET", "/api/notifications", token(teacher, "TEACHER", nil), 200},
 		{"giảng viên hết hạn vẫn đổi tổ chức", "GET", "/api/me/organizations", token(teacher, "TEACHER", nil), 200},
-		{"chủ trung tâm của tổ chức hết hạn", "GET", "/api/organizations/x/classes", token(orgOwner, "ORG_OWNER", &org), 403},
-		{"giảng viên tổ chức hết hạn", "GET", "/api/classes", token(uuid.New(), "ORG_TEACHER", &org), 403},
+		{"chủ trung tâm của tổ chức hết hạn: ghi bị chặn", "POST", "/api/organizations/x/classes", token(orgOwner, "ORG_OWNER", &org), 403},
+		{"chủ trung tâm của tổ chức hết hạn: đọc được (04/12)", "GET", "/api/organizations/x/classes", token(orgOwner, "ORG_OWNER", &org), 200},
+		{"chủ trung tâm của tổ chức hết hạn: HEAD đọc được", "HEAD", "/api/organizations/x/classes", token(orgOwner, "ORG_OWNER", &org), 200},
+		{"chủ trung tâm của tổ chức hết hạn: PUT/PATCH/DELETE bị chặn", "PATCH", "/api/organizations/x", token(orgOwner, "ORG_OWNER", &org), 403},
+		{"chủ trung tâm của tổ chức hết hạn: DELETE bị chặn", "DELETE", "/api/classes/x", token(orgOwner, "ORG_OWNER", &org), 403},
+		{"chủ trung tâm của tổ chức hết hạn vẫn đóng phí", "POST", "/api/platform-fee/invoices", token(orgOwner, "ORG_OWNER", &org), 200},
+		{"giảng viên tổ chức hết hạn: đọc được", "GET", "/api/classes", token(uuid.New(), "ORG_TEACHER", &org), 200},
+		{"giảng viên tổ chức hết hạn: ghi bị chặn", "PUT", "/api/classes/x", token(uuid.New(), "ORG_TEACHER", &org), 403},
+		{"quản trị tổ chức hết hạn: đọc được", "GET", "/api/classes", token(uuid.New(), "ORG_ADMIN", &org), 200},
+		{"giáo vụ tổ chức hết hạn: đọc được", "GET", "/api/classes", token(uuid.New(), "ORG_ACADEMIC", &org), 200},
+		{"kế toán tổ chức hết hạn: đọc được", "GET", "/api/classes", token(uuid.New(), "ORG_ACCOUNTANT", &org), 200},
+		{"kế toán tổ chức hết hạn vẫn kiểm tra thanh toán", "POST", "/api/platform-fee/invoices/x/verify", token(uuid.New(), "ORG_ACCOUNTANT", &org), 200},
+		{"giảng viên cá nhân hết hạn: HEAD cũng bị chặn (luật 02/12)", "HEAD", "/api/courses/mine", token(teacher, "TEACHER", nil), 403},
+		{"giảng viên hết hạn đang chọn tổ chức còn hạn: vẫn khoá toàn bộ", "GET", "/api/classes", token(teacher, "TEACHER", &other), 403},
 		{"quản trị tổ chức hết hạn (GD0)", "POST", "/api/classes", token(uuid.New(), "ORG_ADMIN", &org), 403},
 		{"giáo vụ tổ chức hết hạn (GD0)", "POST", "/api/classes", token(uuid.New(), "ORG_ACADEMIC", &org), 403},
 		{"kế toán tổ chức hết hạn (GD0)", "POST", "/api/classes", token(uuid.New(), "ORG_ACCOUNTANT", &org), 403},
@@ -95,6 +109,41 @@ func TestPlatformFeeAllowedPathRejectsLookalikes(t *testing.T) {
 	} {
 		if got := PlatformFeeAllowedPath(path); got != want {
 			t.Errorf("%s: %v muốn %v", path, got, want)
+		}
+	}
+}
+
+// Allow-list là tập đóng: mỗi tiền tố mở quyền ghi cho đối tác đang nợ phí. Thêm/bớt tiền tố phải sửa bảng này (và
+// platformFeeAllowedWriteRoutes ở router/platform_fee_lock_inventory_test.go) có chủ đích.
+func TestPlatformFeeAllowedPrefixesSnapshot(t *testing.T) {
+	want := []string{
+		"/api/platform-fee",
+		"/api/admin/platform-fee",
+		"/api/auth/",
+		"/api/me/organizations",
+		"/api/me/org-roles",
+		"/api/me/system-roles",
+		"/api/notifications",
+		"/api/ws",
+		"/api/health",
+	}
+	got := append([]string(nil), platformFeeAllowedPrefixes...)
+	sort.Strings(got)
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("allow-list khoá phí sàn đổi:\n có  %q\n muốn %q\ncập nhật snapshot nếu cố ý", got, want)
+	}
+}
+
+// Vai được miễn khoá tổ chức cũng là tập đóng (thêm vai vào đây = vai đó ghi được khi tổ chức nợ phí).
+func TestPlatformFeeExemptOrgRolesSnapshot(t *testing.T) {
+	want := map[string]bool{"ORG_STUDENT": true, "STUDENT": true, "PARENT": true, "SYSTEM_ADMIN": true, "TEACHER_APPLICANT": true}
+	if len(want) != len(platformFeeExemptOrgRoles) {
+		t.Fatalf("vai miễn khoá đổi: %v", platformFeeExemptOrgRoles)
+	}
+	for r := range want {
+		if !platformFeeExemptOrgRoles[r] {
+			t.Fatalf("vai miễn khoá đổi: %v", platformFeeExemptOrgRoles)
 		}
 	}
 }
