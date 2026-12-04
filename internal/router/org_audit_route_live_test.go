@@ -287,6 +287,80 @@ func TestOrgAuditRoute_GhiVaDocTheoToChuc(t *testing.T) {
 		t.Errorf("lọc action=user.lock trên nhật ký tổ chức: %d %s, muốn 400", status, raw)
 	}
 
+	// --- Che người ngoài tổ chức ---
+	// Quản trị hệ thống (không là thành viên A) sửa hồ sơ A; một dòng (thu hồi, không phải gán) của A có đối tượng là người
+	// chưa từng có bản gán trong A. Dòng GÁN thành công thì chứng minh người đó từng là thành viên, nên không dùng ở đây.
+	status, raw = e.do(sysTok, "PUT", "/api/organizations/"+a.ID.String(), `{"description":"Admin sửa"}`)
+	mustOK("admin sửa hồ sơ A", status, raw)
+	outsider := e.user("outsider")
+	e.must(e.db.Create(&model.AuditLog{ActorID: ownerA.ID, OrganizationID: &a.ID, Action: model.AuditActionUserOrgRoleRevoke,
+		TargetType: "user", TargetID: func() *string { s := outsider.ID.String(); return &s }(), StatusCode: 200,
+		Metadata: []byte(`{"target_user_id":"` + outsider.ID.String() + `","target_user_name":"Người ngoài","target_name":"Người ngoài"}`)}).Error)
+	type maskedItem struct {
+		Action string `json:"action"`
+		Actor  *struct {
+			ID    uuid.UUID `json:"id"`
+			Name  string    `json:"name"`
+			Email string    `json:"email"`
+		} `json:"actor"`
+		TargetID *string        `json:"target_id"`
+		IP       *string        `json:"ip"`
+		Metadata map[string]any `json:"metadata"`
+	}
+	readItems := func(tok, path string) []maskedItem {
+		t.Helper()
+		status, raw := e.do(tok, "GET", path, "")
+		if status != fiber.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, status, raw)
+		}
+		var body struct {
+			Data struct {
+				Items []maskedItem `json:"items"`
+			} `json:"data"`
+		}
+		e.must(json.Unmarshal([]byte(raw), &body))
+		return body.Data.Items
+	}
+	sawAdmin, sawOutsider, sawMember := false, false, false
+	for _, it := range readItems(ownerATok, pathA+"?page_size=100") {
+		if it.Actor != nil && it.Actor.ID == admin.ID {
+			sawAdmin = true
+			if it.Actor.Name != "Quản trị hệ thống" || it.Actor.Email != "" || it.IP != nil {
+				t.Errorf("admin (ngoài tổ chức) trong nhật ký tổ chức phải bị che: %+v ip=%v", *it.Actor, it.IP)
+			}
+		}
+		if it.Actor != nil && it.Actor.ID == ownerA.ID && it.Actor.Email != ownerA.Email {
+			t.Errorf("chủ A là thành viên, email phải hiện: %+v", *it.Actor)
+		}
+		if it.TargetID != nil && *it.TargetID == outsider.ID.String() {
+			sawOutsider = true
+			if _, ok := it.Metadata["target_user_name"]; ok {
+				t.Errorf("tên người ngoài tổ chức lộ: %v", it.Metadata)
+			}
+			if _, ok := it.Metadata["target_name"]; ok {
+				t.Errorf("target_name người ngoài tổ chức lộ: %v", it.Metadata)
+			}
+		}
+		if it.Action == model.AuditActionUserOrgRoleAssign && it.TargetID != nil && *it.TargetID == member.ID.String() {
+			sawMember = true
+			if it.Metadata["target_user_name"] == nil {
+				t.Errorf("thành viên (từng được gán) phải giữ tên: %v", it.Metadata)
+			}
+		}
+	}
+	if !sawAdmin || !sawOutsider || !sawMember {
+		t.Fatalf("thiếu dòng kiểm che: admin=%v outsider=%v member=%v", sawAdmin, sawOutsider, sawMember)
+	}
+	// Nhật ký admin không che.
+	for _, it := range readItems(sysTok, "/api/admin/audit-logs?page_size=100") {
+		if it.Actor != nil && it.Actor.ID == admin.ID && it.Actor.Email != admin.Email {
+			t.Errorf("GET /admin/audit-logs không được che: %+v", *it.Actor)
+		}
+		if it.TargetID != nil && *it.TargetID == outsider.ID.String() && it.Metadata["target_user_name"] != "Người ngoài" {
+			t.Errorf("GET /admin/audit-logs không được bỏ tên: %v", it.Metadata)
+		}
+	}
+
 	// --- /actions ---
 	status, raw = e.do(ownerATok, "GET", pathA+"/actions", "")
 	var acts struct {
@@ -326,4 +400,55 @@ func TestAuditLogMigration_ToChucIdempotent(t *testing.T) {
 	if want := "(organization_id, created_at DESC)"; !strings.Contains(defs[0], want) {
 		t.Fatalf("indexdef = %s, muốn chứa %s", defs[0], want)
 	}
+	assertValid := func(when string) {
+		t.Helper()
+		var valid []bool
+		if err := db.Raw(`SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.relname = 'idx_audit_logs_org_created' AND n.nspname = current_schema()`).Scan(&valid).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(valid) != 1 || !valid[0] {
+			t.Fatalf("%s: index phải có đúng 1 và hợp lệ, có %v", when, valid)
+		}
+	}
+	assertValid("sau 2 lần migrate")
+
+	// DB cũ: bảng audit_logs đã có dữ liệu, chưa có cột/index -> bước trước AutoMigrate thêm cột, bước sau tạo index.
+	if err := db.Exec(`DROP INDEX idx_audit_logs_org_created`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`ALTER TABLE audit_logs DROP COLUMN organization_id`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO audit_logs (actor_id, action, target_type, status_code, created_at) VALUES (gen_random_uuid(), 'user.lock', 'user', 200, now())`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(db); err != nil {
+		t.Fatalf("Migrate trên DB cũ: %v", err)
+	}
+	var nulls int64
+	if err := db.Raw(`SELECT count(*) FROM audit_logs WHERE organization_id IS NULL`).Scan(&nulls).Error; err != nil {
+		t.Fatal(err)
+	}
+	if nulls != 1 {
+		t.Fatalf("dòng cũ phải giữ organization_id NULL (không backfill), có %d dòng NULL", nulls)
+	}
+	assertValid("sau migrate DB cũ")
+
+	// Index INVALID (CREATE INDEX CONCURRENTLY bị ngắt giữa chừng) -> drop và tạo lại. Đánh dấu invalid cần superuser.
+	var super bool
+	if err := db.Raw(`SELECT rolsuper FROM pg_roles WHERE rolname = current_user`).Scan(&super).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !super {
+		t.Log("không phải superuser: bỏ qua nhánh index INVALID")
+		return
+	}
+	if err := db.Exec(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'idx_audit_logs_org_created'::regclass`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(db); err != nil {
+		t.Fatalf("Migrate khi index INVALID: %v", err)
+	}
+	assertValid("sau migrate với index INVALID")
 }

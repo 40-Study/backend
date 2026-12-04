@@ -4,6 +4,7 @@ package service
 // và chỉ nhận mã hành động thuộc model.OrgAuditActions.
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
 )
 
 func TestAuditService_Record_ChepOrganizationID(t *testing.T) {
@@ -85,5 +87,72 @@ func TestOrgAuditActions_ThuocAuditActionsVaLaBanSao(t *testing.T) {
 	got[0] = "x"
 	if model.OrgAuditActions[0] == "x" {
 		t.Fatal("OrgActions phải trả bản sao")
+	}
+}
+
+type orgMaskFakeRepo struct {
+	auditFakeRepo
+	rows    []repository.AuditLogRow
+	members []uuid.UUID
+	asked   []uuid.UUID
+}
+
+func (f *orgMaskFakeRepo) List(_ context.Context, flt repository.AuditLogFilter) ([]repository.AuditLogRow, int64, error) {
+	f.filter = flt
+	return f.rows, int64(len(f.rows)), nil
+}
+
+func (f *orgMaskFakeRepo) OrgMemberIDs(_ context.Context, _ uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	f.asked = ids
+	return f.members, nil
+}
+
+func TestAuditService_ListForOrganization_AnThongTinNguoiNgoaiToChuc(t *testing.T) {
+	member, outsider, admin := uuid.New(), uuid.New(), uuid.New()
+	str := func(s string) *string { return &s }
+	row := func(actor uuid.UUID, targetType string, targetID *string, meta string) repository.AuditLogRow {
+		return repository.AuditLogRow{
+			AuditLog:  model.AuditLog{ID: uuid.New(), ActorID: actor, Action: model.AuditActionUserOrgRoleAssign, TargetType: targetType, TargetID: targetID, IP: str("1.2.3.4"), Metadata: []byte(meta)},
+			ActorName: str("Tên thật"), ActorEmail: str("a@x.test"),
+		}
+	}
+	repo := &orgMaskFakeRepo{members: []uuid.UUID{member}, rows: []repository.AuditLogRow{
+		// 0: thành viên làm, đối tượng là thành viên: giữ nguyên.
+		row(member, "user", str(member.String()), `{"target_user_id":"`+member.String()+`","target_user_name":"TV","target_name":"TV"}`),
+		// 1: quản trị hệ thống (ngoài tổ chức) làm, đối tượng ngoài tổ chức: che hết.
+		row(admin, "user", str(outsider.String()), `{"target_user_id":"`+outsider.String()+`","target_user_name":"Người ngoài","target_name":"Người ngoài","role_name":"r"}`),
+		// 2: target_user_name không kèm id: bỏ.
+		row(member, "org_role", nil, `{"target_user_name":"Không rõ","target_name":"Vai"}`),
+	}}
+	out, err := NewAuditLogService(repo).ListForOrganization(t.Context(), uuid.New(), dto.AuditLogFilterDTO{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := out.Items
+	if it[0].Actor.Name != "Tên thật" || it[0].Actor.Email != "a@x.test" || it[0].IP == nil ||
+		it[0].Metadata["target_user_name"] != "TV" || it[0].Metadata["target_name"] != "TV" {
+		t.Errorf("dòng của thành viên bị che nhầm: %+v %+v", it[0].Actor, it[0].Metadata)
+	}
+	if it[1].Actor == nil || it[1].Actor.ID != admin || it[1].Actor.Name != "Quản trị hệ thống" || it[1].Actor.Email != "" || it[1].IP != nil {
+		t.Errorf("người thực hiện ngoài tổ chức phải bị che: %+v ip=%v", it[1].Actor, it[1].IP)
+	}
+	if _, ok := it[1].Metadata["target_user_name"]; ok {
+		t.Errorf("tên người ngoài tổ chức lộ: %v", it[1].Metadata)
+	}
+	if _, ok := it[1].Metadata["target_name"]; ok || it[1].Metadata["role_name"] != "r" {
+		t.Errorf("target_name của người ngoài phải bỏ, khoá khác giữ: %v", it[1].Metadata)
+	}
+	if _, ok := it[2].Metadata["target_user_name"]; ok || it[2].Metadata["target_name"] != "Vai" {
+		t.Errorf("dòng 2: %v", it[2].Metadata)
+	}
+
+	// Danh sách admin không che gì.
+	repo.asked = nil
+	adminOut, err := NewAuditLogService(repo).List(t.Context(), dto.AuditLogFilterDTO{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.asked != nil || adminOut.Items[1].Actor.Email != "a@x.test" || adminOut.Items[1].Metadata["target_user_name"] != "Người ngoài" {
+		t.Errorf("GET /admin/audit-logs không được che: %+v %v", adminOut.Items[1].Actor, adminOut.Items[1].Metadata)
 	}
 }
