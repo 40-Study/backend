@@ -98,3 +98,36 @@ func TestRequireOrgAnyPermission_MaTran(t *testing.T) {
 		t.Fatalf("RequireOrgPermission ORG_CLASSES_MANAGE với người quản lý lớp: status = %d, want 200", got)
 	}
 }
+
+// HasAnyOrgRolePermission: any-of trên org role active của ĐÚNG tổ chức; system role không tính; không truyền quyền: false.
+func TestHasAnyOrgRolePermission(t *testing.T) {
+	roles := loadSeedRoles(t)
+	users := &arUserRoles{held: map[uuid.UUID][]uuid.UUID{}}
+	orgA, orgB := uuid.New(), uuid.New()
+	orgRoles, userOrgRoles := &arOrgRoles{}, &arUserOrgRoles{}
+	pc := NewPermissionChecker(users, &arSystemRoles{byName: roles}, userOrgRoles, orgRoles)
+	viewer := uuid.New()
+	userOrgRoles.grant(viewer, orgA, orgRoles.add("XEM_LOP", "ORG_CLASSES_VIEW"))
+	sysOwner := uuid.New()
+	users.held[sysOwner] = []uuid.UUID{roles["ORG_OWNER"].id}
+
+	cases := []struct {
+		name  string
+		user  uuid.UUID
+		org   uuid.UUID
+		perms []string
+		want  bool
+	}{
+		{"một trong các quyền", viewer, orgA, []string{"ORG_CLASSES_MANAGE", "ORG_CLASSES_VIEW"}, true},
+		{"không có quyền nào", viewer, orgA, []string{"ORG_CLASSES_MANAGE", "ORG_ASSIGNMENTS_MANAGE"}, false},
+		{"tổ chức khác", viewer, orgB, []string{"ORG_CLASSES_VIEW"}, false},
+		{"không truyền quyền", viewer, orgA, nil, false},
+		{"system ORG_OWNER không có org role", sysOwner, orgA, []string{"ORG_CLASSES_VIEW", "ORG_CLASSES_MANAGE"}, false},
+	}
+	for _, tc := range cases {
+		got, err := pc.HasAnyOrgRolePermission(t.Context(), tc.user, tc.org, tc.perms...)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: = %v err=%v, muốn %v", tc.name, got, err, tc.want)
+		}
+	}
+}

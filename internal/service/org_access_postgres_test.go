@@ -5,8 +5,8 @@ package service
 // có quyền, vai cũ ORG_MEMBERS_MANAGE (nhận quyền tương thích), người ngoài, admin hệ thống và system role ORG_OWNER.
 //
 // Cho orgAllows tính system role thì ca admin hệ thống / system ORG_OWNER ĐỎ; bỏ kiểm tổ chức còn sống thì ca "tổ chức xoá mềm"
-// ĐỎ; xét theo tổ chức đang chọn thay vì tổ chức của lớp thì ca hai tổ chức ĐỎ; bỏ khoá phí sàn khỏi orgManagesClass thì ca
-// khoá ĐỎ; quay lại ORG_MEMBERS_MANAGE làm cổng lớp thì ca kế toán / vai chỉ quản lý thành viên ĐỎ.
+// ĐỎ; xét theo tổ chức đang chọn thay vì tổ chức của lớp thì ca hai tổ chức ĐỎ; bỏ khoá phí sàn khỏi orgManagesClass (hoặc thêm vào orgReadsClass)
+// thì ca khoá ĐỎ; quay lại ORG_MEMBERS_MANAGE làm cổng lớp thì ca kế toán / vai chỉ quản lý thành viên ĐỎ.
 
 import (
 	"context"
@@ -23,15 +23,13 @@ type orgAccessEnv struct {
 	*gd0Env
 	checker   *middleware.PermissionChecker
 	classRepo *repository.ClassRepository
-	owners    *repository.UserOrganizationRoleRepository
 }
 
 func newOrgAccessEnv(t *testing.T) *orgAccessEnv {
 	t.Helper()
 	e := &orgAccessEnv{gd0Env: newGD0Env(t)}
-	e.owners = repository.NewUserOrganizationRoleRepository(e.db)
 	e.checker = middleware.NewPermissionChecker(repository.NewUserSystemRoleRepository(e.db), repository.NewSystemRoleRepository(e.db),
-		e.owners, repository.NewRoleRepository(e.db))
+		repository.NewUserOrganizationRoleRepository(e.db), repository.NewRoleRepository(e.db))
 	e.classRepo = repository.NewClassRepository(e.db)
 	return e
 }
@@ -189,18 +187,12 @@ func TestOrgAccess_MaTranVai_Postgres(t *testing.T) {
 		})
 	}
 
-	// isOrgOwner: theo TÊN vai, không theo quyền. ORG_ADMIN có đủ quyền nhưng không phải chủ; system ORG_OWNER không phải chủ.
-	for k, wantOwner := range map[string]bool{"owner": true, "admin": false, "academic": false, "legacy": false, "sys-owner": false, "sys-admin": false, "owner-b": false} {
-		got, err := isOrgOwner(ctx, e.owners, actors[k].ID, orgA.ID)
-		if err != nil || got != wantOwner {
-			t.Errorf("isOrgOwner(%s, A) = %v err=%v, muốn %v", k, got, err, wantOwner)
+	// ActiveOrgRoleNamedExists (tạo lớp: ORG_TEACHER): theo TÊN vai, không theo quyền; system role không tính.
+	for k, want := range map[string]bool{"owner": true, "admin": false, "org-teacher": false, "sys-owner": false, "owner-b": false} {
+		got, err := e.classRepo.ActiveOrgRoleNamedExists(ctx, actors[k].ID, orgA.ID, repository.OrgOwnerRoleName)
+		if err != nil || got != want {
+			t.Errorf("ActiveOrgRoleNamedExists(%s, A, ORG_OWNER) = %v err=%v, muốn %v", k, got, err, want)
 		}
-	}
-	if ok, err := isOrgOwner(ctx, e.owners, ownerB.ID, orgB.ID); err != nil || !ok {
-		t.Errorf("isOrgOwner(owner-b, B) = %v err=%v, muốn true", ok, err)
-	}
-	if ok, err := isOrgOwner(ctx, nil, actors["owner"].ID, orgA.ID); err != nil || ok {
-		t.Errorf("isOrgOwner không có repo = %v err=%v, muốn false", ok, err)
 	}
 }
 
@@ -245,8 +237,8 @@ func TestOrgAccess_ThatBaiDong_Postgres(t *testing.T) {
 			if !e.allows(tc.owner, tc.org.ID, perms...) || !e.manages(ctx, tc.owner, c, perms...) {
 				t.Fatal("đối chứng: chủ tổ chức phải có quyền trước khi tắt")
 			}
-			if ok, _ := isOrgOwner(ctx, e.owners, tc.owner.ID, tc.org.ID); !ok {
-				t.Fatal("đối chứng: isOrgOwner phải đúng trước khi tắt")
+			if ok, _ := e.classRepo.ActiveOrgRoleNamedExists(ctx, tc.owner.ID, tc.org.ID, repository.OrgOwnerRoleName); !ok {
+				t.Fatal("đối chứng: ActiveOrgRoleNamedExists phải đúng trước khi tắt")
 			}
 			tc.off(tc.org, tc.owner)
 			if e.allows(tc.owner, tc.org.ID, perms...) {
@@ -261,8 +253,16 @@ func TestOrgAccess_ThatBaiDong_Postgres(t *testing.T) {
 			if ids, err := managedOrgIDsOf(ctx, e.classRepo, e.checker, tc.owner.ID, &tc.org.ID, perms...); err != nil || len(ids) != 0 {
 				t.Errorf("managedOrgIDsOf(onlyOrg) = %v err=%v, muốn rỗng", ids, err)
 			}
-			if ok, err := isOrgOwner(ctx, e.owners, tc.owner.ID, tc.org.ID); err != nil || ok {
-				t.Errorf("isOrgOwner = %v err=%v, muốn false", ok, err)
+			if ok, err := e.classRepo.ActiveOrgRoleNamedExists(ctx, tc.owner.ID, tc.org.ID, repository.OrgOwnerRoleName); err != nil || ok {
+				t.Errorf("ActiveOrgRoleNamedExists = %v err=%v, muốn false", ok, err)
+			}
+			// Trạng thái tổ chức kiểm tường minh ở orgAllows (OrganizationActive), không dựa vào bộ lọc bên trong
+			// PermissionChecker: authorizer luôn đồng ý vẫn không cấp quyền ở tổ chức xoá / không hoạt động.
+			if tc.name == "tổ chức xoá mềm" || tc.name == "tổ chức không hoạt động" {
+				always := pfOrgAuthz{owner: tc.owner.ID, orgID: tc.org.ID}
+				if ok, err := orgAllows(ctx, e.classRepo, always, tc.owner.ID, &tc.org.ID, perms...); err != nil || ok {
+					t.Errorf("orgAllows với authorizer luôn đồng ý = %v err=%v, muốn false", ok, err)
+				}
 			}
 		})
 	}
@@ -294,7 +294,7 @@ func TestOrgAccess_ThatBaiDong_Postgres(t *testing.T) {
 		}
 	})
 
-	t.Run("lớp khoá phí sàn: không nâng quyền, orgClassGrant báo khoá", func(t *testing.T) {
+	t.Run("lớp khoá phí sàn: ghi không nâng quyền, đọc vẫn được, orgClassGrant báo khoá", func(t *testing.T) {
 		u := owner(orgLocked)
 		c := e.class(&orgLocked)
 		locked := WithPartnerGate(ctx, manageLockGate{db: e.db, classes: map[uuid.UUID]bool{c.ID: true}})
@@ -312,6 +312,16 @@ func TestOrgAccess_ThatBaiDong_Postgres(t *testing.T) {
 		}
 		if elevated, err := classAccessAsAdmin(locked, e.classRepo, e.checker, u.ID, c.ID, false, perms); err != nil || elevated {
 			t.Errorf("classAccessAsAdmin lớp khoá = %v err=%v, muốn false", elevated, err)
+		}
+		// Quyết định 04/12: với vai tổ chức lớp khoá là CHỈ ĐỌC.
+		if ok, err := orgReadsClass(locked, e.classRepo, e.checker, u.ID, &c, orgClassReadPerms...); err != nil || !ok {
+			t.Errorf("orgReadsClass lớp khoá = %v err=%v, muốn true", ok, err)
+		}
+		if elevated, err := classReadAccessAsAdmin(locked, e.classRepo, e.checker, u.ID, c.ID, false, orgClassReadPerms); err != nil || !elevated {
+			t.Errorf("classReadAccessAsAdmin lớp khoá = %v err=%v, muốn true", elevated, err)
+		}
+		if ok, err := orgReadsClass(locked, e.classRepo, e.checker, stranger.ID, &c, orgClassReadPerms...); err != nil || ok {
+			t.Errorf("orgReadsClass người ngoài = %v err=%v, muốn false", ok, err)
 		}
 		if !e.manages(ctx, u, c, perms...) {
 			t.Error("đối chứng: không khoá thì chủ quản lý được lớp")
@@ -332,8 +342,8 @@ func TestOrgAccess_ThatBaiDong_Postgres(t *testing.T) {
 		if _, err := managedOrgIDsOf(cancelled, e.classRepo, e.checker, u.ID, nil, perms...); err == nil {
 			t.Error("managedOrgIDsOf khi lỗi DB: muốn lỗi")
 		}
-		if ok, err := isOrgOwner(cancelled, e.owners, u.ID, orgLocked.ID); err == nil || ok {
-			t.Errorf("isOrgOwner khi lỗi DB = %v err=%v, muốn lỗi", ok, err)
+		if ok, err := orgReadsClass(cancelled, e.classRepo, e.checker, u.ID, &c, orgClassReadPerms...); err == nil || ok {
+			t.Errorf("orgReadsClass khi lỗi DB = %v err=%v, muốn lỗi", ok, err)
 		}
 		// Lỗi authorizer (không phải lỗi DB) cũng vậy.
 		if ok, err := orgAllows(ctx, e.classRepo, failingOrgAuthz{}, u.ID, &orgLocked.ID, perms...); err == nil || ok {
@@ -373,7 +383,7 @@ func TestOrgAccess_TheoToChucCuaTaiNguyen_HaiToChuc_Postgres(t *testing.T) {
 	if ids, err := managedOrgIDsOf(ctx, e.classRepo, e.checker, t1.ID, &abc.ID, orgClassWritePerms...); err != nil || len(ids) != 1 {
 		t.Errorf("managedOrgIDsOf(teacher1, chỉ ABC) = %v err=%v, muốn [ABC]", ids, err)
 	}
-	if ok, _ := isOrgOwner(ctx, e.owners, t1.ID, xyz.ID); ok {
+	if ok, _ := e.classRepo.ActiveOrgRoleNamedExists(ctx, t1.ID, xyz.ID, repository.OrgOwnerRoleName); ok {
 		t.Error("teacher1 không phải chủ XYZ")
 	}
 }

@@ -57,7 +57,8 @@ func newGradeOrgEnv(t *testing.T) *gradeOrgEnv {
 
 	// Instructor chủ khoá là thành viên active của tổ chức A (vai không mang quyền nào). Việc là thành viên KHÔNG
 	// kéo lớp của họ vào phạm vi tổ chức: chỉ lớp có classes.organization_id = A mới thuộc quyền chủ tổ chức A.
-	e.grant(e.instructor, e.orgA, e.orgRole(e.orgA, "GIANG_VIEN"))
+	// GD0 B0b: tạo lớp trong tổ chức cần ORG_CLASSES_MANAGE hoặc vai ORG_TEACHER (chỉ là thành viên thì không).
+	e.grant(e.instructor, e.orgA, e.orgTeacherRole(e.orgA))
 	e.grant(e.ownerA, e.orgA, e.orgRole(e.orgA, "ORG_OWNER", legacyOrgManagerPerms("ORG_ROLES_MANAGE")...))
 	e.grant(e.memberA, e.orgA, e.orgRole(e.orgA, "THANH_VIEN"))
 	e.grant(e.ownerB, e.orgB, e.orgRole(e.orgB, "ORG_OWNER", legacyOrgManagerPerms()...))

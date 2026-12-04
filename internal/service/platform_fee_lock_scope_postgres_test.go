@@ -21,7 +21,7 @@ import (
 type pfOrgAuthz struct{ owner, orgID uuid.UUID }
 
 func (a pfOrgAuthz) IsSystemAdmin(context.Context, uuid.UUID) (bool, error) { return false, nil }
-func (a pfOrgAuthz) HasOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, _ string) (bool, error) {
+func (a pfOrgAuthz) HasAnyOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, _ ...string) (bool, error) {
 	return userID == a.owner && orgID == a.orgID, nil
 }
 
@@ -243,12 +243,15 @@ func TestPlatformFee_LockedClassAttendanceBlocked(t *testing.T) {
 			_, err := sched.UpdateAttendance(ctx, session.ID, attID, dto.UpdateSessionAttendanceDTO{Status: &status}, o.teacher.ID, false)
 			return err
 		},
-		"read (giảng viên)":    func() error { _, err := sched.GetSessionAttendances(ctx, session.ID, o.teacher.ID, false); return err },
-		"read (chủ trung tâm)": func() error { _, err := sched.GetSessionAttendances(ctx, session.ID, owner.ID, false); return err },
+		"read (giảng viên)": func() error { _, err := sched.GetSessionAttendances(ctx, session.ID, o.teacher.ID, false); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrPartnerFeeExpiredManage) {
 			t.Errorf("hết hạn: %s phải bị chặn bằng PLATFORM_FEE_EXPIRED, err=%v", name, err)
 		}
+	}
+	// Quyết định 04/12: vai tổ chức (chủ trung tâm) CHỈ ĐỌC trên lớp khoá: xem điểm danh được, ghi 403 (ở trên).
+	if _, err := sched.GetSessionAttendances(ctx, session.ID, owner.ID, false); err != nil {
+		t.Errorf("hết hạn: chủ trung tâm vẫn xem được điểm danh (chỉ đọc), err=%v", err)
 	}
 	if _, err := sched.StudentCheckIn(ctx, session.ID, o.student.ID); !errors.Is(err, ErrPartnerLocked) {
 		t.Errorf("hết hạn: học viên tự điểm danh phải bị chặn, err=%v", err)

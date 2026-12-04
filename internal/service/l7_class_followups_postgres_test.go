@@ -53,7 +53,7 @@ func TestL7_ClassFollowups_Postgres(t *testing.T) {
 		orgC := newOrg("org C")
 		ownerC, memberC := e.user("owner-c"), e.user("member-c")
 		e.grant(ownerC, orgC, e.orgRole(orgC, "ORG_OWNER", legacyOrgManagerPerms()...))
-		e.grant(memberC, orgC, e.orgRole(orgC, "THANH_VIEN"))
+		e.grant(memberC, orgC, e.orgTeacherRole(orgC)) // GD0 B0b: tạo lớp cần ORG_TEACHER
 		class := classIn(orgC, e.instructor)
 		svc := newClassSvc(memberC)
 

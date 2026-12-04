@@ -4,7 +4,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -45,14 +44,15 @@ func TestAssignmentManageStats_CanWrite(t *testing.T) {
 		}
 	}
 
-	// Lớp khoá phí sàn: đường ghi của chủ tổ chức bị chặn -> can_write=false (không phải lỗi). Đường đọc qua vai tổ chức
-	// cũng theo khoá nên Stats của chủ tổ chức trả 403 PLATFORM_FEE_EXPIRED; giảng viên quản lý bài vẫn can_write=true.
+	// Lớp khoá phí sàn: đường ghi của chủ tổ chức bị chặn -> can_write=false (không phải lỗi). Đường đọc qua vai tổ chức vẫn
+	// mở (quyết định 04/12: lớp khoá chỉ đọc với vai tổ chức) nên Stats trả về với can_write=false; giảng viên quản lý bài vẫn
+	// can_write=true.
 	locked := WithPartnerGate(ctx, manageLockGate{db: e.f.db, classes: map[uuid.UUID]bool{e.class.ID: true}})
 	if e.svc.canWrite(locked, a.ID, orgOwner.ID, false) {
 		t.Error("chủ tổ chức khi khoá: can_write=true, muốn false")
 	}
-	if _, err := e.svc.Stats(locked, a.ID, orgOwner.ID, false); !errors.Is(err, ErrPartnerFeeExpiredManage) {
-		t.Errorf("Stats chủ tổ chức khi khoá: err=%v, muốn PLATFORM_FEE_EXPIRED", err)
+	if stats, err := e.svc.Stats(locked, a.ID, orgOwner.ID, false); err != nil || stats.Assignment.CanWrite {
+		t.Errorf("Stats chủ tổ chức khi khoá: %+v err=%v, muốn đọc được, can_write=false", stats, err)
 	}
 	if stats, err := e.svc.Stats(locked, a.ID, e.owner.ID, false); err != nil || !stats.Assignment.CanWrite {
 		t.Errorf("giảng viên khi khoá: %+v err=%v", stats, err)
