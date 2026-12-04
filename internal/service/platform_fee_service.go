@@ -37,7 +37,7 @@ var (
 	// ErrPlatformFeeShortNotice — luật đã chốt: đối tác được báo trước ít nhất 30 ngày trước khi bị khoá.
 	ErrPlatformFeeShortNotice = apperr.BadRequestCode("PLATFORM_FEE_SHORT_NOTICE",
 		"Hạn đóng phí phải cách hôm nay ít nhất 30 ngày (luật báo trước 30 ngày). Chọn \"cho phép hạn ngắn\" nếu thật sự cần.")
-	ErrPlatformFeeNotPartner = apperr.ForbiddenCode("PLATFORM_FEE_NOT_PARTNER", "Chỉ giảng viên hoặc chủ trung tâm mới có phí sàn.")
+	ErrPlatformFeeNotPartner = apperr.ForbiddenCode("PLATFORM_FEE_NOT_PARTNER", "Chỉ giảng viên hoặc người được giao quản lý phí sàn của trung tâm mới xem / đóng được phí sàn.")
 )
 
 // platformFeeNotifications — phần NotificationService dùng ở đây.
@@ -72,16 +72,15 @@ type PlatformFeeOwner struct {
 	ID   uuid.UUID
 }
 
-// ResolvePlatformFeeOwner: vai TEACHER -> giảng viên là chính user; vai ORG_OWNER có tổ chức đang chọn -> tổ chức đó.
-// Vai khác không có phí sàn.
-func ResolvePlatformFeeOwner(activeRole string, userID uuid.UUID, activeOrgID *uuid.UUID) (PlatformFeeOwner, error) {
-	switch strings.ToUpper(strings.TrimSpace(activeRole)) {
-	case "TEACHER":
+// ResolvePlatformFeeOwner: vai TEACHER -> giảng viên là chính user; vai khác -> tổ chức feeOrgID nếu có. feeOrgID PHẢI là
+// tổ chức đang chọn mà user đã được kiểm quyền phí sàn qua org role (middleware.PlatformFeeOrgAccess: ORG_PLATFORM_FEE_MANAGE
+// để đóng, thêm ORG_FINANCE_VIEW để xem), không phải active_org_id thô của token. nil = không có phí sàn tổ chức.
+func ResolvePlatformFeeOwner(activeRole string, userID uuid.UUID, feeOrgID *uuid.UUID) (PlatformFeeOwner, error) {
+	if strings.ToUpper(strings.TrimSpace(activeRole)) == "TEACHER" {
 		return PlatformFeeOwner{Type: model.PlatformFeeTargetTeacher, ID: userID}, nil
-	case "ORG_OWNER":
-		if activeOrgID != nil && *activeOrgID != uuid.Nil {
-			return PlatformFeeOwner{Type: model.PlatformFeeTargetOrg, ID: *activeOrgID}, nil
-		}
+	}
+	if feeOrgID != nil && *feeOrgID != uuid.Nil {
+		return PlatformFeeOwner{Type: model.PlatformFeeTargetOrg, ID: *feeOrgID}, nil
 	}
 	return PlatformFeeOwner{}, ErrPlatformFeeNotPartner
 }

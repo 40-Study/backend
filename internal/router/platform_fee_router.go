@@ -11,7 +11,9 @@ import (
 
 // SetupPlatformFeeRoutes — phí sàn theo kỳ.
 //
-// Đối tác (giảng viên vai TEACHER, chủ trung tâm vai ORG_OWNER): /platform-fee/*. Nhóm này nằm trong danh sách cho
+// Đối tác: /platform-fee/*. Giảng viên vai TEACHER đóng phí của mình; với tổ chức đang chọn, ai có ORG_PLATFORM_FEE_MANAGE
+// qua org role (ORG_OWNER, ORG_ADMIN, ORG_ACCOUNTANT mặc định) xem và đóng, ai chỉ có ORG_FINANCE_VIEW chỉ xem
+// (middleware.PlatformFeeOrgAccess). Nhóm này nằm trong danh sách cho
 // phép của middleware.PlatformFeeLock nên đối tác đang bị khoá vẫn xem và đóng phí được.
 // Admin (SYSTEM_SETTINGS_MANAGE, cùng quyền với cấu hình % phí sàn): /admin/platform-fee/*.
 // Middleware gắn trên từng route (không group.Use) để không lan sang route khác cùng tiền tố.
@@ -19,11 +21,13 @@ func SetupPlatformFeeRoutes(api fiber.Router, cfg *config.Config, h *handler.Pla
 	auth := middleware.AuthMiddleware(cfg, rdb)
 	verifyLimit := contestUserRateLimit(rdb, "rl:platform-fee:verify", 20)
 
-	api.Get("/platform-fee/me", auth, h.My)
-	api.Get("/platform-fee/invoices", auth, h.MyInvoices)
-	api.Post("/platform-fee/invoices", auth, contestUserRateLimit(rdb, "rl:platform-fee:invoice", 20), h.CreateInvoice)
-	api.Get("/platform-fee/invoices/:id", auth, h.MyInvoice)
-	api.Post("/platform-fee/invoices/:id/verify", auth, verifyLimit, h.VerifyMyInvoice)
+	feeView, feePay := permChecker.PlatformFeeOrgAccess(false), permChecker.PlatformFeeOrgAccess(true)
+
+	api.Get("/platform-fee/me", auth, feeView, h.My)
+	api.Get("/platform-fee/invoices", auth, feeView, h.MyInvoices)
+	api.Post("/platform-fee/invoices", auth, feePay, contestUserRateLimit(rdb, "rl:platform-fee:invoice", 20), h.CreateInvoice)
+	api.Get("/platform-fee/invoices/:id", auth, feeView, h.MyInvoice)
+	api.Post("/platform-fee/invoices/:id/verify", auth, feePay, verifyLimit, h.VerifyMyInvoice)
 
 	admin := permChecker.RequirePermissions("SYSTEM_SETTINGS_MANAGE")
 	api.Get("/admin/platform-fee/tiers", auth, admin, h.AdminListTiers)

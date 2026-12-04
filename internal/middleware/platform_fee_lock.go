@@ -1,13 +1,17 @@
 package middleware
 
-// Khoá đối tác hết hạn phí sàn (đã chốt 02/12/2026: hết hạn -> khoá toàn bộ quyền, trừ chức năng đóng phí sàn).
+// Khoá đối tác hết hạn phí sàn. Đã chốt 02/12/2026: hết hạn -> khoá toàn bộ quyền, trừ chức năng đóng phí sàn. Chốt lại
+// 04/12/2026 (GD0 B0e) cho tổ chức: vai làm việc cho tổ chức hết hạn chuyển sang CHỈ ĐỌC (GET/HEAD vẫn qua, ghi bị chặn,
+// đóng phí vẫn được). Vai TEACHER (giảng viên cá nhân) giữ luật 02/12: khoá toàn bộ, kể cả GET.
 //
 // Gắn MỘT lần ở cấp app (trước mọi route), nên mọi API hiện có và sau này đều bị chặn mà không phải sửa từng router.
 // Chỉ đọc access token để biết vai đang chọn; không thay AuthMiddleware: token sai/hết hạn được cho qua để route tự
 // trả 401 như cũ. Ai bị chặn:
-//   - vai TEACHER: đăng ký phí sàn của chính user (vai học viên của cùng tài khoản vẫn học được);
-//   - vai làm việc cho tổ chức đang chọn (active_org_id), trừ học viên/phụ huynh/admin: đăng ký phí sàn của tổ chức đó. Chủ trung tâm
-//     và nhân sự của trung tâm làm việc cho trung tâm, nên trung tâm hết hạn thì họ cùng bị khoá trong ngữ cảnh đó.
+//   - vai TEACHER: đăng ký phí sàn của chính user, khoá mọi method (vai học viên của cùng tài khoản vẫn học được);
+//   - vai làm việc cho tổ chức đang chọn (active_org_id), trừ học viên/phụ huynh/admin: đăng ký phí sàn của tổ chức đó, chỉ
+//     chặn method ghi (POST/PUT/PATCH/DELETE...). Chủ trung tâm (ORG_OWNER), ORG_ADMIN, ORG_ACADEMIC, ORG_ACCOUNTANT, giảng
+//     viên của trung tâm (ORG_TEACHER) và vai tuỳ chỉnh làm việc cho trung tâm, nên trung tâm hết hạn thì họ cùng chỉ đọc
+//     trong ngữ cảnh đó.
 // Không bị chặn: nhóm API phí sàn, đăng nhập/hồ sơ (/api/auth/*, đổi vai, đổi tổ chức), thông báo và WebSocket (để nhận
 // tin "đã nhận phí" và nhắc hạn), danh sách tổ chức/vai của mình (để đổi ngữ cảnh), health check.
 
@@ -30,7 +34,8 @@ type PlatformFeeLockChecker interface {
 // PlatformFeeLockedCode — mã lỗi web dựa vào để chuyển về trang đóng phí.
 const PlatformFeeLockedCode = "PLATFORM_FEE_EXPIRED"
 
-// platformFeeAllowedPrefixes — đường dẫn đối tác bị khoá vẫn dùng được.
+// platformFeeAllowedPrefixes — đường dẫn đối tác bị khoá vẫn dùng được (mọi method). Tập đóng: thêm/bớt tiền tố phải sửa
+// cả TestPlatformFeeAllowedPrefixesSnapshot, vì mỗi tiền tố mở thêm quyền ghi cho đối tác đang nợ phí.
 var platformFeeAllowedPrefixes = []string{
 	"/api/platform-fee",
 	"/api/admin/platform-fee", // admin không tự khoá mình khỏi chỗ gỡ khoá
@@ -84,7 +89,13 @@ func PlatformFeeLockOwners(claims *utils.Claims) []PlatformFeeLockOwner {
 	return out
 }
 
-// PlatformFeeLock chặn (403 PLATFORM_FEE_EXPIRED) mọi API của đối tác đang hết hạn phí sàn, trừ danh sách cho phép.
+// platformFeeReadMethod: method chỉ đọc mà vai tổ chức hết hạn phí sàn vẫn gọi được.
+func platformFeeReadMethod(method string) bool {
+	return method == fiber.MethodGet || method == fiber.MethodHead
+}
+
+// PlatformFeeLock chặn (403 PLATFORM_FEE_EXPIRED) API của đối tác đang hết hạn phí sàn, trừ danh sách cho phép: giảng
+// viên (vai TEACHER) bị chặn mọi method, vai làm việc cho tổ chức chỉ bị chặn method ghi.
 func PlatformFeeLock(cfg *config.Config, checker PlatformFeeLockChecker) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		// Router không phân biệt hoa thường ("/API/Courses" vẫn tới route), nên so allow-list trên đường dẫn chữ thường.
@@ -104,7 +115,12 @@ func PlatformFeeLock(cfg *config.Config, checker PlatformFeeLockChecker) fiber.H
 		if err != nil || claims.TokenType != utils.TokenTypeAccess {
 			return c.Next()
 		}
+		readOnly := platformFeeReadMethod(c.Method())
 		for _, owner := range PlatformFeeLockOwners(claims) {
+			// Tổ chức hết hạn: vai làm việc cho tổ chức chỉ đọc (chốt 04/12). Không cần hỏi checker cho request đọc.
+			if readOnly && owner.Type == "ORG" {
+				continue
+			}
 			locked, paidUntil := checker.OwnerLocked(c.Context(), owner.Type, owner.ID)
 			if !locked {
 				continue
