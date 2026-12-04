@@ -1,7 +1,10 @@
 package router
 
 import (
+	"time"
+
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/handler"
@@ -17,7 +20,20 @@ func SetupTeacherLeaveReviewRoutes(api fiber.Router, cfg *config.Config, h *hand
 	review := api.Group("/leave-requests", middleware.AuthMiddleware(cfg, rdb))
 	review.Get("/", h.List)
 	review.Get("/:requestId", h.Get)
-	review.Get("/:requestId/substitute-candidates", h.SubstituteCandidates)
+	// Ô chọn người dạy thay tìm theo từ khoá (gõ là gọi): hạn mức nhẹ theo user để không bị dùng dò danh sách giảng viên.
+	review.Get("/:requestId/substitute-candidates", leaveCandidatesRateLimit(rdb), h.SubstituteCandidates)
 	review.Post("/:requestId/approve", middleware.Audit(auditRec, model.AuditActionLeaveApprove, "teacher_leave_request", "requestId"), h.Approve)
 	review.Post("/:requestId/reject", middleware.Audit(auditRec, model.AuditActionLeaveReject, "teacher_leave_request", "requestId"), h.Reject)
+}
+
+// leaveCandidatesRateLimit: 60 lần/phút mỗi user cho ô chọn người dạy thay (route đứng sau auth nên luôn có user_id).
+func leaveCandidatesRateLimit(rdb *redis.Client) fiber.Handler {
+	return middleware.RateLimiter(rdb, middleware.RateLimitConfig{
+		Max: 60, Window: time.Minute, KeyPrefix: "rl:leave:candidates",
+		KeyGenerator: func(c *fiber.Ctx) string {
+			id, _ := c.Locals("user_id").(uuid.UUID)
+			return id.String()
+		},
+		Message: "Bạn tìm người dạy thay quá nhanh, vui lòng thử lại sau ít phút.",
+	})
 }

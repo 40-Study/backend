@@ -31,14 +31,15 @@ func (h *TeacherLeaveReviewHandler) List(c *fiber.Ctx) error {
 	for _, p := range []struct {
 		key, msg string
 		dst      **uuid.UUID
+		allowNil bool // class_id = UUID rỗng: giữ hành vi cũ (tới service, 404), không đổi sang 400
 	}{
-		{"class_id", "ID lớp học không hợp lệ.", &q.ClassID},
-		{"organization_id", "ID tổ chức không hợp lệ.", &q.OrganizationID},
-		{"teacher_id", "ID giảng viên không hợp lệ.", &q.TeacherID},
+		{"class_id", "ID lớp học không hợp lệ.", &q.ClassID, true},
+		{"organization_id", "ID tổ chức không hợp lệ.", &q.OrganizationID, false},
+		{"teacher_id", "ID giảng viên không hợp lệ.", &q.TeacherID, false},
 	} {
 		if raw := c.Query(p.key); raw != "" {
 			id, err := uuid.Parse(raw)
-			if err != nil || id == uuid.Nil {
+			if err != nil || (id == uuid.Nil && !p.allowNil) {
 				return invalidIDResponse(c, p.msg)
 			}
 			*p.dst = &id
@@ -58,6 +59,11 @@ func tagLeaveAudit(c *fiber.Ctx, out *dto.TeacherLeaveRequestDTO, isAdmin bool) 
 	if out == nil {
 		return
 	}
+	meta := map[string]any{"class_id": out.ClassID.String(), "session_id": out.SessionID.String(), "teacher_id": out.TeacherID.String()}
+	if out.SubstituteTeacherID != nil {
+		meta["substitute_teacher_id"] = out.SubstituteTeacherID.String()
+	}
+	middleware.SetAuditMeta(c, meta)
 	if out.OrganizationID == nil || *out.OrganizationID == uuid.Nil {
 		if !isAdmin {
 			middleware.SkipAudit(c)
@@ -65,11 +71,6 @@ func tagLeaveAudit(c *fiber.Ctx, out *dto.TeacherLeaveRequestDTO, isAdmin bool) 
 		return
 	}
 	middleware.SetAuditOrganization(c, *out.OrganizationID)
-	meta := map[string]any{"class_id": out.ClassID.String(), "session_id": out.SessionID.String(), "teacher_id": out.TeacherID.String()}
-	if out.SubstituteTeacherID != nil {
-		meta["substitute_teacher_id"] = out.SubstituteTeacherID.String()
-	}
-	middleware.SetAuditMeta(c, meta)
 }
 
 // Get GET /leave-requests/:requestId
