@@ -96,6 +96,7 @@ func Migrate(db *gorm.DB) error {
 		&model.SystemRolePermission{},
 		&model.SystemRolePermissionSeed{},
 		&model.RolePermission{},
+		&model.OrgRolePermissionSeed{}, // dấu backfill quyền org role (repository/default_org_roles.go)
 
 		// ===== 4. User Roles (phụ thuộc User, Organization, Role, SystemRole) =====
 		&model.UserSystemRole{},

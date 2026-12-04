@@ -149,6 +149,72 @@ Mọi phản hồi lỗi (status >= 400) là JSON `{ "code", "message" }` (middl
 | DELETE | `/api/org-roles/:id/permissions` | RemovePermissionsFromRole | Xóa permissions |
 | GET | `/api/org-roles/:role_id/users` | GetUsersWithOrgRoleSimple | Lấy users có role |
 
+#### 2.2a Quyền tổ chức và vai mặc định (GD0, 04/12/2026)
+
+Danh mục quyền phạm vi tổ chức (SSOT `data/permissions/org_owner_permissions.json`) nay có **30 quyền** (7 quyền cũ giữ nguyên
+tên). Chỉ các quyền này gán được cho org role (`/api/org-roles/:id/permissions` trả `403` với quyền khác, kể cả admin) và chỉ
+chúng được cộng vào quyền người dùng theo `active_org_id`. Quyền `*_MANAGE` bao hàm `*_VIEW` tương ứng ở các cổng sau này
+(any-of). System role `ORG_OWNER` trong `data/roles.json` **không** được thêm quyền mới.
+
+Mỗi tổ chức có 6 vai mặc định: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEMIC` (giáo vụ), `ORG_ACCOUNTANT` (kế toán), `ORG_TEACHER`,
+`ORG_STUDENT` (hai vai cuối không mang quyền quản trị). Cột "Owner/Admin/Giáo vụ/Kế toán" là bộ quyền mặc định:
+
+| Quyền | Mô tả | Trước GD0 | ORG_OWNER | ORG_ADMIN | ORG_ACADEMIC | ORG_ACCOUNTANT |
+|-------|-------|-----------|-----------|-----------|--------------|----------------|
+| `ORG_MEMBERS_MANAGE` | Mời giảng viên/học viên vào tổ chức hoặc xoá họ khỏi tổ chức | có | x | x |  |  |
+| `ORG_ROLES_MANAGE` | Tạo và phân quyền các vai trò nội bộ (ví dụ: trợ giảng, quản lý lớp) | có | x | x |  |  |
+| `ORG_PROFILE_MANAGE` | Sửa hồ sơ tổ chức (tên, mô tả, múi giờ) | mới | x | x |  |  |
+| `ORG_AUDIT_VIEW` | Xem nhật ký hoạt động của tổ chức | mới | x | x |  |  |
+| `ORG_INVITATIONS_MANAGE` | Gửi, thu hồi lời mời tham gia tổ chức | mới | x | x |  |  |
+| `ORG_DASHBOARD_VIEW` | Xem trang tổng quan của tổ chức | mới | x | x | x | x |
+| `ORG_COURSES_VIEW` | Xem các khoá học thuộc tổ chức | mới | x | x | x |  |
+| `ORG_COURSES_MANAGE` | Tạo, sửa, giao người phụ trách các khoá học thuộc tổ chức | mới | x | x | x |  |
+| `COURSES_APPROVE_OWN_ORG` | Duyệt các khoá học do giảng viên trong tổ chức tạo ra trước khi công khai | có | x | x | x |  |
+| `COURSES_DELETE_ORG` | Quyền xoá hoặc lưu trữ các khoá học thuộc sở hữu của tổ chức | có | x | x |  |  |
+| `ORG_CATEGORIES_MANAGE` | Tạo, sửa, xoá các danh mục khoá học nội bộ của tổ chức | có | x | x | x |  |
+| `ORG_CLASSES_VIEW` | Xem các lớp học thuộc tổ chức | mới | x | x | x |  |
+| `ORG_CLASSES_MANAGE` | Tạo, sửa, lưu trữ lớp học và gán giảng viên, học viên vào lớp của tổ chức | mới | x | x | x |  |
+| `ORG_ASSIGNMENTS_MANAGE` | Quản lý bài tập và chấm điểm trong các lớp của tổ chức | mới | x | x | x |  |
+| `ORG_SCHEDULE_MANAGE` | Quản lý lịch học, buổi học và giảng viên dạy thay của tổ chức | mới | x | x | x |  |
+| `ORG_BRANCHES_MANAGE` | Quản lý chi nhánh và phòng học của tổ chức | mới | x | x | x |  |
+| `ORG_STUDENTS_VIEW` | Xem danh sách và hồ sơ học viên của tổ chức | mới | x | x | x |  |
+| `ORG_STUDENTS_MANAGE` | Thêm, sửa, xoá học viên khỏi tổ chức | mới | x | x | x |  |
+| `TRACKING_VIEW_ORG_STUDENTS` | Xem tiến độ học tập của toàn bộ học viên thuộc tổ chức | có | x | x | x |  |
+| `ORG_STUDENT_ALERTS_MANAGE` | Xem và xử lý cảnh báo học tập của học viên trong tổ chức | mới | x | x | x |  |
+| `ORG_STAFF_VIEW` | Xem hồ sơ nhân sự của tổ chức | mới | x | x | x | x |
+| `ORG_STAFF_MANAGE` | Tạo, sửa hồ sơ nhân sự của tổ chức | mới | x | x |  |  |
+| `ORG_CONTRACTS_VIEW` | Xem hợp đồng của nhân sự trong tổ chức | mới | x | x |  | x |
+| `ORG_CONTRACTS_MANAGE` | Tạo, sửa, chấm dứt hợp đồng của nhân sự trong tổ chức | mới | x | x |  |  |
+| `ORG_TIMESHEETS_VIEW` | Xem bảng chấm công của nhân sự trong tổ chức | mới | x | x | x | x |
+| `ORG_TIMESHEETS_APPROVE` | Duyệt bảng chấm công của nhân sự trong tổ chức | mới | x | x |  |  |
+| `ORG_LEAVE_APPROVE` | Duyệt đơn xin nghỉ của giảng viên trong tổ chức | mới | x | x | x |  |
+| `ORG_FINANCE_VIEW` | Xem tình hình tài chính (học phí, doanh thu) của tổ chức | mới | x | x |  | x |
+| `ORG_PLATFORM_FEE_MANAGE` | Xem và thanh toán phí sàn của tổ chức | mới | x | x |  | x |
+| `REPORTS_VIEW_ORG` | Xem báo cáo tổng quan về doanh thu và tăng trưởng của tổ chức | có | x | x |  | x |
+
+- **Tạo tổ chức** (`POST /api/organizations`): **đổi hành vi**, tạo đủ 6 vai mặc định (trước: 3) với quyền như bảng trên.
+- **Khởi động server** (backfill, idempotent, an toàn khi hai instance chạy cùng lúc): mọi tổ chức chưa xoá được bổ sung vai
+  mặc định còn thiếu; vai mặc định được cấp quyền trong bộ mặc định **chưa từng được cấp** (bảng dấu
+  `org_role_permission_seeds`), quyền người quản trị đã gỡ không bị cấp lại; riêng `ORG_OWNER` luôn được giữ đủ 30 quyền. Vai
+  có sẵn từ trước mà đang mang `ORG_MEMBERS_MANAGE` được cấp thêm **một lần** `ORG_CLASSES_VIEW`, `ORG_CLASSES_MANAGE`,
+  `ORG_ASSIGNMENTS_MANAGE`, `ORG_SCHEDULE_MANAGE`, `ORG_STUDENTS_VIEW`, `TRACKING_VIEW_ORG_STUDENTS`,
+  `ORG_STUDENT_ALERTS_MANAGE`, `ORG_LEAVE_APPROVE` (các cổng lớp/học viên sẽ chuyển khỏi `ORG_MEMBERS_MANAGE`); vai tạo hoặc
+  đặt quyền qua `/api/org-roles` từ bản này trở đi không nhận bước tương thích đó.
+- **Khoá vai `ORG_OWNER`** (`PUT /api/org-roles/:id` đổi tên, `DELETE /api/org-roles/:id`, `POST|PUT|DELETE
+  /api/org-roles/:id/permissions`): **đổi hành vi**, trên org role tên `ORG_OWNER` người gọi không phải quản trị hệ thống
+  (kể cả `ORG_ADMIN`/người có `ORG_ROLES_MANAGE`) nhận `403 {"code": "ORG_OWNER_ROLE_LOCKED", "message": "..."}`. Sửa mô tả
+  (gửi lại đúng tên cũ) vẫn được. Quản trị hệ thống (`SYSTEM_SETTINGS_MANAGE`) không bị khoá. Các org role khác người có
+  `ORG_ROLES_MANAGE` trong tổ chức (gồm `ORG_ADMIN`) sửa được, trong phạm vi 30 quyền tổ chức.
+- **`RequireOrgPermission`** (`PUT|DELETE /api/organizations/:id`, `GET /api/organizations/:organization_id/classes`,
+  `.../members`, `.../roles/:role_id/users`, `.../user-lookup`): **đổi hành vi**, chỉ qua khi (1) vai đang chọn là quản trị hệ
+  thống (system role đang chọn mang `SYSTEM_SETTINGS_MANAGE` và quyền yêu cầu), hoặc (2) người dùng có quyền yêu cầu qua
+  **org role đang active trong đúng tổ chức trên URL** và `active_org_id` trong token là tổ chức đó. Trước đây quyền tổ chức
+  đến từ **system role** (vd system role `ORG_OWNER`) được cho qua ở mọi tổ chức; nay bị `403`. Chủ tổ chức thật (org role
+  `ORG_OWNER`/`ORG_ADMIN` của tổ chức đó, đã chọn tổ chức) không bị ảnh hưởng.
+- **Đăng nhập / đổi vai**: `ORG_ADMIN`, `ORG_ACADEMIC`, `ORG_ACCOUNTANT` chọn được qua `switch-role`/`select-role`
+  (`role_type: "organization"`), thành claim `active_role`. Chúng không mang quyền system role nào (kể cả khi người dùng giữ
+  `TEACHER`) và **bị** khoá phí sàn của tổ chức đang chọn như `ORG_OWNER` (`403 PLATFORM_FEE_EXPIRED`).
+
 #### 2.3 User-Role Mapping
 
 | Method | Path | Handler | Mô tả |

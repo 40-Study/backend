@@ -8,8 +8,28 @@
     "description": "Tạo và phân quyền các vai trò nội bộ (ví dụ: trợ giảng, quản lý lớp)"
   },
   {
-    "name": "ORG_CATEGORIES_MANAGE",
-    "description": "Tạo, sửa, xoá các danh mục khoá học nội bộ của tổ chức"
+    "name": "ORG_PROFILE_MANAGE",
+    "description": "Sửa hồ sơ tổ chức (tên, mô tả, múi giờ)"
+  },
+  {
+    "name": "ORG_AUDIT_VIEW",
+    "description": "Xem nhật ký hoạt động của tổ chức"
+  },
+  {
+    "name": "ORG_INVITATIONS_MANAGE",
+    "description": "Gửi, thu hồi lời mời tham gia tổ chức"
+  },
+  {
+    "name": "ORG_DASHBOARD_VIEW",
+    "description": "Xem trang tổng quan của tổ chức"
+  },
+  {
+    "name": "ORG_COURSES_VIEW",
+    "description": "Xem các khoá học thuộc tổ chức"
+  },
+  {
+    "name": "ORG_COURSES_MANAGE",
+    "description": "Tạo, sửa, giao người phụ trách các khoá học thuộc tổ chức"
   },
   {
     "name": "COURSES_APPROVE_OWN_ORG",
@@ -20,11 +40,83 @@
     "description": "Quyền xoá hoặc lưu trữ các khoá học thuộc sở hữu của tổ chức"
   },
   {
-    "name": "REPORTS_VIEW_ORG",
-    "description": "Xem báo cáo tổng quan về doanh thu và tăng trưởng của tổ chức"
+    "name": "ORG_CATEGORIES_MANAGE",
+    "description": "Tạo, sửa, xoá các danh mục khoá học nội bộ của tổ chức"
+  },
+  {
+    "name": "ORG_CLASSES_VIEW",
+    "description": "Xem các lớp học thuộc tổ chức"
+  },
+  {
+    "name": "ORG_CLASSES_MANAGE",
+    "description": "Tạo, sửa, lưu trữ lớp học và gán giảng viên, học viên vào lớp của tổ chức"
+  },
+  {
+    "name": "ORG_ASSIGNMENTS_MANAGE",
+    "description": "Quản lý bài tập và chấm điểm trong các lớp của tổ chức"
+  },
+  {
+    "name": "ORG_SCHEDULE_MANAGE",
+    "description": "Quản lý lịch học, buổi học và giảng viên dạy thay của tổ chức"
+  },
+  {
+    "name": "ORG_BRANCHES_MANAGE",
+    "description": "Quản lý chi nhánh và phòng học của tổ chức"
+  },
+  {
+    "name": "ORG_STUDENTS_VIEW",
+    "description": "Xem danh sách và hồ sơ học viên của tổ chức"
+  },
+  {
+    "name": "ORG_STUDENTS_MANAGE",
+    "description": "Thêm, sửa, xoá học viên khỏi tổ chức"
   },
   {
     "name": "TRACKING_VIEW_ORG_STUDENTS",
     "description": "Xem tiến độ học tập của toàn bộ học viên thuộc tổ chức"
+  },
+  {
+    "name": "ORG_STUDENT_ALERTS_MANAGE",
+    "description": "Xem và xử lý cảnh báo học tập của học viên trong tổ chức"
+  },
+  {
+    "name": "ORG_STAFF_VIEW",
+    "description": "Xem hồ sơ nhân sự của tổ chức"
+  },
+  {
+    "name": "ORG_STAFF_MANAGE",
+    "description": "Tạo, sửa hồ sơ nhân sự của tổ chức"
+  },
+  {
+    "name": "ORG_CONTRACTS_VIEW",
+    "description": "Xem hợp đồng của nhân sự trong tổ chức"
+  },
+  {
+    "name": "ORG_CONTRACTS_MANAGE",
+    "description": "Tạo, sửa, chấm dứt hợp đồng của nhân sự trong tổ chức"
+  },
+  {
+    "name": "ORG_TIMESHEETS_VIEW",
+    "description": "Xem bảng chấm công của nhân sự trong tổ chức"
+  },
+  {
+    "name": "ORG_TIMESHEETS_APPROVE",
+    "description": "Duyệt bảng chấm công của nhân sự trong tổ chức"
+  },
+  {
+    "name": "ORG_LEAVE_APPROVE",
+    "description": "Duyệt đơn xin nghỉ của giảng viên trong tổ chức"
+  },
+  {
+    "name": "ORG_FINANCE_VIEW",
+    "description": "Xem tình hình tài chính (học phí, doanh thu) của tổ chức"
+  },
+  {
+    "name": "ORG_PLATFORM_FEE_MANAGE",
+    "description": "Xem và thanh toán phí sàn của tổ chức"
+  },
+  {
+    "name": "REPORTS_VIEW_ORG",
+    "description": "Xem báo cáo tổng quan về doanh thu và tăng trưởng của tổ chức"
   }
 ]

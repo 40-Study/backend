@@ -71,6 +71,38 @@ const (
 	AuditActionPlatformFeeReviewResolve = "platform_fee.review_resolve"
 )
 
+// Mã hành động của khu quản trị tổ chức (GD0–GD2, khai báo trước để các PR sau dùng chung, không đặt tên lệch nhau).
+// CHƯA nằm trong AuditActions: mỗi mã được thêm vào đó ở PR bắt đầu ghi nó (ô lọc không nên liệt kê mã chưa ai ghi).
+// org_role.create/update/delete dùng lại AuditActionOrgRoleCreate/Update/Delete ở trên.
+const (
+	AuditActionOrganizationProfileUpdate            = "organization.profile_update"
+	AuditActionOrganizationOwnershipTransferRequest = "organization.ownership_transfer_request"
+	AuditActionOrganizationOwnershipTransferAccept  = "organization.ownership_transfer_accept"
+	AuditActionOrganizationOwnershipTransferCancel  = "organization.ownership_transfer_cancel"
+	AuditActionOrgMemberAssign                      = "org_member.assign"
+	AuditActionOrgMemberRevoke                      = "org_member.revoke"
+	AuditActionOrgInvitationCreate                  = "org_invitation.create"
+	AuditActionOrgInvitationRevoke                  = "org_invitation.revoke"
+	AuditActionOrgInvitationAccept                  = "org_invitation.accept"
+	AuditActionOrgInvitationDecline                 = "org_invitation.decline"
+	AuditActionClassCreate                          = "class.create"
+	AuditActionClassArchive                         = "class.archive"
+	AuditActionCourseOrgReviewApprove               = "course.org_review_approve"
+	AuditActionCourseOrgReviewReject                = "course.org_review_reject"
+	AuditActionLeaveApprove                         = "leave.approve"
+	AuditActionLeaveReject                          = "leave.reject"
+	AuditActionStaffCreate                          = "staff.create"
+	AuditActionStaffUpdate                          = "staff.update"
+	AuditActionStaffDelete                          = "staff.delete"
+	AuditActionContractCreate                       = "contract.create"
+	AuditActionContractUpdate                       = "contract.update"
+	AuditActionContractTerminate                    = "contract.terminate"
+	AuditActionContractDelete                       = "contract.delete"
+	AuditActionTimesheetSubmit                      = "timesheet.submit"
+	AuditActionTimesheetApprove                     = "timesheet.approve"
+	AuditActionTimesheetReject                      = "timesheet.reject"
+)
+
 // AuditActions: toàn bộ mã hành động hợp lệ, theo thứ tự nhóm trong bảng của phase 8.
 var AuditActions = []string{
 	AuditActionUserLock, AuditActionUserUnlock, AuditActionUserRoleAssign, AuditActionUserRoleRevoke,

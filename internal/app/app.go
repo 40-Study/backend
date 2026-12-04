@@ -67,12 +67,15 @@ func New() (*App, error) {
 	if err := seeder.SeedAll("./data"); err != nil {
 		log.Printf("Warning: seeder failed: %v", err)
 	}
-	// QA-C-01: tổ chức tạo trước bản vá (và tổ chức demo seed) không có vai giảng viên/học viên. Chỉ THÊM vai còn thiếu,
-	// không gán cho ai, chạy lại không đổi gì (repository/default_org_roles.go). Lỗi chỉ cảnh báo, không chặn khởi động.
-	if n, err := repository.BackfillDefaultOrgRoles(context.Background(), resources.DB); err != nil {
-		log.Printf("Warning: backfill default org roles failed: %v", err)
-	} else if n > 0 {
-		log.Printf("Backfilled %d default organization roles", n)
+	// QA-C-01 + GD0: mọi tổ chức có đủ vai mặc định (ORG_OWNER/ADMIN/ACADEMIC/ACCOUNTANT/TEACHER/STUDENT), vai mặc định nhận
+	// quyền mới chưa từng cấp, vai mang ORG_MEMBERS_MANAGE nhận quyền tách khỏi nó (một lần). Chạy SAU SeedAll để quyền mới
+	// đã có trong bảng permissions. Không gán vai cho ai, chạy lại không đổi gì (repository/default_org_roles.go). Lỗi chỉ
+	// cảnh báo, không chặn khởi động.
+	if rep, err := repository.BackfillOrgRolePermissions(context.Background(), resources.DB); err != nil {
+		log.Printf("Warning: backfill organization roles/permissions failed: %v", err)
+	} else if rep.RolesCreated+rep.DefaultGrants+rep.CompatGrants > 0 {
+		log.Printf("Backfilled organization roles: %d roles created, %d default grants, %d compat grants",
+			rep.RolesCreated, rep.DefaultGrants, rep.CompatGrants)
 	}
 
 	services := InitServices(resources, repos, notifier, permChecker)

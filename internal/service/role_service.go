@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"study.com/v1/data"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -40,6 +42,24 @@ var ErrRoleInUse = errors.New("role is still assigned to members; revoke it from
 var ErrRoleNameReserved = errors.New("Tên vai trò trùng tên vai trò hệ thống (SYSTEM_ADMIN, ORG_OWNER, TEACHER, TEACHER_APPLICANT, STUDENT, PARENT), hãy chọn tên khác")
 
 var ErrRoleNameTaken = errors.New("Tên vai trò đã tồn tại trong tổ chức này (kể cả vai trò đã xoá, hãy khôi phục hoặc chọn tên khác)")
+
+// ErrOrgOwnerRoleLocked (GD0): vai ORG_OWNER của tổ chức do hệ thống quản lý (backfill luôn giữ đủ quyền tổ chức). Người
+// trong tổ chức (kể cả ORG_ADMIN, ORG_ROLES_MANAGE) không được đổi tên, xoá hay sửa quyền của nó, nếu không có thể tước
+// quyền chủ tổ chức. Chỉ quản trị hệ thống được. Sửa mô tả vẫn được.
+var ErrOrgOwnerRoleLocked = apperr.ForbiddenCode("ORG_OWNER_ROLE_LOCKED", "Vai trò Chủ tổ chức (ORG_OWNER) do hệ thống quản lý: không thể đổi tên, xoá hay sửa quyền")
+
+// isOrgOwnerRole: role là vai chủ tổ chức (so sau trim + viết hoa như OrgRoleNameReserved, phòng dữ liệu cũ khác hoa thường).
+func isOrgOwnerRole(role *model.Role) bool {
+	return strings.ToUpper(strings.TrimSpace(role.Name)) == repository.OrgOwnerRoleName
+}
+
+// requireOrgOwnerRoleUnlocked chặn thay đổi trên vai ORG_OWNER trừ khi người gọi là quản trị hệ thống.
+func requireOrgOwnerRoleUnlocked(role *model.Role, isAdmin bool) error {
+	if !isAdmin && isOrgOwnerRole(role) {
+		return ErrOrgOwnerRoleLocked
+	}
+	return nil
+}
 
 type RoleServiceInterface interface {
 	// Mọi hàm nhận (activeOrgID, isAdmin) của người gọi: admin (SYSTEM_SETTINGS_MANAGE) làm việc trên
@@ -182,6 +202,11 @@ func (s *RoleService) UpdateRole(ctx context.Context, id uuid.UUID, activeOrgID 
 		return nil, err
 	}
 
+	if req.Name != nil && *req.Name != role.Name {
+		if err := requireOrgOwnerRoleUnlocked(role, isAdmin); err != nil {
+			return nil, err
+		}
+	}
 	if req.Name != nil {
 		// Chỉ chặn khi ĐỔI tên: form sửa gửi lại tên cũ (vd vai ORG_OWNER do hệ thống tạo) không được 400.
 		if *req.Name != role.Name && model.OrgRoleNameReserved(*req.Name) {
@@ -206,7 +231,11 @@ func (s *RoleService) UpdateRole(ctx context.Context, id uuid.UUID, activeOrgID 
 }
 
 func (s *RoleService) DeleteRole(ctx context.Context, id uuid.UUID, activeOrgID *uuid.UUID, isAdmin, hardDelete bool) error {
-	if _, err := s.loadRoleForActor(ctx, id, activeOrgID, isAdmin); err != nil {
+	role, err := s.loadRoleForActor(ctx, id, activeOrgID, isAdmin)
+	if err != nil {
+		return err
+	}
+	if err := requireOrgOwnerRoleUnlocked(role, isAdmin); err != nil {
 		return err
 	}
 
@@ -269,7 +298,11 @@ func (s *RoleService) requireOrgScopePermissions(ctx context.Context, permission
 }
 
 func (s *RoleService) AddPermissionsToRole(ctx context.Context, roleID uuid.UUID, activeOrgID *uuid.UUID, isAdmin bool, req dto.AddPermissionsToRoleDTO) error {
-	if _, err := s.loadRoleForActor(ctx, roleID, activeOrgID, isAdmin); err != nil {
+	role, err := s.loadRoleForActor(ctx, roleID, activeOrgID, isAdmin)
+	if err != nil {
+		return err
+	}
+	if err := requireOrgOwnerRoleUnlocked(role, isAdmin); err != nil {
 		return err
 	}
 	if err := s.requireOrgScopePermissions(ctx, req.PermissionIDs); err != nil {
@@ -282,7 +315,11 @@ func (s *RoleService) AddPermissionsToRole(ctx context.Context, roleID uuid.UUID
 // RemovePermissionsFromRole không giới hạn phạm vi quyền: gỡ luôn được (kể cả quyền hệ thống còn sót
 // từ trước S6) — chỉ cần role thuộc tổ chức của người gọi.
 func (s *RoleService) RemovePermissionsFromRole(ctx context.Context, roleID uuid.UUID, activeOrgID *uuid.UUID, isAdmin bool, req dto.RemovePermissionsFromRoleDTO) error {
-	if _, err := s.loadRoleForActor(ctx, roleID, activeOrgID, isAdmin); err != nil {
+	role, err := s.loadRoleForActor(ctx, roleID, activeOrgID, isAdmin)
+	if err != nil {
+		return err
+	}
+	if err := requireOrgOwnerRoleUnlocked(role, isAdmin); err != nil {
 		return err
 	}
 
@@ -290,7 +327,11 @@ func (s *RoleService) RemovePermissionsFromRole(ctx context.Context, roleID uuid
 }
 
 func (s *RoleService) SetRolePermissions(ctx context.Context, roleID uuid.UUID, activeOrgID *uuid.UUID, isAdmin bool, req dto.AddPermissionsToRoleDTO) error {
-	if _, err := s.loadRoleForActor(ctx, roleID, activeOrgID, isAdmin); err != nil {
+	role, err := s.loadRoleForActor(ctx, roleID, activeOrgID, isAdmin)
+	if err != nil {
+		return err
+	}
+	if err := requireOrgOwnerRoleUnlocked(role, isAdmin); err != nil {
 		return err
 	}
 	if err := s.requireOrgScopePermissions(ctx, req.PermissionIDs); err != nil {

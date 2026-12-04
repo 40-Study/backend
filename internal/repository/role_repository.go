@@ -46,8 +46,14 @@ func NewRoleRepository(db *gorm.DB) *RoleRepository {
 	return &RoleRepository{db: db}
 }
 
+// CreateRole tạo org role và đánh dấu nó theo nghĩa quyền sau GD0 (MarkOrgRoleCompatHandled) trong cùng transaction.
 func (r *RoleRepository) CreateRole(ctx context.Context, role *model.Role) error {
-	return r.db.WithContext(ctx).Create(role).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(role).Error; err != nil {
+			return err
+		}
+		return MarkOrgRoleCompatHandled(tx, role.ID)
+	})
 }
 
 func (r *RoleRepository) GetRoleByID(ctx context.Context, id uuid.UUID) (*model.Role, error) {
@@ -229,7 +235,13 @@ func (r *RoleRepository) AddPermissionsToRole(ctx context.Context, roleID uuid.U
 			PermissionID: permID,
 		}
 	}
-	return r.db.WithContext(ctx).Create(&rolePermissions).Error
+	// Quyền do người quản trị chọn bằng bản sau GD0: bước tương thích ORG_MEMBERS_MANAGE không cấp thêm cho vai này.
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&rolePermissions).Error; err != nil {
+			return err
+		}
+		return MarkOrgRoleCompatHandled(tx, roleID)
+	})
 }
 
 func (r *RoleRepository) RemovePermissionsFromRole(ctx context.Context, roleID uuid.UUID, permissionIDs []uuid.UUID) error {
@@ -291,9 +303,12 @@ func (r *RoleRepository) SetRolePermissions(ctx context.Context, roleID uuid.UUI
 					PermissionID: permID,
 				}
 			}
-			return tx.Create(&rolePermissions).Error
+			if err := tx.Create(&rolePermissions).Error; err != nil {
+				return err
+			}
 		}
 
-		return nil
+		// Xem AddPermissionsToRole: vai được đặt quyền bằng bản sau GD0 không nhận quyền tương thích.
+		return MarkOrgRoleCompatHandled(tx, roleID)
 	})
 }
