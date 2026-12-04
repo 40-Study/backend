@@ -72,3 +72,47 @@ func TestFinalizeSkipReason(t *testing.T) {
 		}
 	}
 }
+
+// zero_grade_allowed của danh sách / việc cần làm dùng đúng luật của POST /assignments/:id/zero-grades (zeroGradeBlocked).
+func TestZeroGradeAllowedForRow_Matrix(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *time.Time { v := now.Add(d); return &v }
+	const day = 24 * time.Hour
+	cases := []struct {
+		name string
+		row  repository.ManagedAssignmentRow
+		want bool
+	}{
+		{"chưa công bố dù quá hạn", repository.ManagedAssignmentRow{EndTime: at(-10 * day)}, false},
+		{"không có hạn, chưa đóng", repository.ManagedAssignmentRow{IsPublished: true}, false},
+		{"không có hạn, đã đóng sớm", repository.ManagedAssignmentRow{IsPublished: true, ClosedAt: at(-time.Minute)}, true},
+		{"hẹn đóng ở tương lai", repository.ManagedAssignmentRow{IsPublished: true, ClosedAt: at(time.Hour)}, false},
+		{"còn trong hạn", repository.ManagedAssignmentRow{IsPublished: true, EndTime: at(time.Hour)}, false},
+		{"quá hạn nhưng còn ân hạn", repository.ManagedAssignmentRow{IsPublished: true, EndTime: at(-10 * time.Minute), GracePeriodMinutes: 15}, false},
+		{"quá hạn + ân hạn, không cho muộn", repository.ManagedAssignmentRow{IsPublished: true, EndTime: at(-20 * time.Minute), GracePeriodMinutes: 15}, true},
+		{"cho muộn 3 ngày, mới quá 2 ngày", repository.ManagedAssignmentRow{IsPublished: true, EndTime: at(-2 * day), AllowLateSubmission: true, MaxLateDays: 3}, false},
+		{"cho muộn 3 ngày, đã quá 4 ngày", repository.ManagedAssignmentRow{IsPublished: true, EndTime: at(-4 * day), AllowLateSubmission: true, MaxLateDays: 3}, true},
+		{"cho muộn không giới hạn, chưa đóng", repository.ManagedAssignmentRow{IsPublished: true, EndTime: at(-30 * day), AllowLateSubmission: true}, false},
+		{"cho muộn không giới hạn, đã đóng", repository.ManagedAssignmentRow{IsPublished: true, EndTime: at(-30 * day), AllowLateSubmission: true, ClosedAt: at(-time.Minute)}, true},
+		{"cho muộn còn hạn muộn nhưng đã đóng sớm", repository.ManagedAssignmentRow{IsPublished: true, EndTime: at(-day), AllowLateSubmission: true, MaxLateDays: 3, ClosedAt: at(-time.Minute)}, true},
+	}
+	for _, c := range cases {
+		if got := zeroGradeAllowedForRow(c.row, now); got != c.want {
+			t.Errorf("%s: zero_grade_allowed=%v, muốn %v", c.name, got, c.want)
+		}
+		it := toTeacherAssignmentItem(c.row, now)
+		if it.ZeroGradeAllowed != c.want || it.AllowLateSubmission != c.row.AllowLateSubmission || it.GracePeriodMinutes != c.row.GracePeriodMinutes {
+			t.Errorf("%s: item=%+v", c.name, it)
+		}
+		if (c.row.MaxLateDays > 0) != (it.MaxLateDays != nil) || (it.MaxLateDays != nil && *it.MaxLateDays != c.row.MaxLateDays) {
+			t.Errorf("%s: max_late_days=%v, cột=%d", c.name, it.MaxLateDays, c.row.MaxLateDays)
+		}
+	}
+	// Cùng mã lỗi với endpoint cho 0 điểm.
+	if err := zeroGradeBlocked(&model.Assignment{EndTime: at(-day)}, now); err != errManageNotPublished {
+		t.Errorf("chưa công bố: %v", err)
+	}
+	if err := zeroGradeBlocked(&model.Assignment{IsPublished: true, EndTime: at(time.Hour)}, now); err != errAssignmentNotOverdue {
+		t.Errorf("còn hạn: %v", err)
+	}
+}
