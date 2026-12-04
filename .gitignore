@@ -62,3 +62,7 @@ tmp/
 # Python transaction service bytecode
 __pycache__/
 *.py[cod]
+
+# Firebase service account (FCM) - không commit
+*firebase-adminsdk*.json
+firebase-service-account*.json

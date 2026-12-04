@@ -10,7 +10,8 @@ import (
 )
 
 type NotificationHandler struct {
-	svc service.NotificationServiceInterface
+	svc     service.NotificationServiceInterface
+	devices DeviceTokenRegistrar
 }
 
 func NewNotificationHandler(svc service.NotificationServiceInterface) *NotificationHandler {
@@ -164,4 +165,76 @@ func (h *NotificationHandler) SendNotification(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"message": "Notification sent"})
+}
+
+// DeviceTokenRegistrar: đăng ký/huỷ token FCM (service.DeviceTokenService).
+type DeviceTokenRegistrar interface {
+	Register(userID uuid.UUID, token, platform string) error
+	Unregister(userID uuid.UUID, token string) error
+}
+
+// SetDeviceTokens cắm service token thiết bị cho POST/DELETE /api/notifications/devices.
+func (h *NotificationHandler) SetDeviceTokens(d DeviceTokenRegistrar) {
+	h.devices = d
+}
+
+type deviceTokenRequest struct {
+	Token    string `json:"token"`
+	Platform string `json:"platform"`
+}
+
+// RegisterDevice POST /api/notifications/devices {token, platform: android|ios|web}
+func (h *NotificationHandler) RegisterDevice(c *fiber.Ctx) error {
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok || userID == uuid.Nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"code": "ERR_UNAUTHORIZED", "message": "Phiên đăng nhập không hợp lệ"})
+	}
+	var req deviceTokenRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_INVALID_REQUEST", "message": "Dữ liệu gửi lên không hợp lệ"})
+	}
+	if h.devices == nil {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"code": "ERR_PUSH_UNAVAILABLE", "message": "Chưa hỗ trợ thông báo đẩy"})
+	}
+	if err := h.devices.Register(userID, req.Token, req.Platform); err != nil {
+		if resp, handled := deviceTokenErrorResponse(c, err); handled {
+			return resp
+		}
+		return RespondServiceError(c, err, "Không đăng ký được thiết bị nhận thông báo, vui lòng thử lại")
+	}
+	return c.JSON(fiber.Map{"message": "Device registered"})
+}
+
+// UnregisterDevice DELETE /api/notifications/devices {token}
+func (h *NotificationHandler) UnregisterDevice(c *fiber.Ctx) error {
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok || userID == uuid.Nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"code": "ERR_UNAUTHORIZED", "message": "Phiên đăng nhập không hợp lệ"})
+	}
+	var req deviceTokenRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_INVALID_REQUEST", "message": "Dữ liệu gửi lên không hợp lệ"})
+	}
+	if h.devices == nil {
+		return c.JSON(fiber.Map{"message": "Device unregistered"})
+	}
+	if err := h.devices.Unregister(userID, req.Token); err != nil {
+		if resp, handled := deviceTokenErrorResponse(c, err); handled {
+			return resp
+		}
+		return RespondServiceError(c, err, "Không huỷ được thiết bị nhận thông báo, vui lòng thử lại")
+	}
+	return c.JSON(fiber.Map{"message": "Device unregistered"})
+}
+
+func deviceTokenErrorResponse(c *fiber.Ctx, err error) (error, bool) {
+	switch {
+	case errors.Is(err, service.ErrDeviceTokenRequired):
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_DEVICE_TOKEN_REQUIRED", "message": "Thiếu mã thiết bị"}), true
+	case errors.Is(err, service.ErrDeviceTokenTooLong):
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_DEVICE_TOKEN_INVALID", "message": "Mã thiết bị không hợp lệ"}), true
+	case errors.Is(err, service.ErrDevicePlatformInvalid):
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_DEVICE_PLATFORM_INVALID", "message": "Nền tảng phải là android, ios hoặc web"}), true
+	}
+	return nil, false
 }

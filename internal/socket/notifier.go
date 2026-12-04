@@ -6,9 +6,31 @@ import (
 	"github.com/google/uuid"
 )
 
+// PushSender đẩy thông báo ra thiết bị (FCM) song song với WebSocket. Cài bằng SetPushSender; nil = không có push.
+// PushNotification phải không chặn (tự xếp hàng chạy nền).
+type PushSender interface {
+	PushNotification(userID uuid.UUID, notification NotificationPayload)
+}
+
 // Notifier provides methods for sending notifications via WebSocket
 type Notifier struct {
-	hub *Hub
+	hub  *Hub
+	push PushSender
+}
+
+// SetPushSender cắm kênh push thiết bị: từ đó mỗi SendNotification/NotifyNewNotification cho một người cũng gửi push
+// cho các thiết bị của người đó. Gọi một lần lúc khởi động, trước khi phục vụ request.
+func (n *Notifier) SetPushSender(p PushSender) {
+	n.push = p
+}
+
+// PushOnly chỉ gửi push thiết bị, không phát WebSocket (ví dụ tin nhắn mới cho người đang offline, vốn không đi qua
+// sự kiện "notification"). Không có PushSender thì không làm gì.
+func (n *Notifier) PushOnly(userID uuid.UUID, notification NotificationPayload) {
+	if n == nil || n.push == nil {
+		return
+	}
+	n.push.PushNotification(userID, notification)
 }
 
 // NewNotifier creates a new Notifier instance
@@ -17,11 +39,15 @@ func NewNotifier(hub *Hub) *Notifier {
 }
 
 // SendNotification sends a notification to a specific user
+// (và push thiết bị nếu đã SetPushSender). Caller chịu trách nhiệm lọc theo cài đặt push_* của người nhận trước khi gọi.
 func (n *Notifier) SendNotification(userID uuid.UUID, notification NotificationPayload) {
 	n.hub.SendToUser(userID, Message{
 		Event:   EventNotification,
 		Payload: notification,
 	})
+	if n.push != nil {
+		n.push.PushNotification(userID, notification)
+	}
 }
 
 // SendNotificationToMany sends a notification to multiple users
