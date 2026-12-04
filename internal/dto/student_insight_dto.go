@@ -42,18 +42,20 @@ type EffectiveAlertThresholdsDTO struct {
 
 // AlertThresholdsResponseDTO: một cấp ngưỡng. values = dòng của chính cấp này (null = chưa ghi đè); inherited = giá trị
 // cấp này sẽ nhận nếu không ghi đè gì; effective = giá trị đang áp; sources = cấp quyết định từng trường
-// (default | teacher | class | student).
+// (default | org | teacher | class | student).
 type AlertThresholdsResponseDTO struct {
-	Scope     string                      `json:"scope"`
-	TeacherID *uuid.UUID                  `json:"teacher_id,omitempty"`
-	ClassID   *uuid.UUID                  `json:"class_id,omitempty"`
-	StudentID *uuid.UUID                  `json:"student_id,omitempty"`
-	Values    AlertThresholdValuesDTO     `json:"values"`
-	Inherited EffectiveAlertThresholdsDTO `json:"inherited"`
-	Effective EffectiveAlertThresholdsDTO `json:"effective"`
-	Sources   map[string]string           `json:"sources"`
-	Defaults  EffectiveAlertThresholdsDTO `json:"defaults"`
-	UpdatedAt *time.Time                  `json:"updated_at,omitempty"`
+	Scope string `json:"scope"`
+	// OrganizationID: chỉ có ở cấp org.
+	OrganizationID *uuid.UUID                  `json:"organization_id,omitempty"`
+	TeacherID      *uuid.UUID                  `json:"teacher_id,omitempty"`
+	ClassID        *uuid.UUID                  `json:"class_id,omitempty"`
+	StudentID      *uuid.UUID                  `json:"student_id,omitempty"`
+	Values         AlertThresholdValuesDTO     `json:"values"`
+	Inherited      EffectiveAlertThresholdsDTO `json:"inherited"`
+	Effective      EffectiveAlertThresholdsDTO `json:"effective"`
+	Sources        map[string]string           `json:"sources"`
+	Defaults       EffectiveAlertThresholdsDTO `json:"defaults"`
+	UpdatedAt      *time.Time                  `json:"updated_at,omitempty"`
 }
 
 // ===== Cảnh báo =====

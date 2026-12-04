@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -63,6 +64,7 @@ func newOrgStudentRouteEnv(t *testing.T) *orgStudentRouteEnv {
 	pc := middleware.NewPermissionChecker(repository.NewUserSystemRoleRepository(e.db), repository.NewSystemRoleRepository(e.db), uorRepo, repository.NewRoleRepository(e.db))
 	insight := service.NewStudentInsightService(e.db, repository.NewClassRepository(e.db), repository.NewCourseRepository(e.db), pc, nil)
 	SetupOrgStudentRoutes(e.app.Group("/api"), e.cfg, handler.NewOrgStudentHandler(service.NewOrgStudentService(insight)), handler.NewStudentInsightHandler(insight), e.rdb, pc)
+	SetupOrgStudentAlertRoutes(e.app.Group("/api"), e.cfg, handler.NewStudentInsightHandler(insight), e.rdb, pc)
 	return e
 }
 
@@ -142,5 +144,82 @@ func TestOrgStudentRoutes_Profile(t *testing.T) {
 	// /students/classes vẫn là route danh sách lớp, không bị :studentId nuốt.
 	if status, raw := e.do(e.toks["owner"], "GET", base+"/students/classes", ""); status != fiber.StatusOK || !strings.Contains(raw, "Lớp A") {
 		t.Errorf("/students/classes: %d %s", status, raw)
+	}
+}
+
+// viewerToken: người chỉ có ORG_STUDENTS_VIEW (đọc được, không ghi được cảnh báo / ngưỡng).
+func (e *orgStudentRouteEnv) viewerToken() string {
+	e.t.Helper()
+	r := model.Role{Name: "CHI_XEM_HOC_VIEN", OrganizationID: &e.orgA.ID, Status: model.RoleStatusActive}
+	e.must(e.db.Create(&r).Error)
+	var p model.Permission
+	e.must(e.db.Where("name = ?", "ORG_STUDENTS_VIEW").First(&p).Error)
+	e.must(e.db.Create(&model.RolePermission{RoleID: r.ID, PermissionID: p.ID}).Error)
+	u := e.user("viewer")
+	e.grant(u, e.orgA, r)
+	return e.token(u, "CHI_XEM_HOC_VIEN", &e.orgA.ID)
+}
+
+func TestOrgStudentRoutes_AlertsAndThresholds(t *testing.T) {
+	e := newOrgStudentRouteEnv(t)
+	viewer := e.viewerToken()
+	e.toks["viewer"] = viewer
+	alert := model.StudentAlert{ClassID: e.classA.ID, StudentID: e.student.ID, Signal: model.StudentAlertSignalInactive, OccurrenceKey: "k1",
+		Status: model.StudentAlertOpen, Reason: "test", DetectedAt: time.Now(), EvaluatedAt: time.Now()}
+	e.must(e.db.Create(&alert).Error)
+	otherAlert := model.StudentAlert{ClassID: e.classB.ID, StudentID: e.student.ID, Signal: model.StudentAlertSignalInactive, OccurrenceKey: "k2",
+		Status: model.StudentAlertOpen, Reason: "test", DetectedAt: time.Now(), EvaluatedAt: time.Now()}
+	e.must(e.db.Create(&otherAlert).Error)
+	base := "/api/organizations/" + e.orgA.ID.String()
+
+	// Đọc cảnh báo + ngưỡng: ba vai quản lý và người chỉ có ORG_STUDENTS_VIEW; còn lại 403.
+	for _, who := range []string{"owner", "admin", "academic", "viewer"} {
+		if status, raw := e.do(e.toks[who], "GET", base+"/student-alerts", ""); status != fiber.StatusOK || !strings.Contains(raw, alert.ID.String()) || strings.Contains(raw, otherAlert.ID.String()) {
+			t.Errorf("%s đọc cảnh báo: %d %s, muốn 200 chỉ cảnh báo lớp A", who, status, raw)
+		}
+		if status, raw := e.do(e.toks[who], "GET", base+"/alert-thresholds", ""); status != fiber.StatusOK || !strings.Contains(raw, `"scope":"org"`) {
+			t.Errorf("%s đọc ngưỡng org: %d %s", who, status, raw)
+		}
+	}
+	for _, who := range []string{"accountant", "org-teacher", "org-student", "outsider", "owner-b", "owner-a-wrong-active"} {
+		for _, path := range []string{"/student-alerts", "/alert-thresholds"} {
+			if status, _ := e.do(e.toks[who], "GET", base+path, ""); status != fiber.StatusForbidden {
+				t.Errorf("%s đọc %s: %d, muốn 403", who, path, status)
+			}
+		}
+	}
+	// Ghi (ngưỡng, tính lại, bỏ qua): chỉ ORG_STUDENT_ALERTS_MANAGE.
+	for _, who := range []string{"viewer", "accountant", "org-teacher", "outsider", "owner-b"} {
+		if status, _ := e.do(e.toks[who], "PUT", base+"/alert-thresholds", `{"absent_consecutive":3}`); status != fiber.StatusForbidden {
+			t.Errorf("%s ghi ngưỡng org: %d, muốn 403", who, status)
+		}
+		if status, _ := e.do(e.toks[who], "POST", base+"/student-alerts/recompute", ""); status != fiber.StatusForbidden {
+			t.Errorf("%s tính lại: %d, muốn 403", who, status)
+		}
+		if status, _ := e.do(e.toks[who], "POST", base+"/student-alerts/"+alert.ID.String()+"/dismiss", `{}`); status != fiber.StatusForbidden {
+			t.Errorf("%s bỏ qua cảnh báo: %d, muốn 403", who, status)
+		}
+	}
+	if status, raw := e.do(e.toks["owner"], "PUT", base+"/alert-thresholds", `{"absent_consecutive":3}`); status != fiber.StatusOK || !strings.Contains(raw, `"absent_consecutive":3`) {
+		t.Errorf("chủ ghi ngưỡng org: %d %s", status, raw)
+	}
+	if status, _ := e.do(e.toks["owner"], "PUT", base+"/alert-thresholds", `{"absent_consecutive":99}`); status != fiber.StatusBadRequest {
+		t.Errorf("ngưỡng ngoài miền: %d, muốn 400", status)
+	}
+	if status, raw := e.do(e.toks["academic"], "POST", base+"/student-alerts/recompute", ""); status != fiber.StatusOK || !strings.Contains(raw, `"classes"`) {
+		t.Errorf("giáo vụ tính lại toàn tổ chức: %d %s", status, raw)
+	}
+	if status, raw := e.do(e.toks["owner"], "POST", base+"/student-alerts/"+otherAlert.ID.String()+"/dismiss", `{}`); status != fiber.StatusNotFound {
+		t.Errorf("bỏ qua cảnh báo tổ chức B: %d %s, muốn 404", status, raw)
+	}
+	if status, raw := e.do(e.toks["academic"], "POST", base+"/student-alerts/"+alert.ID.String()+"/dismiss", `{"note":"đã gọi phụ huynh"}`); status != fiber.StatusOK {
+		t.Errorf("giáo vụ bỏ qua cảnh báo: %d %s", status, raw)
+	}
+	// Ngưỡng cấp lớp: lớp tổ chức B qua route tổ chức A là 404.
+	if status, _ := e.do(e.toks["owner"], "GET", base+"/alert-thresholds/classes/"+e.classB.ID.String(), ""); status != fiber.StatusNotFound {
+		t.Errorf("ngưỡng lớp tổ chức B: %d, muốn 404", status)
+	}
+	if status, raw := e.do(e.toks["owner"], "GET", base+"/alert-thresholds/classes/"+e.classA.ID.String(), ""); status != fiber.StatusOK || !strings.Contains(raw, `"absent_consecutive":3`) {
+		t.Errorf("ngưỡng lớp A kế thừa org=3: %d %s", status, raw)
 	}
 }

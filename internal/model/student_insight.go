@@ -85,21 +85,24 @@ func (StudentAlert) TableName() string { return "student_alerts" }
 
 // Cấp của một dòng ngưỡng. SSOT cho CHECK của student_alert_thresholds.scope.
 const (
+	AlertThresholdScopeOrg     = "org"     // mặc định chung của một tổ chức (áp cho mọi lớp của tổ chức, thấp hơn cấp giảng viên)
 	AlertThresholdScopeTeacher = "teacher" // mặc định riêng của một giảng viên (áp cho lớp người đó là giảng viên chính)
 	AlertThresholdScopeClass   = "class"   // ghi đè cho một lớp
 	AlertThresholdScopeStudent = "student" // ghi đè cho một học viên trong một lớp
 )
 
-var AlertThresholdScopes = []string{AlertThresholdScopeTeacher, AlertThresholdScopeClass, AlertThresholdScopeStudent}
+var AlertThresholdScopes = []string{AlertThresholdScopeOrg, AlertThresholdScopeTeacher, AlertThresholdScopeClass, AlertThresholdScopeStudent}
 
 // StudentAlertThreshold: một dòng ngưỡng ở một cấp. Mọi cột ngưỡng NULL = kế thừa cấp trên (học viên > lớp > giảng viên
-// > mặc định hệ thống). Mỗi cấp có tối đa một dòng (unique partial index theo scope).
+// > tổ chức > mặc định hệ thống). Mỗi cấp có tối đa một dòng (unique partial index theo scope).
 type StudentAlertThreshold struct {
 	ID        uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	Scope     string     `gorm:"type:varchar(10);not null;check:scope IN ('teacher', 'class', 'student')" json:"scope"`
-	TeacherID *uuid.UUID `gorm:"type:uuid;uniqueIndex:uq_alert_threshold_teacher,where:scope = 'teacher';check:chk_alert_threshold_scope_keys,(scope = 'teacher' AND teacher_id IS NOT NULL AND class_id IS NULL AND student_id IS NULL) OR (scope = 'class' AND class_id IS NOT NULL AND teacher_id IS NULL AND student_id IS NULL) OR (scope = 'student' AND class_id IS NOT NULL AND student_id IS NOT NULL AND teacher_id IS NULL)" json:"teacher_id,omitempty"`
+	Scope     string     `gorm:"type:varchar(10);not null;check:scope IN ('teacher', 'class', 'student', 'org')" json:"scope"`
+	TeacherID *uuid.UUID `gorm:"type:uuid;uniqueIndex:uq_alert_threshold_teacher,where:scope = 'teacher';check:chk_alert_threshold_scope_keys,(scope = 'teacher' AND teacher_id IS NOT NULL AND class_id IS NULL AND student_id IS NULL AND organization_id IS NULL) OR (scope = 'class' AND class_id IS NOT NULL AND teacher_id IS NULL AND student_id IS NULL AND organization_id IS NULL) OR (scope = 'student' AND class_id IS NOT NULL AND student_id IS NOT NULL AND teacher_id IS NULL AND organization_id IS NULL) OR (scope = 'org' AND organization_id IS NOT NULL AND teacher_id IS NULL AND class_id IS NULL AND student_id IS NULL)" json:"teacher_id,omitempty"`
 	ClassID   *uuid.UUID `gorm:"type:uuid;index;uniqueIndex:uq_alert_threshold_class,where:scope = 'class';uniqueIndex:uq_alert_threshold_student,priority:1,where:scope = 'student'" json:"class_id,omitempty"`
 	StudentID *uuid.UUID `gorm:"type:uuid;uniqueIndex:uq_alert_threshold_student,priority:2" json:"student_id,omitempty"`
+	// OrganizationID: chỉ có ở cấp org (ngưỡng mặc định của tổ chức).
+	OrganizationID *uuid.UUID `gorm:"type:uuid;uniqueIndex:uq_alert_threshold_org,where:scope = 'org'" json:"organization_id,omitempty"`
 
 	AbsentEnabled           *bool `json:"absent_enabled"`
 	AbsentConsecutive       *int  `json:"absent_consecutive"`
@@ -117,9 +120,10 @@ type StudentAlertThreshold struct {
 	CreatedAt time.Time `gorm:"autoCreateTime" json:"created_at"`
 	UpdatedAt time.Time `gorm:"autoUpdateTime" json:"updated_at"`
 
-	Teacher *User  `gorm:"foreignKey:TeacherID;constraint:OnDelete:CASCADE" json:"-"`
-	Class   *Class `gorm:"foreignKey:ClassID;constraint:OnDelete:CASCADE" json:"-"`
-	Student *User  `gorm:"foreignKey:StudentID;constraint:OnDelete:CASCADE" json:"-"`
+	Teacher      *User         `gorm:"foreignKey:TeacherID;constraint:OnDelete:CASCADE" json:"-"`
+	Class        *Class        `gorm:"foreignKey:ClassID;constraint:OnDelete:CASCADE" json:"-"`
+	Student      *User         `gorm:"foreignKey:StudentID;constraint:OnDelete:CASCADE" json:"-"`
+	Organization *Organization `gorm:"foreignKey:OrganizationID;constraint:OnDelete:CASCADE" json:"-"`
 }
 
 func (StudentAlertThreshold) TableName() string { return "student_alert_thresholds" }

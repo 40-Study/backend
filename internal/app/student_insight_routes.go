@@ -37,6 +37,7 @@ func registerStudentInsightRoutes(fiberApp *fiber.App, res *Resources, repos *Re
 	orgSvc := service.NewOrgStudentService(svc)
 	insightHandler := handler.NewStudentInsightHandler(svc)
 	router.SetupOrgStudentRoutes(fiberApp.Group("/api"), res.Config, handler.NewOrgStudentHandler(orgSvc), insightHandler, res.Redis, permChecker)
+	router.SetupOrgStudentAlertRoutes(fiberApp.Group("/api"), res.Config, insightHandler, res.Redis, permChecker)
 	if res.Queue == nil {
 		return
 	}
