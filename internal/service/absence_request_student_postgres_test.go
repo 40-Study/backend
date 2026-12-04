@@ -39,7 +39,7 @@ func (f *absenceFx) markAttendance(sessionID uuid.UUID, status model.AttendanceS
 }
 
 func (f *absenceFx) studentCreate(sessionID uuid.UUID, confirm bool) (*dto.AbsenceRequestDTO, error) {
-	return f.svc.CreateForStudent(f.ctx, f.child.ID, dto.CreateAbsenceRequestDTO{SessionID: sessionID.String(), Reason: "Em đi khám răng", ConfirmWarnings: confirm})
+	return f.svc.CreateForStudent(f.ctx, f.child.ID, dto.CreateAbsenceRequestDTO{SessionID: sessionID.String(), Reason: "Em đi khám răng", ConfirmWarnings: boolPtr(confirm)})
 }
 
 func (f *absenceFx) studentPreview(sessionID uuid.UUID) *dto.AbsenceStatsDTO {
@@ -320,8 +320,11 @@ func TestStudentAbsence_ConfirmRequiredWhenWarned(t *testing.T) {
 	if n != 0 || len(f.notes.sent) != 0 {
 		t.Fatalf("chưa xác nhận mà đã lưu đơn (%d) / gửi thông báo (%d)", n, len(f.notes.sent))
 	}
-	// Phụ huynh cũng phải xác nhận.
-	_, err = f.svc.Create(f.ctx, f.parent.ID, f.child.ID, dto.CreateAbsenceRequestDTO{SessionID: s[2].ID.String(), Reason: "ốm"})
+	// Học sinh: THIẾU trường cũng là chưa xác nhận.
+	_, err = f.svc.CreateForStudent(f.ctx, f.child.ID, dto.CreateAbsenceRequestDTO{SessionID: s[2].ID.String(), Reason: "ốm"})
+	wantKnown(t, err, 409, ErrAbsenceConfirmRequiredCode)
+	// Phụ huynh gửi rõ confirm_warnings=false cũng phải xác nhận.
+	_, err = f.svc.Create(f.ctx, f.parent.ID, f.child.ID, dto.CreateAbsenceRequestDTO{SessionID: s[2].ID.String(), Reason: "ốm", ConfirmWarnings: boolPtr(false)})
 	wantKnown(t, err, 409, ErrAbsenceConfirmRequiredCode)
 	pv, err := f.svc.PreviewForChild(f.ctx, f.parent.ID, f.child.ID, s[2].ID.String())
 	if err != nil || len(pv.Stats.Warnings) != 3 || pv.ClassID != c.ID {
@@ -341,6 +344,71 @@ func TestStudentAbsence_ConfirmRequiredWhenWarned(t *testing.T) {
 	if err != nil || list.Total != 1 || list.Items[0].AbsenceStats == nil || list.Items[0].RequesterRole != model.AbsenceRequesterStudent {
 		t.Fatalf("ListForTeacher kèm thống kê + người gửi: %+v, %v", list, err)
 	}
+
+	// App mobile phụ huynh bản cũ không gửi confirm_warnings: coi như đã xác nhận, không 409 dù có cảnh báo.
+	s4 := f.sessionOn(c, 5, futureDay(2, 6), "08:00")
+	old, err := f.svc.Create(f.ctx, f.parent.ID, f.child.ID, dto.CreateAbsenceRequestDTO{SessionID: s4.ID.String(), Reason: "ốm"})
+	if err != nil || old.AbsenceStats == nil || len(old.AbsenceStats.Warnings) == 0 {
+		t.Fatalf("phụ huynh thiếu confirm_warnings (client cũ) phải gửi được: %+v, %v", old, err)
+	}
+}
+
+// absence_stats chỉ gắn cho đơn pending; đơn đã duyệt/từ chối/huỷ không có (không tính lại, không thổi phồng).
+func TestStudentAbsence_StatsOnlyOnPendingItems(t *testing.T) {
+	f := newAbsenceFx(t)
+	var ids []uuid.UUID
+	for i := 0; i < 4; i++ {
+		s := f.newSession(f.class, 50+i)
+		r, err := f.studentCreate(s.ID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, r.ID)
+	}
+	approved, err := f.svc.Review(f.ctx, f.teacher.ID, false, ids[0], true, "")
+	if err != nil || approved.AbsenceStats != nil {
+		t.Fatalf("đơn vừa duyệt không kèm thống kê: %+v, %v", approved, err)
+	}
+	if _, err := f.svc.Review(f.ctx, f.teacher.ID, false, ids[1], false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CancelForStudent(f.ctx, f.child.ID, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, list *dto.AbsenceRequestListDTO, err error) {
+		t.Helper()
+		if err != nil || list.Total != 4 {
+			t.Fatalf("%s: %+v, %v", name, list, err)
+		}
+		for _, it := range list.Items {
+			if (it.Status == model.AbsenceRequestPending) != (it.AbsenceStats != nil) {
+				t.Fatalf("%s: đơn %s thống kê=%v", name, it.Status, it.AbsenceStats)
+			}
+		}
+	}
+	l, err := f.svc.ListForStudent(f.ctx, f.child.ID, "", 1, 20)
+	check("học sinh", l, err)
+	l, err = f.svc.ListForChild(f.ctx, f.parent.ID, f.child.ID, "", 1, 20)
+	check("phụ huynh", l, err)
+	l, err = f.svc.ListForTeacher(f.ctx, f.teacher.ID, false, nil, "", 1, 20)
+	check("giảng viên", l, err)
+	// Thống kê của đơn pending: đơn approved + pending đều tính, rejected/cancelled không -> 2 buổi (ids[0], ids[3]).
+	for _, it := range l.Items {
+		if it.Status == model.AbsenceRequestPending && (it.AbsenceStats.ClassAbsences != 2 || it.AbsenceStats.MonthAbsences != 2) {
+			t.Fatalf("thống kê đơn pending: %+v", it.AbsenceStats)
+		}
+	}
+}
+
+func TestStudentAbsence_ArchivedClassRejected(t *testing.T) {
+	f := newAbsenceFx(t)
+	f.db.Model(&f.class).Update("status", "archived")
+	_, err := f.studentCreate(f.session.ID, true)
+	wantKnown(t, err, 409, "ERR_CLASS_ARCHIVED")
+	_, err = f.create(f.session.ID)
+	wantKnown(t, err, 409, "ERR_CLASS_ARCHIVED")
+	_, err = f.svc.PreviewForStudent(f.ctx, f.child.ID, f.session.ID.String())
+	wantKnown(t, err, 409, "ERR_CLASS_ARCHIVED")
 }
 
 func TestStudentAbsence_Cancel(t *testing.T) {
@@ -366,6 +434,22 @@ func TestStudentAbsence_Cancel(t *testing.T) {
 	}
 	_, err = f.svc.CancelForStudent(f.ctx, f.child.ID, byParent.ID)
 	wantKnown(t, err, 403, ErrAbsenceRequestNotRequesterCode)
+	if _, err := f.svc.Cancel(f.ctx, f.parent.ID, f.child.ID, byParent.ID); err != nil {
+		t.Fatalf("phụ huynh huỷ đơn mình gửi: %v", err)
+	}
+
+	// Đơn con tự gửi: phụ huynh không huỷ được (chỉ được báo), đơn vẫn chờ giảng viên.
+	mine, err := f.studentCreate(f.session.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.svc.Cancel(f.ctx, f.parent.ID, f.child.ID, mine.ID)
+	wantKnown(t, err, 403, ErrAbsenceRequestNotRequesterCode)
+	var st string
+	f.db.Model(&model.AbsenceRequest{}).Where("id = ?", mine.ID).Pluck("status", &st)
+	if st != model.AbsenceRequestPending {
+		t.Fatalf("phụ huynh bị chặn mà đơn đổi thành %q", st)
+	}
 }
 
 func TestStudentAbsence_ApproveKeepsPresentAndLate(t *testing.T) {
@@ -393,6 +477,9 @@ func TestStudentAbsence_ApproveKeepsPresentAndLate(t *testing.T) {
 		if err != nil || out.Status != model.AbsenceRequestApproved {
 			t.Fatalf("duyệt %d: %+v, %v", i, out, err)
 		}
+		if out.AttendanceUpdated == nil || *out.AttendanceUpdated != (c.want == model.AttendanceExcused) {
+			t.Fatalf("case %d: attendance_updated = %v", i, out.AttendanceUpdated)
+		}
 		att, err := f.attendanceOf(s.ID)
 		if err != nil || att == nil || att.Status != c.want {
 			t.Fatalf("case %d: điểm danh = %+v, muốn %s", i, att, c.want)
@@ -408,8 +495,8 @@ func TestStudentAbsence_ApproveKeepsPresentAndLate(t *testing.T) {
 	s := f.newSession(f.class, 40)
 	req, _ := f.studentCreate(s.ID, true)
 	before := len(f.notes.sent)
-	if _, err := f.svc.Review(f.ctx, f.teacher.ID, false, req.ID, false, "Không hợp lệ"); err != nil {
-		t.Fatal(err)
+	if out, err := f.svc.Review(f.ctx, f.teacher.ID, false, req.ID, false, "Không hợp lệ"); err != nil || out.AttendanceUpdated != nil {
+		t.Fatalf("từ chối: %+v, %v", out, err)
 	}
 	sent := f.notes.sent[before:]
 	if len(sent) != 2 || sent[0].NotificationType != model.NotificationTypeAbsenceRequestRejected || sent[1].UserIDs[0] != f.child.ID {

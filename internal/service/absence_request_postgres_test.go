@@ -80,7 +80,7 @@ func (f *absenceFx) newSession(c model.Class, number int) model.ClassSession {
 
 // create: phụ huynh gửi đơn, đã xác nhận cảnh báo nghỉ nhiều (luồng xác nhận kiểm riêng ở absence_request_student_postgres_test.go).
 func (f *absenceFx) create(sessionID uuid.UUID) (*dto.AbsenceRequestDTO, error) {
-	return f.svc.Create(f.ctx, f.parent.ID, f.child.ID, dto.CreateAbsenceRequestDTO{SessionID: sessionID.String(), Reason: "Con bị sốt", ConfirmWarnings: true})
+	return f.svc.Create(f.ctx, f.parent.ID, f.child.ID, dto.CreateAbsenceRequestDTO{SessionID: sessionID.String(), Reason: "Con bị sốt", ConfirmWarnings: boolPtr(true)})
 }
 
 func (f *absenceFx) attendance() *model.SessionAttendance {
