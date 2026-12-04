@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -20,7 +21,8 @@ func (s *ParentLinkService) Respond(ctx context.Context, studentID, requestID uu
 	if action != "accept" && action != "reject" {
 		return errLinkInvalidAction
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	dobChanged := false
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		r := s.repo(tx)
 		req, err := r.FindByIDForUpdate(ctx, requestID)
 		if err != nil {
@@ -78,8 +80,20 @@ func (s *ParentLinkService) Respond(ctx context.Context, studentID, requestID uu
 		if err := r.SaveRelation(ctx, rel); err != nil {
 			return err
 		}
+		// Ngày sinh phụ huynh khai ghi đè ngày con tự khai (chốt 2026-12-04): tuổi quyết định con có tự
+		// huỷ liên kết / tắt quyền xem được không. Yêu cầu tạo trước khi có trường này thì giữ nguyên.
+		if req.StudentDateOfBirth != nil {
+			if err := r.SetUserDateOfBirth(ctx, studentID, *req.StudentDateOfBirth); err != nil {
+				return err
+			}
+			dobChanged = true
+		}
 		return r.Respond(ctx, req.ID, studentID, model.ParentLinkRequestStatusAccepted, now)
 	})
+	if err == nil && dobChanged {
+		s.invalidateUserCache(ctx, studentID)
+	}
+	return err
 }
 
 // isAddressee: yêu cầu gắn id học sinh thì so id; yêu cầu gửi theo email lúc email chưa thuộc
@@ -101,21 +115,42 @@ func pairLockKey(parentID, studentID uuid.UUID) string {
 }
 
 func (s *ParentLinkService) ListLinkedParents(ctx context.Context, studentID uuid.UUID) ([]dto.LinkedParentDto, error) {
-	rels, err := s.repo(s.db).ListActiveParents(ctx, studentID)
+	r := s.repo(s.db)
+	rels, err := r.ListActiveParents(ctx, studentID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]dto.LinkedParentDto, 0, len(rels))
+	if len(rels) == 0 {
+		return out, nil
+	}
+	managed, err := s.studentIsMinor(ctx, r, studentID)
+	if err != nil {
+		return nil, err
+	}
 	for _, rel := range rels {
 		if rel.Parent == nil {
 			continue
 		}
-		out = append(out, toLinkedParentDto(&rel, rel.Parent))
+		out = append(out, toLinkedParentDto(&rel, rel.Parent, managed))
 	}
 	return out, nil
 }
 
-func toLinkedParentDto(rel *model.ParentStudentRelation, parent *model.User) dto.LinkedParentDto {
+// studentIsMinor — học sinh dưới AdultAge tuổi hoặc chưa có ngày sinh. Tài khoản không còn thì coi như
+// dưới tuổi (an toàn: không mở quyền).
+func (s *ParentLinkService) studentIsMinor(ctx context.Context, r *repository.ParentLinkRequestRepository, studentID uuid.UUID) (bool, error) {
+	student, err := r.FindUserByID(ctx, studentID)
+	if err != nil {
+		return false, err
+	}
+	if student == nil {
+		return true, nil
+	}
+	return isMinor(student.DateOfBirth, s.now()), nil
+}
+
+func toLinkedParentDto(rel *model.ParentStudentRelation, parent *model.User, managedByParent bool) dto.LinkedParentDto {
 	return dto.LinkedParentDto{
 		LinkUserDto:       toLinkUserDto(parent),
 		Relationship:      rel.Relationship,
@@ -123,6 +158,7 @@ func toLinkedParentDto(rel *model.ParentStudentRelation, parent *model.User) dto
 		CanViewProgress:   rel.CanViewProgress,
 		CanViewGrades:     rel.CanViewGrades,
 		CanViewAttendance: rel.CanViewAttendance,
+		ManagedByParent:   managedByParent,
 	}
 }
 
@@ -130,7 +166,8 @@ func toLinkedParentDto(rel *model.ParentStudentRelation, parent *model.User) dto
 // huynh đang liên kết với mình. Quan hệ được tra theo cặp (parentID, studentID = người gọi), nên
 // chỉ chính học sinh của liên kết mới đổi được: phụ huynh hay học sinh khác gọi sẽ không khớp cặp
 // nào và nhận 404 như thể liên kết không tồn tại. Liên kết chưa/không còn active cũng 404.
-// Trường nil trong req giữ nguyên giá trị cũ.
+// Trường nil trong req giữ nguyên giá trị cũ. Học sinh dưới AdultAge tuổi chỉ được BẬT quyền, gửi false
+// cho quyền nào là 403 MINOR_PERMISSIONS_LOCKED và không đổi gì.
 func (s *ParentLinkService) UpdateParentPermissions(ctx context.Context, studentID, parentID uuid.UUID, req dto.UpdateParentPermissionsDto) (*dto.LinkedParentDto, error) {
 	if req.IsEmpty() {
 		return nil, errLinkNoPermissionGiven
@@ -155,6 +192,13 @@ func (s *ParentLinkService) UpdateParentPermissions(ctx context.Context, student
 		if parent == nil {
 			return errLinkNotFound
 		}
+		minor, err := s.studentIsMinor(ctx, r, studentID)
+		if err != nil {
+			return err
+		}
+		if minor && req.TurnsAnyOff() {
+			return errLinkMinorPermissionsLocked
+		}
 		flags := map[string]interface{}{}
 		if req.CanViewProgress != nil {
 			rel.CanViewProgress = *req.CanViewProgress
@@ -171,7 +215,7 @@ func (s *ParentLinkService) UpdateParentPermissions(ctx context.Context, student
 		if err := r.UpdateRelationViewPermissions(ctx, rel.ID, flags); err != nil {
 			return err
 		}
-		out = toLinkedParentDto(rel, parent)
+		out = toLinkedParentDto(rel, parent, minor)
 		return nil
 	})
 	if err != nil {
@@ -187,7 +231,8 @@ func (s *ParentLinkService) UnlinkByParent(ctx context.Context, parentID, childI
 }
 
 // UnlinkByStudent — học sinh chủ động huỷ liên kết với một phụ huynh. Kéo theo thời gian chờ
-// ParentLinkCooldown trước khi phụ huynh đó gửi lại được yêu cầu.
+// ParentLinkCooldown trước khi phụ huynh đó gửi lại được yêu cầu. Học sinh dưới AdultAge tuổi không tự
+// huỷ được (403 MINOR_CANNOT_UNLINK), chỉ phụ huynh huỷ.
 func (s *ParentLinkService) UnlinkByStudent(ctx context.Context, studentID, parentID uuid.UUID) error {
 	return s.revoke(ctx, parentID, studentID, model.RelationRevokedByStudent)
 }
@@ -207,6 +252,14 @@ func (s *ParentLinkService) revoke(ctx context.Context, parentID, studentID uuid
 		}
 		if rel == nil || rel.Status != model.ParentStudentStatusActive {
 			return errLinkNotFound
+		}
+		// Kiểm tuổi SAU khi biết liên kết tồn tại: liên kết không có vẫn là 404 như cũ, không lộ gì thêm.
+		if by == model.RelationRevokedByStudent {
+			if minor, err := s.studentIsMinor(ctx, r, studentID); err != nil {
+				return err
+			} else if minor {
+				return errLinkMinorCannotUnlink
+			}
 		}
 		now := s.now()
 		if err := r.RevokeRelation(ctx, rel.ID, by, now); err != nil {
@@ -249,13 +302,14 @@ func toLinkUserDto(u *model.User) dto.LinkUserDto {
 // Tên học sinh chỉ hiện sau khi con đã trả lời.
 func toParentLinkRequestDto(m *model.ParentLinkRequest) dto.ParentLinkRequestDto {
 	out := dto.ParentLinkRequestDto{
-		ID:           m.ID.String(),
-		Status:       m.Status,
-		Relationship: m.Relationship,
-		Message:      m.Message,
-		StudentEmail: m.StudentEmail,
-		CreatedAt:    utils.FormatTimestamp(m.CreatedAt),
-		RespondedAt:  utils.FormatTimestampPtr(m.RespondedAt),
+		ID:                 m.ID.String(),
+		Status:             m.Status,
+		Relationship:       m.Relationship,
+		Message:            m.Message,
+		StudentEmail:       m.StudentEmail,
+		CreatedAt:          utils.FormatTimestamp(m.CreatedAt),
+		StudentDateOfBirth: formatDatePtr(m.StudentDateOfBirth),
+		RespondedAt:        utils.FormatTimestampPtr(m.RespondedAt),
 	}
 	if m.Parent != nil {
 		p := toLinkUserDto(m.Parent)
@@ -267,4 +321,13 @@ func toParentLinkRequestDto(m *model.ParentLinkRequest) dto.ParentLinkRequestDto
 		out.Student = &st
 	}
 	return out
+}
+
+// formatDatePtr — ngày lịch dạng YYYY-MM-DD, nil giữ nil.
+func formatDatePtr(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	f := t.Format("2006-01-02")
+	return &f
 }
