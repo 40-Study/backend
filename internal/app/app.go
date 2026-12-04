@@ -32,6 +32,8 @@ type App struct {
 	Fiber     *fiber.App
 	// closeAI (lane BE-AI): đóng kết nối gRPC tới service AI khi server dừng; không bao giờ nil.
 	closeAI func()
+	// closePush: dừng hàng đợi push FCM, chờ push đã xếp gửi xong; không bao giờ nil.
+	closePush func()
 	// stopBackground huỷ context của việc nền khi nhận SIGINT/SIGTERM; waitBackground chờ chúng ghi kết quả.
 	stopBackground context.CancelFunc
 	waitBackground func(time.Duration)
@@ -169,6 +171,8 @@ func New() (*App, error) {
 	}
 
 	handlers := InitHandlers(services, repos, resources.MinioWrapper, resources.Config, permChecker)
+	// Push thiết bị (FCM) + API token thiết bị; xem push_wiring.go.
+	closePush := wirePush(resources.Config, resources.DB, notifier, handlers.Notification)
 
 	// Review PR #69 BLOCKER (QA 260927): fiber.New() KHÔNG có config nghĩa là c.IP() luôn trả
 	// TCP peer trực tiếp — sau proxy Next.js, TẤT CẢ người dùng đứng chung 1 peer, nên mọi rate
@@ -380,6 +384,7 @@ func New() (*App, error) {
 		Handlers:  handlers,
 		Fiber:     fiberApp,
 		closeAI:   closeAI,
+		closePush: closePush,
 
 		stopBackground: stopBackground,
 		waitBackground: waitBackground,
@@ -390,6 +395,9 @@ func (a *App) Run() error {
 	defer func() {
 		if a.closeAI != nil {
 			a.closeAI()
+		}
+		if a.closePush != nil {
+			a.closePush()
 		}
 		if err := a.Resources.Close(); err != nil {
 			log.Printf("Error closing resources: %v", err)

@@ -92,7 +92,14 @@ func (s *ConversationService) recordNewMessageNotice(p repository.ParticipantRec
 	if err != nil {
 		return
 	}
-	if err := s.messageNotices.UpsertConversationMessageNotice(p.UserID, msg.ConversationID, "Tin nhắn mới từ "+sender, content, data); err != nil {
+	title := "Tin nhắn mới từ " + sender
+	if err := s.messageNotices.UpsertConversationMessageNotice(p.UserID, msg.ConversationID, title, content, data); err != nil {
 		log.Printf("[conversation] không ghi được thông báo tin nhắn mới cho %s: %v", p.UserID, err)
+		return
 	}
+	// Người nhận đang offline nên không có sự kiện WebSocket: chỉ đẩy push ra thiết bị (nếu có FCM).
+	refType, convID := "conversation", msg.ConversationID
+	s.notifier.PushOnly(p.UserID, socket.NotificationPayload{Title: title, Content: content,
+		NotificationType: model.NotificationTypeNewMessage, ReferenceType: &refType, ReferenceID: &convID,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339), Data: data})
 }

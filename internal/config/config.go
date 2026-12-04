@@ -88,6 +88,12 @@ type Config struct {
 	RabbitMQPassword string `mapstructure:"RABBITMQ_PASSWORD"`
 	RabbitMQVHost    string `mapstructure:"RABBITMQ_VHOST"`
 
+	// Push notification qua Firebase Cloud Messaging. Để trống cả hai thì backend không gửi push (chỉ in-app + WebSocket).
+	// FIREBASE_CREDENTIALS_FILE: đường dẫn file service account JSON; FIREBASE_CREDENTIALS_JSON: nội dung JSON đó (dùng khi
+	// deploy bằng secret). Không commit file service account vào repo.
+	FirebaseCredentialsFile string `mapstructure:"FIREBASE_CREDENTIALS_FILE"`
+	FirebaseCredentialsJSON string `mapstructure:"FIREBASE_CREDENTIALS_JSON"`
+
 	// LiveKit Configuration
 	LivekitNodeIP    string `mapstructure:"LIVEKIT_NODE_IP"`
 	LivekitNodePort  string `mapstructure:"LIVEKIT_NODE_PORT"`
@@ -297,6 +303,9 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("MINIO_REGION", "us-east-1")
 	// Lane BE-LIVE-GAME (C3): default để Unmarshal thấy biến môi trường (cùng lý do QA-B-02 ở trên).
 	viper.SetDefault("LIVEKIT_EGRESS_ENABLED", false)
+	// FCM: default rỗng để Unmarshal thấy biến môi trường (cùng lý do QA-B-02); rỗng = tắt push.
+	viper.SetDefault("FIREBASE_CREDENTIALS_FILE", "")
+	viper.SetDefault("FIREBASE_CREDENTIALS_JSON", "")
 	viper.SetDefault("LIVEKIT_EGRESS_S3_ENDPOINT", "")
 	viper.SetDefault("RECORDING_EXTERNAL_HOSTS", DefaultRecordingExternalHosts)
 	viper.SetDefault("RECORDING_IMPORT_MAX_BYTES", DefaultRecordingImportMaxBytes)

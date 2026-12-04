@@ -1096,9 +1096,28 @@ sau `AuthMiddleware` — **cần token hợp lệ** (đổi từ public sang yê
 | PATCH | `/api/notifications/:id/read` | MarkAsRead | Đánh dấu đã đọc |
 | DELETE | `/api/notifications/:id` | DeleteNotification | Xóa notification |
 | POST | `/api/notifications/send` | SendNotification | Gửi notification |
+| POST | `/api/notifications/devices` | RegisterDevice | Đăng ký token FCM của thiết bị |
+| DELETE | `/api/notifications/devices` | UnregisterDevice | Huỷ token FCM của thiết bị |
 
-**Cài đặt thông báo có tác dụng khi gửi (2026-12-01).** Hệ thống chưa có đẩy ra thiết bị (FCM/APNs) hay email cho các
-loại này; thông báo tới người dùng qua bản ghi in-app (`GET /api/notifications`) và sự kiện WebSocket `notification` phát
+**Push thiết bị qua FCM (2026-12-04).** Ngoài bản ghi in-app và sự kiện WebSocket `notification`, backend gửi thêm push
+FCM tới điện thoại/trình duyệt của người nhận, với **cùng điều kiện** phát `notification` (các cột `push_*` bên dưới tắt
+cả push). Tin nhắn mới (`new_message`) chỉ push cho người đang offline, giống bản ghi in-app. Server không có
+`FIREBASE_CREDENTIALS_FILE`/`FIREBASE_CREDENTIALS_JSON` thì không gửi push, các API dưới vẫn hoạt động.
+
+- `POST /api/notifications/devices` body `{ "token": "<FCM registration token>", "platform": "android" | "ios" | "web" }`
+  → `200 { "message": "Device registered" }`. Gọi mỗi lần đăng nhập/mở app và khi FCM đổi token (gọi lại cùng token chỉ
+  cập nhật thời điểm dùng). Token đã thuộc tài khoản khác trên cùng máy sẽ chuyển sang người gọi. Mỗi người giữ tối đa 10
+  token mới nhất. Lỗi `400`: `ERR_DEVICE_TOKEN_REQUIRED`, `ERR_DEVICE_TOKEN_INVALID` (dài quá 4096 ký tự),
+  `ERR_DEVICE_PLATFORM_INVALID`.
+- `DELETE /api/notifications/devices` body `{ "token": "..." }` → `200 { "message": "Device unregistered" }`. Gọi **trước**
+  khi đăng xuất (API cần đăng nhập). Token không có hoặc của người khác: vẫn `200`, không làm gì.
+- Nội dung push: `notification.title`/`body` = `title`/`content` của thông báo. `data` (mọi giá trị là chuỗi):
+  `notification_type`, `notification_id` (vắng với tin nhắn), `reference_type`, `reference_id`, `created_at`, `data`
+  (chuỗi JSON của cột `notifications.data`, nếu có). Android dùng kênh `fortex_default`, độ ưu tiên cao.
+- Token FCM báo không còn hợp lệ (gỡ app, hết hạn) bị xoá tự động sau lần gửi.
+
+**Cài đặt thông báo có tác dụng khi gửi (2026-12-01).** (Từ 2026-12-04 có thêm push FCM, xem trên: cùng điều kiện với
+sự kiện realtime.) Chưa có email cho các loại này; thông báo tới người dùng qua bản ghi in-app (`GET /api/notifications`) và sự kiện WebSocket `notification` phát
 lúc tạo. Các cột `push_*` điều khiển sự kiện realtime đó: tắt thì **không phát** `notification` cho loại tương ứng, nhưng
 bản ghi in-app **vẫn được lưu** (không mất thông tin như khoá học bị gỡ, kết quả duyệt khoá).
 

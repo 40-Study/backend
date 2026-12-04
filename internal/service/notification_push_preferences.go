@@ -7,10 +7,10 @@ import (
 	"study.com/v1/internal/model"
 )
 
-// Áp dụng cài đặt thông báo (notification_settings) khi gửi. Hệ thống chưa có kênh đẩy ra thiết bị (FCM/APNs) hay
-// email cho các loại này: thông báo đến người dùng qua hai đường là bản ghi trong hộp thông báo (in-app) và sự kiện
-// WebSocket "notification" phát ngay lúc tạo (client dùng để hiện banner/toast). Các cột push_* vì vậy điều khiển sự
-// kiện đẩy tức thời đó: tắt thì KHÔNG phát realtime, nhưng bản ghi vẫn được lưu để người dùng không mất thông tin
+// Áp dụng cài đặt thông báo (notification_settings) khi gửi. Thông báo đến người dùng qua bản ghi trong hộp thông báo
+// (in-app), sự kiện WebSocket "notification" phát ngay lúc tạo (client dùng để hiện banner/toast) và push FCM ra thiết
+// bị (socket.Notifier gửi kèm mỗi sự kiện "notification", xem package push). Các cột push_* điều khiển cả sự kiện tức
+// thời lẫn push: tắt thì KHÔNG phát realtime/push, nhưng bản ghi vẫn được lưu để người dùng không mất thông tin
 // (ví dụ thông báo khoá học bị gỡ). Riêng push_promotions còn chặn hẳn ở bước chọn người nhận broadcast (đồng ý
 // nhận quảng cáo, xem BroadcastAudienceRepository). Các cột email_* chưa có nơi gửi email tương ứng nên chưa có tác dụng.
 //
