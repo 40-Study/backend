@@ -1017,14 +1017,17 @@ func (s *LivestreamService) EnsureSessionManage(ctx context.Context, sessionID, 
 // participantGrant (D3, issue #58 review vong 2) tinh 3 quyen LiveKit tu VAI TRO da duoc server
 // suy ra (khong bao gio tu client): giao vien/host/admin duoc publish AV day du; hoc sinh MAC
 // DINH khong publish AV (CanPublish=false) — chi duoc khi host duyet chia se man hinh
-// (StartScreenShare cap rieng qua UpdateParticipant). CanPublishData LUON true tru khi bang trang
-// dang khoa VA nguoi nay khong phai nguoi quan tri — web ve bang trang va gui share_request qua
-// data channel topic "whiteboard" (VideoTab.tsx), nen khong the tat hoan toan.
+// (StartScreenShare cap rieng qua UpdateParticipant). CanPublishData LUON true, KE CA khi bang
+// trang dang khoa: data channel con cho gio tay, xin chia se man hinh, xin roi lop, chat realtime,
+// bang ghi chu chung (VideoTab.tsx/RoomClient.tsx). Truoc day khoa bang tat CanPublishData cua hoc
+// sinh (D3) nen moi thu do hong im lang. Khoa bang gio chi chan qua metadata phong (client chan ve
+// va bo qua su kien ve cua nguoi khong quan ly) va SaveSnapshot (ErrWhiteboardLocked).
+// whiteboardLocked giu lai trong chu ky de khong doi cac cho goi; khong con anh huong grant.
 func participantGrant(role model.ParticipantRole, whiteboardLocked bool) (canPublish, canSubscribe, canPublishData bool) {
 	isManager := role == model.ParticipantRoleTeacher
 	canPublish = isManager
 	canSubscribe = true
-	canPublishData = isManager || !whiteboardLocked
+	canPublishData = true
 	return
 }
 
@@ -1229,9 +1232,8 @@ func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UU
 
 	// R2-1 (issue #58 review vong 3): LiveKit THAY THE toan bo Permission moi lan
 	// UpdateParticipant duoc goi voi Permission khac nil — chi truyen mot minh CanPublish se pho
-	// mac CanSubscribe/CanPublishData cho gia tri mac dinh cua livekit_service, co the vo tinh MO
-	// LAI kenh du lieu (CanPublishData) neu bang trang dang bi khoa dung luc nguoi nay bi mute.
-	// Tu tinh lai ca bo ba theo dung vai tro/trang thai khoa bang HIEN TAI roi ghi de rieng
+	// mac CanSubscribe/CanPublishData cho gia tri mac dinh cua livekit_service. Tu tinh lai ca bo
+	// ba theo dung vai tro (participantGrant; khoa bang khong con doi CanPublishData) roi ghi de rieng
 	// CanPublish=false — dung participant.Role da luu trong DB lam phuong an du phong neu
 	// resolveJoinRole loi (vd loi tai lop).
 	role, roleErr := s.resolveJoinRole(ctx, targetID, session)
@@ -1296,50 +1298,9 @@ func (s *LivestreamService) LockWhiteboard(ctx context.Context, actorID uuid.UUI
 		return err
 	}
 
-	// D3 (issue #58 review vong 2): khoa/mo bang phai tat/bat lai CanPublishData cua MOI
-	// participant khong phai nguoi quan tri dang trong phong — truoc day chi doi Settings (anh
-	// huong SaveSnapshot qua EnsureSessionMember/F-4) va broadcast qua data channel (van bi khoa
-	// o BroadcastEvent), nhung KHONG doi grant LiveKit cua ai — hoc sinh van publish thang len
-	// topic "whiteboard" qua LiveKit duoc, di vong hoan toan qua server (F-2).
-	//
-	// R2-1/R2-11 (issue #58 review vong 3): truoc day vong lap nay LUON dat CanPublish=false cho
-	// MOI non-manager, bat ke ho co dang duoc duyet chia se man hinh hay khong (R2-11) — vo tinh
-	// thu lai quyen do moi lan GV khoa/mo bang. Va vi khong truyen CanSubscribe, no bi LiveKit dat
-	// ve false theo mac dinh cu (R2-1, BLOCKER) — CA LOP mat kha nang nhan hinh/tieng khi bang bi
-	// khoa hoac mo. Sua: doc lai CanPublish/CanPublishSources HIEN TAI cua tung participant tu
-	// chinh ket qua ListParticipants (p.Permission), truyen nguyen ven lai, CHI doi CanPublishData
-	// theo trang thai khoa — khong con dua doan nao vao gia tri mac dinh nua.
-	participants, err := s.livekitSvc.ListParticipants(ctx, session.RoomName)
-	if err != nil {
-		// Khong chan thao tac khoa bang chi vi khong lay duoc danh sach realtime — Settings va
-		// SaveSnapshot van duoc bao ve du LiveKit tam thoi khong dong bo duoc.
-		return nil
-	}
-	for _, p := range participants {
-		identity, parseErr := uuid.Parse(p.Identity)
-		if parseErr != nil {
-			continue
-		}
-		if identity == session.HostID {
-			continue
-		}
-		role, roleErr := s.resolveJoinRole(ctx, identity, session)
-		if roleErr == nil && role == model.ParticipantRoleTeacher {
-			continue
-		}
-		canPublish := false
-		var sources []string
-		if p.Permission != nil {
-			canPublish = p.Permission.CanPublish
-			sources = trackSourceStrings(p.Permission.CanPublishSources)
-		}
-		_, _ = s.livekitSvc.UpdateParticipant(ctx, session.RoomName, p.Identity, dto.UpdateParticipantDTO{
-			CanPublish:        ptrBool(canPublish),
-			CanPublishSources: sources,
-			CanPublishData:    ptrBool(!locked),
-		})
-	}
-
+	// Khoa bang KHONG doi grant LiveKit cua ai (truoc day D3 tat CanPublishData cua moi hoc sinh,
+	// lam hong gio tay/chat/xin chia se man hinh khi bang khoa). Chan ve dua vao metadata phong
+	// vua cap nhat (client chan ve va bo qua su kien ve cua nguoi khong quan ly) va SaveSnapshot.
 	return nil
 }
 
