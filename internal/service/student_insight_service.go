@@ -71,7 +71,14 @@ func (s *StudentInsightService) managedClassIDs(ctx context.Context, actorID uui
 }
 
 func (s *StudentInsightService) managedClassIDsOrg(ctx context.Context, actorID uuid.UUID, statuses []string, orgPerms []string) ([]uuid.UUID, error) {
-	orgs, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID, nil, orgPerms...)
+	// Phạm vi tổ chức (route /organizations/:id/...): chỉ lớp của đúng tổ chức đó qua quyền tổ chức, KHÔNG lẫn lớp cá nhân
+	// của người gọi (xem student_insight_org_scope.go).
+	scopedOrg, scoped := insightOrgScopeOf(ctx)
+	var onlyOrg *uuid.UUID
+	if scoped {
+		onlyOrg = &scopedOrg
+	}
+	orgs, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID, onlyOrg, orgPerms...)
 	if err != nil {
 		return nil, fmt.Errorf("load managed organizations: %w", err)
 	}
@@ -79,6 +86,12 @@ func (s *StudentInsightService) managedClassIDsOrg(ctx context.Context, actorID 
    OR EXISTS (SELECT 1 FROM teacher_classes tc WHERE tc.class_id = c.id AND tc.teacher_id = @u)
    OR EXISTS (SELECT 1 FROM courses co WHERE co.id = c.course_id AND co.instructor_id = @u)`
 	args := map[string]interface{}{"u": actorID, "statuses": statuses}
+	if scoped {
+		if len(orgs) == 0 {
+			return []uuid.UUID{}, nil
+		}
+		cond = `FALSE`
+	}
 	if len(orgs) > 0 {
 		cond += ` OR c.organization_id IN @orgs`
 		args["orgs"] = orgs
@@ -114,6 +127,17 @@ func (s *StudentInsightService) managedClassIDsOrg(ctx context.Context, actorID 
 // luôn 404 (không dò được lớp nào đang bị khoá), người quản lý lớp của đối tác hết hạn nhận 403 PLATFORM_FEE_EXPIRED như
 // mọi thao tác quản lý lớp.
 func (s *StudentInsightService) ensureManagesClass(ctx context.Context, actorID, classID uuid.UUID, orgPerms []string) error {
+	// Phạm vi tổ chức: lớp ngoài tổ chức (lớp cá nhân, lớp tổ chức khác) là 404, không dò được.
+	if org, scoped := insightOrgScopeOf(ctx); scoped {
+		var inOrg bool
+		if err := s.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM classes WHERE id = ? AND organization_id = ? AND deleted_at IS NULL)`, classID, org).
+			Scan(&inOrg).Error; err != nil {
+			return fmt.Errorf("check class organization: %w", err)
+		}
+		if !inOrg {
+			return errInsightClassNotFound
+		}
+	}
 	err := ensureClassManageWriteOrg(WithPartnerGate(ctx, nil), s.classRepo, s.courseRepo, s.authz, actorID, classID, false, orgPerms)
 	switch {
 	case err == nil:
