@@ -121,7 +121,19 @@ func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, ac
 				continue
 			}
 			item := dto.AssignmentFinalizeItemDTO{StudentID: row.StudentID, StudentName: name, SubmissionID: row.SubmissionID, AutoScore: row.Score}
-			if g := latestGradeOf(gs); g != nil {
+			if g := latestGradeOf(gs); g != nil && g.AutoZeroAt != nil {
+				// Điểm 0 tự động (cho 0 điểm lúc chưa nộp) nhưng nay đã có bài nộp: thay bằng điểm tự động của bài nộp.
+				g.Score = decimal.NewFromInt(int64(min(max(row.Score, 0), 100))).Mul(g.MaxScore).Div(decimal.NewFromInt(100)).Round(2)
+				g.AutoZeroAt, g.IsFinal, g.GradedBy, g.GradedAt = nil, true, actorID, time.Now()
+				if err := r.UpdateGrade(ctx, g); err != nil {
+					return err
+				}
+				id := g.ID
+				item.Action, item.GradeID = "replace_auto_zero", &id
+				item.Score, _ = g.Score.Float64()
+				item.MaxScore, _ = g.MaxScore.Float64()
+				res.ReplacedAutoZero++
+			} else if g != nil {
 				g.IsFinal = true
 				if err := r.UpdateGrade(ctx, g); err != nil {
 					return err
@@ -170,11 +182,15 @@ func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, ac
 	return res, nil
 }
 
-// SetAssignmentZeroGrades cho 0 điểm (chưa chốt, is_final=false) học viên chưa nộp bài. Bỏ qua: đã rời lớp (departed), đã có
-// điểm của bài (has_grade). noSubmission đã được AssignmentManageService kiểm (chưa nộp bài nào).
+// SetAssignmentZeroGrades cho 0 điểm (chưa chốt, đánh dấu auto_zero_at) học viên chưa nộp bài. Trong khoá sổ điểm lớp kiểm
+// lại: đã rời lớp (departed), đã có điểm của bài (has_grade), và in.ZeroBlocked (đã nộp / còn hạn riêng).
 func (s *GradeService) SetAssignmentZeroGrades(ctx context.Context, classID, actorID uuid.UUID, in AssignmentFinalizeInput) (*dto.ZeroGradesResultDTO, error) {
 	res := &dto.ZeroGradesResultDTO{Affected: []uuid.UUID{}, Skipped: []dto.AssignmentFinalizeSkipDTO{}}
 	err := s.inGradeWriteTx(ctx, classID, actorID, func(r repository.GradeRepositoryInterface) error {
+		guard, ok := r.(assignmentZeroGuard)
+		if !ok {
+			return errors.New("grade repository không hỗ trợ kiểm cho 0 điểm")
+		}
 		members, err := activeStudentSet(ctx, r, classID)
 		if err != nil {
 			return err
@@ -183,6 +199,15 @@ func (s *GradeService) SetAssignmentZeroGrades(ctx context.Context, classID, act
 		if err != nil {
 			return err
 		}
+		ids := make([]uuid.UUID, 0, len(in.Rows))
+		for _, row := range in.Rows {
+			ids = append(ids, row.StudentID)
+		}
+		submitted, until, err := guard.AssignmentZeroState(ctx, in.AssignmentID, ids)
+		if err != nil {
+			return err
+		}
+		now := time.Now()
 		for _, row := range in.Rows {
 			if _, ok := members[row.StudentID]; !ok {
 				res.Skipped = append(res.Skipped, dto.AssignmentFinalizeSkipDTO{StudentID: row.StudentID, Reason: "departed"})
@@ -192,6 +217,16 @@ func (s *GradeService) SetAssignmentZeroGrades(ctx context.Context, classID, act
 				res.Skipped = append(res.Skipped, dto.AssignmentFinalizeSkipDTO{StudentID: row.StudentID, Reason: "has_grade"})
 				continue
 			}
+			if in.ZeroBlocked != nil {
+				var u *time.Time
+				if t, ok := until[row.StudentID]; ok {
+					u = &t
+				}
+				if reason := in.ZeroBlocked(submitted[row.StudentID], u); reason != "" {
+					res.Skipped = append(res.Skipped, dto.AssignmentFinalizeSkipDTO{StudentID: row.StudentID, Reason: reason})
+					continue
+				}
+			}
 			g, skip, err := newAssignmentGrade(ctx, r, classID, actorID, in, row.StudentID, 0, false)
 			if err != nil {
 				return err
@@ -200,6 +235,7 @@ func (s *GradeService) SetAssignmentZeroGrades(ctx context.Context, classID, act
 				res.Skipped = append(res.Skipped, dto.AssignmentFinalizeSkipDTO{StudentID: row.StudentID, Reason: skip})
 				continue
 			}
+			g.AutoZeroAt = &now
 			if err := r.CreateGrade(ctx, g); err != nil {
 				return err
 			}
@@ -214,8 +250,8 @@ func (s *GradeService) SetAssignmentZeroGrades(ctx context.Context, classID, act
 	return res, nil
 }
 
-// ClearAssignmentZeroGrades gỡ điểm 0 CHƯA CHỐT của bài cho học viên chưa nộp (hoàn tác "cho 0 điểm"). Điểm đã chốt
-// (is_final) không gỡ được (grade_final); không có điểm 0 chưa chốt -> no_zero_grade.
+// ClearAssignmentZeroGrades gỡ điểm 0 TỰ ĐỘNG (auto_zero_at) chưa chốt của bài cho các học viên (hoàn tác "cho 0 điểm").
+// Điểm giảng viên nhập (kể cả 0) không bị đụng tới: no_auto_zero_grade. Điểm tự động đã chốt: grade_final.
 func (s *GradeService) ClearAssignmentZeroGrades(ctx context.Context, classID, actorID, assignmentID uuid.UUID, studentIDs []uuid.UUID) (*dto.ZeroGradesResultDTO, error) {
 	res := &dto.ZeroGradesResultDTO{Affected: []uuid.UUID{}, Skipped: []dto.AssignmentFinalizeSkipDTO{}}
 	err := s.inGradeWriteTx(ctx, classID, actorID, func(r repository.GradeRepositoryInterface) error {
@@ -224,24 +260,27 @@ func (s *GradeService) ClearAssignmentZeroGrades(ctx context.Context, classID, a
 			return err
 		}
 		for _, sid := range studentIDs {
-			gs := existing[sid]
-			if hasFinalGrade(gs) {
-				res.Skipped = append(res.Skipped, dto.AssignmentFinalizeSkipDTO{StudentID: sid, Reason: "grade_final"})
-				continue
-			}
-			removed := false
-			for _, g := range gs {
-				if g.Score.IsZero() {
-					if err := r.DeleteGrade(ctx, g.ID); err != nil {
-						return err
-					}
-					removed = true
+			removed, final := false, false
+			for _, g := range existing[sid] {
+				if g.AutoZeroAt == nil {
+					continue
 				}
+				if g.IsFinal {
+					final = true
+					continue
+				}
+				if err := r.DeleteGrade(ctx, g.ID); err != nil {
+					return err
+				}
+				removed = true
 			}
-			if removed {
+			switch {
+			case removed:
 				res.Affected = append(res.Affected, sid)
-			} else {
-				res.Skipped = append(res.Skipped, dto.AssignmentFinalizeSkipDTO{StudentID: sid, Reason: "no_zero_grade"})
+			case final:
+				res.Skipped = append(res.Skipped, dto.AssignmentFinalizeSkipDTO{StudentID: sid, Reason: "grade_final"})
+			default:
+				res.Skipped = append(res.Skipped, dto.AssignmentFinalizeSkipDTO{StudentID: sid, Reason: "no_auto_zero_grade"})
 			}
 		}
 		return nil

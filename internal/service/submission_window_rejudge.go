@@ -16,9 +16,28 @@ import (
 // ErrAssignmentClosed: giảng viên đã đóng bài sớm (assignments.closed_at) và học viên không có gia hạn riêng còn hiệu lực.
 var ErrAssignmentClosed = cerr(409, "ASSIGNMENT_CLOSED", "Giảng viên đã đóng bài tập này, không nhận bài nộp mới.")
 
-// submissionExtensionLookup: hạn riêng muộn nhất đã duyệt (AssignmentManageService.ApprovedExtensionUntil).
+// submissionExtensionLookup: hạn riêng muộn nhất đã duyệt (AssignmentManageService.ApprovedExtensionUntil) và chặn đua
+// giữa "đóng sớm" với "nộp bài" (RevokeIfClosedBefore).
 type submissionExtensionLookup interface {
 	ApprovedExtensionUntil(ctx context.Context, assignmentID, studentID uuid.UUID) (*time.Time, error)
+	RevokeIfClosedBefore(ctx context.Context, submissionID uuid.UUID) (bool, error)
+}
+
+// revokeIfClosedMeanwhile: bài nộp vừa ghi mà giảng viên đã đóng bài (closed_at <= lúc ghi) trong khoảng giữa lúc kiểm và
+// lúc ghi (và học viên không có hạn riêng còn hiệu lực): xoá mềm bài nộp, trả ErrAssignmentClosed. Đóng SAU lúc ghi thì
+// bài nộp hợp lệ (nộp trước khi đóng). Không cần khoá dòng bài tập.
+func (s *SubmissionService) revokeIfClosedMeanwhile(ctx context.Context, submissionID uuid.UUID) error {
+	if s.extensions == nil {
+		return nil
+	}
+	revoked, err := s.extensions.RevokeIfClosedBefore(ctx, submissionID)
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return ErrAssignmentClosed
+	}
+	return nil
 }
 
 // SetExtensionLookup nối gia hạn riêng vào luật hạn nộp (gọi một lần lúc khởi tạo).

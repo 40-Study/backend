@@ -73,8 +73,11 @@ type TodoExtensionItem struct {
 
 // TeacherTodoDTO: GET /teacher/assignments/todo.
 type TeacherTodoDTO struct {
-	GeneratedAt          time.Time                         `json:"generated_at"`
+	GeneratedAt time.Time `json:"generated_at"`
+	// Scope: "me" (mặc định) hoặc "org". scope=org: badge_count = 0, tổng việc ở org_badge_count.
+	Scope                string                            `json:"scope"`
 	BadgeCount           int64                             `json:"badge_count"`
+	OrgBadgeCount        *int64                            `json:"org_badge_count,omitempty"`
 	PendingExtensions    TodoBucket[TodoExtensionItem]     `json:"pending_extensions"`
 	AwaitingFinalization TodoBucket[TeacherAssignmentItem] `json:"awaiting_finalization"`
 	OverdueMissing       TodoBucket[TeacherAssignmentItem] `json:"overdue_missing"`
@@ -85,13 +88,15 @@ type TeacherTodoDTO struct {
 
 // TeacherTodoCountDTO: GET /teacher/assignments/todo/count (badge menu).
 type TeacherTodoCountDTO struct {
-	BadgeCount           int64 `json:"badge_count"`
-	PendingExtensions    int64 `json:"pending_extensions"`
-	AwaitingFinalization int64 `json:"awaiting_finalization"`
-	OverdueMissing       int64 `json:"overdue_missing"`
-	StuckSubmissions     int64 `json:"stuck_submissions"`
-	DueSoon              int64 `json:"due_soon"`
-	Unpublished          int64 `json:"unpublished"`
+	Scope                string `json:"scope"`
+	BadgeCount           int64  `json:"badge_count"`
+	OrgBadgeCount        *int64 `json:"org_badge_count,omitempty"`
+	PendingExtensions    int64  `json:"pending_extensions"`
+	AwaitingFinalization int64  `json:"awaiting_finalization"`
+	OverdueMissing       int64  `json:"overdue_missing"`
+	StuckSubmissions     int64  `json:"stuck_submissions"`
+	DueSoon              int64  `json:"due_soon"`
+	Unpublished          int64  `json:"unpublished"`
 }
 
 // RosterSubmissionDTO: bài nộp mới nhất của một học viên.
@@ -113,6 +118,8 @@ type RosterGradeDTO struct {
 	Score    float64   `json:"score"`
 	MaxScore float64   `json:"max_score"`
 	IsFinal  bool      `json:"is_final"`
+	// AutoZero: điểm 0 do "Cho 0 điểm" tạo (hoàn tác được tới khi chốt).
+	AutoZero bool `json:"auto_zero"`
 }
 
 // RosterExtensionDTO: yêu cầu gia hạn gần nhất của học viên.
@@ -121,6 +128,8 @@ type RosterExtensionDTO struct {
 	Status         string     `json:"status"`
 	RequestedUntil *time.Time `json:"requested_until,omitempty"`
 	ApprovedUntil  *time.Time `json:"approved_until,omitempty"`
+	// ActiveUntil: hạn riêng hiệu lực = approved_until muộn nhất trong các yêu cầu ĐÃ DUYỆT (yêu cầu mới nhất có thể đang chờ).
+	ActiveUntil *time.Time `json:"active_until,omitempty"`
 }
 
 // RosterRowDTO: một học viên đang học lớp của bài.
@@ -268,7 +277,9 @@ type AssignmentFinalizeResultDTO struct {
 	Finalized  int                         `json:"finalized"`
 	Created    int                         `json:"created"`
 	KeptManual int                         `json:"kept_manual"`
-	Skipped    []AssignmentFinalizeSkipDTO `json:"skipped"`
+	// ReplacedAutoZero: điểm 0 tự động được thay bằng điểm tự động của bài nộp (học viên nộp sau khi bị cho 0 điểm).
+	ReplacedAutoZero int                         `json:"replaced_auto_zero"`
+	Skipped          []AssignmentFinalizeSkipDTO `json:"skipped"`
 }
 
 // ExtendAssignmentDTO: POST /assignments/:id/extend.
@@ -284,10 +295,20 @@ type DuplicateAssignmentDTO struct {
 	EndTime   *string `json:"end_time"`
 }
 
+// DuplicateAssignmentResultDTO: POST /assignments/:id/duplicate (201). Không trả test case (kể cả expected output test ẩn).
+type DuplicateAssignmentResultDTO struct {
+	Assignment          AssignmentResponseDTO `json:"assignment"`
+	TestCaseCount       int                   `json:"test_case_count"`
+	HiddenTestCaseCount int                   `json:"hidden_test_case_count"`
+}
+
 // RegradeResultDTO: POST /assignments/:id/regrade.
 type RegradeResultDTO struct {
 	Marked  int64 `json:"marked"`
 	Started bool  `json:"started"`
+	// FinalizedGrades: số điểm ĐÃ CHỐT của bài trong sổ điểm. Chấm lại KHÔNG sửa điểm đã chốt; giảng viên cần xem lại các
+	// điểm này nếu kết quả chấm thay đổi.
+	FinalizedGrades int64 `json:"finalized_grades"`
 }
 
 // CreateExtensionRequestDTO: POST /assignments/:id/extension-requests (học viên).
@@ -322,6 +343,11 @@ type ExtensionRequestDTO struct {
 // ZeroGradesDTO: POST|DELETE /assignments/:id/zero-grades. student_ids rỗng = mọi học viên đang học chưa nộp.
 type ZeroGradesDTO struct {
 	StudentIDs []string `json:"student_ids" validate:"omitempty,max=500,dive,uuid"`
+}
+
+// ZeroGradesUndoDTO: POST /assignments/:id/zero-grades/undo — student_ids bắt buộc, không rỗng.
+type ZeroGradesUndoDTO struct {
+	StudentIDs []string `json:"student_ids" validate:"required,min=1,max=500,dive,uuid"`
 }
 
 // ZeroGradesResultDTO: kết quả cho 0 điểm / gỡ 0 điểm.

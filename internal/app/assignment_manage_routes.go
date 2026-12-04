@@ -27,6 +27,7 @@ func registerAssignmentManageRoutes(fiberApp *fiber.App, res *Resources, service
 	}
 	svc := service.NewAssignmentManageService(repository.NewAssignmentManageRepository(res.DB), services.Assignment,
 		repository.NewTestCaseRepository(res.DB), services.Grade, services.Notification, services.Submission, locker)
+	svc.SetCache(res.Redis)
 	services.Assignment.SetTestCasesChangedHook(svc.OnTestCasesChanged)
 	services.Submission.SetExtensionLookup(svc)
 	router.SetupAssignmentManageRoutes(fiberApp.Group("/api"), res.Config, handler.NewAssignmentManageHandler(svc, permChecker), res.Redis)

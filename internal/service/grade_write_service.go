@@ -169,6 +169,7 @@ func (s *GradeService) UpdateGrade(ctx context.Context, id, gradedBy uuid.UUID, 
 		}
 		if req.Score != nil {
 			grade.Score = decimal.NewFromFloat(*req.Score)
+			grade.AutoZeroAt = nil // giảng viên nhập điểm: không còn là điểm 0 tự động
 		}
 		if req.MaxScore != nil {
 			grade.MaxScore = decimal.NewFromFloat(*req.MaxScore)

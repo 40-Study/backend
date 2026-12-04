@@ -222,6 +222,7 @@ func Migrate(db *gorm.DB) error {
 		// Quản lý bài tập của giảng viên: lịch sử nhắc nộp, dấu đã báo phụ huynh khi quá hạn (phụ thuộc Assignment, User).
 		&model.AssignmentReminder{},
 		&model.AssignmentOverdueParentNotice{},
+		&model.AssignmentJobMarker{},
 		// Discord #6: đơn xin phép vắng của phụ huynh (phụ thuộc User, ClassSession).
 		&model.AbsenceRequest{},
 		// Đơn xin nghỉ của giảng viên (phụ thuộc User, ClassSession).

@@ -116,11 +116,12 @@ func toRosterRowDTO(r repository.RosterRow, state string, now time.Time) dto.Ros
 		if r.GradeIsFinal != nil {
 			g.IsFinal = *r.GradeIsFinal
 		}
+		g.AutoZero = r.GradeAutoZero != nil && *r.GradeAutoZero
 		row.Grade = g
 	}
 	if r.ExtensionID != nil && r.ExtensionStatus != nil {
 		row.Extension = &dto.RosterExtensionDTO{ID: *r.ExtensionID, Status: *r.ExtensionStatus,
-			RequestedUntil: utcPtr(r.RequestedUntil), ApprovedUntil: utcPtr(r.ApprovedUntil)}
+			RequestedUntil: utcPtr(r.RequestedUntil), ApprovedUntil: utcPtr(r.ApprovedUntil), ActiveUntil: utcPtr(r.ActiveUntil)}
 	}
 	return row
 }

@@ -29,17 +29,19 @@ const (
 	// overdueParentLookback: job chỉ xét bài quá hạn trong 7 ngày gần nhất (bản đầu chạy không báo dồn bài cũ).
 	overdueParentLookback = 7 * 24 * time.Hour
 	overdueParentBatch    = 500
+	overdueParentJobName  = "assignment_overdue_parent"
 )
 
 var (
-	errExtensionExists     = apperr.ConflictCode("EXTENSION_REQUEST_EXISTS", "Bạn đã có một yêu cầu gia hạn đang chờ duyệt cho bài này.")
-	errExtensionNotPending = apperr.ConflictCode("EXTENSION_REQUEST_NOT_PENDING", "Yêu cầu gia hạn đã được xử lý.")
-	errExtensionNotFound   = apperr.NotFound("Không tìm thấy yêu cầu gia hạn.")
-	errExtensionNoDeadline = apperr.ConflictCode("ASSIGNMENT_NO_DEADLINE", "Bài tập không có hạn nộp nên không cần gia hạn.")
-	errExtensionUntil      = apperr.BadRequestCode("EXTENSION_UNTIL_INVALID", "Hạn mới phải sau hạn nộp hiện tại và ở tương lai.")
-	errExtensionTooLong    = apperr.BadRequestCode("EXTENSION_TOO_LONG", "Chỉ xin gia hạn tối đa 30 ngày sau hạn nộp.")
-	errExtensionNotStudent = apperr.ForbiddenCode("ERR_FORBIDDEN", "Chỉ học viên đang học lớp mới xin gia hạn được.")
-	errExtensionStatus     = apperr.BadRequestCode("ERR_INVALID_STATUS", "status phải là pending, approved hoặc rejected.")
+	errExtensionExists      = apperr.ConflictCode("EXTENSION_REQUEST_EXISTS", "Bạn đã có một yêu cầu gia hạn đang chờ duyệt cho bài này.")
+	errExtensionNotPending  = apperr.ConflictCode("EXTENSION_REQUEST_NOT_PENDING", "Yêu cầu gia hạn đã được xử lý.")
+	errExtensionNotFound    = apperr.NotFound("Không tìm thấy yêu cầu gia hạn.")
+	errExtensionNoDeadline  = apperr.ConflictCode("ASSIGNMENT_NO_DEADLINE", "Bài tập không có hạn nộp nên không cần gia hạn.")
+	errExtensionUntil       = apperr.BadRequestCode("EXTENSION_UNTIL_INVALID", "Hạn mới phải sau hạn nộp hiện tại và ở tương lai.")
+	errExtensionTooLong     = apperr.BadRequestCode("EXTENSION_TOO_LONG", "Chỉ xin gia hạn tối đa 30 ngày sau hạn nộp.")
+	errExtensionNotStudent  = apperr.ForbiddenCode("ERR_FORBIDDEN", "Chỉ học viên đang học lớp mới xin gia hạn được.")
+	errExtensionReasonEmpty = apperr.BadRequestCode("ERR_VALIDATION", "Lý do xin gia hạn không được để trống.")
+	errExtensionStatus      = apperr.BadRequestCode("ERR_INVALID_STATUS", "status phải là pending, approved hoặc rejected.")
 )
 
 func extensionRefType() *string {
@@ -90,6 +92,10 @@ func (s *AssignmentManageService) CreateExtensionRequest(ctx context.Context, as
 	if err := s.assignments.EnsureWritable(ctx, a); err != nil {
 		return nil, err
 	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		return nil, errExtensionReasonEmpty
+	}
 	until, err := parseRFC3339(req.RequestedUntil)
 	if err != nil {
 		return nil, err
@@ -102,7 +108,7 @@ func (s *AssignmentManageService) CreateExtensionRequest(ctx context.Context, as
 		return nil, errExtensionTooLong
 	}
 	days := int(math.Ceil(until.Sub(*a.EndTime).Hours() / 24))
-	er := &model.ExtensionRequest{AssignmentID: assignmentID, StudentID: studentID, Reason: strings.TrimSpace(req.Reason),
+	er := &model.ExtensionRequest{AssignmentID: assignmentID, StudentID: studentID, Reason: reason,
 		RequestedDays: max(days, 1), RequestedUntil: &until, Status: model.ExtensionPending}
 	if err := s.repo.CreateExtensionRequest(ctx, er); err != nil {
 		if errors.Is(err, repository.ErrExtensionRequestExists) {
@@ -110,8 +116,17 @@ func (s *AssignmentManageService) CreateExtensionRequest(ctx context.Context, as
 		}
 		return nil, err
 	}
-	out := toExtensionDTO(*er, "")
+	out := toExtensionDTO(*er, s.displayName(ctx, studentID))
 	return &out, nil
+}
+
+// displayName: tên hiển thị của một người (lỗi đọc -> "").
+func (s *AssignmentManageService) displayName(ctx context.Context, id uuid.UUID) string {
+	names, err := s.repo.UserDisplayNames(ctx, []uuid.UUID{id})
+	if err != nil {
+		return ""
+	}
+	return names[id]
 }
 
 // ListExtensionRequests: người quản lý bài (hoặc chủ tổ chức) thấy mọi yêu cầu; học viên xem được bài chỉ thấy của mình.
@@ -149,7 +164,7 @@ func (s *AssignmentManageService) DecideExtensionRequest(ctx context.Context, re
 	if er == nil {
 		return nil, errExtensionNotFound
 	}
-	a, err := s.authorizeManage(ctx, er.AssignmentID, actorID, isAdmin)
+	a, err := s.authorizeWrite(ctx, er.AssignmentID, actorID, isAdmin)
 	if err != nil {
 		if errors.Is(err, errManageAssignmentNotFound) {
 			return nil, errExtensionNotFound
@@ -187,8 +202,11 @@ func (s *AssignmentManageService) DecideExtensionRequest(ctx context.Context, re
 			t := a.EndTime.Add(time.Duration(er.RequestedDays) * 24 * time.Hour)
 			until = &t
 		}
-		if until == nil || !until.After(now) {
+		if until == nil || !until.After(now) || (a.EndTime != nil && !until.After(*a.EndTime)) {
 			return nil, errExtensionUntil
+		}
+		if a.EndTime != nil && until.Sub(*a.EndTime) > extensionMaxAfterDue {
+			return nil, errExtensionTooLong
 		}
 	}
 	changed, err := s.repo.DecideExtensionRequest(ctx, requestID, status, actorID, note, until, now)
@@ -212,15 +230,25 @@ func (s *AssignmentManageService) DecideExtensionRequest(ctx context.Context, re
 	s.notify(dto.CreateNotificationDTO{Title: title, Content: content, NotificationType: model.NotificationTypeAssignmentExtensionDecided,
 		ReferenceType: extensionRefType(), ReferenceID: &updated.ID, UserIDs: []uuid.UUID{updated.StudentID},
 		Data: mustJSON(map[string]any{"request_id": updated.ID, "assignment_id": updated.AssignmentID, "status": updated.Status, "approved_until": utcPtr(updated.ApprovedUntil)})})
-	out := toExtensionDTO(*updated, "")
+	out := toExtensionDTO(*updated, s.displayName(ctx, updated.StudentID))
 	return &out, nil
 }
 
 // RunOverdueParentSweep (job 15 phút): báo phụ huynh (liên kết active, được con cho xem tiến độ) khi bài đã quá hạn (end_time +
 // ân hạn) mà con chưa nộp, MỘT lần cho mỗi (bài, học viên) — dấu ghi trước khi gửi trong cùng câu lệnh nhận việc nên nhiều
-// instance cùng chạy không gửi trùng (gửi lỗi thì không gửi lại: tối đa một lần). Trả số thông báo đã gửi.
+// instance cùng chạy không gửi trùng; gửi lỗi thì gỡ dấu để lần quét sau thử lại. Hạn của học viên = max(end_time, hạn riêng
+// đã duyệt) + ân hạn. Chỉ xét bài hết hạn trong 7 ngày gần nhất VÀ sau lần đầu job chạy trên DB (assignment_job_markers).
+// Trả số thông báo đã gửi.
 func (s *AssignmentManageService) RunOverdueParentSweep(ctx context.Context, now time.Time) (int, error) {
-	claims, err := s.repo.ClaimOverdueNotices(ctx, now, now.Add(-overdueParentLookback), overdueParentBatch)
+	since := now.Add(-overdueParentLookback)
+	started, err := s.repo.JobStartedAt(ctx, overdueParentJobName, now)
+	if err != nil {
+		return 0, err
+	}
+	if started.After(since) {
+		since = started // lần triển khai đầu: không báo dồn bài đã quá hạn từ trước khi job tồn tại
+	}
+	claims, err := s.repo.ClaimOverdueNotices(ctx, now, since, overdueParentBatch)
 	if err != nil || len(claims) == 0 {
 		return 0, err
 	}
@@ -258,7 +286,10 @@ func (s *AssignmentManageService) RunOverdueParentSweep(ctx context.Context, now
 			Data: mustJSON(map[string]any{"child_id": c.StudentID, "child_name": child, "assignment_id": aid, "assignment_title": c.Title,
 				"class_id": c.ClassID, "end_time": c.EndTime.UTC()}),
 		}); err != nil {
-			log.Printf("[assignment-overdue] báo phụ huynh của %s bài %s: %v", c.StudentID, aid, err)
+			log.Printf("[assignment-overdue] báo phụ huynh của %s bài %s: %v (gỡ dấu để thử lại)", c.StudentID, aid, err)
+			if derr := s.repo.DeleteOverdueNotice(ctx, aid, c.StudentID); derr != nil {
+				log.Printf("[assignment-overdue] gỡ dấu: %v", derr)
+			}
 			continue
 		}
 		sent += len(recipients)
@@ -272,4 +303,10 @@ func (s *AssignmentManageService) RunOverdueParentSweep(ctx context.Context, now
 // ApprovedExtensionUntil: hạn riêng muộn nhất đã duyệt của học viên ở bài (SubmissionService dùng khi nộp bài).
 func (s *AssignmentManageService) ApprovedExtensionUntil(ctx context.Context, assignmentID, studentID uuid.UUID) (*time.Time, error) {
 	return s.repo.ApprovedExtensionUntil(ctx, assignmentID, studentID)
+}
+
+// RevokeIfClosedBefore: xoá mềm bài nộp nếu bài đã bị đóng sớm trước (hoặc đúng) lúc ghi bài nộp và học viên không có hạn
+// riêng còn hiệu lực (SubmissionService gọi ngay sau khi ghi).
+func (s *AssignmentManageService) RevokeIfClosedBefore(ctx context.Context, submissionID uuid.UUID) (bool, error) {
+	return s.repo.RevokeSubmissionIfClosedBefore(ctx, submissionID, s.now())
 }

@@ -5,22 +5,28 @@ package service
 // chấm lại khi đổi test case, gia hạn từng học viên, báo phụ huynh khi quá hạn.
 //
 // Quyền (một định nghĩa với phần còn lại của bài tập):
-//   - Phạm vi "Việc cần làm" và danh sách: chỉ bài người gọi là CHỦ (AssignmentRepository.CanManage: host phiên live, giảng
-//     viên lớp, giảng viên chủ khoá). Admin không được nới phạm vi ở đây (trang việc của chính mình).
-//   - Thao tác GHI trên một bài (nhắc, gia hạn, đóng, nhân bản, chấm lại, duyệt gia hạn): CanManage hoặc admin.
+//   - Phạm vi "Việc cần làm" và danh sách (mặc định): chỉ bài người gọi là CHỦ (AssignmentRepository.CanManage: host phiên
+//     live, giảng viên lớp, giảng viên chủ khoá). scope=org (tuỳ chọn): mọi bài của lớp thuộc tổ chức đang chọn trong token,
+//     chỉ khi người gọi là CHỦ tổ chức đó (vai ORG_OWNER, kiểm lại trong DB); số đếm trả ở org_badge_count, không cộng vào
+//     badge cá nhân.
+//   - Thao tác GHI trên một bài (nhắc, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt gia hạn, chốt điểm, cho 0 điểm):
+//     CanManage, admin, hoặc CHỦ tổ chức của lớp (quyết định PO 04/12: ORG_OWNER xem và sửa mọi thứ trong tổ chức).
+//     Quản trị tổ chức khác (ORG_MEMBERS_MANAGE không phải chủ) giữ nguyên luật cũ: chỉ đọc.
 //   - ĐỌC số liệu một bài (thống kê, danh sách học viên, lịch sử nhắc, danh sách gia hạn): như trên, hoặc chủ/quản trị tổ
 //     chức của lớp (CanSeeAnswerKey) — cùng luật đọc bài nộp để chấm (R4).
 //   - Người xem được bài (học viên) mà không có quyền: 403; không xem được (hoặc bài không tồn tại): 404, không dò được id.
-//   - Chốt điểm: thêm quyền chấm sổ điểm lớp (GradeService, khoá lớp, lớp chưa chốt tổng kết).
+//   - Chốt điểm / cho 0 điểm: thêm quyền chấm sổ điểm lớp (GradeService, khoá lớp, lớp chưa chốt tổng kết).
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
@@ -74,6 +80,7 @@ type AssignmentManageService struct {
 	notifier    assignmentNotifier
 	regrade     *assignmentRegrader
 	now         func() time.Time
+	cache       *redis.Client
 }
 
 func NewAssignmentManageService(repo *repository.AssignmentManageRepository, assignments *AssignmentService,
@@ -88,16 +95,30 @@ func NewAssignmentManageService(repo *repository.AssignmentManageRepository, ass
 // Quyền
 // ============================================================================
 
-// authorizeManage: CanManage hoặc admin. Xem được mà không quản lý: 403; không xem được: 404.
-func (s *AssignmentManageService) authorizeManage(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (*model.Assignment, error) {
+// authorizeWrite: quyền GHI trên một bài: CanManage, admin, hoặc chủ tổ chức của lớp của bài.
+func (s *AssignmentManageService) authorizeWrite(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (*model.Assignment, error) {
 	ok, err := s.assignments.CanManage(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
+	if !ok {
+		if ok, err = s.orgOwnsAssignment(ctx, assignmentID, actorID); err != nil {
+			return nil, err
+		}
+	}
 	return s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
 }
 
-// authorizeRead: như authorizeManage, hoặc chủ/quản trị tổ chức của lớp (chỉ đọc).
+// orgOwnsAssignment: lớp của bài thuộc một tổ chức mà actorID là chủ (ORG_OWNER).
+func (s *AssignmentManageService) orgOwnsAssignment(ctx context.Context, assignmentID, actorID uuid.UUID) (bool, error) {
+	classID, err := s.repo.AssignmentClassID(ctx, assignmentID)
+	if err != nil || classID == nil {
+		return false, err
+	}
+	return s.repo.IsOrgOwnerOfClass(ctx, *classID, actorID)
+}
+
+// authorizeRead: CanManage / admin, hoặc chủ/quản trị tổ chức của lớp (chỉ đọc).
 func (s *AssignmentManageService) authorizeRead(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (*model.Assignment, error) {
 	ok, err := s.assignments.CanSeeAnswerKey(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
@@ -106,6 +127,7 @@ func (s *AssignmentManageService) authorizeRead(ctx context.Context, assignmentI
 	return s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
 }
 
+// loadAuthorized: allowed=false -> xem được bài mà không có quyền: 403; không xem được: 404.
 func (s *AssignmentManageService) loadAuthorized(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin, allowed bool) (*model.Assignment, error) {
 	if !allowed {
 		view, err := s.assignments.CanView(ctx, assignmentID, actorID, isAdmin)
@@ -184,6 +206,23 @@ type todoBuckets struct {
 	awaiting, overdue, dueSoon, stuck, unpublished []repository.ManagedAssignmentRow
 }
 
+// overdueAt: thời điểm bài hết nhận bài: đóng sớm (closed_at đã qua) hoặc end_time + ân hạn đã qua (sớm hơn trong hai); nil
+// khi bài vẫn đang nhận bài.
+func overdueAt(r repository.ManagedAssignmentRow, now time.Time) *time.Time {
+	var at *time.Time
+	if r.ClosedAt != nil && !r.ClosedAt.After(now) {
+		t := *r.ClosedAt
+		at = &t
+	}
+	if r.EndTime != nil {
+		due := r.EndTime.Add(time.Duration(max(r.GracePeriodMinutes, 0)) * time.Minute)
+		if due.Before(now) && (at == nil || due.Before(*at)) {
+			at = &due
+		}
+	}
+	return at
+}
+
 func splitTodo(rows []repository.ManagedAssignmentRow, now time.Time) todoBuckets {
 	var b todoBuckets
 	for _, r := range rows {
@@ -197,7 +236,7 @@ func splitTodo(rows []repository.ManagedAssignmentRow, now time.Time) todoBucket
 			b.unpublished = append(b.unpublished, r)
 			continue
 		}
-		if r.EndTime != nil && r.EndTime.Before(now) && r.EndTime.After(now.Add(-todoOverdueLookback)) && r.UnresolvedMissingCount > 0 {
+		if at := overdueAt(r, now); at != nil && at.After(now.Add(-todoOverdueLookback)) && r.UnresolvedMissingCount > 0 {
 			b.overdue = append(b.overdue, r)
 		}
 		open := r.ClosedAt == nil || r.ClosedAt.After(now)
@@ -208,7 +247,7 @@ func splitTodo(rows []repository.ManagedAssignmentRow, now time.Time) todoBucket
 	sort.SliceStable(b.awaiting, func(i, j int) bool {
 		return b.awaiting[i].AwaitingCount+b.awaiting[i].ManualCount > b.awaiting[j].AwaitingCount+b.awaiting[j].ManualCount
 	})
-	sort.SliceStable(b.overdue, func(i, j int) bool { return b.overdue[i].EndTime.After(*b.overdue[j].EndTime) })
+	sort.SliceStable(b.overdue, func(i, j int) bool { return overdueAt(b.overdue[i], now).After(*overdueAt(b.overdue[j], now)) })
 	sort.SliceStable(b.dueSoon, func(i, j int) bool { return b.dueSoon[i].EndTime.Before(*b.dueSoon[j].EndTime) })
 	sort.SliceStable(b.stuck, func(i, j int) bool {
 		return b.stuck[i].StuckPendingCount+b.stuck[i].JudgeErrorCount > b.stuck[j].StuckPendingCount+b.stuck[j].JudgeErrorCount
@@ -234,34 +273,77 @@ func todoBadge(extensions int64, b todoBuckets) int64 {
 	return extensions + int64(len(b.awaiting)+len(b.overdue)+len(b.stuck))
 }
 
-func (s *AssignmentManageService) todoRows(ctx context.Context, actorID uuid.UUID, classID *uuid.UUID, now time.Time) ([]repository.ManagedAssignmentRow, error) {
+// todoScanWindow: trang việc cần làm chỉ quét bài hạn trong 30 ngày gần nhất, chưa có hạn, chưa công bố, hoặc còn bài nộp
+// chưa chốt / gia hạn chờ duyệt (repository.ManagedAssignmentFilter.TodoSince).
+const todoScanWindow = 30 * 24 * time.Hour
+
+// ManageScope: phạm vi trang việc cần làm / danh sách. OrgID nil = bài của chính người gọi; khác nil = mọi bài của tổ chức
+// (chỉ dựng qua ResolveOrgScope).
+type ManageScope struct {
+	OrgID *uuid.UUID
+}
+
+var errOrgScopeDenied = apperr.ForbiddenCode("ERR_FORBIDDEN", "scope=org chỉ dành cho chủ của tổ chức đang chọn.")
+
+// ResolveOrgScope: scope=org hợp lệ khi token có tổ chức đang chọn và người gọi là CHỦ tổ chức đó (kiểm trong DB, không
+// tin claim vai): active_org_id giả / không còn là chủ -> 403.
+func (s *AssignmentManageService) ResolveOrgScope(ctx context.Context, actorID uuid.UUID, activeOrgID *uuid.UUID) (ManageScope, error) {
+	if activeOrgID == nil || *activeOrgID == uuid.Nil {
+		return ManageScope{}, errOrgScopeDenied
+	}
+	ok, err := s.repo.IsOrgOwner(ctx, *activeOrgID, actorID)
+	if err != nil {
+		return ManageScope{}, err
+	}
+	if !ok {
+		return ManageScope{}, errOrgScopeDenied
+	}
+	org := *activeOrgID
+	return ManageScope{OrgID: &org}, nil
+}
+
+func (s *AssignmentManageService) todoRows(ctx context.Context, actorID uuid.UUID, scope ManageScope, classID *uuid.UUID, now time.Time) ([]repository.ManagedAssignmentRow, error) {
+	since := now.Add(-todoScanWindow)
 	rows, _, err := s.repo.ListManagedAssignments(ctx, actorID, now, now.Add(-todoStuckPendingAfter), judgeableLanguageNames(),
-		repository.ManagedAssignmentFilter{ClassID: classID, ExcludeArchived: true})
+		repository.ManagedAssignmentFilter{ClassID: classID, OrgID: scope.OrgID, ExcludeArchived: true, TodoSince: &since})
 	return rows, err
 }
 
-// Todo: trang "Việc cần làm" của người gọi (chỉ bài họ là chủ). limit: số mục tối đa mỗi nhóm (mặc định 20, tối đa 100).
-func (s *AssignmentManageService) Todo(ctx context.Context, actorID uuid.UUID, classID *uuid.UUID, limit int) (*dto.TeacherTodoDTO, error) {
+func scopeName(scope ManageScope) string {
+	if scope.OrgID != nil {
+		return "org"
+	}
+	return "me"
+}
+
+// Todo: trang "Việc cần làm". limit: số mục tối đa mỗi nhóm (mặc định 20, tối đa 100). scope=org: badge_count = 0, số đếm ở
+// org_badge_count.
+func (s *AssignmentManageService) Todo(ctx context.Context, actorID uuid.UUID, scope ManageScope, classID *uuid.UUID, limit int) (*dto.TeacherTodoDTO, error) {
 	limit = clampTodoLimit(limit)
 	now := s.now()
-	rows, err := s.todoRows(ctx, actorID, classID, now)
+	rows, err := s.todoRows(ctx, actorID, scope, classID, now)
 	if err != nil {
 		return nil, err
 	}
-	exts, extTotal, err := s.repo.ListPendingExtensions(ctx, actorID, classID, limit)
+	exts, extTotal, err := s.repo.ListPendingExtensions(ctx, actorID, classID, scope.OrgID, limit)
 	if err != nil {
 		return nil, err
 	}
 	b := splitTodo(rows, now)
 	out := &dto.TeacherTodoDTO{
 		GeneratedAt:          now.UTC(),
-		BadgeCount:           todoBadge(extTotal, b),
+		Scope:                scopeName(scope),
 		PendingExtensions:    dto.TodoBucket[dto.TodoExtensionItem]{Count: extTotal, Items: []dto.TodoExtensionItem{}},
 		AwaitingFinalization: todoBucketOf(b.awaiting, limit),
 		OverdueMissing:       todoBucketOf(b.overdue, limit),
 		DueSoon:              todoBucketOf(b.dueSoon, limit),
 		StuckSubmissions:     todoBucketOf(b.stuck, limit),
 		Unpublished:          todoBucketOf(b.unpublished, limit),
+	}
+	if badge := todoBadge(extTotal, b); scope.OrgID != nil {
+		out.OrgBadgeCount = &badge
+	} else {
+		out.BadgeCount = badge
 	}
 	for _, e := range exts {
 		out.PendingExtensions.Items = append(out.PendingExtensions.Items, dto.TodoExtensionItem{
@@ -273,24 +355,53 @@ func (s *AssignmentManageService) Todo(ctx context.Context, actorID uuid.UUID, c
 	return out, nil
 }
 
+// todoCountCacheTTL: /todo/count được cache theo người gọi + phạm vi 30 giây (không chủ động xoá cache khi dữ liệu đổi).
+const todoCountCacheTTL = 30 * time.Second
+
 // TodoCount: chỉ các con số (badge menu). Cùng định nghĩa với Todo.
-func (s *AssignmentManageService) TodoCount(ctx context.Context, actorID uuid.UUID) (*dto.TeacherTodoCountDTO, error) {
+func (s *AssignmentManageService) TodoCount(ctx context.Context, actorID uuid.UUID, scope ManageScope) (*dto.TeacherTodoCountDTO, error) {
+	key := "assignment_todo_count:" + scopeName(scope) + ":" + actorID.String()
+	if scope.OrgID != nil {
+		key += ":" + scope.OrgID.String()
+	}
+	if s.cache != nil {
+		if raw, err := s.cache.Get(ctx, key).Bytes(); err == nil {
+			var cached dto.TeacherTodoCountDTO
+			if json.Unmarshal(raw, &cached) == nil {
+				return &cached, nil
+			}
+		}
+	}
 	now := s.now()
-	rows, err := s.todoRows(ctx, actorID, nil, now)
+	rows, err := s.todoRows(ctx, actorID, scope, nil, now)
 	if err != nil {
 		return nil, err
 	}
-	_, extTotal, err := s.repo.ListPendingExtensions(ctx, actorID, nil, 1)
+	_, extTotal, err := s.repo.ListPendingExtensions(ctx, actorID, nil, scope.OrgID, 1)
 	if err != nil {
 		return nil, err
 	}
 	b := splitTodo(rows, now)
-	return &dto.TeacherTodoCountDTO{
-		BadgeCount: todoBadge(extTotal, b), PendingExtensions: extTotal, AwaitingFinalization: int64(len(b.awaiting)),
+	out := &dto.TeacherTodoCountDTO{
+		Scope: scopeName(scope), PendingExtensions: extTotal, AwaitingFinalization: int64(len(b.awaiting)),
 		OverdueMissing: int64(len(b.overdue)), StuckSubmissions: int64(len(b.stuck)), DueSoon: int64(len(b.dueSoon)),
 		Unpublished: int64(len(b.unpublished)),
-	}, nil
+	}
+	if badge := todoBadge(extTotal, b); scope.OrgID != nil {
+		out.OrgBadgeCount = &badge
+	} else {
+		out.BadgeCount = badge
+	}
+	if s.cache != nil {
+		if raw, err := json.Marshal(out); err == nil {
+			_ = s.cache.Set(ctx, key, raw, todoCountCacheTTL).Err()
+		}
+	}
+	return out, nil
 }
+
+// SetCache: Redis cho cache /todo/count (nil = không cache).
+func (s *AssignmentManageService) SetCache(rdb *redis.Client) { s.cache = rdb }
 
 // TeacherAssignmentQuery: bộ lọc GET /teacher/assignments (đã parse ở handler).
 type TeacherAssignmentQuery struct {
@@ -302,6 +413,7 @@ type TeacherAssignmentQuery struct {
 	Search         string
 	Sort           string
 	Page, PageSize int
+	Scope          ManageScope
 }
 
 var (
@@ -336,7 +448,7 @@ func (s *AssignmentManageService) ListAssignments(ctx context.Context, actorID u
 	if q.DueFrom != nil && q.DueTo != nil && q.DueTo.Before(*q.DueFrom) {
 		return nil, errManageInvalidFilter.WithFields(map[string]any{"value": "due_to"})
 	}
-	f := repository.ManagedAssignmentFilter{ClassID: q.ClassID, Types: q.Types, Kinds: q.Kinds, DueFrom: q.DueFrom, DueTo: q.DueTo,
+	f := repository.ManagedAssignmentFilter{ClassID: q.ClassID, OrgID: q.Scope.OrgID, Types: q.Types, Kinds: q.Kinds, DueFrom: q.DueFrom, DueTo: q.DueTo,
 		Search: q.Search, Sort: q.Sort}
 	for _, st := range q.Statuses {
 		if st == "awaiting_finalization" {

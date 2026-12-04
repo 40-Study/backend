@@ -103,7 +103,25 @@ func optionalTimeQuery(c *fiber.Ctx, key string) (*time.Time, bool, error) {
 	return &t, true, nil
 }
 
-// Todo GET /teacher/assignments/todo?class_id=&limit=
+// scope: ?scope= rỗng / "me" = bài của chính người gọi; "org" = mọi bài của tổ chức đang chọn trong token, chỉ khi người
+// gọi là chủ tổ chức đó (kiểm lại trong DB ở service, không tin claim vai).
+func (h *AssignmentManageHandler) scope(c *fiber.Ctx, userID uuid.UUID) (service.ManageScope, bool, error) {
+	switch strings.TrimSpace(c.Query("scope")) {
+	case "", "me":
+		return service.ManageScope{}, true, nil
+	case "org":
+		_, activeOrgID := middleware.ActorScope(c)
+		sc, err := h.svc.ResolveOrgScope(c.Context(), userID, activeOrgID)
+		if err != nil {
+			return sc, false, manageFail(c, err)
+		}
+		return sc, true, nil
+	default:
+		return service.ManageScope{}, false, c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_INVALID_FILTER", "message": "scope phải là me hoặc org.", "value": c.Query("scope")})
+	}
+}
+
+// Todo GET /teacher/assignments/todo?class_id=&limit=&scope=
 func (h *AssignmentManageHandler) Todo(c *fiber.Ctx) error {
 	userID, ok, err := h.actor(c)
 	if !ok {
@@ -113,20 +131,28 @@ func (h *AssignmentManageHandler) Todo(c *fiber.Ctx) error {
 	if !ok {
 		return err
 	}
-	out, err := h.svc.Todo(c.Context(), userID, classID, c.QueryInt("limit", 20))
+	sc, ok, err := h.scope(c, userID)
+	if !ok {
+		return err
+	}
+	out, err := h.svc.Todo(c.Context(), userID, sc, classID, c.QueryInt("limit", 20))
 	if err != nil {
 		return manageFail(c, err)
 	}
 	return c.JSON(fiber.Map{"data": out})
 }
 
-// TodoCount GET /teacher/assignments/todo/count
+// TodoCount GET /teacher/assignments/todo/count?scope=
 func (h *AssignmentManageHandler) TodoCount(c *fiber.Ctx) error {
 	userID, ok, err := h.actor(c)
 	if !ok {
 		return err
 	}
-	out, err := h.svc.TodoCount(c.Context(), userID)
+	sc, ok, err := h.scope(c, userID)
+	if !ok {
+		return err
+	}
+	out, err := h.svc.TodoCount(c.Context(), userID, sc)
 	if err != nil {
 		return manageFail(c, err)
 	}
@@ -151,10 +177,14 @@ func (h *AssignmentManageHandler) List(c *fiber.Ctx) error {
 	if !ok {
 		return err
 	}
+	sc, ok, err := h.scope(c, userID)
+	if !ok {
+		return err
+	}
 	out, err := h.svc.ListAssignments(c.Context(), userID, service.TeacherAssignmentQuery{
 		ClassID: classID, Statuses: csvQuery(c, "status"), Types: csvQuery(c, "type"), Kinds: csvQuery(c, "kind"),
 		DueFrom: dueFrom, DueTo: dueTo, Search: c.Query("q"), Sort: c.Query("sort"),
-		Page: c.QueryInt("page", 1), PageSize: c.QueryInt("page_size", 20),
+		Page: c.QueryInt("page", 1), PageSize: c.QueryInt("page_size", 20), Scope: sc,
 	})
 	if err != nil {
 		return manageFail(c, err)
@@ -233,14 +263,14 @@ func (h *AssignmentManageHandler) ZeroGrades(c *fiber.Ctx) error {
 	})
 }
 
-// ClearZeroGrades DELETE /assignments/:id/zero-grades
-func (h *AssignmentManageHandler) ClearZeroGrades(c *fiber.Ctx) error {
-	var req dto.ZeroGradesDTO
+// UndoZeroGrades POST /assignments/:id/zero-grades/undo (student_ids bắt buộc)
+func (h *AssignmentManageHandler) UndoZeroGrades(c *fiber.Ctx) error {
+	var req dto.ZeroGradesUndoDTO
 	if ok, err := parseBody(c, &req); !ok {
 		return err
 	}
 	return h.withAssignment(c, fiber.StatusOK, func(id, userID uuid.UUID, isAdmin bool) (any, error) {
-		return h.svc.ClearZeroGrades(c.Context(), id, userID, isAdmin, req)
+		return h.svc.UndoZeroGrades(c.Context(), id, userID, isAdmin, req)
 	})
 }
 

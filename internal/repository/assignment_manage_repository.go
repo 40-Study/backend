@@ -50,9 +50,14 @@ type ManagedAssignmentFilter struct {
 	DueFrom, DueTo  *time.Time
 	Search          string
 	ExcludeArchived bool
-	AwaitingOnly    bool // chỉ bài có học viên chờ chốt
-	Sort            string
-	Page, PageSize  int // PageSize 0 = không phân trang
+	AwaitingOnly    bool // status gồm awaiting_finalization: bài có học viên chờ chốt / cần chấm tay (HỢP với Statuses)
+	// OrgID: phạm vi tổ chức (scope=org của chủ tổ chức): mọi bài của lớp thuộc tổ chức này thay cho "bài userID quản lý".
+	OrgID *uuid.UUID
+	// TodoSince: chỉ xét bài còn có thể sinh việc — hạn sau mốc này, chưa có hạn, chưa công bố, còn bài nộp chưa chốt điểm
+	// hoặc còn yêu cầu gia hạn chờ duyệt (giới hạn quét cho trang việc cần làm / badge).
+	TodoSince      *time.Time
+	Sort           string
+	Page, PageSize int // PageSize 0 = không phân trang
 }
 
 // ManagedAssignmentRow: một bài kèm số liệu nộp/chấm của lớp (một truy vấn gộp cho mọi bài).
@@ -87,8 +92,8 @@ type ManagedAssignmentRow struct {
 
 // managedAssignmentsSQL: CTE "managed" (bài userID quản lý) + "latest" (bài nộp mới nhất của học viên đang học) + bảng gộp.
 // extra: điều kiện thêm trên bảng assignments a / classes c (đã có tiền tố AND).
-func managedAssignmentsSQL(extra string) string {
-	owner := fmt.Sprintf(assignmentOwnerJoinsAndCheck, "a.deleted_at IS NULL"+extra)
+func managedAssignmentsSQL(extra string, org bool) string {
+	owner := scopeJoins("a.deleted_at IS NULL"+extra, org)
 	return `
 WITH managed AS (
   SELECT a.id, a.title, a.type, a.session_id, c.id AS class_id, c.name AS class_name, c.status AS class_status,
@@ -106,9 +111,12 @@ members AS (
            AND NOT EXISTS (SELECT 1 FROM grades g WHERE g.assignment_id = m.id AND g.student_id = sc.student_id
                            AND g.class_id = m.class_id AND g.deleted_at IS NULL)
            AND NOT EXISTS (SELECT 1 FROM extension_requests er WHERE er.assignment_id = m.id AND er.student_id = sc.student_id
-                           AND er.status = 'approved' AND er.deleted_at IS NULL AND er.approved_until > @now)
+                           AND er.status = 'approved' AND er.deleted_at IS NULL
+                           AND er.approved_until + make_interval(mins => GREATEST(m.grace_period_minutes, 0)::int) > @now)
          ) AS unresolved_missing_count
-  FROM managed m LEFT JOIN student_classes sc ON sc.class_id = m.class_id AND ` + scActive + `
+  FROM managed m
+  LEFT JOIN (student_classes sc JOIN users su ON su.id = sc.student_id AND su.deleted_at IS NULL)
+         ON sc.class_id = m.class_id AND ` + scActive + `
   GROUP BY m.id
 ),
 latest AS (
@@ -117,6 +125,7 @@ latest AS (
   FROM submissions s
   JOIN managed m ON m.id = s.assignment_id
   JOIN student_classes sc ON sc.class_id = m.class_id AND sc.student_id = s.user_id AND ` + scActive + `
+  JOIN users su ON su.id = s.user_id AND su.deleted_at IS NULL
   WHERE s.deleted_at IS NULL
   ORDER BY s.assignment_id, s.user_id, s.created_at DESC, s.id DESC
 ),
@@ -151,7 +160,8 @@ result AS (
          CASE WHEN NOT m.is_published THEN 'draft'
               WHEN m.start_time IS NOT NULL AND m.start_time > @now THEN 'scheduled'
               WHEN m.closed_at IS NOT NULL AND m.closed_at <= @now THEN 'closed'
-              WHEN m.end_time IS NOT NULL AND m.end_time < @now THEN 'past_due'
+              WHEN m.end_time IS NOT NULL
+                   AND m.end_time + make_interval(mins => GREATEST(m.grace_period_minutes, 0)::int) < @now THEN 'past_due'
               ELSE 'open' END AS status,
          COALESCE(mem.student_count, 0) AS student_count,
          COALESCE(mem.unresolved_missing_count, 0) AS unresolved_missing_count,
@@ -200,6 +210,17 @@ func (r *AssignmentManageRepository) ListManagedAssignments(ctx context.Context,
 	if f.ExcludeArchived {
 		extra += " AND (c.id IS NULL OR c.status <> 'archived')"
 	}
+	if f.OrgID != nil {
+		params["org"] = *f.OrgID
+	}
+	if f.TodoSince != nil {
+		extra += ` AND (a.end_time IS NULL OR a.end_time > @todo_since OR NOT a.is_published
+       OR EXISTS (SELECT 1 FROM submissions ts WHERE ts.assignment_id = a.id AND ts.deleted_at IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM grades tg WHERE tg.assignment_id = a.id AND tg.student_id = ts.user_id
+                                  AND tg.is_final AND tg.deleted_at IS NULL))
+       OR EXISTS (SELECT 1 FROM extension_requests te WHERE te.assignment_id = a.id AND te.status = 'pending' AND te.deleted_at IS NULL))`
+		params["todo_since"] = *f.TodoSince
+	}
 	if len(f.Types) > 0 {
 		extra += " AND a.type IN @types"
 		params["types"] = f.Types
@@ -217,22 +238,27 @@ func (r *AssignmentManageRepository) ListManagedAssignments(ctx context.Context,
 		params["search"] = "%" + escapeManageLike(s) + "%"
 	}
 	where := []string{"TRUE"}
+	// status (csv) là phép HỢP: bài khớp BẤT KỲ trạng thái nào được chọn (awaiting_finalization cũng vậy).
+	var statusOr []string
 	if len(f.Statuses) > 0 {
-		where = append(where, "status IN @statuses")
+		statusOr = append(statusOr, "status IN @statuses")
 		params["statuses"] = f.Statuses
+	}
+	if f.AwaitingOnly {
+		statusOr = append(statusOr, "awaiting_count > 0 OR manual_count > 0")
+	}
+	if len(statusOr) > 0 {
+		where = append(where, "("+strings.Join(statusOr, " OR ")+")")
 	}
 	if len(f.Kinds) > 0 {
 		where = append(where, "kind IN @kinds")
 		params["kinds"] = f.Kinds
 	}
-	if f.AwaitingOnly {
-		where = append(where, "awaiting_count > 0")
-	}
 	order := managedAssignmentSorts[f.Sort]
 	if order == "" {
 		order = managedAssignmentSorts["due_asc"]
 	}
-	q := managedAssignmentsSQL(extra) + `
+	q := managedAssignmentsSQL(extra, f.OrgID != nil) + `
 SELECT result.*, count(*) OVER () AS total_rows FROM result WHERE ` + strings.Join(where, " AND ") + ` ORDER BY ` + order
 	if f.PageSize > 0 {
 		page := f.Page
@@ -250,12 +276,63 @@ SELECT result.*, count(*) OVER () AS total_rows FROM result WHERE ` + strings.Jo
 		total = rows[0].Total
 	} else if f.PageSize > 0 && f.Page > 1 {
 		// Trang vượt quá cuối: vẫn trả đúng tổng.
-		cnt := managedAssignmentsSQL(extra) + ` SELECT count(*) FROM result WHERE ` + strings.Join(where, " AND ")
+		cnt := managedAssignmentsSQL(extra, f.OrgID != nil) + ` SELECT count(*) FROM result WHERE ` + strings.Join(where, " AND ")
 		if err := r.db.WithContext(ctx).Raw(cnt, params).Scan(&total).Error; err != nil {
 			return nil, 0, err
 		}
 	}
 	return rows, total, nil
+}
+
+// orgScopeJoins: như assignmentOwnerJoinsAndCheck nhưng phạm vi là mọi bài của lớp thuộc tổ chức @org (chủ tổ chức).
+const orgScopeJoins = `
+    LEFT JOIN livestream_sessions ls ON ls.id = a.session_id AND ls.deleted_at IS NULL
+    JOIN classes c ON c.id = COALESCE(a.class_id, ls.class_id) AND c.deleted_at IS NULL
+   WHERE %s AND c.organization_id = @org`
+
+// scopeJoins: phần FROM ... WHERE của "bài trong phạm vi": bài người gọi quản lý (@uid), hoặc bài của tổ chức (@org).
+func scopeJoins(where string, org bool) string {
+	if org {
+		return fmt.Sprintf(orgScopeJoins, where)
+	}
+	return fmt.Sprintf(assignmentOwnerJoinsAndCheck, where)
+}
+
+// orgOwnerExists: @uid đang giữ vai ORG_OWNER (org role do hệ thống tạo, active) trong tổ chức %s còn hoạt động.
+const orgOwnerExists = `EXISTS (
+  SELECT 1 FROM user_organization_roles uor
+  JOIN roles r ON r.id = uor.role_id AND r.deleted_at IS NULL AND r.status = 'active' AND r.name = 'ORG_OWNER'
+              AND r.organization_id = uor.organization_id
+  JOIN organizations o ON o.id = uor.organization_id AND o.deleted_at IS NULL AND o.status = 'active'
+  WHERE uor.user_id = @uid AND uor.organization_id = %s AND uor.status = 'active' AND uor.deleted_at IS NULL)`
+
+// IsOrgOwner: userID là chủ tổ chức orgID (vai ORG_OWNER active).
+func (r *AssignmentManageRepository) IsOrgOwner(ctx context.Context, orgID, userID uuid.UUID) (bool, error) {
+	var ok bool
+	err := r.db.WithContext(ctx).Raw("SELECT "+fmt.Sprintf(orgOwnerExists, "@org"),
+		map[string]interface{}{"uid": userID, "org": orgID}).Scan(&ok).Error
+	return ok, err
+}
+
+// IsOrgOwnerOfClass: lớp classID thuộc một tổ chức mà userID là chủ.
+func (r *AssignmentManageRepository) IsOrgOwnerOfClass(ctx context.Context, classID, userID uuid.UUID) (bool, error) {
+	var ok bool
+	err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM classes c WHERE c.id = @cid AND c.deleted_at IS NULL
+  AND c.organization_id IS NOT NULL AND `+fmt.Sprintf(orgOwnerExists, "c.organization_id")+`)`,
+		map[string]interface{}{"uid": userID, "cid": classID}).Scan(&ok).Error
+	return ok, err
+}
+
+// ClassOrganizationID: tổ chức của lớp (nil = lớp cá nhân); found=false khi lớp không tồn tại.
+func (r *AssignmentManageRepository) ClassOrganizationID(ctx context.Context, classID uuid.UUID) (orgID *uuid.UUID, found bool, err error) {
+	var rows []struct{ OrganizationID *uuid.UUID }
+	if err := r.db.WithContext(ctx).Raw(`SELECT organization_id FROM classes WHERE id = ? AND deleted_at IS NULL`, classID).Scan(&rows).Error; err != nil {
+		return nil, false, err
+	}
+	if len(rows) == 0 {
+		return nil, false, nil
+	}
+	return rows[0].OrganizationID, true, nil
 }
 
 // escapeLike: escape ký tự đại diện của LIKE để từ khoá khớp nguyên văn.
@@ -281,21 +358,24 @@ type PendingExtensionRow struct {
 }
 
 // ListPendingExtensions: yêu cầu gia hạn đang chờ của các bài userID quản lý (cũ nhất trước), tối đa limit dòng + tổng số.
-func (r *AssignmentManageRepository) ListPendingExtensions(ctx context.Context, userID uuid.UUID, classID *uuid.UUID, limit int) ([]PendingExtensionRow, int64, error) {
+func (r *AssignmentManageRepository) ListPendingExtensions(ctx context.Context, userID uuid.UUID, classID, orgID *uuid.UUID, limit int) ([]PendingExtensionRow, int64, error) {
 	extra := " AND (c.id IS NULL OR c.status <> 'archived')"
 	params := map[string]interface{}{"uid": userID, "limit": limit}
 	if classID != nil {
 		extra += " AND c.id = @class_id"
 		params["class_id"] = *classID
 	}
-	owner := fmt.Sprintf(assignmentOwnerJoinsAndCheck, "a.deleted_at IS NULL"+extra)
+	if orgID != nil {
+		params["org"] = *orgID
+	}
+	owner := scopeJoins("a.deleted_at IS NULL"+extra, orgID != nil)
 	q := `
 WITH managed AS (SELECT a.id, a.title, c.id AS class_id, c.name AS class_name FROM assignments a` + owner + `)
 SELECT er.id, er.assignment_id, m.title, m.class_id, m.class_name, er.student_id, u.full_name, u.user_name, er.reason,
        er.requested_days, er.requested_until, er.created_at, count(*) OVER () AS total_rows
 FROM extension_requests er
 JOIN managed m ON m.id = er.assignment_id
-JOIN users u ON u.id = er.student_id
+JOIN users u ON u.id = er.student_id AND u.deleted_at IS NULL
 WHERE er.status = 'pending' AND er.deleted_at IS NULL
 ORDER BY er.created_at ASC, er.id
 LIMIT @limit`
@@ -343,11 +423,15 @@ type RosterRow struct {
 	GradeScore         *float64
 	GradeMaxScore      *float64
 	GradeIsFinal       *bool
-	LastRemindedAt     *time.Time
-	ExtensionID        *uuid.UUID
-	ExtensionStatus    *string
-	ApprovedUntil      *time.Time
-	RequestedUntil     *time.Time
+	// GradeAutoZero: điểm của bài là điểm 0 do "Cho 0 điểm" tạo (grades.auto_zero_at), chưa bị giảng viên sửa.
+	GradeAutoZero   *bool
+	LastRemindedAt  *time.Time
+	ExtensionID     *uuid.UUID
+	ExtensionStatus *string
+	ApprovedUntil   *time.Time
+	RequestedUntil  *time.Time
+	// ActiveUntil: approved_until muộn nhất của các yêu cầu đã duyệt (yêu cầu mới nhất có thể đang chờ / bị từ chối).
+	ActiveUntil *time.Time
 }
 
 // Roster: mọi học viên đang học lớp classID với số liệu của bài assignmentID (một truy vấn), xếp theo tên.
@@ -368,7 +452,7 @@ attempts AS (
   SELECT user_id, count(*) AS n FROM submissions WHERE assignment_id = @aid AND deleted_at IS NULL GROUP BY user_id
 ),
 grade AS (
-  SELECT DISTINCT ON (g.student_id) g.student_id, g.id, g.score, g.max_score, g.is_final
+  SELECT DISTINCT ON (g.student_id) g.student_id, g.id, g.score, g.max_score, g.is_final, (g.auto_zero_at IS NOT NULL) AS auto_zero
   FROM grades g WHERE g.assignment_id = @aid AND g.class_id = @cid AND g.deleted_at IS NULL
   ORDER BY g.student_id, g.is_final DESC, g.graded_at DESC, g.created_at DESC
 ),
@@ -379,13 +463,21 @@ ext AS (
   SELECT DISTINCT ON (student_id) student_id, id, status, approved_until, requested_until
   FROM extension_requests WHERE assignment_id = @aid AND deleted_at IS NULL
   ORDER BY student_id, created_at DESC, id DESC
+),
+ext_until AS (
+  -- Hạn riêng hiệu lực = approved_until muộn nhất trong các yêu cầu ĐÃ DUYỆT (cùng luật với đường nộp bài).
+  SELECT student_id, max(approved_until) AS active_until
+  FROM extension_requests WHERE assignment_id = @aid AND deleted_at IS NULL AND status = 'approved'
+  GROUP BY student_id
 )
 SELECT u.id AS student_id, u.full_name, u.user_name, u.avatar_url,
        l.id AS submission_id, l.language, l.verdict, l.score, l.test_cases_passed, l.total_test_cases, l.is_late,
        l.created_at AS submitted_at, l.regrade_requested_at, COALESCE(att.n, 0) AS attempts,
        g.id AS grade_id, g.score AS grade_score, g.max_score AS grade_max_score, g.is_final AS grade_is_final,
+       g.auto_zero AS grade_auto_zero,
        rem.last AS last_reminded_at,
-       ext.id AS extension_id, ext.status AS extension_status, ext.approved_until, ext.requested_until
+       ext.id AS extension_id, ext.status AS extension_status, ext.approved_until, ext.requested_until,
+       eu.active_until
 FROM members mb
 JOIN users u ON u.id = mb.student_id AND u.deleted_at IS NULL
 LEFT JOIN latest l ON l.user_id = mb.student_id
@@ -393,6 +485,7 @@ LEFT JOIN attempts att ON att.user_id = mb.student_id
 LEFT JOIN grade g ON g.student_id = mb.student_id
 LEFT JOIN rem ON rem.student_id = mb.student_id
 LEFT JOIN ext ON ext.student_id = mb.student_id
+LEFT JOIN ext_until eu ON eu.student_id = mb.student_id
 ORDER BY COALESCE(NULLIF(u.full_name, ''), u.user_name) ASC, u.id ASC`,
 		map[string]interface{}{"aid": assignmentID, "cid": classID}).Scan(&rows).Error
 	return rows, err
@@ -551,7 +644,9 @@ func (r *AssignmentManageRepository) DuplicateAssignment(ctx context.Context, co
 
 // ActiveMemberIDs: học viên đang học lớp, trong danh sách ids (ids rỗng = mọi học viên).
 func (r *AssignmentManageRepository) ActiveMemberIDs(ctx context.Context, classID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
-	q := r.db.WithContext(ctx).Table("student_classes sc").Select("sc.student_id").Where("sc.class_id = ? AND "+scActive, classID)
+	q := r.db.WithContext(ctx).Table("student_classes sc").Select("sc.student_id").
+		Joins("JOIN users u ON u.id = sc.student_id AND u.deleted_at IS NULL").
+		Where("sc.class_id = ? AND "+scActive, classID)
 	if len(ids) > 0 {
 		q = q.Where("sc.student_id IN ?", ids)
 	}
@@ -669,21 +764,27 @@ func (r *AssignmentManageRepository) ClaimOverdueNotices(ctx context.Context, no
 	}
 	err := r.db.WithContext(ctx).Raw(`
 WITH due AS (
-  SELECT a.id, COALESCE(a.class_id, ls.class_id) AS class_id
+  SELECT a.id, COALESCE(a.class_id, ls.class_id) AS class_id, a.end_time,
+         make_interval(mins => GREATEST(a.grace_period_minutes, 0)::int) AS grace
   FROM assignments a
   LEFT JOIN livestream_sessions ls ON ls.id = a.session_id AND ls.deleted_at IS NULL
   JOIN classes c ON c.id = COALESCE(a.class_id, ls.class_id) AND c.deleted_at IS NULL AND c.status <> 'archived'
   WHERE a.deleted_at IS NULL AND a.is_published AND a.end_time IS NOT NULL
     AND a.end_time + make_interval(mins => GREATEST(a.grace_period_minutes, 0)::int) < @now
-    AND a.end_time > @since
+    AND a.end_time + make_interval(mins => GREATEST(a.grace_period_minutes, 0)::int) > @since
 ),
 missing AS (
   SELECT d.id AS assignment_id, sc.student_id
   FROM due d
   JOIN student_classes sc ON sc.class_id = d.class_id AND `+scActive+`
+  JOIN users u ON u.id = sc.student_id AND u.deleted_at IS NULL
+  LEFT JOIN LATERAL (
+    SELECT max(er.approved_until) AS until FROM extension_requests er
+    WHERE er.assignment_id = d.id AND er.student_id = sc.student_id AND er.status = 'approved' AND er.deleted_at IS NULL
+  ) ext ON TRUE
   WHERE NOT EXISTS (SELECT 1 FROM submissions s WHERE s.assignment_id = d.id AND s.user_id = sc.student_id AND s.deleted_at IS NULL)
-    AND NOT EXISTS (SELECT 1 FROM extension_requests er WHERE er.assignment_id = d.id AND er.student_id = sc.student_id
-                    AND er.status = 'approved' AND er.deleted_at IS NULL AND er.approved_until > @now)
+    -- Hạn của học viên = max(end_time, hạn riêng đã duyệt) + ân hạn: chỉ báo khi hạn đó đã qua.
+    AND GREATEST(d.end_time, COALESCE(ext.until, d.end_time)) + d.grace < @now
     AND NOT EXISTS (SELECT 1 FROM assignment_overdue_parent_notices n WHERE n.assignment_id = d.id AND n.student_id = sc.student_id)
   LIMIT @limit
 )
@@ -746,6 +847,7 @@ func (r *AssignmentManageRepository) ParentsToNotify(ctx context.Context, studen
 	if err := r.db.WithContext(ctx).Model(&model.ParentStudentRelation{}).
 		Select("student_user_id, parent_user_id").
 		Where("student_user_id IN ? AND status = ? AND can_view_progress = ?", studentIDs, model.ParentStudentStatusActive, true).
+		Where("EXISTS (SELECT 1 FROM users pu WHERE pu.id = parent_student_relations.parent_user_id AND pu.deleted_at IS NULL)").
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -783,22 +885,38 @@ func (r *AssignmentManageRepository) UserDisplayNames(ctx context.Context, ids [
 // Chấm lại khi đổi test case
 // ============================================================================
 
-// MarkLatestForRegrade đánh dấu chấm lại bài nộp MỚI NHẤT của từng người nộp (mọi người, kể cả đã rời lớp: bài của họ vẫn
-// hiện ở màn bài nộp) khi bài đó là code máy chấm chạy được và đã có kết quả (bài đang chấm dở thì tự dùng test mới). Tối
-// đa limit bài. Trả số bài được đánh dấu.
-func (r *AssignmentManageRepository) MarkLatestForRegrade(ctx context.Context, assignmentID uuid.UUID, judgeable []string, now time.Time, limit int) (int64, error) {
-	res := r.db.WithContext(ctx).Exec(`
+// MarkLatestForRegrade đánh dấu chấm lại cho bài code MỚI NHẤT (đã có kết quả) của từng người nộp bài. Bài đang có dấu được
+// đặt lại mốc (để runner đang chấm dở biết bộ test đã đổi: ClearRegradeMark so mốc), bài chưa có dấu được đánh dấu theo lô
+// batch dòng, thứ tự user_id cố định, lặp tới khi hết — không bỏ sót ai. Trả tổng số bài có dấu mới.
+func (r *AssignmentManageRepository) MarkLatestForRegrade(ctx context.Context, assignmentID uuid.UUID, judgeable []string, now time.Time, batch int) (int64, error) {
+	bumped := r.db.WithContext(ctx).Exec(`UPDATE submissions SET regrade_requested_at = @now
+WHERE assignment_id = @aid AND regrade_requested_at IS NOT NULL AND deleted_at IS NULL`,
+		map[string]interface{}{"now": now, "aid": assignmentID})
+	if bumped.Error != nil {
+		return 0, bumped.Error
+	}
+	total := bumped.RowsAffected
+	for {
+		res := r.db.WithContext(ctx).Exec(`
 UPDATE submissions SET regrade_requested_at = @now
 WHERE id IN (
   SELECT id FROM (
-    SELECT DISTINCT ON (user_id) id, language, verdict FROM submissions
+    SELECT DISTINCT ON (user_id) id, user_id, language, verdict, regrade_requested_at FROM submissions
     WHERE assignment_id = @aid AND deleted_at IS NULL
     ORDER BY user_id, created_at DESC, id DESC
   ) latest
-  WHERE lower(trim(latest.language)) IN @judge AND latest.verdict <> 'pending'
+  WHERE lower(trim(latest.language)) IN @judge AND latest.verdict <> 'pending' AND latest.regrade_requested_at IS NULL
+  ORDER BY latest.user_id
   LIMIT @limit
-)`, map[string]interface{}{"now": now, "aid": assignmentID, "judge": judgeable, "limit": limit})
-	return res.RowsAffected, res.Error
+)`, map[string]interface{}{"now": now, "aid": assignmentID, "judge": judgeable, "limit": batch})
+		if res.Error != nil {
+			return total, res.Error
+		}
+		total += res.RowsAffected
+		if res.RowsAffected < int64(batch) {
+			return total, nil
+		}
+	}
 }
 
 // RegradeMark: một bài nộp đang chờ chấm lại và mốc đánh dấu (để chỉ xoá đúng dấu đã đọc).
@@ -838,4 +956,47 @@ func (r *AssignmentManageRepository) ClassName(ctx context.Context, classID uuid
 		return "", err
 	}
 	return names[0], nil
+}
+
+// RevokeSubmissionIfClosedBefore: xoá mềm bài nộp khi bài đã đóng sớm (closed_at <= created_at của bài nộp) và học viên
+// không có hạn riêng đã duyệt còn hiệu lực. true = đã xoá.
+func (r *AssignmentManageRepository) RevokeSubmissionIfClosedBefore(ctx context.Context, submissionID uuid.UUID, now time.Time) (bool, error) {
+	res := r.db.WithContext(ctx).Exec(`
+UPDATE submissions s SET deleted_at = @now
+FROM assignments a
+WHERE s.id = @sid AND s.deleted_at IS NULL AND a.id = s.assignment_id
+  AND a.closed_at IS NOT NULL AND a.closed_at <= s.created_at
+  AND NOT EXISTS (SELECT 1 FROM extension_requests er WHERE er.assignment_id = a.id AND er.student_id = s.user_id
+                  AND er.status = 'approved' AND er.deleted_at IS NULL AND er.approved_until > @now)`,
+		map[string]interface{}{"sid": submissionID, "now": now})
+	return res.RowsAffected > 0, res.Error
+}
+
+// DeleteOverdueNotice gỡ dấu "đã báo phụ huynh" (gửi thông báo lỗi): lần quét sau thử lại.
+func (r *AssignmentManageRepository) DeleteOverdueNotice(ctx context.Context, assignmentID, studentID uuid.UUID) error {
+	return r.db.WithContext(ctx).Exec(`DELETE FROM assignment_overdue_parent_notices WHERE assignment_id = ? AND student_id = ?`,
+		assignmentID, studentID).Error
+}
+
+// JobStartedAt: mốc lần đầu job name chạy trên DB này (ghi một lần, nhiều instance cùng ghi thì giữ dòng đầu tiên).
+func (r *AssignmentManageRepository) JobStartedAt(ctx context.Context, name string, now time.Time) (time.Time, error) {
+	if err := r.db.WithContext(ctx).Exec(`INSERT INTO assignment_job_markers (name, started_at) VALUES (?, ?) ON CONFLICT (name) DO NOTHING`,
+		name, now).Error; err != nil {
+		return time.Time{}, err
+	}
+	var at []time.Time
+	if err := r.db.WithContext(ctx).Raw(`SELECT started_at FROM assignment_job_markers WHERE name = ?`, name).Scan(&at).Error; err != nil {
+		return time.Time{}, err
+	}
+	if len(at) == 0 {
+		return now, nil
+	}
+	return at[0], nil
+}
+
+// CountFinalGrades: số điểm đã chốt còn sống của bài (chấm lại không sửa các điểm này).
+func (r *AssignmentManageRepository) CountFinalGrades(ctx context.Context, assignmentID uuid.UUID) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.Grade{}).Where("assignment_id = ? AND is_final", assignmentID).Count(&n).Error
+	return n, err
 }

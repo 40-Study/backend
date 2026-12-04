@@ -83,9 +83,9 @@ func mustJSON(v any) json.RawMessage {
 // ============================================================================
 
 // Remind nhắc học viên chưa nộp (student_ids rỗng = mọi học viên đang học chưa nộp). Mỗi (bài, học viên) chỉ được nhắc một
-// lần mỗi model.AssignmentReminderCooldown (12 giờ). Học viên đã nộp bị bỏ qua (already_submitted).
+// lần mỗi model.AssignmentReminderCooldown (24 giờ trượt từ lần nhắc trước). Học viên đã nộp bị bỏ qua (already_submitted).
 func (s *AssignmentManageService) Remind(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool, req dto.RemindAssignmentDTO) (*dto.RemindResultDTO, error) {
-	a, err := s.authorizeManage(ctx, assignmentID, actorID, isAdmin)
+	a, err := s.authorizeWrite(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -239,9 +239,10 @@ func (s *AssignmentManageService) reloadRef(ctx context.Context, id uuid.UUID) (
 	return a, &ref, nil
 }
 
-// Extend gia hạn cả lớp: hạn nộp mới (phải ở tương lai) và mở lại nếu bài đang đóng sớm.
+// Extend gia hạn cả lớp: hạn nộp mới (ở tương lai, sau hạn hiện tại và sau start_time) và mở lại nếu bài đang đóng sớm.
+// Gia hạn riêng đã duyệt muộn hơn hạn mới vẫn giữ hiệu lực (hạn của học viên = max(end_time, approved_until)).
 func (s *AssignmentManageService) Extend(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool, req dto.ExtendAssignmentDTO) (*dto.TeacherAssignmentRef, error) {
-	a, err := s.authorizeManage(ctx, assignmentID, actorID, isAdmin)
+	a, err := s.authorizeWrite(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -254,6 +255,12 @@ func (s *AssignmentManageService) Extend(ctx context.Context, assignmentID, acto
 	}
 	if !end.After(s.now()) {
 		return nil, errManageDueInPast
+	}
+	if a.EndTime != nil && !end.After(*a.EndTime) {
+		return nil, errExtendNotLater
+	}
+	if a.StartTime != nil && !end.After(*a.StartTime) {
+		return nil, errStartAfterEnd
 	}
 	if err := s.repo.ExtendDeadline(ctx, assignmentID, end); err != nil {
 		return nil, err
@@ -268,7 +275,7 @@ func (s *AssignmentManageService) Extend(ctx context.Context, assignmentID, acto
 
 // Close đóng bài sớm: từ bây giờ học viên không nộp được nữa (trừ người có gia hạn riêng đã duyệt còn hiệu lực).
 func (s *AssignmentManageService) Close(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (*dto.TeacherAssignmentRef, error) {
-	a, err := s.authorizeManage(ctx, assignmentID, actorID, isAdmin)
+	a, err := s.authorizeWrite(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +303,7 @@ func (s *AssignmentManageService) Close(ctx context.Context, assignmentID, actor
 
 // Reopen mở lại bài đã đóng sớm (hạn nộp giữ nguyên).
 func (s *AssignmentManageService) Reopen(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (*dto.TeacherAssignmentRef, error) {
-	a, err := s.authorizeManage(ctx, assignmentID, actorID, isAdmin)
+	a, err := s.authorizeWrite(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -323,10 +330,12 @@ func (s *AssignmentManageService) Reopen(ctx context.Context, assignmentID, acto
 // ============================================================================
 
 // Duplicate sao bài (kể cả mọi test case, test ẩn giữ nguyên ẩn; không sao bài nộp, điểm, gia hạn, lịch sử nhắc) sang lớp
-// classID mà người gọi quản lý. Bản sao là BẢN NHÁP (chưa công bố, chưa đóng), gắn lớp (không gắn phiên live; bài
-// live_coding thành homework). start_time / end_time: theo body, không có thì giữ của bài gốc nếu còn ở tương lai.
-func (s *AssignmentManageService) Duplicate(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool, req dto.DuplicateAssignmentDTO) (*model.Assignment, error) {
-	src, err := s.authorizeManage(ctx, assignmentID, actorID, isAdmin)
+// classID. Quyền: ghi trên bài gốc + quản lý lớp đích (CanManageTarget, chủ tổ chức của lớp đích, hoặc admin). Lớp đích phải
+// CÙNG tổ chức với lớp của bài gốc (hoặc cả hai là lớp cá nhân), không thì 404 như lớp không tồn tại. Bản sao là BẢN NHÁP
+// (chưa công bố, chưa đóng), gắn lớp (không gắn phiên live; bài live_coding thành homework). start_time / end_time: theo
+// body, không có thì giữ của bài gốc nếu còn ở tương lai; start_time phải trước end_time. Phản hồi không chứa test case.
+func (s *AssignmentManageService) Duplicate(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool, req dto.DuplicateAssignmentDTO) (*dto.DuplicateAssignmentResultDTO, error) {
+	src, err := s.authorizeWrite(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -334,11 +343,11 @@ func (s *AssignmentManageService) Duplicate(ctx context.Context, assignmentID, a
 	if err != nil {
 		return nil, apperr.BadRequestCode("ERR_INVALID_ID", "class_id không phải UUID.")
 	}
-	name, err := s.repo.ClassName(ctx, classID)
+	targetOrg, found, err := s.repo.ClassOrganizationID(ctx, classID)
 	if err != nil {
 		return nil, err
 	}
-	if name == "" {
+	if !found {
 		return nil, errTargetClassNotFound
 	}
 	if !isAdmin {
@@ -347,8 +356,24 @@ func (s *AssignmentManageService) Duplicate(ctx context.Context, assignmentID, a
 			return nil, err
 		}
 		if !ok {
+			if ok, err = s.repo.IsOrgOwnerOfClass(ctx, classID, actorID); err != nil {
+				return nil, err
+			}
+		}
+		if !ok {
 			return nil, errTargetClassNotFound
 		}
+	}
+	var srcOrg *uuid.UUID
+	if srcClass, err := s.repo.AssignmentClassID(ctx, src.ID); err != nil {
+		return nil, err
+	} else if srcClass != nil {
+		if srcOrg, _, err = s.repo.ClassOrganizationID(ctx, *srcClass); err != nil {
+			return nil, err
+		}
+	}
+	if (srcOrg == nil) != (targetOrg == nil) || (srcOrg != nil && *srcOrg != *targetOrg) {
+		return nil, errTargetClassNotFound
 	}
 	if err := s.assignments.ensureTargetWritable(ctx, &classID, nil); err != nil {
 		return nil, err
@@ -393,6 +418,9 @@ func (s *AssignmentManageService) Duplicate(ctx context.Context, assignmentID, a
 		}
 		cp.EndTime = &t
 	}
+	if cp.StartTime != nil && cp.EndTime != nil && !cp.StartTime.Before(*cp.EndTime) {
+		return nil, errStartAfterEnd
+	}
 	tests, err := s.testCases.GetByAssignment(ctx, src.ID)
 	if err != nil {
 		return nil, err
@@ -400,9 +428,18 @@ func (s *AssignmentManageService) Duplicate(ctx context.Context, assignmentID, a
 	if err := s.repo.DuplicateAssignment(ctx, &cp, tests); err != nil {
 		return nil, err
 	}
-	cp.TestCases = tests
-	return &cp, nil
+	out := &dto.DuplicateAssignmentResultDTO{Assignment: s.assignments.toResponseDTO(cp), TestCaseCount: len(tests)}
+	for _, tc := range tests {
+		if tc.IsHidden {
+			out.HiddenTestCaseCount++
+		}
+	}
+	return out, nil
 }
+
+var errExtendNotLater = apperr.BadRequestCode("EXTEND_NOT_LATER", "Hạn mới phải sau hạn nộp hiện tại.")
+
+var errStartAfterEnd = apperr.BadRequestCode("ERR_INVALID_TIME_RANGE", "start_time phải trước end_time.")
 
 // ============================================================================
 // Chốt điểm hàng loạt
@@ -422,6 +459,8 @@ type AssignmentFinalizeInput struct {
 	GradeType    model.GradeType
 	Rows         []AssignmentFinalizeRow
 	DryRun       bool
+	// ZeroBlocked (chỉ cho 0 điểm): kiểm lại trong khoá sổ điểm; "" = được cho 0 điểm, ngược lại lý do bỏ qua.
+	ZeroBlocked func(submitted bool, activeUntil *time.Time) string
 }
 
 // assignmentGradeTitle: tên điểm của bài trong sổ điểm, cùng quy ước với màn chấm bài của web ("Bài tập: <tên>").
@@ -432,7 +471,7 @@ func assignmentGradeTitle(title string) string { return "Bài tập: " + title }
 // đang chấm/kẹt, đã rời lớp thì bỏ qua. Học viên đã có điểm CHƯA chốt (giảng viên nhập tay) giữ nguyên điểm đó và chỉ được
 // đánh dấu đã chốt (kept_manual). Quyền: đọc quản lý bài (giảng viên / chủ tổ chức) + quyền chấm sổ điểm lớp.
 func (s *AssignmentManageService) FinalizeGrades(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool, req dto.FinalizeAssignmentGradesDTO) (*dto.AssignmentFinalizeResultDTO, error) {
-	a, err := s.authorizeRead(ctx, assignmentID, actorID, isAdmin)
+	a, err := s.authorizeWrite(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
@@ -514,148 +553,4 @@ func finalizeSkipReason(r repository.RosterRow, state, mode string) string {
 		return "not_accepted"
 	}
 	return ""
-}
-
-// gradeInputFor: tên/loại điểm của bài trong sổ điểm.
-func gradeInputFor(a *model.Assignment) AssignmentFinalizeInput {
-	in := AssignmentFinalizeInput{AssignmentID: a.ID, Title: assignmentGradeTitle(a.Title), GradeType: model.GradeAssignment}
-	if a.Type == "project" {
-		in.GradeType = model.GradeProject
-	}
-	return in
-}
-
-var errAssignmentNotOverdue = apperr.ConflictCode("ASSIGNMENT_NOT_OVERDUE", "Chỉ cho 0 điểm khi bài đã quá hạn hoặc đã đóng.")
-
-// ZeroGrades ("Cho 0 điểm", quyết định PO 04/12): ghi điểm 0 CHƯA CHỐT cho học viên đang học chưa nộp của bài đã quá hạn
-// (end_time + ân hạn đã qua) hoặc đã đóng. student_ids rỗng = mọi học viên chưa nộp. Bỏ qua: đã nộp (already_submitted),
-// có gia hạn riêng còn hiệu lực (extension_active), đã có điểm của bài (has_grade). Không báo phụ huynh. Hoàn tác được bằng
-// ClearZeroGrades tới khi điểm được chốt.
-func (s *AssignmentManageService) ZeroGrades(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool, req dto.ZeroGradesDTO) (*dto.ZeroGradesResultDTO, error) {
-	a, err := s.authorizeRead(ctx, assignmentID, actorID, isAdmin)
-	if err != nil {
-		return nil, err
-	}
-	now := s.now()
-	if !a.IsPublished {
-		return nil, errManageNotPublished
-	}
-	overdue := a.EndTime != nil && a.EndTime.Add(time.Duration(max(a.GracePeriodMinutes, 0))*time.Minute).Before(now)
-	closed := a.ClosedAt != nil && !a.ClosedAt.After(now)
-	if !overdue && !closed {
-		return nil, errAssignmentNotOverdue
-	}
-	requested, err := parseStudentIDs(req.StudentIDs)
-	if err != nil {
-		return nil, err
-	}
-	classID, err := s.classOf(ctx, assignmentID)
-	if err != nil {
-		return nil, err
-	}
-	rows, states, err := s.rosterData(ctx, assignmentID, classID, now)
-	if err != nil {
-		return nil, err
-	}
-	idx := map[uuid.UUID]int{}
-	for i, r := range rows {
-		idx[r.StudentID] = i
-	}
-	var skipped []dto.AssignmentFinalizeSkipDTO
-	in := gradeInputFor(a)
-	consider := func(i int, explicit bool) {
-		r := rows[i]
-		switch {
-		case states[i] != RosterNotSubmitted:
-			if explicit {
-				skipped = append(skipped, dto.AssignmentFinalizeSkipDTO{StudentID: r.StudentID, Reason: "already_submitted"})
-			}
-		case r.ExtensionStatus != nil && *r.ExtensionStatus == string(model.ExtensionApproved) && r.ApprovedUntil != nil && r.ApprovedUntil.After(now):
-			skipped = append(skipped, dto.AssignmentFinalizeSkipDTO{StudentID: r.StudentID, Reason: "extension_active"})
-		case r.GradeID != nil:
-			skipped = append(skipped, dto.AssignmentFinalizeSkipDTO{StudentID: r.StudentID, Reason: "has_grade"})
-		default:
-			in.Rows = append(in.Rows, AssignmentFinalizeRow{StudentID: r.StudentID})
-		}
-	}
-	if len(requested) == 0 {
-		for i := range rows {
-			consider(i, false)
-		}
-	} else {
-		for _, id := range requested {
-			i, ok := idx[id]
-			if !ok {
-				return nil, errStudentNotInClass.WithFields(map[string]any{"student_id": id})
-			}
-			consider(i, true)
-		}
-	}
-	res := &dto.ZeroGradesResultDTO{Affected: []uuid.UUID{}}
-	if len(in.Rows) > 0 {
-		if res, err = s.grades.SetAssignmentZeroGrades(ctx, classID, actorID, in); err != nil {
-			return nil, err
-		}
-	}
-	res.Skipped = append(res.Skipped, skipped...)
-	if res.Skipped == nil {
-		res.Skipped = []dto.AssignmentFinalizeSkipDTO{}
-	}
-	return res, nil
-}
-
-// ClearZeroGrades hoàn tác "cho 0 điểm": gỡ điểm 0 chưa chốt của học viên chưa nộp (student_ids rỗng = mọi học viên chưa
-// nộp có điểm 0 chưa chốt). Điểm đã chốt không gỡ (grade_final).
-func (s *AssignmentManageService) ClearZeroGrades(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool, req dto.ZeroGradesDTO) (*dto.ZeroGradesResultDTO, error) {
-	if _, err := s.authorizeRead(ctx, assignmentID, actorID, isAdmin); err != nil {
-		return nil, err
-	}
-	requested, err := parseStudentIDs(req.StudentIDs)
-	if err != nil {
-		return nil, err
-	}
-	classID, err := s.classOf(ctx, assignmentID)
-	if err != nil {
-		return nil, err
-	}
-	rows, states, err := s.rosterData(ctx, assignmentID, classID, s.now())
-	if err != nil {
-		return nil, err
-	}
-	stateOf := map[uuid.UUID]int{}
-	for i, r := range rows {
-		stateOf[r.StudentID] = i
-	}
-	var targets []uuid.UUID
-	var skipped []dto.AssignmentFinalizeSkipDTO
-	if len(requested) == 0 {
-		for i, r := range rows {
-			if states[i] == RosterNotSubmitted && r.GradeID != nil {
-				targets = append(targets, r.StudentID)
-			}
-		}
-	} else {
-		for _, id := range requested {
-			i, ok := stateOf[id]
-			switch {
-			case !ok:
-				skipped = append(skipped, dto.AssignmentFinalizeSkipDTO{StudentID: id, Reason: "not_in_class"})
-			case states[i] != RosterNotSubmitted:
-				skipped = append(skipped, dto.AssignmentFinalizeSkipDTO{StudentID: id, Reason: "already_submitted"})
-			default:
-				targets = append(targets, id)
-			}
-		}
-	}
-	res := &dto.ZeroGradesResultDTO{Affected: []uuid.UUID{}}
-	if len(targets) > 0 {
-		if res, err = s.grades.ClearAssignmentZeroGrades(ctx, classID, actorID, assignmentID, targets); err != nil {
-			return nil, err
-		}
-	}
-	res.Skipped = append(res.Skipped, skipped...)
-	if res.Skipped == nil {
-		res.Skipped = []dto.AssignmentFinalizeSkipDTO{}
-	}
-	return res, nil
 }

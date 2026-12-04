@@ -9,7 +9,9 @@ import (
 )
 
 // SetupAssignmentManageRoutes: quản lý bài tập của giảng viên (xem API_DOCUMENTATION.md, mục "Quản lý bài tập của giảng
-// viên"). Quyền kiểm ở service theo từng bài/lớp (CanManage, chủ tổ chức chỉ đọc, sổ điểm), không theo vai trong token.
+// viên"). Quyền kiểm ở service theo từng bài/lớp, không theo vai trong token: ghi = CanManage / admin / chủ tổ chức của
+// lớp (ORG_OWNER); đọc thêm quản trị tổ chức của lớp; chốt điểm / cho 0 điểm thêm quyền chấm sổ điểm lớp. scope=org của
+// việc cần làm / danh sách kiểm người gọi là chủ của tổ chức đang chọn.
 func SetupAssignmentManageRoutes(api fiber.Router, cfg *config.Config, h *handler.AssignmentManageHandler, rdb *redis.Client) {
 	auth := middleware.AuthMiddleware(cfg, rdb)
 
@@ -23,7 +25,7 @@ func SetupAssignmentManageRoutes(api fiber.Router, cfg *config.Config, h *handle
 	api.Post("/assignments/:id/reminders", auth, h.Remind)
 	api.Post("/assignments/:id/finalize-grades", auth, h.FinalizeGrades)
 	api.Post("/assignments/:id/zero-grades", auth, h.ZeroGrades)
-	api.Delete("/assignments/:id/zero-grades", auth, h.ClearZeroGrades)
+	api.Post("/assignments/:id/zero-grades/undo", auth, h.UndoZeroGrades)
 	api.Post("/assignments/:id/extend", auth, h.Extend)
 	api.Post("/assignments/:id/close", auth, h.Close)
 	api.Post("/assignments/:id/reopen", auth, h.Reopen)

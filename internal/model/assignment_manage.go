@@ -41,7 +41,8 @@ type AssignmentReminder struct {
 
 func (AssignmentReminder) TableName() string { return "assignment_reminders" }
 
-// AssignmentReminderCooldown: cùng một học viên của cùng một bài chỉ được nhắc một lần trong 24 giờ (cửa sổ trượt tính từ lần nhắc trước, quyết định PO 04/12).
+// AssignmentReminderCooldown: cùng một học viên của cùng một bài chỉ được nhắc một lần trong 24 giờ, cửa sổ trượt tính từ
+// lần nhắc trước (quyết định PO 04/12: tối đa 1 lần/ngày; chọn 24 giờ trượt thay ngày lịch để không nhắc 2 lần quanh nửa đêm).
 const AssignmentReminderCooldown = 24 * time.Hour
 
 // AssignmentOverdueParentNotice: dấu "đã báo phụ huynh" cho một (bài, học viên) quá hạn chưa nộp. Khoá chính ghép làm job
@@ -57,3 +58,12 @@ type AssignmentOverdueParentNotice struct {
 }
 
 func (AssignmentOverdueParentNotice) TableName() string { return "assignment_overdue_parent_notices" }
+
+// AssignmentJobMarker: mốc lần đầu một job nền của quản lý bài tập chạy trên DB (vd job báo phụ huynh khi quá hạn chỉ xét
+// bài hết hạn SAU mốc này, để lần triển khai đầu không báo dồn các bài đã quá hạn từ trước).
+type AssignmentJobMarker struct {
+	Name      string    `gorm:"type:varchar(64);primaryKey" json:"name"`
+	StartedAt time.Time `gorm:"type:timestamptz;not null" json:"started_at"`
+}
+
+func (AssignmentJobMarker) TableName() string { return "assignment_job_markers" }

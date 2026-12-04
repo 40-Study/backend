@@ -423,8 +423,9 @@ func RunPostMigrations(db *gorm.DB) error {
 			// báo. DB đã có constraint cũ (AutoMigrate chỉ tạo khi thiếu theo TÊN), nên đồng bộ theo
 			// model.NotificationTypes. Dùng mẫu NOT VALID + VALIDATE của buildCheckConstraintSQL: rollback
 			// về bản backend cũ (không biết 3 giá trị này) vẫn khởi động được dù đã có dòng mang giá trị mới.
+			// Chỉ mở rộng (buildGrowOnlyCheckConstraintSQL): bản backend khác trên DB dùng chung không thu hẹp loại của nhau.
 			name: "sync chk_notifications_notification_type to model.NotificationTypes (friends/groups)",
-			sql: buildCheckConstraintSQL("notifications", "chk_notifications_notification_type",
+			sql: buildGrowOnlyCheckConstraintSQL("notifications", "chk_notifications_notification_type",
 				"notification_type", model.NotificationTypes),
 		},
 		{
@@ -590,6 +591,11 @@ func RunPostMigrations(db *gorm.DB) error {
 	}
 	// Một điểm còn sống mỗi (học viên, cột): unique index sau backfill, xem grade_column_id_backfill.go.
 	if err := ensureGradeStudentColumnUnique(db); err != nil {
+		return err
+	}
+
+	// Index của quản lý bài tập (bài nộp mới nhất, dấu chấm lại), xem assignment_manage_migrations.go.
+	if err := ensureAssignmentManageIndexes(db); err != nil {
 		return err
 	}
 

@@ -371,6 +371,11 @@ func (s *SubmissionService) Submit(ctx context.Context, isAdmin bool, req dto.Cr
 	} else if err := s.repo.Create(ctx, submission); err != nil {
 		return nil, err
 	}
+	if !manager {
+		if err := s.revokeIfClosedMeanwhile(ctx, submission.ID); err != nil {
+			return nil, err
+		}
+	}
 
 	if !judged {
 		return submission, nil
