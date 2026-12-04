@@ -42,7 +42,8 @@ var notificationTypesEmittedByCode = map[string]string{
 	"payment_failed":                               "seed",
 	"point_earned":                                 "seed",
 	"quiz_reminder":                                "seed",
-	"streak":                                       "seed",
+	"streak":                                       "seed, learning_inactivity_reminder.go",
+	model.NotificationTypeChildInactive:            "learning_inactivity_reminder.go",
 }
 
 func TestNotificationCheck_ChapNhanMoiLoaiCodeDangGui_Postgres(t *testing.T) {
