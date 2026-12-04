@@ -783,11 +783,22 @@ func (s *OpenDesignService) runHarnessStudio(ctx context.Context, user string, i
 			request["count"] = input.Count
 		}
 	}
+	// Hộp trống phải là [] chứ không phải null: harness từ chối null cho các danh sách (chế độ không skill không gửi skills).
+	documents, history, skills := input.Documents, input.History, input.Skills
+	if documents == nil {
+		documents = []TeachingDocument{}
+	}
+	if history == nil {
+		history = []DesignMessage{}
+	}
+	if skills == nil {
+		skills = []TeachingSkill{}
+	}
 	payload := map[string]interface{}{
 		"request":          request,
-		"documents":        input.Documents,
-		"history":          input.History,
-		"skills":           input.Skills,
+		"documents":        documents,
+		"history":          history,
+		"skills":           skills,
 		"current_artifact": input.Current,
 	}
 	if token := studioPlatformActor(client.Secret(), teacher, studioCallerIsAdmin(workspace), input.RequestID, time.Now()); token != "" {

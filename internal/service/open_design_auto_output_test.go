@@ -67,7 +67,13 @@ func TestHarnessStudioWithoutSkillSendsAutoRequestAndAcceptsAnyKind(t *testing.T
 	if !ok || res.Artifact == nil || res.Artifact.Kind != "quiz" {
 		t.Fatalf("an artifact of the kind the harness inferred must be accepted: %+v %v", res, ok)
 	}
-	request, _ := f.payloads["studio"]["payload"].(map[string]interface{})["request"].(map[string]interface{})
+	sent, _ := f.payloads["studio"]["payload"].(map[string]interface{})
+	for _, list := range []string{"skills", "history", "documents"} {
+		if items, ok := sent[list].([]interface{}); !ok || len(items) != 0 && list != "documents" {
+			t.Fatalf("%s must be sent as an empty list, not null: %#v", list, sent[list])
+		}
+	}
+	request, _ := sent["request"].(map[string]interface{})
 	if request["output"] != "auto" || request["prompt"] != "tạo trắc nghiệm" {
 		t.Fatalf("free mode request = %+v", request)
 	}
