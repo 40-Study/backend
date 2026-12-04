@@ -110,6 +110,7 @@ func New() (*App, error) {
 	// Buổi live lẻ (không gắn buổi học): mở phòng ở T-15, đóng cứng ở E+15, dọn phòng; tạo live trùng buổi học thì dùng
 	// phòng của buổi học. Xem OneOffLivestreamLifecycleService.
 	services.Livestream.SetClassSessionRooms(liveRooms)
+	startNow := service.NewClassStartNowService(resources.DB, services.Schedule, liveRooms) // "Dạy ngay": POST /classes/:classId/sessions/start-now
 	oneOffLives := service.NewOneOffLivestreamLifecycleService(resources.DB, services.Livestream)
 	if err := resources.Queue.Schedule("one_off_livestream_lifecycle_sweep", asynq_queue.EveryInterval(30*time.Second), func(ctx context.Context, _ []byte) error {
 		return oneOffLives.Sweep(ctx, time.Now())
@@ -360,6 +361,7 @@ func New() (*App, error) {
 	registerPortfolioRoutes(fiberApp, resources)
 	// Plan 261130 phase 01: danh bạ giáo viên nhắn được (GET /teachers/me/contacts) - xem teacher_contacts_routes.go.
 	registerTeacherContactRoutes(fiberApp, resources, repos, notifier)
+	registerClassStartNowRoutes(fiberApp, resources, startNow, permChecker)
 	// Chọn lớp khi mua khoá: GET /courses/:course_id/open-classes công khai - xem open_classes_routes.go.
 	registerOpenClassesRoutes(fiberApp, resources, services)
 	// Tìm bài học/quiz (GET /search/lessons, /search/quizzes) và đánh giá theo giảng viên - xem discovery_routes.go.

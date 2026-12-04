@@ -1,0 +1,227 @@
+package service
+
+// "Dạy ngay" (Postgres thật, LiveKit giả): buổi học thật bắt đầu từ bây giờ, phòng mở ngay, lặp lại không tạo thêm, và quyền
+// giống hệt tạo buổi học.
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"study.com/v1/internal/dto"
+	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
+)
+
+func newStartNowFixture(t *testing.T, now time.Time) (*liveRoomFixture, *ClassStartNowService) {
+	t.Helper()
+	f, rooms := newClassSessionLiveRoomFixture(t)
+	sched := NewScheduleService(repository.NewScheduleRepository(f.db), repository.NewClassRepository(f.db), repository.NewCourseRepository(f.db), nil, nil)
+	svc := NewClassStartNowService(f.db, sched, rooms)
+	svc.now = func() time.Time { return now }
+	return f, svc
+}
+
+func (f *liveRoomFixture) sessionCount() int64 {
+	var n int64
+	f.db.Model(&model.ClassSession{}).Where("class_id = ?", f.classID).Count(&n)
+	return n
+}
+
+func TestStartNow_CreatesRealSessionAndOpensRoom_Postgres(t *testing.T) {
+	now := liveRoomNow.Add(37 * time.Second) // 10:00:37 -> bắt đầu 10:00
+	f, svc := newStartNowFixture(t, now)
+	ctx := context.Background()
+
+	out, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{DurationMinutes: 90, Topic: "Ôn tập giữa kỳ"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.AlreadyRunning || out.ClassID != f.classID || out.Date != "2031-03-04" || out.StartTime != "10:00" || out.EndTime != "11:30" ||
+		out.JoinURL != "/rooms/"+out.RoomName || out.RoomName == "" {
+		t.Fatalf("phản hồi sai: %+v", out)
+	}
+	cs := reloadClassSession(t, f, out.SessionID)
+	if cs.Topic == nil || *cs.Topic != "Ôn tập giữa kỳ" || cs.Status != model.SessionScheduled || cs.LivestreamSession == nil {
+		t.Fatalf("buổi phải có chủ đề và phiên live: %+v", cs)
+	}
+	live := cs.LivestreamSession
+	if live.ID != out.LivestreamID || live.Status != model.LivestreamStatusLive || live.HostID != f.teacher {
+		t.Fatalf("phòng phải live ngay, host là giảng viên của lớp: %+v", live)
+	}
+	notices := roomOpenedNotices(t, f)
+	for _, who := range []uuid.UUID{f.teacher, f.student} {
+		if len(notices[who]) != 1 || *notices[who][0].ReferenceID != live.ID {
+			t.Fatalf("giảng viên và học viên nhận đúng 1 thông báo phòng đã mở: %+v", notices[who])
+		}
+	}
+	if _, err := f.svc.Join(ctx, live.ID, f.student, false, dto.JoinLivestreamDTO{}); err != nil {
+		t.Fatalf("học viên vào phòng: %v", err)
+	}
+	// Buổi nằm trên lịch của giảng viên và của học viên, kèm phòng đang live.
+	sched := svc.schedule
+	for _, who := range []struct {
+		id   uuid.UUID
+		role string
+	}{{f.teacher, "TEACHER"}, {f.student, "STUDENT"}} {
+		tt, err := sched.GetMyTimetableWithSessions(ctx, who.id, who.role, liveRoomNow.AddDate(0, 0, -1), liveRoomNow.AddDate(0, 0, 1), dto.TimetableOrgFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, e := range tt.Entries {
+			if e.SessionID != nil && *e.SessionID == out.SessionID {
+				found = e.LivestreamStatus != nil && *e.LivestreamStatus == "live"
+			}
+		}
+		if !found {
+			t.Fatalf("%s phải thấy buổi vừa mở trên lịch với phòng live", who.role)
+		}
+	}
+	// Mặc định 60 phút khi không gửi thời lượng (lớp khác ngày để khỏi trùng).
+	f2, svc2 := newStartNowFixture(t, now)
+	def, err := svc2.StartNow(ctx, f2.classID, f2.teacher, false, dto.StartClassNowDTO{})
+	if err != nil || def.EndTime != "11:00" {
+		t.Fatalf("mặc định 60 phút: %+v, %v", def, err)
+	}
+}
+
+func TestStartNow_IsIdempotentOnRepeatAndConcurrentClicks_Postgres(t *testing.T) {
+	f, svc := newStartNowFixture(t, liveRoomNow)
+	ctx := context.Background()
+	results := make([]*dto.StartClassNowResponseDTO, 6)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+			if err != nil {
+				t.Errorf("lần bấm %d: %v", i, err)
+				return
+			}
+			results[i] = out
+		}()
+	}
+	wg.Wait()
+	if t.Failed() {
+		return
+	}
+	for _, r := range results {
+		if r.SessionID != results[0].SessionID || r.LivestreamID != results[0].LivestreamID {
+			t.Fatalf("mọi lần bấm phải ra cùng một buổi và một phòng: %+v vs %+v", r, results[0])
+		}
+	}
+	again, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{DurationMinutes: 30})
+	if err != nil || !again.AlreadyRunning || again.SessionID != results[0].SessionID || again.EndTime != "11:00" {
+		t.Fatalf("bấm lại phải trả buổi đang chạy (giữ nguyên giờ cũ): %+v, %v", again, err)
+	}
+	var lives int64
+	f.db.Model(&model.LivestreamSession{}).Where("class_id = ?", f.classID).Count(&lives)
+	if f.sessionCount() != 1 || lives != 1 {
+		t.Fatalf("chỉ một buổi và một phiên live, có %d buổi, %d phiên", f.sessionCount(), lives)
+	}
+	for who, n := range roomOpenedNotices(t, f) {
+		if len(n) != 1 {
+			t.Fatalf("%s nhận %d thông báo, muốn 1", who, len(n))
+		}
+	}
+}
+
+func TestStartNow_OverlapRules_Postgres(t *testing.T) {
+	f, svc := newStartNowFixture(t, liveRoomNow)
+	ctx := context.Background()
+	// Buổi theo lịch đang diễn ra (09:30-10:30): trả buổi đó và mở phòng của nó, không tạo buổi mới.
+	running := classSessionAt(f, 1, "09:30", "10:30", nil)
+	out, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+	if err != nil || out.SessionID != running.ID || !out.AlreadyRunning || out.StartTime != "09:30" || f.sessionCount() != 1 {
+		t.Fatalf("buổi đang diễn ra phải được dùng lại: %+v, %v", out, err)
+	}
+	if got := reloadClassSession(t, f, running.ID); got.LivestreamSession == nil || got.LivestreamSession.Status != model.LivestreamStatusLive {
+		t.Fatalf("phòng của buổi đang diễn ra phải được mở ngay: %+v", got.LivestreamSession)
+	}
+
+	// Buổi SẮP diễn ra trùng khung 60 phút: giữ luật trùng giờ của tạo buổi, không tạo gì.
+	f2, svc2 := newStartNowFixture(t, liveRoomNow)
+	classSessionAt(f2, 1, "10:30", "11:30", nil)
+	if _, err := svc2.StartNow(ctx, f2.classID, f2.teacher, false, dto.StartClassNowDTO{}); !errors.Is(err, ErrSessionOverlap) || f2.sessionCount() != 1 {
+		t.Fatalf("trùng buổi sắp diễn ra phải là ErrSessionOverlap và không tạo buổi, nhận %v (%d buổi)", err, f2.sessionCount())
+	}
+	// Rút ngắn xuống 30 phút thì vừa khít trước buổi sau.
+	if out, err := svc2.StartNow(ctx, f2.classID, f2.teacher, false, dto.StartClassNowDTO{DurationMinutes: 30}); err != nil || out.EndTime != "10:30" {
+		t.Fatalf("30 phút vừa khít trước buổi 10:30: %+v, %v", out, err)
+	}
+	// Buổi đã huỷ không tính là đang diễn ra.
+	f3, svc3 := newStartNowFixture(t, liveRoomNow)
+	cancelled := classSessionAt(f3, 1, "09:30", "10:30", nil)
+	f3.db.Model(&cancelled).Update("status", model.SessionCancelled)
+	if out, err := svc3.StartNow(ctx, f3.classID, f3.teacher, false, dto.StartClassNowDTO{}); err != nil || out.SessionID == cancelled.ID || out.AlreadyRunning {
+		t.Fatalf("buổi đã huỷ không được dùng lại: %+v, %v", out, err)
+	}
+}
+
+func TestStartNow_OnlyClassManagersAndOpenableClasses_Postgres(t *testing.T) {
+	f, svc := newStartNowFixture(t, liveRoomNow)
+	ctx := context.Background()
+	outsider := f.user("Giảng viên lớp khác")
+	for name, who := range map[string]uuid.UUID{"học viên của lớp": f.student, "giảng viên lớp khác": outsider, "người lạ": uuid.New()} {
+		if out, err := svc.StartNow(ctx, f.classID, who, false, dto.StartClassNowDTO{}); err == nil || out != nil {
+			t.Fatalf("%s không được mở phòng: %+v", name, out)
+		}
+	}
+	if f.sessionCount() != 0 {
+		t.Fatalf("bị từ chối thì không được tạo buổi, có %d", f.sessionCount())
+	}
+	for _, minutes := range []int{-5, 10, 29, 241, 1000} {
+		if _, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{DurationMinutes: minutes}); err == nil {
+			t.Fatalf("thời lượng %d phút phải bị từ chối", minutes)
+		}
+	}
+	f.db.Model(&model.Class{}).Where("id = ?", f.classID).Update("status", "draft")
+	if _, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{}); !errors.Is(err, errStartNowClassInactive) {
+		t.Fatalf("lớp chưa hoạt động: %v", err)
+	}
+	f.db.Model(&model.Class{}).Where("id = ?", f.classID).Update("status", "archived")
+	if _, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{}); err == nil {
+		t.Fatal("lớp đã lưu trữ không mở được")
+	}
+	if f.sessionCount() != 0 {
+		t.Fatalf("không buổi nào được tạo, có %d", f.sessionCount())
+	}
+}
+
+func TestStartNow_LiveKitDownKeepsSessionAndRetrySucceeds_Postgres(t *testing.T) {
+	f, svc := newStartNowFixture(t, liveRoomNow)
+	ctx := context.Background()
+	f.lk.createRoomErr = errors.New("livekit unreachable")
+	if _, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{}); !errors.Is(err, errStartNowRoomNotOpen) {
+		t.Fatalf("LiveKit lỗi: muốn ERR_ROOM_NOT_OPEN, nhận %v", err)
+	}
+	if f.sessionCount() != 1 {
+		t.Fatalf("buổi vẫn được giữ để thử lại, có %d", f.sessionCount())
+	}
+	f.lk.createRoomErr = nil
+	out, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+	if err != nil || !out.AlreadyRunning || f.sessionCount() != 1 {
+		t.Fatalf("thử lại phải mở phòng của đúng buổi cũ: %+v, %v (%d buổi)", out, err, f.sessionCount())
+	}
+	if got := reloadClassSession(t, f, out.SessionID); got.LivestreamSession == nil || got.LivestreamSession.Status != model.LivestreamStatusLive {
+		t.Fatalf("phòng phải live sau khi thử lại: %+v", got.LivestreamSession)
+	}
+}
+
+func TestStartNow_NearMidnightClampsOrRefuses_Postgres(t *testing.T) {
+	ctx := context.Background()
+	f, svc := newStartNowFixture(t, time.Date(2031, 3, 4, 23, 40, 10, 0, sessionDayZone))
+	out, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{DurationMinutes: 120})
+	if err != nil || out.StartTime != "23:40" || out.EndTime != "23:59" || out.Date != "2031-03-04" {
+		t.Fatalf("sát nửa đêm phải cắt ở 23:59: %+v, %v", out, err)
+	}
+	f2, svc2 := newStartNowFixture(t, time.Date(2031, 3, 4, 23, 50, 0, 0, sessionDayZone))
+	if _, err := svc2.StartNow(ctx, f2.classID, f2.teacher, false, dto.StartClassNowDTO{}); !errors.Is(err, errStartNowTooLate) || f2.sessionCount() != 0 {
+		t.Fatalf("còn dưới 15 phút trong ngày phải bị từ chối và không tạo buổi: %v (%d buổi)", err, f2.sessionCount())
+	}
+}
