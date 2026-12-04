@@ -40,6 +40,11 @@ type RateLimitConfig struct {
 	OnLimited func(c *fiber.Ctx, retryAfterSeconds int) error
 }
 
+// rateLimitIncr: KEYS[1]=bộ đếm, ARGV[1]=cửa sổ (ms). INCR, đặt PEXPIRE khi bộ đếm chưa có hạn; trả giá trị sau INCR.
+var rateLimitIncr = redis.NewScript(`local n = redis.call('INCR', KEYS[1])
+if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
+return n`)
+
 // RateLimiter creates a rate limiting middleware using Redis
 func RateLimiter(rdb *redis.Client, config RateLimitConfig) fiber.Handler {
 	// Set defaults
@@ -71,8 +76,10 @@ func RateLimiter(rdb *redis.Client, config RateLimitConfig) fiber.Handler {
 		ctx := c.Context()
 		key := fmt.Sprintf("%s:%s", config.KeyPrefix, config.KeyGenerator(c))
 
-		// Increment counter
-		count, err := rdb.Incr(ctx, key).Result()
+		// Tăng bộ đếm + đặt hạn trong MỘT bước (Lua): trước đây INCR rồi mới EXPIRE ở lệnh riêng, tiến trình dừng giữa hai
+		// lệnh (hoặc EXPIRE lỗi) để lại bộ đếm không bao giờ hết hạn -> khoá vĩnh viễn. Bộ đếm cũ còn thiếu TTL cũng được
+		// đặt hạn lại ở lượt kế tiếp.
+		count, err := rateLimitIncr.Run(ctx, rdb, []string{key}, config.Window.Milliseconds()).Int64()
 		if err != nil {
 			// M-02 (audit 260909): trước đây fail-open (cho qua khi Redis lỗi) — Redis down
 			// đồng nghĩa brute-force login/OTP không còn giới hạn. Mọi route dùng RateLimiter()
@@ -80,13 +87,9 @@ func RateLimiter(rdb *redis.Client, config RateLimitConfig) fiber.Handler {
 			// reset-password/select-role/refresh-token) và giới hạn theo user của cuộc thi
 			// (join/start/submit, router/contest_routes.go) — Redis down thì các route này tạm 503.
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+				"code":  "ERR_SERVICE_UNAVAILABLE",
 				"error": "Rate limiting service unavailable, please try again later",
 			})
-		}
-
-		// Set expiry on first request
-		if count == 1 {
-			rdb.Expire(ctx, key, config.Window)
 		}
 
 		// Get TTL for Retry-After header

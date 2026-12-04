@@ -95,6 +95,10 @@ var auditRoutes = []auditRoute{
 	{"POST", "/api/organizations/", model.AuditActionOrganizationCreate, "organization", ""},
 	{"PUT", "/api/organizations/:id", model.AuditActionOrganizationUpdate, "organization", "id"},
 	{"DELETE", "/api/organizations/:id", model.AuditActionOrganizationDelete, "organization", "id"},
+	// GD0 B0d: chuyển quyền sở hữu. Từ chối (người nhận) đi chung DELETE với huỷ: handler đặt action (SetAuditAction).
+	{"POST", "/api/organizations/:id/ownership-transfer", model.AuditActionOrganizationOwnershipTransferRequest, "organization", "id"},
+	{"POST", "/api/organizations/:id/ownership-transfer/accept", model.AuditActionOrganizationOwnershipTransferAccept, "organization", "id"},
+	{"DELETE", "/api/organizations/:id/ownership-transfer", model.AuditActionOrganizationOwnershipTransferCancel, "organization", "id"},
 	{"POST", "/api/categories/", model.AuditActionCategoryCreate, "category", ""},
 	{"PUT", "/api/categories/:id", model.AuditActionCategoryUpdate, "category", "id"},
 	{"DELETE", "/api/categories/:id", model.AuditActionCategoryDelete, "category", "id"},
@@ -127,7 +131,11 @@ var auditRoutes = []auditRoute{
 
 // auditRoutesNotInTable: action do HANDLER đặt (SetAuditAction), cùng route với một dòng bảng.
 // user.unlock đi chung PUT /users/:id/status; được handler test phủ (TestUserAdminHandler_UnlockSetsAuditAction).
-var auditActionsSetByHandler = map[string]bool{model.AuditActionUserUnlock: true}
+// organization.ownership_transfer_decline đi chung DELETE /organizations/:id/ownership-transfer; được handler test phủ.
+var auditActionsSetByHandler = map[string]bool{
+	model.AuditActionUserUnlock:                           true,
+	model.AuditActionOrganizationOwnershipTransferDecline: true,
+}
 
 const stubStatusHeader = "X-Audit-Stub-Status"
 
@@ -179,6 +187,7 @@ func newAuditEnv(t *testing.T) *auditEnv {
 	SetupAdminBroadcastRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupReportModerationRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupPlatformFeeRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
+	SetupOrgOwnershipRoutes(app.Group("/api"), cfg, nil, rdb, rec)
 
 	stub := func(c *fiber.Ctx) error {
 		status, err := strconv.Atoi(c.Get(stubStatusHeader))

@@ -130,7 +130,18 @@ func (r *OrganizationRepository) DeleteOrganization(ctx context.Context, id uuid
 	}
 	// Xoá mềm: FK CASCADE không chạy nên phải gỡ vai trò của mọi thành viên trong CÙNG transaction, nếu không họ giữ
 	// vai trò active trỏ vào tổ chức đã mất (QA3-02).
+	// Thứ tự khoá (GD0 B0d): dòng chủ tổ chức (lockOrgOwnerRows, sắp theo id) rồi dòng tổ chức, TRƯỚC lệnh cập nhật hàng loạt
+	// — cùng thứ tự với chuyển quyền sở hữu (TransferOrgOwnership: users -> chủ tổ chức -> tổ chức) và thu hồi chủ, nên hai
+	// transaction không giữ khoá chéo nhau (deadlock). Lệnh UPDATE hàng loạt khoá các dòng còn lại sau khi đã giữ hai khoá
+	// này.
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockOrgOwnerRows(tx, []uuid.UUID{id}); err != nil {
+			return err
+		}
+		var locked []uuid.UUID
+		if err := tx.Raw(`SELECT id FROM organizations WHERE id = ? FOR UPDATE`, id).Scan(&locked).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("organization_id = ?", id).Delete(&model.UserOrganizationRole{}).Error; err != nil {
 			return err
 		}
