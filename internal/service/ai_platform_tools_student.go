@@ -109,6 +109,7 @@ func aiEvaluationRows(list *dto.SessionEvaluationListResponseDTO, since time.Tim
 			"duration_minutes": it.DurationSeconds / 60, "active_minutes": it.ActiveSeconds / 60,
 			"headline": aiClip(it.Headline, 200), "summary": aiClip(it.Summary, 500),
 		}
+		row["evaluation_id"] = it.ID // id phiếu: thẻ add_evaluation_note của phụ huynh nhận đúng id này
 		if !hidden {
 			row["overall_score"], row["performance_band"], row["risk_level"] = it.OverallScore, it.PerformanceBand, it.RiskLevel
 			for key, score := range map[string]*int{"focus_score": it.FocusScore, "engagement_score": it.EngagementScore, "comprehension_score": it.ComprehensionScore} {

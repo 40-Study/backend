@@ -44,12 +44,15 @@ type AIChatAttachment struct {
 // AIChatAction: thẻ hành động AI đề xuất, đã được backend kiểm đích hợp lệ. Backend không tự thực hiện: open_* chỉ điều
 // hướng tới Href; message_* chỉ gửi Text tới RecipientUserID qua API nhắn tin sẵn có sau khi người dùng bấm xác nhận.
 type AIChatAction struct {
-	Kind            string `json:"kind"` // message_teacher | message_child | open_course | open_lesson
+	Kind            string `json:"kind"` // message_teacher | message_child | message_parent | open_course | create_class_session | ...
 	TargetID        string `json:"target_id"`
 	Label           string `json:"label"`
 	Href            string `json:"href,omitempty"`
 	Text            string `json:"text,omitempty"`
 	RecipientUserID string `json:"recipient_user_id,omitempty"`
+	// Payload: dữ liệu ĐÃ CHUẨN HOÁ để web gửi nguyên vào API sẵn có sau khi người dùng xác nhận (vd lịch buổi học:
+	// class_id, date, start_time, end_time). Backend dựng lại từ đề xuất của AI sau khi kiểm quyền; không bao giờ là bản sao thô.
+	Payload map[string]interface{} `json:"payload,omitempty"`
 }
 
 type AIChatResponse struct {
