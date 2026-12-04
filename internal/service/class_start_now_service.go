@@ -214,7 +214,7 @@ func (s *ClassStartNowService) overlapError(ctx context.Context, classID, actorI
 	// Chỉ nêu tên lớp khác với người xem được lớp đó; còn lại nói "một lớp khác" để không lộ tên lớp.
 	where := "một lớp khác"
 	if s.schedule.requireClassRead(ctx, actorID, isAdmin, c.ClassID) == nil {
-		where = "lớp " + c.ClassName
+		where = aiClassLabel(c.ClassName)
 	}
 	return startNowOverlap{apperr.ConflictCode(startNowTeacherOverlapCode,
 		fmt.Sprintf("Giảng viên của lớp đang có buổi dạy %s lúc %s nên chưa mở được buổi dạy ngay từ %s đến %s.", where, slot, start, end))}
