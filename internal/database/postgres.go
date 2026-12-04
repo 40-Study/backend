@@ -68,6 +68,11 @@ func Migrate(db *gorm.DB) error {
 	if err := migrateOrderBuyerBeneficiaryColumns(db); err != nil {
 		return err
 	}
+	// absence_requests: người gửi đơn (học sinh tự xin phép), parent_user_id nullable; trước AutoMigrate, xem
+	// absence_request_requester_migration.go.
+	if err := migrateAbsenceRequestRequesterColumns(db); err != nil {
+		return err
+	}
 
 	if err := db.AutoMigrate(
 		// ===== 1. Base Tables (độc lập) =====

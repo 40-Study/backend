@@ -27,6 +27,9 @@ const (
 	NotificationTypeAbsenceRequestCreated  = "absence_request_created"
 	NotificationTypeAbsenceRequestApproved = "absence_request_approved"
 	NotificationTypeAbsenceRequestRejected = "absence_request_rejected"
+	// Học sinh tự xin phép vắng: phụ huynh đang liên kết chỉ nhận thông báo (không duyệt), giảng viên lớp duyệt.
+	// Kết quả duyệt/từ chối gửi cả học sinh và phụ huynh bằng absence_request_approved/_rejected.
+	NotificationTypeChildAbsenceRequested = "child_absence_requested"
 )
 
 // Lane BE-TRACK (contract C1): phụ huynh nhận khi con vắng/đi muộn một buổi học hoặc nhận huy hiệu. Dữ liệu kèm
@@ -78,6 +81,7 @@ var NotificationTypes = []string{
 	NotificationTypeChildSessionEvaluated, NotificationTypeSessionEvaluated,
 	NotificationTypeNewMessage,
 	NotificationTypeTeacherLeaveApproved, NotificationTypeTeacherLeaveRejected, NotificationTypeSubstituteAssigned,
+	NotificationTypeChildAbsenceRequested,
 }
 
 type Notification struct {
@@ -86,7 +90,7 @@ type Notification struct {
 	UserID           uuid.UUID  `gorm:"type:uuid;not null;index" json:"user_id"`
 	Title            string     `gorm:"type:varchar(255);not null" json:"title"`
 	Content          string     `gorm:"type:text;not null" json:"content"`
-	NotificationType string     `gorm:"type:varchar(30);not null;check:notification_type IN ('course_update', 'new_lesson', 'quiz_reminder', 'certificate_earned', 'payment_success', 'payment_failed', 'promotion', 'system', 'achievement', 'streak', 'point_earned', 'friend_request', 'friend_accepted', 'group_added', 'lesson_reminder', 'event_reminder', 'parent_invitation_sent', 'parent_invitation_accepted', 'parent_invitation_rejected', 'absence_request_created', 'absence_request_approved', 'absence_request_rejected', 'child_absent', 'child_late', 'child_achievement', 'live_room_opened', 'child_session_evaluated', 'session_evaluated', 'new_message', 'teacher_leave_approved', 'teacher_leave_rejected', 'substitute_assigned')" json:"notification_type"`
+	NotificationType string     `gorm:"type:varchar(30);not null;check:notification_type IN ('course_update', 'new_lesson', 'quiz_reminder', 'certificate_earned', 'payment_success', 'payment_failed', 'promotion', 'system', 'achievement', 'streak', 'point_earned', 'friend_request', 'friend_accepted', 'group_added', 'lesson_reminder', 'event_reminder', 'parent_invitation_sent', 'parent_invitation_accepted', 'parent_invitation_rejected', 'absence_request_created', 'absence_request_approved', 'absence_request_rejected', 'child_absent', 'child_late', 'child_achievement', 'live_room_opened', 'child_session_evaluated', 'session_evaluated', 'new_message', 'teacher_leave_approved', 'teacher_leave_rejected', 'substitute_assigned', 'child_absence_requested')" json:"notification_type"`
 	ReferenceType    *string    `gorm:"type:varchar(30)" json:"reference_type,omitempty"`
 	ReferenceID      *uuid.UUID `gorm:"type:uuid;index" json:"reference_id,omitempty"`
 	IsRead           bool       `gorm:"default:false;index" json:"is_read"`

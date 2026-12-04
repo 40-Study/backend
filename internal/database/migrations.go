@@ -512,6 +512,11 @@ func RunPostMigrations(db *gorm.DB) error {
 	if err := ensureOrderBeneficiaryCheck(db); err != nil {
 		return err
 	}
+	// Người gửi đơn xin phép vắng còn thiếu (dòng cũ / dòng backend bản cũ ghi) + CHECK có người gửi, xem
+	// absence_request_requester_migration.go.
+	if err := runAbsenceRequestRequesterBackfill(db); err != nil {
+		return err
+	}
 
 	// Đổi user_name cũ của tài khoản Google đang trùng prefix email (issue #105), xem google_user_name_backfill.go.
 	if err := runGoogleUserNameBackfill(db); err != nil {

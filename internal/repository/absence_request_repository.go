@@ -28,7 +28,7 @@ func (r *AbsenceRequestRepository) Create(ctx context.Context, req *model.Absenc
 // hiện được "Buổi N" và tên lớp (cùng lý do GetStudentAttendanceHistory).
 func withDetails(db *gorm.DB) *gorm.DB {
 	unscoped := func(db *gorm.DB) *gorm.DB { return db.Unscoped() }
-	return db.Preload("Parent", unscoped).Preload("Student", unscoped).
+	return db.Preload("Parent", unscoped).Preload("Requester", unscoped).Preload("Student", unscoped).
 		Preload("Session", unscoped).Preload("Session.Class", unscoped)
 }
 
@@ -93,16 +93,54 @@ func (r *AbsenceRequestRepository) TransitionFromPending(ctx context.Context, id
 	return res.RowsAffected == 1, res.Error
 }
 
-// UpsertExcusedAttendance ghi điểm danh "có phép" cho con ở buổi: chưa có dòng thì tạo, có rồi (giảng viên đã điểm danh
-// trước) thì đổi trạng thái. Ghi chú cũ của giảng viên được giữ; chỉ điền khi còn trống.
-func (r *AbsenceRequestRepository) UpsertExcusedAttendance(ctx context.Context, sessionID, studentID, verifiedBy uuid.UUID, note string) error {
-	return r.db.WithContext(ctx).Exec(`
+// UpsertExcusedAttendance ghi điểm danh "có phép" cho học sinh ở buổi: chưa có dòng thì tạo; đã có dòng "absent" (giảng
+// viên điểm danh vắng trước) thì đổi thành "excused". Dòng present/late (học sinh vẫn đến) hoặc đã excused thì GIỮ NGUYÊN:
+// duyệt đơn không được xoá dấu vết có mặt. Ghi chú cũ của giảng viên được giữ; chỉ điền khi còn trống. Trả true khi
+// điểm danh thực sự được tạo/đổi.
+func (r *AbsenceRequestRepository) UpsertExcusedAttendance(ctx context.Context, sessionID, studentID, verifiedBy uuid.UUID, note string) (bool, error) {
+	res := r.db.WithContext(ctx).Exec(`
 INSERT INTO session_attendances (id, session_id, student_id, status, verified_by, note, late_minutes, early_leave_minutes, created_at, updated_at)
 VALUES (gen_random_uuid(), ?, ?, ?, ?, ?, 0, 0, now(), now())
 ON CONFLICT (session_id, student_id) DO UPDATE
 SET status = EXCLUDED.status, verified_by = EXCLUDED.verified_by,
-    note = COALESCE(NULLIF(session_attendances.note, ''), EXCLUDED.note), updated_at = now()`,
-		sessionID, studentID, string(model.AttendanceExcused), verifiedBy, note).Error
+    note = COALESCE(NULLIF(session_attendances.note, ''), EXCLUDED.note), updated_at = now()
+WHERE session_attendances.status = ?`,
+		sessionID, studentID, string(model.AttendanceExcused), verifiedBy, note, string(model.AttendanceAbsent))
+	return res.RowsAffected > 0, res.Error
+}
+
+// absenceMarkSQL: buổi cs.id là "vắng" của học sinh (tham số thứ nhất và thứ hai đều là student id): điểm danh absent/
+// excused HOẶC có đơn pending/approved. Mỗi buổi chỉ là một dòng class_sessions nên đếm một lần dù có cả hai dấu hiệu.
+const absenceMarkSQL = `(EXISTS (SELECT 1 FROM session_attendances sa WHERE sa.session_id = cs.id AND sa.student_id = ?
+		AND sa.status IN ('absent', 'excused'))
+	OR EXISTS (SELECT 1 FROM absence_requests ar WHERE ar.session_id = cs.id AND ar.student_user_id = ?
+		AND ar.status IN ('pending', 'approved')))`
+
+// ClassSessionAbsence — một buổi chưa huỷ của lớp, theo thứ tự diễn ra, kèm cờ vắng của học sinh.
+type ClassSessionAbsence struct {
+	ID     uuid.UUID
+	Absent bool
+}
+
+// ClassSessionAbsences: mọi buổi chưa huỷ, chưa xoá của lớp, xếp theo ngày + giờ bắt đầu (rồi số buổi, id cho ổn định),
+// kèm cờ vắng của học sinh.
+func (r *AbsenceRequestRepository) ClassSessionAbsences(ctx context.Context, classID, studentID uuid.UUID) ([]ClassSessionAbsence, error) {
+	var rows []ClassSessionAbsence
+	err := r.db.WithContext(ctx).Raw(`SELECT cs.id, `+absenceMarkSQL+` AS absent
+FROM class_sessions cs
+WHERE cs.class_id = ? AND cs.deleted_at IS NULL AND cs.status <> 'cancelled'
+ORDER BY cs.date, cs.start_time, cs.session_number, cs.id`, studentID, studentID, classID).Scan(&rows).Error
+	return rows, err
+}
+
+// CountAbsencesInRange: số buổi vắng của học sinh (mọi lớp) có ngày trong [from, to), tính luôn buổi includeSessionID
+// (buổi đang xin) dù chưa có dấu hiệu vắng. Buổi đã huỷ/xoá không tính. from/to dạng YYYY-MM-DD.
+func (r *AbsenceRequestRepository) CountAbsencesInRange(ctx context.Context, studentID uuid.UUID, from, to string, includeSessionID uuid.UUID) (int, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Raw(`SELECT count(*) FROM class_sessions cs
+WHERE cs.deleted_at IS NULL AND cs.status <> 'cancelled' AND cs.date >= ? AND cs.date < ?
+  AND (cs.id = ? OR `+absenceMarkSQL+`)`, from, to, includeSessionID, studentID, studentID).Scan(&n).Error
+	return int(n), err
 }
 
 // SessionStatusForShare đọc trạng thái buổi và giữ khoá FOR SHARE tới hết transaction của r.db (gọi trong transaction).
