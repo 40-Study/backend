@@ -31,7 +31,7 @@ func (s *AIPlatformToolService) validatePlannedAction(ctx context.Context, actor
 		return s.validateEvaluationNote(ctx, actor, target, args, text)
 	case aiActionOpenTuition:
 		return s.validateOpenTuition(ctx, actor, target)
-	case aiActionMessageParent, aiActionCreateSession, aiActionRescheduleSession, aiActionCancelSession, aiActionExtendDeadline, aiActionCreateLeave:
+	case aiActionMessageParent, aiActionCreateSession, aiActionRescheduleSession, aiActionCancelSession, aiActionStartNow, aiActionExtendDeadline, aiActionCreateLeave:
 	default:
 		return dto.AIChatAction{}, false
 	}

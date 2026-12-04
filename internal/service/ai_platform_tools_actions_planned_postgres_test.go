@@ -324,3 +324,32 @@ func TestAITools_Manage_MyContactsDisambiguatesSameNameChildrenByClass(t *testin
 		t.Fatalf("lọc theo lớp 9B chỉ còn phụ huynh của bạn ở lớp 9B: %s", aiToolJSON(onlyB))
 	}
 }
+
+func TestAIActions_StartClassNow_OnlyManagersOfActiveClasses(t *testing.T) {
+	w := newAIToolWorld(t)
+	class := w.class("Lớp Văn 8B", "active", nil)
+	outsider := w.user("t2", "TEACHER")
+	start := func(actor model.User, role string, payload map[string]interface{}) []dto.AIChatAction {
+		return w.cards(actor, role, "start_class_now", class.ID.String(), "", payload)
+	}
+	got := start(w.teacher, "TEACHER", map[string]interface{}{"duration_minutes": float64(45), "topic": "Ôn tập"})
+	w.wantCards(1, got, "giảng viên của lớp")
+	if got[0].Label != "Dạy ngay lớp Lớp Văn 8B (45 phút)" || got[0].TargetID != class.ID.String() || got[0].Payload["class_id"] != class.ID.String() ||
+		got[0].Payload["duration_minutes"] != 45 || got[0].Payload["topic"] != "Ôn tập" {
+		t.Fatalf("thẻ Dạy ngay sai: %s", aiToolJSON(got))
+	}
+	if def := start(w.teacher, "TEACHER", nil); len(def) != 1 || def[0].Payload["duration_minutes"] != 60 || def[0].Label != "Dạy ngay lớp Lớp Văn 8B (60 phút)" {
+		t.Fatalf("mặc định 60 phút: %s", aiToolJSON(def))
+	}
+	w.wantCards(0, start(outsider, "TEACHER", nil), "giảng viên lớp khác")
+	w.wantCards(0, start(w.child, "STUDENT", nil), "học sinh")
+	w.wantCards(0, start(w.parent, "PARENT", nil), "phụ huynh")
+	for _, minutes := range []interface{}{float64(10), float64(29), float64(241), float64(1000), float64(-5), "một tiếng"} // JSON số là float64 {
+		w.wantCards(0, start(w.teacher, "TEACHER", map[string]interface{}{"duration_minutes": minutes}), "thời lượng không hợp lệ")
+	}
+	w.wantCards(0, w.cards(w.teacher, "TEACHER", "start_class_now", uuid.NewString(), "", nil), "lớp không tồn tại")
+	w.must(w.db.Model(&class).Update("status", "draft").Error)
+	w.wantCards(0, start(w.teacher, "TEACHER", nil), "lớp chưa hoạt động")
+	w.must(w.db.Model(&class).Update("status", "archived").Error)
+	w.wantCards(0, start(w.teacher, "TEACHER", nil), "lớp đã lưu trữ")
+}

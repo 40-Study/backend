@@ -17,6 +17,10 @@ const (
 	aiActionCreateSession     = "create_class_session"
 	aiActionRescheduleSession = "reschedule_class_session"
 	aiActionCancelSession     = "cancel_class_session"
+	aiActionStartNow          = "start_class_now"
+	aiStartNowDefaultMinutes  = 60
+	aiStartNowMinMinutes      = 30
+	aiStartNowMaxMinutes      = 240
 	aiSessionTopicMax         = 200
 	aiSessionReasonMax        = 500
 )
@@ -25,8 +29,11 @@ func (s *AIPlatformToolService) validateScheduleAction(ctx context.Context, acto
 	if s.d.Schedule == nil {
 		return dto.AIChatAction{}, false
 	}
-	if kind == aiActionCreateSession {
+	switch kind {
+	case aiActionCreateSession:
 		return s.validateCreateSession(ctx, actor, target, args)
+	case aiActionStartNow:
+		return s.validateStartNow(ctx, actor, target, args)
 	}
 	sess, err := s.d.Schedule.sessionClass(ctx, target)
 	if err != nil || s.d.Schedule.requireClassWrite(ctx, actor.UserID, false, sess.ClassID) != nil {
@@ -80,4 +87,32 @@ func (s *AIPlatformToolService) className(ctx context.Context, classID uuid.UUID
 		return aiClip(info.ClassName, 120)
 	}
 	return ""
+}
+
+// start_class_now ("Dạy ngay"): quyền ghi lớp như tạo buổi, lớp đang hoạt động (điều kiện job mở phòng) và đối tác chưa hết hạn phí sàn.
+// Web xác nhận rồi gọi POST /classes/:classId/sessions/start-now {duration_minutes, topic?} và chuyển tới join_url của phản hồi.
+// Thời lượng ngoài 30..240 phút thì bỏ thẻ (cùng khoảng với API). Buổi trùng giờ vẫn do API quyết định lúc xác nhận.
+func (s *AIPlatformToolService) validateStartNow(ctx context.Context, actor AIActor, classID uuid.UUID, args aiToolArgs) (dto.AIChatAction, bool) {
+	minutes := aiStartNowDefaultMinutes
+	if args.str("duration_minutes") != "" {
+		minutes = args.intIn("duration_minutes", -1, -1, 1<<20)
+	}
+	if minutes < aiStartNowMinMinutes || minutes > aiStartNowMaxMinutes || s.d.DB == nil {
+		return dto.AIChatAction{}, false
+	}
+	if s.d.Schedule.requireClassWrite(ctx, actor.UserID, false, classID) != nil || classPartnerLocked(ctx, classID) {
+		return dto.AIChatAction{}, false
+	}
+	var status string
+	if err := s.d.DB.WithContext(ctx).Raw(`SELECT status FROM classes WHERE id = ? AND deleted_at IS NULL`, classID).Scan(&status).Error; err != nil || status != "active" {
+		return dto.AIChatAction{}, false
+	}
+	payload := map[string]interface{}{"class_id": classID.String(), "duration_minutes": minutes}
+	if topic := aiClip(args.str("topic"), aiSessionTopicMax); topic != "" {
+		payload["topic"] = topic
+	} else if title := aiClip(args.str("title"), aiSessionTopicMax); title != "" {
+		payload["topic"] = title
+	}
+	return dto.AIChatAction{Kind: aiActionStartNow, TargetID: classID.String(), Href: "/teacher/classes/" + classID.String(), Payload: payload,
+		Label: "Dạy ngay lớp " + s.className(ctx, classID) + " (" + strconv.Itoa(minutes) + " phút)"}, true
 }

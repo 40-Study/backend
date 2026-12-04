@@ -66,7 +66,7 @@ func TestValidateActions_NewKindsWithoutServicesAreDropped(t *testing.T) {
 	s := NewAIPlatformToolService(AIPlatformToolDeps{})
 	id := uuid.NewString()
 	var items []interface{}
-	for _, kind := range []string{"message_parent", "create_class_session", "reschedule_class_session", "cancel_class_session",
+	for _, kind := range []string{"message_parent", "create_class_session", "reschedule_class_session", "cancel_class_session", "start_class_now",
 		"extend_assignment_deadline", "create_leave_request", "add_evaluation_note", "open_tuition", "nope"} {
 		items = append(items, map[string]interface{}{"kind": kind, "target_id": id, "text": "x", "payload": map[string]interface{}{
 			"start_at": "2099-01-01T10:00:00+07:00", "end_at": "2099-01-01T11:00:00+07:00", "due_at": "2099-01-02T10:00:00+07:00", "reason": "r", "child_id": id}})
