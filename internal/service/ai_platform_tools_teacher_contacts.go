@@ -82,6 +82,7 @@ func (s *AIPlatformToolService) toolMyContacts(ctx context.Context, actor AIActo
 			}
 			row["children"] = children
 		}
+		row["classes"] = classes // gán sau vòng con: append ở trên đã đổi slice, bản gán lúc dựng dòng chỉ thấy lớp của chính họ
 		rows = append(rows, row)
 	}
 	return map[string]interface{}{"contacts": rows, "total": res.Total, "truncated": res.Total > len(rows)}, nil
