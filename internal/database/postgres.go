@@ -301,6 +301,10 @@ func Migrate(db *gorm.DB) error {
 		&model.StudentAlertThreshold{},
 		&model.StudentAlert{},
 		&model.LearningInactivityNotice{},
+
+		// ===== 33. Chi nhánh / phòng của tổ chức (GD1 B1d, không FK) =====
+		&model.OrgBranch{},
+		&model.OrgRoom{},
 	); err != nil {
 		return err
 	}
@@ -314,7 +318,11 @@ func Migrate(db *gorm.DB) error {
 		return err
 	}
 	// Index nhật ký theo tổ chức: CREATE INDEX CONCURRENTLY, ngoài giao dịch (GD0 B0c).
-	return ensureAuditLogOrgIndex(db)
+	if err := ensureAuditLogOrgIndex(db); err != nil {
+		return err
+	}
+	// Tên chi nhánh/phòng duy nhất (partial, bỏ dòng xoá mềm), xem org_branch_migration.go (GD1 B1d).
+	return ensureOrgBranchIndexes(db)
 }
 
 func Close(db *gorm.DB) error {

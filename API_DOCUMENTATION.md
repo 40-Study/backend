@@ -260,6 +260,8 @@ vẫn bị khoá toàn bộ như trước. Middleware `PlatformFeeLock` (theo t�
 | Lịch, buổi học, điểm danh, đơn vắng của học viên (`/api/classes/:id/schedules`, `/sessions`, `/attendances`, absence requests) | `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` \| `ORG_SCHEDULE_MANAGE` | `ORG_CLASSES_MANAGE` \| `ORG_SCHEDULE_MANAGE` |
 | Bài tập: xem bài/đáp án/bài nộp để chấm, thống kê, danh sách học viên của bài, `scope=org` | `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` \| `ORG_ASSIGNMENTS_MANAGE` | `ORG_ASSIGNMENTS_MANAGE` (sửa/xoá/công bố, test case, nhắc, gia hạn, đóng, nhân bản, chốt điểm, cho/gỡ điểm 0: sổ điểm lớp nhận `ORG_CLASSES_MANAGE` \| `ORG_ASSIGNMENTS_MANAGE` cho riêng các thao tác này) |
 | Duyệt đơn nghỉ giảng viên (`/api/leave-requests...`) | `ORG_LEAVE_APPROVE` | `ORG_LEAVE_APPROVE` |
+| Chi nhánh / phòng học (`/api/organizations/:organization_id/branches`, `/rooms`, GD1 B1d §3d) | `ORG_BRANCHES_MANAGE` \| `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` \| `ORG_SCHEDULE_MANAGE` | `ORG_BRANCHES_MANAGE` |
+| Lịch tổng (`GET /api/organizations/:organization_id/schedule`, §3d) | `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` \| `ORG_SCHEDULE_MANAGE` | - |
 | Học viên / cảnh báo (`/api/teachers/me/student-insights...`, `/api/teachers/me/student-alerts...`, ngưỡng cảnh báo) | `TRACKING_VIEW_ORG_STUDENTS` \| `ORG_STUDENTS_VIEW` \| `ORG_STUDENT_ALERTS_MANAGE` | `ORG_STUDENT_ALERTS_MANAGE` (bỏ qua cảnh báo, tính lại, sửa/xoá ngưỡng lớp và học viên; `PUT` ngưỡng mặc định của mình: vai `TEACHER`, quản lý lớp trực tiếp, hoặc `ORG_STUDENT_ALERTS_MANAGE`) |
 
 - Chủ tổ chức (`ORG_OWNER`, luôn đủ 30 quyền) và vai có sẵn từ trước mang `ORG_MEMBERS_MANAGE` (đã được cấp quyền tương thích
@@ -320,6 +322,11 @@ vẫn bị khoá toàn bộ như trước. Middleware `PlatformFeeLock` (theo t�
 | GET | `/api/organizations/:organization_id/roles/:role_id/users` | GetUsersWithOrgRole | Lấy users với role |
 | GET | `/api/organizations/:organization_id/audit-logs` | AuditLogHandler.List | Nhật ký hoạt động của tổ chức (`ORG_AUDIT_VIEW`) |
 | GET | `/api/organizations/:organization_id/audit-logs/actions` | AuditLogHandler.Actions | Mã hành động lọc được của nhật ký tổ chức |
+| GET/POST | `/api/organizations/:organization_id/branches` | OrgBranchHandler | Chi nhánh của tổ chức (§3d) |
+| GET/PUT/DELETE | `/api/organizations/:organization_id/branches/:branch_id` | OrgBranchHandler | Một chi nhánh (§3d) |
+| GET/POST | `/api/organizations/:organization_id/rooms` | OrgBranchHandler | Phòng học của tổ chức (§3d) |
+| GET/PUT/DELETE | `/api/organizations/:organization_id/rooms/:room_id` | OrgBranchHandler | Một phòng (§3d) |
+| GET | `/api/organizations/:organization_id/schedule` | OrgBranchHandler.Schedule | Lịch tổng + cờ trùng giảng viên/phòng (§3d) |
 
 #### 3a. Nhật ký hoạt động tổ chức (GD0 B0c, 04/12/2026)
 
@@ -475,6 +482,79 @@ lần sai).
   `target_user_id`, `target_user_name`, `keep_as` (lần sai: `result`, `target_user_id`). Không ghi OTP hay mật khẩu.
 - **Xoá tài khoản** (`DELETE /api/auth/me`) khi là chủ duy nhất của một tổ chức còn hoạt động vẫn `409 LAST_ORG_OWNER` (GD0
   B0a); chuyển quyền trước rồi xoá. **Xoá tổ chức** (kể cả `hard_delete=true`) vẫn chỉ quản trị hệ thống.
+
+#### 3d. Chi nhánh, phòng học, lịch tổng của tổ chức (GD1 B1d, 05/12/2026)
+
+**Bảng mới** (AutoMigrate, chạy lại không lỗi, không FK): `org_branches (id, organization_id, name, address, status, created_at,
+updated_at, deleted_at)`, `org_rooms (id, organization_id, branch_id, name, capacity, status, created_at, updated_at, deleted_at)`.
+`status` ∈ `active` | `inactive`. Tên chi nhánh duy nhất trong tổ chức, tên phòng duy nhất trong chi nhánh (không phân biệt hoa
+thường, chỉ tính dòng chưa xoá: partial unique index `idx_org_branches_org_name_live`, `idx_org_rooms_branch_name_live`). Cột mới
+nullable + index thường: `classes.room_id` (phòng mặc định của lớp), `class_sessions.room_id` (phòng riêng của buổi). **Phòng
+hiệu lực** của buổi = `class_sessions.room_id`, không có thì `classes.room_id`.
+
+Mọi route dưới đây: `RequireOrgAnyPermission("organization_id", ...)` (org role active trong đúng tổ chức trên URL **và**
+`active_org_id` của token khớp; quản trị hệ thống theo vai đang chọn). Khoá phí sàn: tổ chức hết hạn thì ghi `403
+PLATFORM_FEE_EXPIRED`, đọc vẫn được. Id chi nhánh/phòng của tổ chức khác trên URL của mình: `404`. Ghi nhật ký kèm tổ chức (§3a).
+
+| Method | Path | Quyền (any-of) | Mô tả |
+|--------|------|----------------|-------|
+| GET | `/api/organizations/:organization_id/branches?status=&keyword=` | `ORG_BRANCHES_MANAGE` \| `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` \| `ORG_SCHEDULE_MANAGE` | `{data: Branch[]}` sắp theo tên |
+| POST | `/api/organizations/:organization_id/branches` | `ORG_BRANCHES_MANAGE` | `{name, address?, status?}` → `201 {data: Branch}`; nhật ký `org_branch.create` |
+| GET | `/api/organizations/:organization_id/branches/:branch_id` | như GET danh sách | `{data: Branch}` |
+| PUT | `/api/organizations/:organization_id/branches/:branch_id` | `ORG_BRANCHES_MANAGE` | `{name?, address?, status?}` (address `""` = xoá) → `{data: Branch}`; `org_branch.update` |
+| DELETE | `/api/organizations/:organization_id/branches/:branch_id` | `ORG_BRANCHES_MANAGE` | Xoá mềm; còn phòng chưa xoá (active hay inactive) → `409 ERR_BRANCH_HAS_ROOMS`; `org_branch.delete` |
+| GET | `/api/organizations/:organization_id/rooms?branch_id=&status=&keyword=` | như GET chi nhánh | `{data: Room[]}` sắp theo tên chi nhánh, tên phòng |
+| POST | `/api/organizations/:organization_id/rooms` | `ORG_BRANCHES_MANAGE` | `{branch_id, name, capacity? (>=1), status?}` → `201 {data: Room}`; `org_room.create` |
+| GET | `/api/organizations/:organization_id/rooms/:room_id` | như GET chi nhánh | `{data: Room}` |
+| PUT | `/api/organizations/:organization_id/rooms/:room_id` | `ORG_BRANCHES_MANAGE` | `{branch_id?, name?, capacity?, clear_capacity?, status?}` → `{data: Room}`; `org_room.update` |
+| DELETE | `/api/organizations/:organization_id/rooms/:room_id` | `ORG_BRANCHES_MANAGE` | Xoá mềm; phòng đang dùng → `409 ERR_ROOM_IN_USE`; `org_room.delete` |
+| GET | `/api/organizations/:organization_id/schedule?from=&to=&branch_id=&room_id=&teacher_id=` | `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` \| `ORG_SCHEDULE_MANAGE` | Lịch tổng (dưới) |
+
+- `Branch` = `{id, organization_id, name, address?, status, room_count, created_at, updated_at}`;
+  `Room` = `{id, organization_id, branch_id, branch_name, name, capacity?, status, created_at, updated_at}`.
+- Vai mặc định: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEMIC` đọc + ghi; `ORG_ACCOUNTANT`, `ORG_TEACHER`, `ORG_STUDENT` không đọc,
+  không ghi (`403`). Vai tuỳ chỉnh chỉ có `ORG_CLASSES_VIEW` / `ORG_SCHEDULE_MANAGE` đọc được (để chọn phòng), ghi `403`.
+- **Phòng đang dùng** (không xoá được): là phòng mặc định của lớp chưa xoá và chưa lưu trữ, hoặc là phòng hiệu lực của buổi chưa
+  huỷ từ hôm nay (giờ VN) trở đi. Phòng/chi nhánh `inactive` vẫn hiện trong danh sách, không gắn mới vào lớp/buổi được.
+- Lỗi: `400 ERR_VALIDATION` (body/trường sai, `status` query khác active/inactive), `400 ERR_NAME_REQUIRED` (tên rỗng sau khi
+  cắt khoảng trắng), `400 ERR_BRANCH_INVALID` (`branch_id` không phải chi nhánh chưa xoá của tổ chức này), `400 ERR_INVALID_ID`,
+  `404 ERR_BRANCH_NOT_FOUND` / `ERR_ROOM_NOT_FOUND`, `409 ERR_BRANCH_NAME_TAKEN` / `ERR_ROOM_NAME_TAKEN`,
+  `409 ERR_BRANCH_HAS_ROOMS`, `409 ERR_ROOM_IN_USE`.
+
+**Gắn phòng vào lớp và buổi** (mọi người đang ghi được lớp/buổi theo luật cũ, mục 2.2b):
+
+- `POST /api/classes` thêm `room_id?`; `PUT /api/classes/:id` thêm `room_id?` và `clear_room?: true` (gỡ; `clear_room` thắng
+  `room_id`). Phản hồi lớp có `room_id` (vắng khi không có).
+- `POST /api/classes/:classId/sessions` thêm `room_id?` (không gửi = dùng phòng của lớp); `PUT .../sessions/:id` thêm `room_id?`,
+  `clear_room?: true` (buổi dùng lại phòng của lớp). Phản hồi buổi có `room_id` (phòng RIÊNG của buổi; vắng = dùng phòng lớp).
+- Phòng phải chưa xoá, thuộc **đúng tổ chức của lớp**, phòng và chi nhánh đang `active`: sai → `400 ERR_ROOM_INVALID` (không nói
+  rõ điều nào). Lớp cá nhân gắn phòng → `400 ERR_ROOM_ORG_CLASS_ONLY`.
+- **Trùng phòng bị chặn**: tạo buổi, hoặc sửa buổi còn hiệu lực có đổi ngày/giờ/phòng hay mở lại buổi đã huỷ, mà phòng hiệu lực đã
+  có buổi chưa huỷ khác giao giờ → `409 ERR_ROOM_BUSY` `{code, message, room_id, conflict_session_id}`. Đổi phòng mặc định của
+  lớp (`PUT /classes/:id room_id`) mà một buổi chưa huỷ từ hôm nay của lớp (không có phòng riêng) giao giờ với buổi đang dùng phòng
+  đó → cũng `409 ERR_ROOM_BUSY`. Không có `force`.
+- **Trùng giảng viên giữ nguyên hành vi cũ**: `409` trùng giờ (`ErrSessionOverlap`) như trước, không đổi mã. Kiểm phòng chạy
+  trước, nên buổi vừa trùng phòng vừa trùng giảng viên nhận `ERR_ROOM_BUSY`.
+- Không kiểm trùng phòng: sinh buổi hàng loạt (`/sessions/generate`), tạo từ lịch lặp (`/sessions/from-schedule`), xác nhận lịch
+  (`/schedule-plan`), dồn bài/buổi bù khi huỷ (các buổi đó dùng phòng của lớp). Lịch tổng gắn cờ trùng cho chúng. Kiểm trùng phòng
+  không nằm trong khoá theo phòng: hai lớp đặt cùng phòng đồng thời hiếm khi có thể cùng lọt; lịch tổng hiện cờ.
+
+**Lịch tổng** `GET /api/organizations/:organization_id/schedule`:
+
+- `from`, `to` bắt buộc (`YYYY-MM-DD`, `from` ≤ `to`, tối đa 62 ngày), sai → `400 ERR_SCHEDULE_RANGE_INVALID`. Lọc tuỳ chọn:
+  `branch_id`, `room_id` (theo phòng hiệu lực), `teacher_id` (người dạy thay của buổi, không có thì giảng viên lớp); id sai định
+  dạng → `400 ERR_INVALID_ID`.
+- Gồm buổi **đã có** trong `class_sessions` (chưa huỷ, chưa xoá) của mọi lớp chưa xoá thuộc tổ chức; lịch lặp tuần chưa sinh buổi
+  không có mặt.
+- `200 {data: {from, to, conflict_count, entries: Entry[]}}`, `Entry` = `{session_id, class_id, class_name, course_name?,
+  session_number, date, day_of_week, start_time, end_time, status (suy ra theo giờ VN như buổi), topic?, substitute_teacher_id?,
+  room: {id, name, capacity?, branch_id?, branch_name?, source: "session"|"class", deleted?} | null,
+  teachers: [{id, name, role: "primary"|"assistant"|"substitute"}], has_conflict,
+  conflicts: {room: [session_id...], teacher: [{teacher_id, session_ids: [...], other_org_session_ids: [...]}]}}`.
+- `conflicts.room`: buổi chưa huỷ khác (cùng tổ chức) có cùng phòng hiệu lực, giao giờ. `conflicts.teacher`: theo từng giảng
+  viên của buổi, buổi chưa huỷ khác giao giờ có chung giảng viên đó, xét **mọi tổ chức và lớp cá nhân**: `session_ids` là buổi của
+  chính tổ chức; `other_org_session_ids` chỉ là id buổi ở nơi khác (không lộ lớp, tổ chức, giờ). Danh sách xung đột không bị bộ
+  lọc thu hẹp.
 
 ---
 
@@ -689,6 +769,7 @@ Xoá: bản ghi xoá trước, object MinIO xoá sau; lỗi xoá object chỉ gh
 **Model fields:**
 - `start_date` - Ngày bắt đầu lớp
 - `end_date` - Ngày kết thúc lớp
+- `room_id` - Phòng mặc định của lớp tổ chức (GD1 B1d, §3d); `PUT` gỡ bằng `clear_room: true`. Buổi học cũng có `room_id` riêng.
 
 #### 5.2 Teacher-Class
 

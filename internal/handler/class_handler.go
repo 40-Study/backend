@@ -65,6 +65,10 @@ func classErrorStatus(err error) int {
 		// 422 kèm mã ổn định (classErrorBody): khoá tự học không có lớp, sĩ số thấp hơn số học viên, khoảng ngày ngược.
 		return fiber.StatusUnprocessableEntity
 	default:
+		// GD1 B1d: gắn phòng học (ERR_ROOM_INVALID / ERR_ROOM_ORG_CLASS_ONLY 400, ERR_ROOM_BUSY 409).
+		if known, ok := service.IsOrgBranchError(err); ok {
+			return known.Status
+		}
 		return 0
 	}
 }
@@ -94,6 +98,9 @@ func assignmentWriteFail(c *fiber.Ctx, err error) error {
 // classErrorBody: thân JSON của lỗi đã ánh xạ. Hai lỗi nghiệp vụ mới mang mã ổn định để web hiện câu tiếng Việt
 // mà không so khớp chuỗi tiếng Anh (cùng kiểu ROLE_IN_USE ở role_handler).
 func classErrorBody(err error) fiber.Map {
+	if known, ok := service.IsOrgBranchError(err); ok {
+		return knownErrorBody(known)
+	}
 	body := fiber.Map{"message": err.Error()}
 	var known *apperr.KnownError
 	if service.IsPlatformFeeLockError(err) && errors.As(err, &known) {

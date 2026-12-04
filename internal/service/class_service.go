@@ -155,6 +155,8 @@ type ClassService struct {
 	joinNotifier ClassJoinNotifier
 	// openNotifier: báo người chờ khai giảng khi khoá có lớp mở còn chỗ (nil = không báo). Xem WithOpenNotifier.
 	openNotifier ClassOpenedNotifier
+	// rooms: phòng học của tổ chức (GD1 B1d, org_room_assign.go). Nil = không gắn được phòng.
+	rooms OrgRoomLookup
 }
 
 // ClassOpenedNotifier: báo học viên đã đăng ký nhận thông báo khai giảng khi khoá GIỜ mua được (CourseIntakeService). Tự kiểm
@@ -268,6 +270,13 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 		}
 	}
 
+	// GD1 B1d: phòng mặc định chỉ cho lớp tổ chức, phòng của đúng tổ chức đó (xét sau quyền tạo lớp trong tổ chức).
+	if req.RoomID != nil {
+		if err := validateRoomForOrg(ctx, s.rooms, req.OrganizationID, *req.RoomID); err != nil {
+			return nil, err
+		}
+	}
+
 	// Class luôn bắt đầu với status "draft".
 	// Để chuyển sang "active" (lớp thật), cần gọi API Update với status = "active"
 	// khi lớp đã sẵn sàng hoạt động (có đủ giáo viên, lịch học, etc.)
@@ -280,6 +289,7 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 		CreatedBy:   &actorUserID,
 
 		OrganizationID: req.OrganizationID,
+		RoomID:         req.RoomID,
 	}
 
 	if req.StartDate != nil {
@@ -555,6 +565,24 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 	if (req.StartDate != nil || req.EndDate != nil) && class.StartDate != nil && class.EndDate != nil &&
 		class.EndDate.Format("2006-01-02") < class.StartDate.Format("2006-01-02") {
 		return nil, ErrClassInvalidDateRange
+	}
+
+	// GD1 B1d: gỡ (clear_room thắng room_id) hoặc đổi phòng mặc định. Đổi sang phòng khác: phòng hợp lệ trong tổ chức của lớp
+	// và các buổi sắp tới không có phòng riêng của lớp không trùng giờ với buổi khác đang dùng phòng đó.
+	if req.ClearRoom {
+		class.RoomID = nil
+	} else if req.RoomID != nil && (class.RoomID == nil || *class.RoomID != *req.RoomID) {
+		if err := validateRoomForOrg(ctx, s.rooms, class.OrganizationID, *req.RoomID); err != nil {
+			return nil, err
+		}
+		other, err := s.rooms.FirstClassRoomConflict(ctx, class.ID, *req.RoomID, time.Now().In(vnZone).Format("2006-01-02"))
+		if err != nil {
+			return nil, err
+		}
+		if other != uuid.Nil {
+			return nil, roomBusy(*req.RoomID, other)
+		}
+		class.RoomID = req.RoomID
 	}
 
 	if err := s.classRepo.Update(ctx, class); err != nil {
@@ -986,6 +1014,7 @@ func (s *ClassService) toClassResponseDTO(ctx context.Context, class *model.Clas
 		Description:    class.Description,
 		CourseID:       class.CourseID,
 		OrganizationID: class.OrganizationID,
+		RoomID:         class.RoomID,
 		Status:         class.Status,
 		MaxStudents:    class.MaxStudents,
 		StartDate:      class.StartDate,

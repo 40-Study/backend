@@ -388,6 +388,8 @@ func New() (*App, error) {
 	registerAssignmentManageRoutes(fiberApp, resources, services, permChecker, handlers.Assignment)
 	// GD0 B0d: chuyển quyền sở hữu tổ chức (OTP gửi người nhận) - xem org_ownership_routes.go.
 	registerOrgOwnershipRoutes(fiberApp, resources, repos, services, platformFee)
+	// GD1 B1d: chi nhánh, phòng học, lịch tổng của tổ chức - xem org_branch_routes.go.
+	registerOrgBranchRoutes(fiberApp, resources, services, permChecker)
 
 	return &App{
 		Resources: resources,

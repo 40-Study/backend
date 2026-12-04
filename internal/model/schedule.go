@@ -74,6 +74,8 @@ type ClassSession struct {
 	SectionID *uuid.UUID `gorm:"type:uuid;index" json:"section_id,omitempty"`
 	// MakeupForSessionID: buổi bù được thêm khi huỷ buổi này (dồn bài). Buổi đã huỷ có buổi bù thì không mở lại được.
 	MakeupForSessionID *uuid.UUID `gorm:"type:uuid;index" json:"makeup_for_session_id,omitempty"`
+	// RoomID (GD1 B1d): phòng riêng của buổi (org_rooms, không FK). NULL = dùng phòng của lớp (classes.room_id).
+	RoomID *uuid.UUID `gorm:"type:uuid;index" json:"room_id,omitempty"`
 
 	// Relationships
 	Substitute        *User              `gorm:"foreignKey:SubstituteTeacherID;constraint:OnDelete:SET NULL" json:"-"`

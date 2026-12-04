@@ -75,6 +75,8 @@ type ScheduleService struct {
 	sessionNotice sessionChangeNotifier
 	// liveRoomSync: xem SetLiveRoomSync (schedule_live_room_hook.go).
 	liveRoomSync func(ctx context.Context, session *model.ClassSession, now time.Time, reactivated bool) error
+	// rooms: phòng học của tổ chức (GD1 B1d, org_room_assign.go). Nil = không gắn phòng riêng cho buổi, không kiểm trùng phòng.
+	rooms OrgRoomLookup
 }
 
 func NewScheduleService(
@@ -523,6 +525,9 @@ func (s *ScheduleService) CreateSession(ctx context.Context, classID, actorID uu
 	if req.Notes != "" {
 		session.Notes = &req.Notes
 	}
+	if err := s.applySessionRoomOnCreate(ctx, session, req.RoomID); err != nil {
+		return nil, err
+	}
 
 	// Kiểm giờ trống + gán số buổi + tạo nằm chung một khoá của lớp với sinh hàng loạt và tạo từ lịch lặp.
 	err = s.repo.CreateSessionSerialized(ctx, session, func(txCtx context.Context) error {
@@ -678,6 +683,19 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 		session.Notes = req.Notes
 		columns = append(columns, "notes")
 	}
+	roomChanged, err := s.applySessionRoomOnUpdate(ctx, session, req.RoomID, req.ClearRoom)
+	if err != nil {
+		return nil, err
+	}
+	if roomChanged {
+		columns = append(columns, "room_id")
+	}
+	// GD1 B1d: trùng phòng (phòng hiệu lực) khi đổi ngày/giờ/phòng hoặc mở lại buổi còn hiệu lực.
+	if (req.Date != nil || req.StartTime != nil || req.EndTime != nil || reactivated || roomChanged) && session.Status != model.SessionCancelled {
+		if err := s.ensureSessionRoomFree(ctx, session); err != nil {
+			return nil, err
+		}
+	}
 
 	if cancelling {
 		// Huỷ qua PUT cũng dồn bài và thêm buổi bù như DELETE; các sửa khác của request áp lên dòng đọc lại trong khoá, chỉ ghi cột đã đổi.
@@ -697,6 +715,9 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 			}
 			if req.Notes != nil {
 				fresh.Notes, cols = req.Notes, append(cols, "notes")
+			}
+			if roomChanged {
+				fresh.RoomID, cols = session.RoomID, append(cols, "room_id")
 			}
 			return cols
 		}
@@ -1555,6 +1576,7 @@ func (s *ScheduleService) mapSessionToDTO(sess *model.ClassSession) *dto.ClassSe
 		LessonID:            sess.LessonID,
 		SectionID:           sess.SectionID,
 		MakeupForSessionID:  sess.MakeupForSessionID,
+		RoomID:              sess.RoomID,
 		Topic:               sess.Topic,
 		Notes:               sess.Notes,
 		LivestreamSessionID: sess.LivestreamSessionID,
