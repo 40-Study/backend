@@ -478,6 +478,21 @@ func RunPostMigrations(db *gorm.DB) error {
 				END $$;
 			`,
 		},
+		{
+			// Học viên dưới 18 tuổi (hoặc chưa có ngày sinh) không được tắt quyền xem của phụ huynh đang liên
+			// kết (chốt 2026-12-04). Bật lại các cờ con đã tắt trước khi có luật. Chạy lại mỗi lần khởi động
+			// vẫn an toàn: từ nay học viên dưới tuổi không tắt được nữa, nên chỉ chạm các dòng cũ.
+			name: "minor students cannot hide data from linked parents",
+			sql: `
+				UPDATE parent_student_relations psr
+				SET can_view_progress = true, can_view_grades = true, can_view_attendance = true, updated_at = NOW()
+				FROM users u
+				WHERE u.id = psr.student_user_id
+				  AND psr.status = 'active'
+				  AND (NOT psr.can_view_progress OR NOT psr.can_view_grades OR NOT psr.can_view_attendance)
+				  AND (u.date_of_birth IS NULL OR u.date_of_birth > CURRENT_DATE - INTERVAL '18 years');
+			`,
+		},
 	}
 	statements = append(statements, contestPostMigrations()...)
 	// Lane BE-LIVE-GAME (C3): ghi hình live + đổi xu lấy voucher, xem migrations_live_game.go.

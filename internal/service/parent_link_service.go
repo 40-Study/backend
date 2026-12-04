@@ -71,9 +71,35 @@ var (
 	errLinkNotFound          = linkErr(http.StatusNotFound, "LINK_NOT_FOUND", "Không tìm thấy liên kết đang hoạt động.")
 	errLinkNoPermissionGiven = linkErr(http.StatusBadRequest, "VALIDATION_FAILED",
 		"Cần gửi ít nhất một quyền để thay đổi: can_view_progress, can_view_grades hoặc can_view_attendance.")
-	errLinkInvalidAction  = linkErr(http.StatusBadRequest, "INVALID_ACTION", "Hành động không hợp lệ, chỉ nhận 'accept' hoặc 'reject'.")
-	errLinkParentNoLonger = linkErr(http.StatusConflict, "PARENT_ROLE_REVOKED", "Tài khoản gửi yêu cầu không còn là tài khoản phụ huynh, không thể xác nhận.")
+	errLinkInvalidAction     = linkErr(http.StatusBadRequest, "INVALID_ACTION", "Hành động không hợp lệ, chỉ nhận 'accept' hoặc 'reject'.")
+	errLinkParentNoLonger    = linkErr(http.StatusConflict, "PARENT_ROLE_REVOKED", "Tài khoản gửi yêu cầu không còn là tài khoản phụ huynh, không thể xác nhận.")
+	errLinkInvalidStudentDOB = linkErr(http.StatusBadRequest, "INVALID_STUDENT_DOB",
+		fmt.Sprintf("Ngày sinh của con không hợp lệ: cần theo dạng YYYY-MM-DD, không ở tương lai và con từ %d đến %d tuổi.", minLinkStudentAge, maxLinkStudentAge))
+	// Học sinh dưới AdultAge tuổi (chốt 2026-12-04): khi đã liên kết, phụ huynh có quyền cao hơn con.
+	errLinkMinorPermissionsLocked = linkErr(http.StatusForbidden, "MINOR_PERMISSIONS_LOCKED",
+		fmt.Sprintf("Bạn chưa đủ %d tuổi nên không thể tắt quyền xem của phụ huynh.", AdultAge))
+	errLinkMinorCannotUnlink = linkErr(http.StatusForbidden, "MINOR_CANNOT_UNLINK",
+		fmt.Sprintf("Bạn chưa đủ %d tuổi nên không thể tự huỷ liên kết. Hãy trao đổi với phụ huynh để phụ huynh huỷ.", AdultAge))
 )
+
+// Khoảng tuổi hợp lệ của ngày sinh phụ huynh nhập cho con: chỉ để chặn gõ nhầm (năm 1900, năm sau...),
+// không phải luật nghiệp vụ.
+const (
+	minLinkStudentAge = 3
+	maxLinkStudentAge = 30
+)
+
+// parseLinkStudentDOB đọc ngày sinh YYYY-MM-DD phụ huynh nhập và kiểm tra nằm trong khoảng tuổi hợp lệ.
+func parseLinkStudentDOB(raw string, now time.Time) (*time.Time, error) {
+	dob, err := time.Parse("2006-01-02", strings.TrimSpace(raw))
+	if err != nil {
+		return nil, errLinkInvalidStudentDOB
+	}
+	if age := ageYears(dob, now); dob.After(now) || age < minLinkStudentAge || age > maxLinkStudentAge {
+		return nil, errLinkInvalidStudentDOB
+	}
+	return &dob, nil
+}
 
 type ParentLinkServiceInterface interface {
 	CreateRequest(ctx context.Context, parentID uuid.UUID, req dto.CreateParentLinkRequestDto) (*dto.ParentLinkRequestDto, error)
@@ -90,6 +116,20 @@ type ParentLinkServiceInterface interface {
 type ParentLinkService struct {
 	db  *gorm.DB
 	now func() time.Time
+	// userCacheInvalidator xoá cache /auth/me của một user sau khi ngày sinh của họ bị phụ huynh ghi đè
+	// (nil = không có cache, vd test).
+	userCacheInvalidator func(ctx context.Context, userID uuid.UUID)
+}
+
+// SetUserCacheInvalidator nối hàm xoá cache hồ sơ user (Redis) để /auth/me thấy ngay ngày sinh mới.
+func (s *ParentLinkService) SetUserCacheInvalidator(fn func(ctx context.Context, userID uuid.UUID)) {
+	s.userCacheInvalidator = fn
+}
+
+func (s *ParentLinkService) invalidateUserCache(ctx context.Context, userID uuid.UUID) {
+	if s.userCacheInvalidator != nil {
+		s.userCacheInvalidator(ctx, userID)
+	}
 }
 
 func NewParentLinkService(db *gorm.DB) *ParentLinkService {
@@ -106,12 +146,16 @@ func normalizeLinkEmail(email string) string {
 
 func (s *ParentLinkService) CreateRequest(ctx context.Context, parentID uuid.UUID, in dto.CreateParentLinkRequestDto) (*dto.ParentLinkRequestDto, error) {
 	email := normalizeLinkEmail(in.StudentEmail)
+	dob, err := parseLinkStudentDOB(in.StudentDateOfBirth, s.now())
+	if err != nil {
+		return nil, err
+	}
 	var created *model.ParentLinkRequest
 	// bizErr: lỗi nghiệp vụ được trả SAU KHI transaction commit, để lượt gửi (attempt) vẫn được
 	// lưu — nếu trả lỗi từ trong Transaction thì attempt bị rollback và lần gửi thất bại lại không
 	// bị tính vào hạn mức (đúng lỗ MAJOR-1).
 	var bizErr error
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		r := s.repo(tx)
 		if err := r.LockKey(ctx, "parent-link:"+parentID.String()); err != nil {
 			return err
@@ -165,12 +209,13 @@ func (s *ParentLinkService) CreateRequest(ctx context.Context, parentID uuid.UUI
 			return err
 		}
 		created = &model.ParentLinkRequest{
-			ParentUserID:  parentID,
-			StudentUserID: studentID,
-			StudentEmail:  email,
-			Relationship:  in.Relationship,
-			Status:        model.ParentLinkRequestStatusPending,
-			Message:       in.Message,
+			ParentUserID:       parentID,
+			StudentUserID:      studentID,
+			StudentEmail:       email,
+			Relationship:       in.Relationship,
+			Status:             model.ParentLinkRequestStatusPending,
+			Message:            in.Message,
+			StudentDateOfBirth: dob,
 		}
 		return r.Create(ctx, created)
 	})

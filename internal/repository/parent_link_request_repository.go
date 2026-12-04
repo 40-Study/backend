@@ -187,6 +187,11 @@ func (r *ParentLinkRequestRepository) SaveRelation(ctx context.Context, rel *mod
 	return r.db.WithContext(ctx).Save(rel).Error
 }
 
+// SetUserDateOfBirth ghi ngày sinh của một user (phụ huynh khai cho con, ghi đè ngày con tự khai).
+func (r *ParentLinkRequestRepository) SetUserDateOfBirth(ctx context.Context, userID uuid.UUID, dob time.Time) error {
+	return r.db.WithContext(ctx).Model(&model.User{}).Where("id = ?", userID).Update("date_of_birth", dob).Error
+}
+
 // UpdateRelationViewPermissions ghi các cờ can_view_* được truyền vào (chỉ những cột có trong map).
 func (r *ParentLinkRequestRepository) UpdateRelationViewPermissions(ctx context.Context, id uuid.UUID, flags map[string]interface{}) error {
 	return r.db.WithContext(ctx).Model(&model.ParentStudentRelation{}).Where("id = ?", id).Updates(flags).Error

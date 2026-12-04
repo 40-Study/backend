@@ -69,7 +69,7 @@ func (h *ParentLinkHandler) CreateRequest(c *fiber.Ctx) error {
 		}
 		if errs := utils.ValidateStruct(req); len(errs) > 0 {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-				"message": "Vui lòng nhập email học sinh hợp lệ và chọn mối quan hệ.",
+				"message": "Vui lòng nhập email học sinh hợp lệ, chọn mối quan hệ và nhập ngày sinh của con (YYYY-MM-DD).",
 				"code":    "VALIDATION_FAILED",
 				"errors":  errs,
 			})
