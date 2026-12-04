@@ -28,10 +28,11 @@ type ClassSessionLiveRoomService struct {
 	db       *gorm.DB
 	live     *LivestreamService
 	notifier *socket.Notifier
+	now      func() time.Time
 }
 
 func NewClassSessionLiveRoomService(db *gorm.DB, live *LivestreamService, notifier *socket.Notifier) *ClassSessionLiveRoomService {
-	return &ClassSessionLiveRoomService{db: db, live: live, notifier: notifier}
+	return &ClassSessionLiveRoomService{db: db, live: live, notifier: notifier, now: time.Now}
 }
 
 // vnClassSessionAt: mốc giờ (timestamptz) của cột giờ trong ngày của buổi, theo giờ Việt Nam.

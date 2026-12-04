@@ -785,7 +785,7 @@ Khi `MINIO_PUBLIC_ENDPOINT` được cấu hình, host trong `url` là endpoint 
 | PUT | `/api/livestream/:id` | Update | Cập nhật livestream |
 | DELETE | `/api/livestream/:id` | Delete | Xóa livestream |
 | POST | `/api/livestream/:id/start` | Start | Bắt đầu livestream |
-| POST | `/api/livestream/:id/end` | End | Kết thúc livestream |
+| POST | `/api/livestream/:id/end` | End | Kết thúc livestream: dừng ghi hình đang mở, xoá phòng; phòng của một buổi học thì buổi đó được chốt `completed` và `end_time` cắt về phút kết thúc thật khi lúc đó nằm trong giờ của buổi hôm nay (kết thúc trước giờ bắt đầu hoặc sau giờ dự kiến thì giữ giờ dự kiến; buổi đã huỷ giữ nguyên). Buổi đã xong không chiếm giờ còn lại nên "Dạy ngay" bấm lại tạo buổi MỚI với phòng mới. Phòng không còn `live` thì `409` |
 | POST | `/api/livestream/:id/join` | Join | Tham gia livestream |
 | POST | `/api/livestream/:id/leave` | Leave | Rời livestream |
 | GET | `/api/livestream/:id/participants` | GetParticipants | Lấy participants |

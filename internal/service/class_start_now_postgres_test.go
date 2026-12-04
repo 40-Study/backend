@@ -22,8 +22,10 @@ func newStartNowFixture(t *testing.T, now time.Time) (*liveRoomFixture, *ClassSt
 	t.Helper()
 	f, rooms := newClassSessionLiveRoomFixture(t)
 	sched := NewScheduleService(repository.NewScheduleRepository(f.db), repository.NewClassRepository(f.db), repository.NewCourseRepository(f.db), nil, nil)
+	f.svc.SetClassSessionRooms(rooms) // như app.go: kết thúc phòng tay chốt buổi học gắn với phòng
 	svc := NewClassStartNowService(f.db, sched, rooms)
 	svc.now = func() time.Time { return now }
+	rooms.now = svc.now
 	return f, svc
 }
 
@@ -239,20 +241,20 @@ func TestStartNow_NearMidnightClampsOrRefuses_Postgres(t *testing.T) {
 	}
 }
 
-// Giảng viên kết thúc phòng tay khi buổi còn đang diễn ra: bấm "Dạy ngay" lại mở phòng MỚI cho đúng buổi đó (không 503 mãi mãi,
-// không tạo buổi thứ hai), phòng cũ giữ nguyên trạng thái đã kết thúc.
-func TestStartNow_ReopensAFreshRoomAfterTheTeacherEndedIt_Postgres(t *testing.T) {
+// Phòng của buổi còn đang diễn ra bị kết thúc bằng cách khác (không phải nút "Kết thúc buổi học", vd phiên bị đóng): bấm "Dạy ngay"
+// lại mở phòng MỚI cho đúng buổi đó (không 503 mãi mãi, không tạo buổi thứ hai), phòng cũ giữ nguyên trạng thái đã kết thúc.
+func TestStartNow_ReopensAFreshRoomWhenTheRoomEndedButTheSessionDidNot_Postgres(t *testing.T) {
 	f, svc := newStartNowFixture(t, liveRoomNow)
 	ctx := context.Background()
 	first, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.End(ctx, f.teacher, false, first.LivestreamID); err != nil {
-		t.Fatalf("giảng viên kết thúc phòng: %v", err)
+	if err := f.svc.repo.EndSession(ctx, first.LivestreamID); err != nil {
+		t.Fatalf("đóng phiên: %v", err)
 	}
-	if cs := reloadClassSession(t, f, first.SessionID); cs.Status == model.SessionCompleted {
-		t.Fatalf("kết thúc phòng tay không chốt buổi: %+v", cs)
+	if cs := reloadClassSession(t, f, first.SessionID); cs.Status != model.SessionScheduled {
+		t.Fatalf("buổi còn scheduled khi chỉ phiên bị đóng: %+v", cs)
 	}
 	second, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
 	if err != nil {

@@ -773,13 +773,23 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 		return nil, fmt.Errorf("%w: buổi học chưa bắt đầu hoặc đã kết thúc", ErrLivestreamStateConflict)
 	}
 
+	s.stopOpenRecording(ctx, id)
 	if err := s.repo.EndSession(ctx, id); err != nil {
 		return nil, err
+	}
+	// Phiên là phòng của một buổi học: kết thúc tay cũng chốt buổi completed (job đóng phòng chỉ chốt phiên còn live nên không
+	// còn thấy phiên này nữa).
+	if s.classRooms != nil {
+		if err := s.classRooms.CompleteEndedEarly(ctx, id); err != nil {
+			log.Printf("[LIVE] chốt buổi học của phiên %s completed thất bại: %v", id, err)
+		}
 	}
 
 	_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
 	// Cleanup Redis joined set
-	s.redis.Del(ctx, livestreamJoinedKey(id))
+	if s.redis != nil {
+		s.redis.Del(ctx, livestreamJoinedKey(id))
+	}
 
 	if s.onSessionEnded != nil {
 		s.onSessionEnded(id)
@@ -793,6 +803,17 @@ func (s *LivestreamService) SetRecordingStopper(stop func(ctx context.Context, s
 	s.stopRecording = stop
 }
 
+// stopOpenRecording dừng bản ghi đang mở của phiên trước khi đóng phòng (kết thúc tay lẫn job nền). Không có bản ghi hay không
+// có dịch vụ ghi hình là bình thường; lỗi khác chỉ ghi log để không chặn việc đóng phòng.
+func (s *LivestreamService) stopOpenRecording(ctx context.Context, id uuid.UUID) {
+	if s.stopRecording == nil {
+		return
+	}
+	if err := s.stopRecording(ctx, id); err != nil && !errors.Is(err, ErrNoOpenRecording) && !errors.Is(err, ErrRecordingUnavailable) {
+		log.Printf("[LIVE] dừng ghi hình phiên %s khi đóng phòng thất bại: %v", id, err)
+	}
+}
+
 // EndAsSystem đóng phiên cho job nền (buổi học theo lịch hết giờ +15 phút), không có người gọi nên không xét quyền,
 // không gọi từ handler. Phiên còn scheduled (phòng chưa từng mở được, vd LiveKit lỗi suốt buổi) hoặc live đều chốt
 // ended; phiên đã kết thúc/huỷ thì không làm gì (chạy lại an toàn). Dừng ghi hình, xoá phòng LiveKit, dọn Redis.
@@ -804,11 +825,7 @@ func (s *LivestreamService) EndAsSystem(ctx context.Context, id uuid.UUID) error
 	if session == nil || (session.Status != model.LivestreamStatusScheduled && session.Status != model.LivestreamStatusLive) {
 		return nil
 	}
-	if s.stopRecording != nil {
-		if err := s.stopRecording(ctx, id); err != nil && !errors.Is(err, ErrNoOpenRecording) && !errors.Is(err, ErrRecordingUnavailable) {
-			log.Printf("[LIVE] dừng ghi hình phiên %s khi đóng phòng thất bại: %v", id, err)
-		}
-	}
+	s.stopOpenRecording(ctx, id)
 	if err := s.repo.EndSession(ctx, id); err != nil {
 		return err
 	}
