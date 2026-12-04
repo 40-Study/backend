@@ -85,6 +85,7 @@ func (s *AIPlatformToolService) validateCreateSession(ctx context.Context, actor
 
 // aiClassLabel: "lớp X" cho nhãn thẻ; tên lớp đã mở đầu bằng "Lớp" thì giữ nguyên để không thành "lớp Lớp X".
 func aiClassLabel(name string) string {
+	name = strings.TrimSpace(name)
 	if strings.HasPrefix(strings.ToLower(name), "lớp ") {
 		return name
 	}

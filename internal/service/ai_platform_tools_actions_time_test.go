@@ -77,3 +77,18 @@ func TestValidateActions_NewKindsWithoutServicesAreDropped(t *testing.T) {
 		}
 	}
 }
+
+func TestAIClassLabel_DoesNotDoubleTheWordLop(t *testing.T) {
+	for in, want := range map[string]string{
+		"Lớp ReactJS K12": "Lớp ReactJS K12",
+		"  lớp Toán 9A  ": "lớp Toán 9A",
+		"LỚP Lý 8":        "LỚP Lý 8",
+		"ReactJS K12":     "lớp ReactJS K12",
+		"Lớpmột":          "lớp Lớpmột", // không phải từ "Lớp" đứng riêng
+		"":                "lớp ",
+	} {
+		if got := aiClassLabel(in); got != want {
+			t.Errorf("aiClassLabel(%q) = %q, muốn %q", in, got, want)
+		}
+	}
+}

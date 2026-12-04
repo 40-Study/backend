@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -159,7 +160,7 @@ func TestStartNow_OverlapRules_Postgres(t *testing.T) {
 	classSessionAt(f2, 1, "10:30", "11:30", nil)
 	if _, err := svc2.StartNow(ctx, f2.classID, f2.teacher, false, dto.StartClassNowDTO{}); !errors.Is(err, ErrSessionOverlap) || f2.sessionCount() != 1 {
 		t.Fatalf("trùng buổi sắp diễn ra phải là ErrSessionOverlap và không tạo buổi, nhận %v (%d buổi)", err, f2.sessionCount())
-	} else if code := knownCode(err); code != "ERR_SESSION_OVERLAP_CLASS" {
+	} else if code := knownCode(err); code != "ERR_START_NOW_CLASS_OVERLAP" {
 		t.Fatalf("trùng buổi của chính lớp: muốn ERR_SESSION_OVERLAP_CLASS, nhận %q", code)
 	}
 	// Rút ngắn xuống 30 phút thì vừa khít trước buổi sau.
@@ -309,7 +310,8 @@ func TestStartNow_TeacherBusyInAnotherClassHasItsOwnCode_Postgres(t *testing.T) 
 		StartTime: "10:30", EndTime: "11:30", Status: model.SessionScheduled}
 	mustCreate(t, f.db, &busy)
 	_, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
-	if !errors.Is(err, ErrSessionOverlap) || knownCode(err) != "ERR_SESSION_OVERLAP_TEACHER" || f.sessionCount() != 0 {
+	if !errors.Is(err, ErrSessionOverlap) || knownCode(err) != "ERR_START_NOW_TEACHER_OVERLAP" || f.sessionCount() != 0 ||
+		!strings.Contains(err.Error(), other.Name) || !strings.Contains(err.Error(), "10:30–11:30") {
 		t.Fatalf("giảng viên bận lớp khác: muốn ERR_SESSION_OVERLAP_TEACHER và không tạo buổi, nhận %v (%q, %d buổi)", err, knownCode(err), f.sessionCount())
 	}
 	// Rút ngắn xuống 30 phút thì hết trùng.

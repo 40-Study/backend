@@ -30,12 +30,11 @@ const (
 )
 
 var (
-	errStartNowClassInactive  = apperr.ConflictCode("ERR_CLASS_NOT_ACTIVE", "Lớp chưa hoạt động nên chưa mở phòng được.")
-	errStartNowTooLate        = apperr.BadRequestCode("ERR_START_NOW_TOO_LATE", "Sát nửa đêm nên không mở được buổi học ngay. Hãy xếp lịch cho ngày mai.")
-	errStartNowOverlapClass   = apperr.ConflictCode("ERR_SESSION_OVERLAP_CLASS", "Lớp đã có buổi học sắp diễn ra trong khung giờ này. Hãy chọn thời lượng ngắn hơn.")
-	errStartNowOverlapTeacher = apperr.ConflictCode("ERR_SESSION_OVERLAP_TEACHER", "Giảng viên của lớp đang có một buổi dạy khác (ở lớp khác) trong khung giờ này nên chưa mở được phòng.")
-	errStartNowNoHost         = apperr.ConflictCode("ERR_CLASS_NO_TEACHER", "Lớp chưa có giảng viên dạy nên chưa mở phòng được. Hãy phân công giảng viên cho lớp.")
-	errStartNowRoomNotOpen    = &apperr.KnownError{Status: http.StatusServiceUnavailable, Code: "ERR_ROOM_NOT_OPEN", Message: "Chưa mở được phòng học. Hãy thử lại sau ít giây."}
+	errStartNowClassInactive = apperr.ConflictCode("ERR_CLASS_NOT_ACTIVE", "Lớp chưa hoạt động nên chưa mở phòng được.")
+	errStartNowTooLate       = apperr.BadRequestCode("ERR_START_NOW_TOO_LATE", "Sát nửa đêm nên không mở được buổi học ngay. Hãy xếp lịch cho ngày mai.")
+	errStartNowOverlapClass  = apperr.ConflictCode("ERR_SESSION_OVERLAP_CLASS", "Lớp đã có buổi học sắp diễn ra trong khung giờ này. Hãy chọn thời lượng ngắn hơn.")
+	errStartNowNoHost        = apperr.ConflictCode("ERR_CLASS_NO_TEACHER", "Lớp chưa có giảng viên dạy nên chưa mở phòng được. Hãy phân công giảng viên cho lớp.")
+	errStartNowRoomNotOpen   = &apperr.KnownError{Status: http.StatusServiceUnavailable, Code: "ERR_ROOM_NOT_OPEN", Message: "Chưa mở được phòng học. Hãy thử lại sau ít giây."}
 )
 
 type ClassStartNowService struct {
@@ -191,20 +190,51 @@ type startNowOverlap struct{ *apperr.KnownError }
 func (e startNowOverlap) Unwrap() error        { return e.KnownError }
 func (e startNowOverlap) Is(target error) bool { return target == ErrSessionOverlap }
 
-// overlapError: ErrSessionOverlap gộp hai nguyên nhân (buổi/lịch tuần của CHÍNH lớp, hoặc buổi của giảng viên ở lớp khác).
-// Dạy ngay chỉ rút ngắn thời lượng được với nguyên nhân thứ nhất nên tách mã để web nói đúng việc cần làm.
+const (
+	startNowClassOverlapCode   = "ERR_START_NOW_CLASS_OVERLAP"
+	startNowTeacherOverlapCode = "ERR_START_NOW_TEACHER_OVERLAP"
+)
+
+// startNowConflictSQL: mục chiếm giờ (buổi thật hoặc buổi "ma" của lịch tuần chưa sinh) của chính lớp hoặc của các lớp cùng giảng viên,
+// trong khung [start, end) của ngày; cùng phạm vi với HasOverlappingSession + HasOverlappingWeeklyOccurrence. Mục của chính lớp xếp trước.
+const startNowConflictSQL = `SELECT t.class_id, t.class_name, to_char(t.s, 'HH24:MI') AS start_time, to_char(t.e, 'HH24:MI') AS end_time FROM (
+  SELECT cs.class_id, c.name AS class_name, cs.start_time::time AS s, cs.end_time::time AS e
+  FROM class_sessions cs JOIN classes c ON c.id = cs.class_id AND c.deleted_at IS NULL
+  WHERE cs.deleted_at IS NULL AND cs.date = @day::date AND cs.status <> 'cancelled' AND cs.start_time < @end::time AND cs.end_time > @start::time
+   AND (cs.class_id = @class OR cs.class_id IN (SELECT tc2.class_id FROM teacher_classes tc2 WHERE tc2.teacher_id IN (SELECT tc1.teacher_id FROM teacher_classes tc1 WHERE tc1.class_id = @class)))
+  UNION ALL
+  SELECT sc.class_id, c.name, sc.start_time::time, sc.end_time::time
+  FROM class_schedules sc JOIN classes c ON c.id = sc.class_id AND c.deleted_at IS NULL AND c.status = 'active'
+   AND (c.start_date IS NULL OR c.start_date <= @day::date) AND (c.end_date IS NULL OR c.end_date >= @day::date)
+  WHERE sc.deleted_at IS NULL AND sc.is_active AND NOT sc.materialized AND sc.day_of_week = @dow
+   AND sc.effective_from <= @day::date AND (sc.effective_until IS NULL OR sc.effective_until >= @day::date)
+   AND sc.start_time < @end::time AND sc.end_time > @start::time
+   AND NOT EXISTS (SELECT 1 FROM class_sessions x WHERE x.schedule_id = sc.id AND x.date = @day::date AND x.deleted_at IS NULL)
+   AND (sc.class_id = @class OR sc.class_id IN (SELECT tc2.class_id FROM teacher_classes tc2 WHERE tc2.teacher_id IN (SELECT tc1.teacher_id FROM teacher_classes tc1 WHERE tc1.class_id = @class)))
+) t ORDER BY (t.class_id = @class) DESC, t.s LIMIT 1`
+
+// overlapError: ErrSessionOverlap gộp hai nguyên nhân (buổi/lịch tuần của CHÍNH lớp, hoặc buổi của giảng viên ở lớp khác). Dạy ngay chỉ
+// rút ngắn thời lượng để tránh buổi của lớp mình, nên tách hai mã và nêu rõ giờ của mục đang chiếm để web gợi ý đúng việc cần làm.
 func (s *ClassStartNowService) overlapError(ctx context.Context, classID uuid.UUID, day time.Time, start, end string) error {
-	var sameClass bool
-	err := s.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM class_sessions cs WHERE cs.class_id = ? AND cs.deleted_at IS NULL
-  AND cs.status <> 'cancelled' AND cs.date = ? AND cs.start_time < ?::time AND cs.end_time > ?::time)`, classID, day.Format("2006-01-02"), end, start).Scan(&sameClass).Error
-	if err == nil && !sameClass {
-		var tod = func(v string) model.TimeOfDay { t, _ := model.ParseTimeOfDay(v); return t }
-		sameClass, err = s.schedule.repo.HasOverlappingWeeklyOccurrence(ctx, classID, day, tod(start), tod(end))
+	var rows []struct {
+		ClassID   uuid.UUID
+		ClassName string
+		StartTime string
+		EndTime   string
 	}
-	if err == nil && !sameClass {
-		return startNowOverlap{errStartNowOverlapTeacher}
+	err := s.db.WithContext(ctx).Raw(startNowConflictSQL, map[string]interface{}{"class": classID, "day": day.Format("2006-01-02"),
+		"dow": int(day.Weekday()), "start": start, "end": end}).Scan(&rows).Error
+	if err != nil || len(rows) == 0 { // mục chiếm giờ vừa biến mất (đồng thời): báo chung về lớp, không kèm giờ
+		return startNowOverlap{apperr.ConflictCode(startNowClassOverlapCode, "Lớp đã có buổi học trong khung giờ này nên chưa mở được buổi dạy ngay. Hãy chọn thời lượng ngắn hơn.")}
 	}
-	return startNowOverlap{errStartNowOverlapClass}
+	c := rows[0]
+	slot := c.StartTime + "–" + c.EndTime
+	if c.ClassID == classID {
+		return startNowOverlap{apperr.ConflictCode(startNowClassOverlapCode,
+			fmt.Sprintf("Lớp đã có buổi học lúc %s nên chưa mở được buổi dạy ngay từ %s đến %s. Hãy chọn thời lượng ngắn hơn.", slot, start, end))}
+	}
+	return startNowOverlap{apperr.ConflictCode(startNowTeacherOverlapCode,
+		fmt.Sprintf("Giảng viên của lớp đang có buổi dạy lớp %s lúc %s nên chưa mở được buổi dạy ngay từ %s đến %s.", c.ClassName, slot, start, end))}
 }
 
 func (s *ClassStartNowService) openRoom(ctx context.Context, classID, sessionID uuid.UUID, now time.Time, already bool) (*dto.StartClassNowResponseDTO, error) {
