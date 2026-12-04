@@ -124,14 +124,24 @@ func TestDeleteRoomLogged(t *testing.T) {
 	}
 }
 
-// Bắt đầu buổi ngay: phòng không mở được vì LiveKit thì ERR_ROOM_NOT_OPEN kèm reason; lỗi khác giữ lỗi chung.
+// Bắt đầu buổi ngay: phòng không mở được thì ERR_ROOM_NOT_OPEN luôn kèm buổi đã tạo (session_id, class_id, livestream_id nếu đã
+// gắn) để web thử mở lại đúng buổi; reason chỉ có khi lỗi do LiveKit.
 func TestStartNowRoomNotOpenErr_CarriesReason(t *testing.T) {
-	if got := startNowRoomNotOpenErr(nil); got != errStartNowRoomNotOpen {
-		t.Fatalf("không có lỗi LiveKit: %v", got)
-	}
-	got := startNowRoomNotOpenErr(fmt.Errorf("failed to create livekit room: %w", ErrLivekitUnavailable))
+	classID, liveID := uuid.New(), uuid.New()
+	cs := &model.ClassSession{BaseModel: model.BaseModel{ID: uuid.New()}}
 	var ke *apperr.KnownError
-	if !errors.As(got, &ke) || ke.Code != "ERR_ROOM_NOT_OPEN" || ke.Status != http.StatusServiceUnavailable || ke.Fields["reason"] != LivekitReasonUnreachable {
+	if got := startNowRoomNotOpenErr(nil, classID, cs); !errors.As(got, &ke) || ke.Code != "ERR_ROOM_NOT_OPEN" ||
+		ke.Fields["session_id"] != cs.ID.String() || ke.Fields["class_id"] != classID.String() {
+		t.Fatalf("không có lỗi LiveKit: vẫn kèm buổi đã tạo, có %+v", ke)
+	} else if _, has := ke.Fields["reason"]; has {
+		t.Fatalf("không có lỗi LiveKit thì không có reason: %+v", ke.Fields)
+	} else if _, has := ke.Fields["livestream_id"]; has {
+		t.Fatalf("chưa gắn phòng thì không có livestream_id: %+v", ke.Fields)
+	}
+	cs.LivestreamSessionID = &liveID
+	got := startNowRoomNotOpenErr(fmt.Errorf("failed to create livekit room: %w", ErrLivekitUnavailable), classID, cs)
+	if !errors.As(got, &ke) || ke.Code != "ERR_ROOM_NOT_OPEN" || ke.Status != http.StatusServiceUnavailable || ke.Fields["reason"] != LivekitReasonUnreachable ||
+		ke.Fields["session_id"] != cs.ID.String() || ke.Fields["livestream_id"] != liveID.String() {
 		t.Fatalf("got %+v", ke)
 	}
 	if errStartNowRoomNotOpen.Fields != nil {

@@ -6,6 +6,9 @@ import "github.com/google/uuid"
 type StartClassNowDTO struct {
 	DurationMinutes int    `json:"duration_minutes" validate:"omitempty,min=30,max=240"`
 	Topic           string `json:"topic" validate:"omitempty,max=200"`
+	// SessionID: "Thử mở lại" sau 503 ERR_ROOM_NOT_OPEN (lấy session_id trong body lỗi). Có thì chỉ mở phòng của đúng buổi này,
+	// không tạo buổi mới; buổi không còn diễn ra thì 409 ERR_START_NOW_SESSION_GONE.
+	SessionID *uuid.UUID `json:"session_id,omitempty"`
 }
 
 // StartClassNowResponseDTO: buổi học vừa mở và phòng live của nó. JoinURL là đường dẫn trang web của phòng
