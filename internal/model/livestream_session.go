@@ -105,6 +105,8 @@ type LivestreamSession struct {
 	// RoomClosedAt: lần gần nhất job vòng đời xoá phòng LiveKit của buổi đã kết thúc/huỷ (dọn phòng chạy lại độc lập với
 	// việc chốt "ended" trong DB cho tới khi thành công và qua mốc đóng phòng).
 	RoomClosedAt *time.Time `gorm:"type:timestamptz" json:"-"`
+	// RoomCloseFailed (không lưu DB): End đã chốt ended nhưng LiveKit chưa xoá được phòng (người trong phòng có thể chưa bị ngắt).
+	RoomCloseFailed bool `gorm:"-" json:"room_close_failed,omitempty"`
 
 	MaxViewers int64 `gorm:"default:1000" json:"max_viewers"`
 	IsRecorded bool  `gorm:"default:true" json:"is_recorded"`

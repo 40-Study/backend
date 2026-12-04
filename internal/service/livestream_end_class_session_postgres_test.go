@@ -109,3 +109,28 @@ func TestLivestreamEnd_RoomWithoutClassSessionJustEnds_Postgres(t *testing.T) {
 		t.Fatalf("kết thúc phòng lẻ: %+v, %v", ended, err)
 	}
 }
+
+// "Dạy ngay" mà phòng chưa mở được (phiên còn scheduled, đã tới khung giờ vào phòng): GV vẫn kết thúc được, DB chốt ended và
+// cả phòng nhận gói session_ended; kết thúc lần hai là 409 ERR_LIVE_ALREADY_ENDED.
+func TestLivestreamEnd_ScheduledSessionInJoinWindowEnds_Postgres(t *testing.T) {
+	f, _ := newStartNowFixture(t, liveRoomNow)
+	scheduled := f.session(model.LivestreamStatusScheduled, 0, 0, false)
+	ended, err := f.svc.End(context.Background(), f.teacher, false, scheduled.ID)
+	if err != nil || ended.Status != model.LivestreamStatusEnded {
+		t.Fatalf("kết thúc phiên scheduled đã tới giờ: %+v, %v", ended, err)
+	}
+	if p := f.lk.nextPacket(t); p.Topic != LiveTopicSessionEnded {
+		t.Fatalf("phải phát session_ended, nhận %s", p.Topic)
+	}
+	if _, err := f.svc.End(context.Background(), f.teacher, false, scheduled.ID); LivestreamConflictCode(err) != LiveCodeAlreadyEnded {
+		t.Fatalf("kết thúc lần hai: muốn ERR_LIVE_ALREADY_ENDED, nhận %v", err)
+	}
+
+	early := f.session(model.LivestreamStatusScheduled, time.Hour, 0, false)
+	if _, err := f.svc.End(context.Background(), f.teacher, false, early.ID); LivestreamConflictCode(err) != LiveCodeNotStarted {
+		t.Fatalf("chưa tới giờ: muốn ERR_LIVE_NOT_STARTED, nhận %v", err)
+	}
+	if got := f.liveRow(early.ID); got.Status != model.LivestreamStatusScheduled {
+		t.Fatalf("phiên chưa tới giờ phải giữ scheduled: %s", got.Status)
+	}
+}
