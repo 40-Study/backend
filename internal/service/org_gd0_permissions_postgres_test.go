@@ -24,6 +24,7 @@ import (
 	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 // Bảy quyền tổ chức có trước GD0 (data/permissions/org_owner_permissions.json cũ).
@@ -510,5 +511,156 @@ func TestGD0_RequireOrgPermission_ChiOrgRoleDungToChucHoacAdmin_Postgres(t *test
 				t.Fatalf("status = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// Review M1: vai cùng tên vai mặc định có sẵn từ trước (tổ chức tự tạo "ORG_ADMIN"), hoặc vai mặc định đã đổi tên rồi tạo lại
+// tên đó, KHÔNG được backfill cấp bộ quyền mặc định. ORG_OWNER (tên luôn giữ riêng) vẫn luôn đủ quyền.
+func TestGD0_Backfill_KhongNangQuyenVaiTrungTenCoSan_Postgres(t *testing.T) {
+	e := newGD0Env(t)
+	ctx := context.Background()
+	org := e.org()
+	preAdmin := e.role(org, repository.OrgAdminRoleName, "REPORTS_VIEW_ORG")
+	preOwner := e.role(org, repository.OrgOwnerRoleName, gd0OldOrgPerms...)
+
+	rep, err := repository.BackfillOrgRolePermissions(ctx, e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.permsOf(preAdmin.ID); !gd0SameSet(got, []string{"REPORTS_VIEW_ORG"}) {
+		t.Errorf("vai ORG_ADMIN tự tạo bị nâng quyền: %v", got)
+	}
+	if rep.Skipped != 1 {
+		t.Errorf("Skipped = %d, muốn 1", rep.Skipped)
+	}
+	if got := e.permsOf(preOwner.ID); len(got) != 30 {
+		t.Errorf("ORG_OWNER có sẵn phải đủ 30 quyền, có %d", len(got))
+	}
+
+	// Vai ORG_ACADEMIC do backfill tạo bị đổi tên, rồi admin tạo lại tên ORG_ACADEMIC (qua API, không có dấu vai mặc định).
+	academic := e.roleNamed(org, repository.OrgAcademicRoleName)
+	e.must(e.db.Model(&academic).Update("name", "Giáo vụ cũ").Error)
+	roles := NewRoleService(repository.NewRoleRepository(e.db), repository.NewPermissionRepository(e.db))
+	recreated, err := roles.CreateRole(ctx, nil, true, dto.CreateRoleDTO{Name: repository.OrgAcademicRoleName, OrganizationID: org.ID})
+	if err != nil {
+		t.Fatalf("admin tạo lại ORG_ACADEMIC: %v", err)
+	}
+	if _, err := repository.BackfillOrgRolePermissions(ctx, e.db); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.permsOf(recreated.ID); len(got) != 0 {
+		t.Errorf("vai tạo lại tên ORG_ACADEMIC bị cấp quyền mặc định: %v", got)
+	}
+
+	// Người trong tổ chức không tạo/đổi tên vai thành tên mặc định.
+	if _, err := roles.CreateRole(ctx, &org.ID, false, dto.CreateRoleDTO{Name: "org_accountant ", OrganizationID: org.ID}); !errors.Is(err, ErrOrgRoleNameDefault) {
+		t.Errorf("tạo vai tên mặc định: err = %v, muốn ErrOrgRoleNameDefault", err)
+	}
+	custom, err := roles.CreateRole(ctx, &org.ID, false, dto.CreateRoleDTO{Name: "Trợ giảng", OrganizationID: org.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "ORG_TEACHER"
+	if _, err := roles.UpdateRole(ctx, custom.ID, &org.ID, false, dto.UpdateRoleDTO{Name: &name}); !errors.Is(err, ErrOrgRoleNameDefault) {
+		t.Errorf("đổi tên vai thành tên mặc định: err = %v, muốn ErrOrgRoleNameDefault", err)
+	}
+}
+
+func (e *gd0Env) must(err error) {
+	e.t.Helper()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// Review M2: lần khởi động thứ hai (không có gì mới) không xử lý tổ chức nào.
+func TestGD0_Backfill_LanKhoiDongSauKhongDungToChucNao_Postgres(t *testing.T) {
+	e := newGD0Env(t)
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		o := e.org()
+		e.role(o, repository.OrgOwnerRoleName, gd0OldOrgPerms...)
+		e.role(o, "Quản lý", "ORG_MEMBERS_MANAGE")
+	}
+	first, err := repository.BackfillOrgRolePermissions(ctx, e.db)
+	if err != nil || first.OrgsProcessed != 3 {
+		t.Fatalf("lần 1: %+v err=%v, muốn 3 tổ chức", first, err)
+	}
+	second, err := repository.BackfillOrgRolePermissions(ctx, e.db)
+	if err != nil || second != (repository.OrgRolePermissionsReport{}) {
+		t.Errorf("lần 2: %+v err=%v, muốn không xử lý tổ chức nào", second, err)
+	}
+	// Có việc mới (gỡ một quyền của ORG_OWNER) thì chỉ đúng tổ chức đó được xử lý.
+	var owner model.Role
+	e.must(e.db.Where("name = ?", repository.OrgOwnerRoleName).First(&owner).Error)
+	e.db.Where("role_id = ? AND permission_id = ?", owner.ID, e.permIDs["ORG_AUDIT_VIEW"]).Delete(&model.RolePermission{})
+	third, err := repository.BackfillOrgRolePermissions(ctx, e.db)
+	if err != nil || third.OrgsProcessed != 1 || third.DefaultGrants != 1 {
+		t.Errorf("lần 3: %+v err=%v, muốn 1 tổ chức, 1 quyền", third, err)
+	}
+	// ctx hết hạn: dừng, trả lỗi, không treo.
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := repository.BackfillOrgRolePermissions(cctx, e.db); err == nil {
+		t.Error("ctx đã huỷ mà backfill không báo lỗi")
+	}
+}
+
+// Review H2: chủ tổ chức duy nhất của tổ chức còn hoạt động không xoá được tài khoản; có chủ khác hoặc tổ chức đã xoá thì được.
+func TestGD0_XoaTaiKhoan_ChuToChucDuyNhat_Postgres(t *testing.T) {
+	e := newGD0Env(t)
+	ctx := context.Background()
+	org := e.org()
+	if _, err := repository.BackfillOrgRolePermissions(ctx, e.db); err != nil {
+		t.Fatal(err)
+	}
+	owner, other := e.user("sole-owner"), e.user("other-owner")
+	hash, err := utils.HashPassword(qa8Password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.must(e.db.Model(&model.User{}).Where("id = ?", owner.ID).Update("password_hash", hash).Error)
+	ownerRole := e.roleNamed(org, repository.OrgOwnerRoleName)
+	e.grantOrgRole(owner, org, ownerRole)
+
+	svc := NewAuthService(nil, repository.NewUserRepository(e.db), nil, repository.NewUserOrganizationRoleRepository(e.db), nil, nil, nil, nil)
+	svc.SetTeacherMoneyReader(repository.NewWalletRepository(e.db))
+	if err := svc.DeleteAccount(ctx, owner.ID, dto.DeleteAccountDto{Password: qa8Password}); !errors.Is(err, ErrLastOrgOwner) {
+		t.Fatalf("chủ duy nhất xoá tài khoản: err = %v, muốn ErrLastOrgOwner", err)
+	}
+	var u model.User
+	e.must(e.db.First(&u, "id = ?", owner.ID).Error)
+	if !u.IsActive {
+		t.Fatal("tài khoản bị khoá dù bị chặn")
+	}
+	// Chủ thứ hai là tài khoản đã khoá: vẫn tính là không có chủ khác.
+	e.grantOrgRole(other, org, ownerRole)
+	e.must(e.db.Model(&model.User{}).Where("id = ?", other.ID).Update("is_active", false).Error)
+	if err := svc.DeleteAccount(ctx, owner.ID, dto.DeleteAccountDto{Password: qa8Password}); !errors.Is(err, ErrLastOrgOwner) {
+		t.Errorf("chủ khác đã bị khoá: err = %v, muốn ErrLastOrgOwner", err)
+	}
+	e.must(e.db.Model(&model.User{}).Where("id = ?", other.ID).Update("is_active", true).Error)
+	if err := svc.DeleteAccount(ctx, owner.ID, dto.DeleteAccountDto{Password: qa8Password}); err != nil {
+		t.Errorf("còn chủ khác: %v", err)
+	}
+}
+
+// Review M3: system role không được đặt tên vai mặc định của tổ chức (claim active_role chỉ mang tên).
+func TestGD0_SystemRole_KhongDatTenVaiMacDinhToChuc_Postgres(t *testing.T) {
+	e := newGD0Env(t)
+	ctx := context.Background()
+	svc := NewSystemRoleService(repository.NewSystemRoleRepository(e.db), repository.NewPermissionRepository(e.db))
+	for _, name := range []string{"ORG_ADMIN", "org_academic", " ORG_ACCOUNTANT", "ORG_TEACHER", "ORG_STUDENT"} {
+		if _, err := svc.CreateSystemRole(ctx, dto.CreateSystemRoleDTO{Name: name}); !errors.Is(err, ErrSystemRoleNameExists) {
+			t.Errorf("tạo system role %q: err = %v, muốn ErrSystemRoleNameExists", name, err)
+		}
+	}
+	r, err := svc.CreateSystemRole(ctx, dto.CreateSystemRoleDTO{Name: "COACH"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := "ORG_ADMIN"
+	if _, err := svc.UpdateSystemRole(ctx, r.ID, dto.UpdateSystemRoleDTO{Name: &n}); !errors.Is(err, ErrSystemRoleNameExists) {
+		t.Errorf("đổi tên system role thành ORG_ADMIN: err = %v", err)
 	}
 }

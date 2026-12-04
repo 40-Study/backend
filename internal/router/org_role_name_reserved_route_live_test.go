@@ -57,10 +57,15 @@ func TestReservedOrgRoleName_TaoVaDoiTenBiChan(t *testing.T) {
 		t.Fatalf("vẫn có %d vai trùng tên hệ thống được ghi vào DB", n)
 	}
 
+	// GD0: tên vai mặc định của tổ chức (ORG_TEACHER...) cũng giữ riêng với người trong tổ chức.
+	if status, raw := e.do(t, e.ownerTok, "POST", "/api/org-roles/", `{"name":"ORG_TEACHER","organization_id":"`+orgA+`"}`); status != fiber.StatusBadRequest || bodyCode(raw) != "ROLE_NAME_RESERVED" {
+		t.Errorf("tạo ORG_TEACHER: got %d %s, muốn 400 ROLE_NAME_RESERVED", status, raw)
+	}
+
 	// Tên thường vẫn tạo được; đổi tên sang TEACHER bị chặn.
-	status, raw := e.do(t, e.ownerTok, "POST", "/api/org-roles/", `{"name":"ORG_TEACHER","organization_id":"`+orgA+`"}`)
+	status, raw := e.do(t, e.ownerTok, "POST", "/api/org-roles/", `{"name":"Trợ giảng","organization_id":"`+orgA+`"}`)
 	if status != fiber.StatusCreated {
-		t.Fatalf("tạo ORG_TEACHER: %d %s", status, raw)
+		t.Fatalf("tạo vai thường: %d %s", status, raw)
 	}
 	var created struct {
 		Data struct {
