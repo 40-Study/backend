@@ -352,3 +352,25 @@ func TestLeaveReviewRoutes_UngVienDayThayTruyenTuKhoa(t *testing.T) {
 		t.Fatalf("data = %v", body["data"])
 	}
 }
+
+// class_id = UUID rỗng giữ hành vi cũ: tới service (service trả 404), không bị handler chặn 400.
+func TestLeaveReviewRoutes_ClassIDRongToiService(t *testing.T) {
+	e := newLeaveReviewRouteEnv(t)
+	if code, _ := e.do("GET", "/api/leave-requests?class_id="+uuid.Nil.String(), e.token, ""); code != fiber.StatusOK || len(e.svc.calls) != 1 {
+		t.Fatalf("class_id rỗng = %d, calls=%d", code, len(e.svc.calls))
+	}
+}
+
+// Ô chọn người dạy thay: tối đa 60 lần/phút mỗi user.
+func TestLeaveReviewRoutes_UngVienCoHanMuc(t *testing.T) {
+	e := newLeaveReviewRouteEnv(t)
+	path := "/api/leave-requests/" + uuid.NewString() + "/substitute-candidates"
+	for i := 0; i < 60; i++ {
+		if code, _ := e.do("GET", path, e.token, ""); code != fiber.StatusOK {
+			t.Fatalf("lần %d = %d", i+1, code)
+		}
+	}
+	if code, _ := e.do("GET", path, e.token, ""); code != fiber.StatusTooManyRequests {
+		t.Fatalf("lần 61 = %d, muốn 429", code)
+	}
+}
