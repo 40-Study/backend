@@ -80,6 +80,19 @@ type AssignmentService struct {
 	sessionGate    assignmentSessionGate
 	orgAccess      assignmentOrgAccess
 	classGate      assignmentClassGate
+	// testCasesChanged: gọi sau khi thêm/xoá/import test case thành công (chấm lại tự động). nil = không làm gì.
+	testCasesChanged func(ctx context.Context, assignmentID uuid.UUID)
+}
+
+// SetTestCasesChangedHook nối việc chấm lại khi đổi test case (AssignmentManageService.OnTestCasesChanged).
+func (s *AssignmentService) SetTestCasesChangedHook(fn func(ctx context.Context, assignmentID uuid.UUID)) {
+	s.testCasesChanged = fn
+}
+
+func (s *AssignmentService) afterTestCasesChanged(ctx context.Context, assignmentID uuid.UUID) {
+	if s.testCasesChanged != nil {
+		s.testCasesChanged(ctx, assignmentID)
+	}
 }
 
 // SetOrgAccess nối kiểm tra quyền tổ chức (tuỳ chọn; nil = không ai được nâng quyền).
@@ -610,6 +623,7 @@ func (s *AssignmentService) AddTestCase(ctx context.Context, assignmentID uuid.U
 	if err := s.testCaseRepo.Create(ctx, testCase); err != nil {
 		return nil, err
 	}
+	s.afterTestCasesChanged(ctx, assignmentID)
 
 	return testCase, nil
 }
@@ -633,7 +647,11 @@ func (s *AssignmentService) DeleteTestCase(ctx context.Context, assignmentID, te
 			return ErrAssignmentNoTestCases
 		}
 	}
-	return s.testCaseRepo.DeleteFromAssignment(ctx, assignmentID, testCaseID)
+	if err := s.testCaseRepo.DeleteFromAssignment(ctx, assignmentID, testCaseID); err != nil {
+		return err
+	}
+	s.afterTestCasesChanged(ctx, assignmentID)
+	return nil
 }
 
 // ensureTestCasesForCode: ErrAssignmentNoTestCases for a code assignment without any test case.
@@ -771,6 +789,9 @@ func (s *AssignmentService) ImportTestCases(ctx context.Context, assignmentID uu
 	if err := s.testCaseRepo.CreateBatch(ctx, testCases); err != nil {
 		return nil, err
 	}
+	if len(testCases) > 0 {
+		s.afterTestCasesChanged(ctx, assignmentID)
+	}
 	return testCases, nil
 }
 
@@ -839,8 +860,15 @@ func (s *AssignmentService) toResponseDTO(a model.Assignment) dto.AssignmentResp
 		endTime = &t
 	}
 
+	var closedAt *string
+	if a.ClosedAt != nil {
+		t := a.ClosedAt.Format(time.RFC3339)
+		closedAt = &t
+	}
+
 	className, courseID, courseName := assignmentClassContext(a)
 	return dto.AssignmentResponseDTO{
+		ClosedAt:            closedAt,
 		ID:                  a.ID,
 		SessionID:           a.SessionID,
 		ClassID:             a.ClassID,
