@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/google/uuid"
@@ -15,7 +16,7 @@ import (
 // POST /api/conversations/:id/messages) sau khi người dùng bấm xác nhận.
 
 const (
-	aiChatMaxActions    = 5
+	aiChatMaxActions    = 10 // đủ cho "nhắn phụ huynh cả lớp"; web gom thành một nút Gửi tất cả
 	aiActionTextMaxRune = 1000
 )
 
@@ -36,18 +37,21 @@ func (s *AIPlatformToolService) ValidateActions(ctx context.Context, actor AIAct
 		target, _ := m["target_id"].(string)
 		text, _ := m["text"].(string)
 		kind, target = strings.TrimSpace(kind), strings.TrimSpace(target)
-		if seen[kind+"|"+target] {
+		payload := aiActionPayload(m)
+		// Khoá chống trùng gồm cả payload: hai sự kiện cá nhân (không có đích) khác giờ là hai thẻ khác nhau.
+		key := kind + "|" + target + "|" + aiPayloadKey(payload)
+		if seen[key] {
 			continue
 		}
-		seen[kind+"|"+target] = true
-		if action, ok := s.validateAction(ctx, actor, kind, target, aiClip(strings.TrimSpace(text), aiActionTextMaxRune)); ok {
+		seen[key] = true
+		if action, ok := s.validateAction(ctx, actor, kind, target, aiClip(strings.TrimSpace(text), aiActionTextMaxRune), payload); ok {
 			out = append(out, action)
 		}
 	}
 	return out
 }
 
-func (s *AIPlatformToolService) validateAction(ctx context.Context, actor AIActor, kind, target, text string) (dto.AIChatAction, bool) {
+func (s *AIPlatformToolService) validateAction(ctx context.Context, actor AIActor, kind, target, text string, payload aiToolArgs) (dto.AIChatAction, bool) {
 	switch kind {
 	case "message_child":
 		// Chỉ phụ huynh nhắn cho con ĐANG liên kết của chính mình.
@@ -107,7 +111,24 @@ func (s *AIPlatformToolService) validateAction(ctx context.Context, actor AIActo
 		return dto.AIChatAction{Kind: kind, TargetID: lessonID.String(), Label: "Mở bài học " + title,
 			Href: "/learn/" + slug + "/" + lessonID.String()}, true
 	}
-	return s.validateTeacherAction(ctx, actor, kind, target, text) // kind của giảng viên (ai_platform_tools_teacher_actions.go)
+	if action, ok := s.validateTeacherAction(ctx, actor, kind, target, text); ok { // kind của giảng viên (ai_platform_tools_teacher_actions.go)
+		return action, true
+	}
+	return s.validatePlannedAction(ctx, actor, kind, target, text, payload) // lịch, hạn bài, nghỉ phép, nhắn phụ huynh, ghi chú (…_actions_*.go)
+}
+
+// aiActionPayload lấy đối tượng `payload` của đề xuất; thiếu thì dùng các khoá còn lại của đề xuất, để harness gửi phẳng cũng được.
+func aiActionPayload(m map[string]interface{}) aiToolArgs {
+	if p, ok := m["payload"].(map[string]interface{}); ok {
+		return aiToolArgs(p)
+	}
+	flat := aiToolArgs{}
+	for k, v := range m {
+		if k != "kind" && k != "target_id" && k != "text" {
+			flat[k] = v
+		}
+	}
+	return flat
 }
 
 func (s *AIPlatformToolService) lessonCourseSlug(ctx context.Context, lessonID uuid.UUID) string {
@@ -121,4 +142,9 @@ func (s *AIPlatformToolService) lessonCourseSlug(ctx context.Context, lessonID u
 		return ""
 	}
 	return slug
+}
+
+func aiPayloadKey(p aiToolArgs) string {
+	raw, _ := json.Marshal(p) // map: khoá được sắp xếp nên cùng nội dung ra cùng chuỗi
+	return string(raw)
 }

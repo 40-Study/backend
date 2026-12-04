@@ -30,6 +30,7 @@ type AITeacherManageDeps struct {
 	Fees      aiManageFees
 	Contests  aiManageContests
 	Analytics aiManageAnalytics
+	Contacts  aiManageContacts
 }
 
 type aiManageAbsences interface {
