@@ -23,13 +23,23 @@ import (
 type manageNotifier struct {
 	mu   sync.Mutex
 	sent []dto.CreateNotificationDTO
+	fail error // != nil: mọi lần gửi đều lỗi (không ghi lại)
 }
 
 func (n *manageNotifier) SendNotification(req dto.CreateNotificationDTO) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.fail != nil {
+		return n.fail
+	}
 	n.sent = append(n.sent, req)
 	return nil
+}
+
+func (n *manageNotifier) setFail(err error) {
+	n.mu.Lock()
+	n.fail = err
+	n.mu.Unlock()
 }
 
 func (n *manageNotifier) ofType(typ string) []dto.CreateNotificationDTO {
@@ -122,8 +132,11 @@ func newManageEnv(t *testing.T) *manageEnv {
 	e.grades = NewGradeService(repository.NewGradeRepository(f.db), classRepo, courseRepo, nil, nil)
 	e.svc = NewAssignmentManageService(repository.NewAssignmentManageRepository(f.db), e.assignments, repository.NewTestCaseRepository(f.db),
 		e.grades, e.notifier, e.submissions, nil)
+	e.svc.regrade.pause = 0
 	e.assignments.SetTestCasesChangedHook(e.svc.OnTestCasesChanged)
 	e.submissions.SetExtensionLookup(e.svc)
+	// Job báo phụ huynh coi như đã chạy từ lâu (mốc triển khai đầu không chặn các bài trong test).
+	mustCreate(t, f.db, &model.AssignmentJobMarker{Name: overdueParentJobName, StartedAt: time.Now().Add(-30 * 24 * time.Hour)})
 	return e
 }
 
@@ -233,7 +246,7 @@ func TestAssignmentManage_AuthzOtherTeacherAndStudent(t *testing.T) {
 			t.Errorf("%s bởi học viên: err=%v, muốn 403", name, err)
 		}
 	}
-	todo, err := e.svc.Todo(ctx, e.stranger.ID, nil, 20)
+	todo, err := e.svc.Todo(ctx, e.stranger.ID, ManageScope{}, nil, 20)
 	if err != nil || todo.BadgeCount != 0 || todo.OverdueMissing.Count != 0 {
 		t.Fatalf("việc cần làm của giảng viên lạ lộ bài người khác: %+v err=%v", todo, err)
 	}
@@ -270,7 +283,7 @@ func TestAssignmentManage_TodoBucketsAndBadge(t *testing.T) {
 	// Bài sắp hạn có một bài nộp đang chấm (mới tạo) -> không kẹt.
 	e.submission(t, soon, e.s1, model.VerdictPending, 0, 0, 0, now)
 
-	todo, err := e.svc.Todo(ctx, e.owner.ID, nil, 20)
+	todo, err := e.svc.Todo(ctx, e.owner.ID, ManageScope{}, nil, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +316,7 @@ func TestAssignmentManage_TodoBucketsAndBadge(t *testing.T) {
 	if todo.BadgeCount != 4 {
 		t.Errorf("badge=%d, muốn 4", todo.BadgeCount)
 	}
-	count, err := e.svc.TodoCount(ctx, e.owner.ID)
+	count, err := e.svc.TodoCount(ctx, e.owner.ID, ManageScope{})
 	if err != nil || count.BadgeCount != todo.BadgeCount || count.DueSoon != 1 || count.Unpublished != 1 {
 		t.Fatalf("todo/count=%+v err=%v", count, err)
 	}
@@ -312,7 +325,7 @@ func TestAssignmentManage_TodoBucketsAndBadge(t *testing.T) {
 	if _, err := e.svc.ZeroGrades(ctx, overdue.ID, e.owner.ID, false, dto.ZeroGradesDTO{}); err != nil {
 		t.Fatal(err)
 	}
-	count, _ = e.svc.TodoCount(ctx, e.owner.ID)
+	count, _ = e.svc.TodoCount(ctx, e.owner.ID, ManageScope{})
 	if count.OverdueMissing != 0 {
 		t.Errorf("đã cho 0 điểm mà vẫn còn quá hạn chưa nộp: %+v", count)
 	}
@@ -611,7 +624,10 @@ func TestAssignmentManage_DuplicateToAnotherClass(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got model.Assignment
-	if err := e.f.db.Preload("TestCases").First(&got, "id = ?", cp.ID).Error; err != nil {
+	if cp.TestCaseCount != 2 || cp.HiddenTestCaseCount != 1 {
+		t.Errorf("phản hồi nhân bản: %+v", cp)
+	}
+	if err := e.f.db.Preload("TestCases").First(&got, "id = ?", cp.Assignment.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if got.ClassID == nil || *got.ClassID != e.class2.ID || got.IsPublished || got.Title != "Gốc" || got.LatePenaltyPercent != 10 || got.EndTime == nil {
@@ -627,7 +643,7 @@ func TestAssignmentManage_DuplicateToAnotherClass(t *testing.T) {
 		t.Errorf("test case sao: %d (ẩn %d), muốn 2 (ẩn 1)", len(got.TestCases), hidden)
 	}
 	var subs int64
-	e.f.db.Model(&model.Submission{}).Where("assignment_id = ?", cp.ID).Count(&subs)
+	e.f.db.Model(&model.Submission{}).Where("assignment_id = ?", cp.Assignment.ID).Count(&subs)
 	if subs != 0 {
 		t.Errorf("bản sao có %d bài nộp", subs)
 	}
@@ -747,16 +763,20 @@ func TestAssignmentManage_ZeroGradesReversibleUntilFinal(t *testing.T) {
 		t.Fatalf("cho 0 điểm lần hai: %+v err=%v", again, err)
 	}
 	// Hoàn tác s2; chốt điểm s3 rồi hoàn tác -> grade_final.
-	if r, err := e.svc.ClearZeroGrades(ctx, a.ID, e.owner.ID, false, dto.ZeroGradesDTO{StudentIDs: []string{e.s2.ID.String()}}); err != nil || len(r.Affected) != 1 {
+	if r, err := e.svc.UndoZeroGrades(ctx, a.ID, e.owner.ID, false, dto.ZeroGradesUndoDTO{StudentIDs: []string{e.s2.ID.String()}}); err != nil || len(r.Affected) != 1 {
 		t.Fatalf("gỡ 0 điểm: %+v err=%v", r, err)
 	}
 	e.f.db.Model(&model.Grade{}).Where("assignment_id = ? AND student_id = ?", a.ID, e.s3.ID).Update("is_final", true)
-	r, err := e.svc.ClearZeroGrades(ctx, a.ID, e.owner.ID, false, dto.ZeroGradesDTO{StudentIDs: []string{e.s3.ID.String()}})
+	r, err := e.svc.UndoZeroGrades(ctx, a.ID, e.owner.ID, false, dto.ZeroGradesUndoDTO{StudentIDs: []string{e.s3.ID.String()}})
 	if err != nil || len(r.Affected) != 0 || len(r.Skipped) != 1 || r.Skipped[0].Reason != "grade_final" {
 		t.Fatalf("gỡ điểm đã chốt: %+v err=%v", r, err)
 	}
 	gs = e.gradesOf(t, a)
 	if len(gs[e.s2.ID]) != 0 || len(gs[e.s3.ID]) != 1 {
 		t.Fatalf("sau hoàn tác: %+v", gs)
+	}
+	// Hoàn tác phải có danh sách học viên.
+	if _, err := e.svc.UndoZeroGrades(ctx, a.ID, e.owner.ID, false, dto.ZeroGradesUndoDTO{}); err == nil {
+		t.Fatal("hoàn tác không có student_ids được chấp nhận")
 	}
 }
