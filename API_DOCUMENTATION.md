@@ -2616,7 +2616,8 @@ lỗi dạng `{ code, message }` (apperr).
 **Phạm vi quyền (mọi route `/teachers/me/...`).** Giảng viên chỉ thấy học viên **đang học** (`student_classes` active) của lớp
 mình **quản lý**: giảng viên được phân công (`teacher_classes`, cả trợ giảng), người tạo lớp, giảng viên chủ khoá, chủ/quản trị
 tổ chức sở hữu lớp (`ORG_MEMBERS_MANAGE`) — đúng luật ghi lớp `ensureClassManageWrite`. Admin hệ thống **không** được nâng quyền
-ở tính năng này. Lớp của đối tác hết hạn phí sàn bị loại khỏi danh sách (thao tác theo lớp trả `403 PLATFORM_FEE_EXPIRED`).
+ở tính năng này. Lớp của đối tác hết hạn phí sàn bị loại khỏi danh sách; thao tác theo lớp kiểm QUYỀN trước, khoá phí sàn
+sau: người quản lý lớp nhận `403 PLATFORM_FEE_EXPIRED`, người ngoài vẫn `404`.
 Danh sách/cảnh báo/quét job chỉ lấy lớp `active`; hồ sơ học tập lấy thêm lớp `archived`. Ngoài phạm vi (lớp, học viên, cảnh
 báo của người khác, học viên không thuộc lớp, `class_id` lớp khác) luôn `404 ERR_NOT_FOUND` — không dò được id. Không route
 nào nhận `studentId` mà bỏ qua kiểm tra này.
@@ -2627,7 +2628,7 @@ nào nhận `studentId` mà bỏ qua kiểm tra này.
 |---|---|---|---|
 | `absent_streak` | N buổi điểm danh gần nhất liên tiếp vắng (mặc định N=2). Buổi `excused` bỏ qua (không tính vắng, không phá chuỗi); buổi huỷ không tính | N buổi điểm danh gần nhất đều có mặt/đi muộn | ngày + id buổi vắng ĐẦU của chuỗi |
 | `missed_assignments` | N bài hết hạn gần nhất liên tiếp không có bài nộp nào (N=2). Bài = homework/project của lớp + bài live của phiên live thuộc lớp, đã công bố, có hạn; bài hết hạn trước ngày vào lớp không tính | N bài hết hạn gần nhất đều đã nộp (nộp muộn vẫn tính) | id bài bỏ lỡ ĐẦU của chuỗi |
-| `score_drop` | Điểm bài = điểm cao nhất của học viên ở bài (submissions.score 0-100, verdict khác pending), xếp theo hạn nộp. TB **W** bài chấm gần nhất giảm ≥ **P%** so với TB **W** bài ngay trước đó (W=3, P=20). Giảm tính **tương đối**: `(TB_trước − TB_gần_nhất) / TB_trước × 100`; cần đủ 2W bài và TB_trước > 0 | TB W bài gần nhất ≥ TB_trước lúc phát hiện (`metadata.previous_avg`) | id bài mới nhất lúc phát hiện (theo đợt) |
+| `score_drop` | Điểm bài = điểm cao nhất của học viên ở bài (submissions.score, verdict khác pending), xếp theo hạn nộp. Mọi loại bài (live_coding/homework/project, chấm test code hoặc trắc nghiệm) lưu cùng thang 0-100 nên không quy đổi; **cột điểm nhập tay của sổ điểm (`grades`) không dùng**. TB **W** bài chấm gần nhất giảm ≥ **P%** so với TB **W** bài ngay trước đó (W=3, P=20). Giảm tính **tương đối**: `(TB_trước − TB_gần_nhất) / TB_trước × 100`; cần đủ 2W bài và TB_trước > 0 | TB W bài gần nhất ≥ TB_trước lúc phát hiện (`metadata.previous_avg`) | id bài mới nhất lúc phát hiện (theo đợt) |
 | `inactive` | Nghỉ học ≥ D ngày (D=7), xem "Chuỗi ngày học" | Học lại 2 ngày liên tiếp (chuỗi ≥ 2) | ngày học gần nhất trước đợt nghỉ |
 | `ai_needs_attention` | Bản đánh giá AI gần nhất (buổi live của lớp, hoặc bài video của khoá của lớp) có `performance_band = needs_attention` | Bản gần nhất không còn needs_attention | id bản đánh giá |
 | `no_parent` | Không có liên kết phụ huynh `active` (tài khoản phụ huynh còn hoạt động) | Có liên kết active | ngày phát hiện (theo đợt) |
@@ -2636,10 +2637,13 @@ nào nhận `studentId` mà bỏ qua kiểm tra này.
 khi 0. Không lưu cột mức.
 
 **Trạng thái** mỗi cảnh báo: `open` → `auto_resolved` (`resolution_reason`: `signal_recovered` đạt lại, `signal_disabled` giảng
-viên tắt tín hiệu, `left_class` học viên không còn học lớp) hoặc `dismissed` (giảng viên bỏ qua, ghi chú tuỳ chọn). Mỗi (lớp,
-học viên, tín hiệu) có tối đa MỘT cảnh báo `open` (unique partial index). Cảnh báo đã bỏ qua/đã đóng **không bị tạo lại cho cùng
-lần xuất hiện** (unique `(class_id, student_id, signal, occurrence_key)`); chỉ mở lại khi có lần vi phạm MỚI (không mở lại theo
-thời gian). Với tín hiệu theo đợt (`score_drop`, `no_parent`) cảnh báo đã bỏ qua chặn tới khi điều kiện tự đóng được đáp ứng
+viên tắt tín hiệu, `left_class` học viên không còn học lớp, `threshold_changed` giảng viên đổi ngưỡng và cảnh báo không còn đạt
+ngưỡng mới — vẫn đúng theo ngưỡng lúc mở nhưng chưa đạt lại) hoặc `dismissed` (giảng viên bỏ qua, ghi chú tuỳ chọn). Mỗi (lớp,
+học viên, tín hiệu) có tối đa MỘT cảnh báo `open` (unique partial index). Chỉ cảnh báo **đã bỏ qua** chặn tạo lại cùng lần xuất
+hiện (unique `(class_id, student_id, signal, occurrence_key)`); chỉ mở lại khi có lần vi phạm MỚI (không mở lại theo thời gian).
+Cảnh báo tự đóng (mọi lý do) được đổi `occurrence_key` thành `<key>#closed:<id>` nên KHÔNG chặn: bật lại tín hiệu, vào lại lớp,
+đạt ngưỡng mới, hay cùng điều kiện quay lại trong ngày (vd gỡ phụ huynh) đều mở cảnh báo mới. Lượt tính lại không đổi lý do/
+metadata thì không ghi (`evaluated_at` = lần thay đổi gần nhất); `score_drop` giữ `previous_avg` của lúc phát hiện. Với tín hiệu theo đợt (`score_drop`, `no_parent`) cảnh báo đã bỏ qua chặn tới khi điều kiện tự đóng được đáp ứng
 một lần (`cleared_at`), sau đó đợt mới mới được cảnh báo. `reason` là câu tiếng Việt cụ thể (vd "Vắng 2 buổi liên tiếp (gần nhất
 ngày 03/12/2026).", "Điểm trung bình 3 bài gần nhất (60.0) giảm 25% so với 3 bài trước đó (80.0)."); `metadata` là JSON theo
 tín hiệu (`consecutive_absences`, `first_absent_date`, `last_session_id`; `consecutive_missed`, `last_missed_title`;
@@ -2647,13 +2651,17 @@ tín hiệu (`consecutive_absences`, `first_absent_date`, `last_session_id`; `co
 
 #### Lịch tính cảnh báo (job nền, asynq queue `low`)
 
-- `student_alert_daily_sweep`: 06:00 giờ VN mỗi ngày, mọi lớp active.
-- `student_alert_recent_sessions`: mỗi 10 phút, chỉ các lớp có buổi (chưa huỷ) kết thúc trong 30 phút qua hoặc có điểm danh
-  vừa ghi/sửa trong 30 phút qua. Hệ thống không có sự kiện "buổi kết thúc" (status completed không tự ghi), nên job quét theo giờ
+- `student_alert_daily_sweep`: 06:00 giờ VN mỗi ngày, mọi lớp active, duyệt theo trang 200 lớp; `asynq.Timeout` 2 giờ,
+  retry tối đa 3 lần. Khoá chạy (`lock:student-alert-sweep:run:<ngày>`) luôn được nhả khi lượt kết thúc, kể cả lỗi/huỷ, nên retry
+  chạy được ngay; dấu "đã xong" (`lock:student-alert-sweep:done:<ngày>`, 20 giờ) chỉ đặt khi không lớp nào lỗi. Có lớp lỗi thì
+  task trả lỗi để asynq retry (tính lại idempotent).
+- `student_alert_recent_sessions`: mỗi 10 phút (`asynq.Timeout` 9 phút, không retry), chỉ các lớp có buổi (chưa huỷ, ngày hôm
+  nay/hôm qua — index `class_sessions.date`) kết thúc trong 30 phút qua, hoặc có điểm danh vừa ghi/sửa trong 30 phút qua (index
+  mới `idx_session_attendances_updated_at`). Hệ thống không có sự kiện "buổi kết thúc" (status completed không tự ghi), nên job quét theo giờ
   kết thúc của buổi.
 - Tính lại tay: `POST /api/teachers/me/student-alerts/recompute?class_id=` (sau khi đổi ngưỡng).
 
-Đa instance: khoá Redis theo khung lịch (`lock:student-alert-sweep:<ngày VN>`, `lock:student-alert-recent:<khung 10 phút>`) +
+Đa instance: khoá Redis theo khung lịch (`lock:student-alert-sweep:*`, `lock:student-alert-recent:<khung 10 phút>`) +
 chống trùng bằng unique index; chạy lại là idempotent. Dữ liệu mỗi lớp đọc bằng vài câu gộp (không N+1).
 
 #### Cảnh báo — "Học viên cần chú ý"
@@ -2672,11 +2680,12 @@ chống trùng bằng unique index; chạy lại là idempotent. Dữ liệu m�
   `student.id` / `parents[].id`; quy tắc ai được nhắn ai giữ nguyên của API đó). "Bỏ qua" dùng route dưới.
 
 `POST /api/teachers/me/student-alerts/:id/dismiss` body (tuỳ chọn) `{ "note": "..." }` (≤ 500 ký tự, không bắt buộc) →
-`data` = item như trên với `status = "dismissed"`. `404` cảnh báo ngoài phạm vi; `409 STUDENT_ALERT_NOT_OPEN` khi đã đóng;
-`400 ERR_VALIDATION` note quá dài; `400 ERR_INVALID_ID`.
+`data` = item như trên với `status = "dismissed"`. Thứ tự kiểm: `404` cảnh báo ngoài phạm vi hoặc học viên không còn học lớp →
+`409 CLASS_ARCHIVED` lớp đã lưu trữ → `409 STUDENT_ALERT_NOT_OPEN` khi đã đóng; `400 ERR_VALIDATION` note quá dài;
+`400 ERR_INVALID_ID`.
 
 `POST /api/teachers/me/student-alerts/recompute?class_id=` → `{ class_id, opened, updated, closed }`. Thiếu `class_id` `400`;
-lớp ngoài phạm vi `404`.
+lớp ngoài phạm vi `404`; lớp đã lưu trữ `409 CLASS_ARCHIVED`; mỗi lớp tối đa 1 lần/phút, gọi dày hơn `429 ERR_RATE_LIMITED`.
 
 #### Danh sách học viên kèm chỉ số
 
@@ -2686,8 +2695,10 @@ lớp ngoài phạm vi `404`.
 - `alert_level`: `high` | `medium` | `none` | `any` (≥ 1 cảnh báo mở). `signal`: có cảnh báo mở của tín hiệu đó.
 - `sort`: `alert_level` (mặc định, = số cảnh báo mở, mặc định giảm dần) | `open_alerts` | `name` | `class` | `attendance_rate` |
   `submission_rate` | `avg_score` | `last_active` | `enrolled_at`; `order`: `asc` | `desc` (mặc định `asc`, trừ hai khoá cảnh báo).
-  Giá trị chưa có dữ liệu (null) luôn xếp cuối. Sai khoá → `400 INVALID_INSIGHT_FILTER`.
-- Một câu SQL gộp cho lọc + sắp xếp + phân trang + tổng; chuỗi ngày học chỉ tính cho dòng của trang.
+  Giá trị chưa có dữ liệu (null) luôn xếp cuối. `last_active` sắp theo đúng giá trị hiển thị (ngày học gần nhất trong 90 ngày,
+  không sớm hơn ngày vào lớp). Sai khoá → `400 INVALID_INSIGHT_FILTER`.
+- Một câu SQL gộp cho lọc + sắp xếp + phân trang + tổng; ngày học gần nhất và chuỗi ngày học chỉ tính cho dòng của trang (trừ
+  khi sắp theo `last_active`). Trang vượt quá cuối trả `items: []` với `total` đúng.
 - Item: `{ student, class, enrolled_at, metrics, alert_level, open_alerts, signals: [..], last_active_date, inactive_days,
   current_streak, has_parent }`, với `metrics = { attendance_rate, attended_sessions, absent_sessions, excused_sessions,
   submission_rate, due_assignments, submitted_assignments, avg_score, graded_assignments }`:
@@ -2735,15 +2746,16 @@ Trường (mọi trường `null` = kế thừa cấp trên): `absent_enabled`, 
 | Route | Ghi chú |
 |---|---|
 | `GET /api/teachers/me/alert-thresholds` | cấp giảng viên của người gọi |
-| `PUT /api/teachers/me/alert-thresholds` | ghi THAY toàn bộ dòng (gửi `null` để bỏ ghi đè) |
+| `PUT /api/teachers/me/alert-thresholds` | ghi THAY toàn bộ dòng (gửi `null` để bỏ ghi đè). Cần là giảng viên: vai hệ thống TEACHER, hoặc đang quản lý ít nhất một lớp (kể cả chủ/quản trị tổ chức); không thì `403 NOT_TEACHER` |
 | `GET|PUT|DELETE /api/teachers/me/alert-thresholds/classes/:classId` | cấp lớp; PUT/DELETE cần lớp chưa lưu trữ |
 | `GET|PUT|DELETE /api/teachers/me/alert-thresholds/classes/:classId/students/:studentId` | cấp học viên (đang học lớp) |
 
 Response: `{ scope, teacher_id?, class_id?, student_id?, values (dòng của chính cấp này, null = chưa ghi đè), inherited (giá trị
 nếu cấp này không ghi đè gì), effective (đang áp), sources: {field: default|teacher|class|student}, defaults, updated_at? }`.
-DELETE trả response của cấp đó sau khi xoá. Lỗi: giá trị ngoài miền `400 ERR_VALIDATION` (handler) hoặc
-`400 INVALID_ALERT_THRESHOLD` kèm `field`, `min`, `max`; lớp/học viên ngoài phạm vi `404`; lớp đã lưu trữ `409 ERR_CLASS_ARCHIVED`.
-Đổi ngưỡng có hiệu lực ở lượt tính kế tiếp (hoặc gọi recompute); tắt một tín hiệu đóng cảnh báo đang mở với `signal_disabled`.
+DELETE trả response của cấp đó sau khi xoá. Lỗi: giá trị ngoài miền `400 INVALID_ALERT_THRESHOLD` kèm `field`, `min`, `max`
+trong body lỗi (kiểm duy nhất ở service); body không phải JSON `400 ERR_INVALID_REQUEST`; lớp/học viên ngoài phạm vi `404`; lớp đã lưu
+trữ `409 CLASS_ARCHIVED`. Đổi ngưỡng có hiệu lực ở lượt tính kế tiếp (hoặc gọi recompute); tắt một tín hiệu đóng cảnh báo đang mở
+với `signal_disabled`; cảnh báo không còn đạt ngưỡng mới đóng với `threshold_changed`.
 
 #### Chuỗi ngày học và nhắc học kiểu Duolingo
 
@@ -2761,10 +2773,13 @@ Job `learning_inactivity_reminders` (mỗi giờ; chỉ gửi từ 18:00 giờ V
 = hôm nay − ngày học hiệu lực (ngày học gần nhất, không sớm hơn ngày vào lớp gần nhất):
 - ngày 1-2: nhắc nhẹ cho học viên ("Chuỗi N ngày học sắp mất!"); từ ngày 3: nhắc mạnh hơn; tối đa **1 nhắc/ngày** mỗi học viên;
   thôi nhắc sau 30 ngày. Loại thông báo `streak` (đã có), `reference_type = learning_streak`, `reference_id` = id học viên,
-  `data = { inactive_days, last_active_date, current_streak, stage }`. Học viên tắt `push_streak_reminders` không nhận.
+  `data = { inactive_days, last_active_date, current_streak, stage }`. Học viên tắt `push_streak_reminders` vẫn có bản ghi trong
+  hộp thông báo nhưng không nhận sự kiện realtime (cùng quy ước các loại khác, `notification_push_preferences.go`). Học viên đã có
+  lượt nhắc hôm nay được bỏ qua trước khi đọc hoạt động học (các lượt 19h-23h không tính lại).
 - ngày 7: báo phụ huynh có liên kết active **được xem tiến độ**, **một lần mỗi đợt nghỉ** (job lỡ thì bù tới ngày 10). Loại mới
   `child_inactive`, `reference_type = user`, `reference_id` = id con, `data = { child_id, child_name, inactive_days,
-  last_active_date }`. Cùng lúc giảng viên thấy học viên trong "Học viên cần chú ý" qua tín hiệu `inactive` (ngưỡng mặc định 7).
+  last_active_date, since_enrollment }`. Con chưa học lần nào kể từ khi vào lớp (`since_enrollment = true`) thì nội dung là
+  "... chưa có hoạt động học kể từ khi vào lớp ngày X". Cùng lúc giảng viên thấy học viên trong "Học viên cần chú ý" qua tín hiệu `inactive` (ngưỡng mặc định 7).
 - "Push" hiện là thông báo trong app + sự kiện WebSocket `notification` (hệ thống chưa có kênh FCM/APNs).
 - Idempotent/đa instance: khoá Redis theo giờ + sổ `learning_inactivity_notices` với `notice_key` duy nhất
   (`student:<id>:<ngày VN>`, `parent:<học viên>:<phụ huynh>:<ngày học gần nhất>`), ghi cùng transaction với thông báo (id thông
@@ -2772,7 +2787,8 @@ Job `learning_inactivity_reminders` (mỗi giờ; chỉ gửi từ 18:00 giờ V
 
 #### Dữ liệu / migration
 
-Chỉ THÊM 3 bảng (AutoMigrate lúc khởi động, idempotent, backend cũ vẫn chạy):
+Chỉ THÊM 3 bảng (AutoMigrate lúc khởi động, idempotent, backend cũ vẫn chạy) và một index
+`idx_session_attendances_updated_at` trên bảng sẵn có (`CREATE INDEX IF NOT EXISTS`, post-migration):
 - `student_alert_thresholds` (`scope` teacher|class|student, `teacher_id`/`class_id`/`student_id`, các cột ngưỡng nullable,
   `updated_by`); unique partial `uq_alert_threshold_teacher (teacher_id) WHERE scope='teacher'`, `uq_alert_threshold_class
   (class_id) WHERE scope='class'`, `uq_alert_threshold_student (class_id, student_id) WHERE scope='student'`; CHECK

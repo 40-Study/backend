@@ -44,7 +44,11 @@ var (
 	errInsightAlertNotFound = apperr.NotFound("Không tìm thấy cảnh báo.")
 	// ErrStudentAlertNotOpen: bỏ qua một cảnh báo đã đóng (tự đóng hoặc đã bỏ qua).
 	ErrStudentAlertNotOpen  = apperr.ConflictCode("STUDENT_ALERT_NOT_OPEN", "Cảnh báo này đã đóng.")
-	errInsightClassArchived = apperr.ConflictCode("ERR_CLASS_ARCHIVED", "Lớp đã lưu trữ, chỉ được xem.")
+	errInsightClassArchived = apperr.ConflictCode("CLASS_ARCHIVED", "Lớp đã lưu trữ, chỉ được xem.")
+	// errInsightNotTeacher: lưu ngưỡng cấp giảng viên khi không dạy/quản lý lớp nào và không có vai TEACHER.
+	errInsightNotTeacher = apperr.ForbiddenCode("NOT_TEACHER", "Chỉ giảng viên mới cài đặt được ngưỡng cảnh báo.")
+	// errInsightRecomputeRateLimited: tính lại tay quá dày (mỗi lớp tối đa 1 lần/phút).
+	errInsightRecomputeRateLimited = apperr.TooManyRequestsCode("ERR_RATE_LIMITED", "Lớp này vừa được tính lại, vui lòng thử lại sau 1 phút.")
 	// InvalidInsightFilterCode: tham số lọc/sắp xếp không hợp lệ.
 	errInsightBadFilter = func(msg string) error { return apperr.BadRequestCode(InvalidInsightFilterCode, msg) }
 )
@@ -79,26 +83,49 @@ func (s *StudentInsightService) managedClassIDs(ctx context.Context, actorID uui
   ORDER BY c.id`, args).Scan(&ids).Error; err != nil {
 		return nil, fmt.Errorf("load managed classes: %w", err)
 	}
+	locked := classesPartnerLocked(ctx, ids) // một lượt cho cả danh sách (không N+1)
 	out := ids[:0]
 	for _, id := range ids {
-		if !classPartnerLocked(ctx, id) {
+		if !locked[id] {
 			out = append(out, id)
 		}
 	}
 	return out, nil
 }
 
-// ensureManagesClass: người gọi quản lý lớp (cùng luật ghi lớp ensureClassManageWrite, không nâng quyền admin). Mọi
-// trường hợp không đạt đều 404, trừ khoá phí sàn (403 PLATFORM_FEE_EXPIRED như mọi thao tác quản lý lớp).
+// ensureManagesClass: người gọi quản lý lớp (cùng luật ghi lớp ensureClassManageWrite, không nâng quyền admin). Kiểm
+// QUYỀN trước, khoá phí sàn sau: người ngoài phạm vi luôn 404 (không dò được lớp nào đang bị khoá), người quản lý lớp
+// của đối tác hết hạn nhận 403 PLATFORM_FEE_EXPIRED như mọi thao tác quản lý lớp.
 func (s *StudentInsightService) ensureManagesClass(ctx context.Context, actorID, classID uuid.UUID) error {
-	err := ensureClassManageWrite(ctx, s.classRepo, s.courseRepo, s.authz, actorID, classID, false)
+	err := ensureClassManageWrite(WithPartnerGate(ctx, nil), s.classRepo, s.courseRepo, s.authz, actorID, classID, false)
 	switch {
 	case err == nil:
-		return nil
+		return ensureClassPartnerActive(ctx, classID, ErrPartnerFeeExpiredManage)
 	case errors.Is(err, ErrClassNotFound), errors.Is(err, ErrNotClassTeacher), errors.Is(err, ErrNotClassMember):
 		return errInsightClassNotFound
 	}
 	return err
+}
+
+// ensureTeacherCapable: người gọi là giảng viên — giữ vai hệ thống TEACHER đang hoạt động, hoặc đang quản lý ít nhất một
+// lớp (giảng viên được phân công, người tạo lớp, chủ khoá, chủ/quản trị tổ chức). Không thì 403 NOT_TEACHER.
+func (s *StudentInsightService) ensureTeacherCapable(ctx context.Context, actorID uuid.UUID) error {
+	var hasRole bool
+	if err := s.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM user_system_roles usr JOIN system_roles sr ON sr.id = usr.system_role_id
+  WHERE usr.user_id = ? AND usr.status = 'active' AND usr.deleted_at IS NULL AND sr.name = 'TEACHER')`, actorID).Scan(&hasRole).Error; err != nil {
+		return fmt.Errorf("check teacher role: %w", err)
+	}
+	if hasRole {
+		return nil
+	}
+	managed, err := s.managedClassIDs(ctx, actorID, insightProfileClassStatuses)
+	if err != nil {
+		return err
+	}
+	if len(managed) == 0 {
+		return errInsightNotTeacher
+	}
+	return nil
 }
 
 // ensureCanWriteClass: quản lý lớp và lớp chưa lưu trữ (lưu cấu hình ngưỡng là thao tác ghi vào lớp).

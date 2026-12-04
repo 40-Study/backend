@@ -149,6 +149,9 @@ func evalMissedAssignments(rows []assignmentSignalRow, n int, enabled bool) sign
 
 // ----- score_drop -----
 
+// Nguồn điểm: điểm BÀI TẬP (submissions.score) — đặc tả của chủ sản phẩm nói về "bài". Mọi loại bài (live_coding,
+// homework, project; code chấm test hoặc trắc nghiệm) đều lưu score cùng thang 0-100 (passed*100/total hoặc
+// correct*100/total, trừ phạt nộp muộn), nên không cần quy đổi. Cột điểm nhập tay của sổ điểm (grades) KHÔNG dùng.
 type scoreSignalRow struct {
 	AssignmentID uuid.UUID
 	Title        string
@@ -292,4 +295,33 @@ func alertLevelForCount(open int) string {
 	default:
 		return model.StudentAlertLevelNone
 	}
+}
+
+// activeUnderStoredThreshold: tín hiệu có còn đúng không nếu dùng ngưỡng lưu trong metadata của cảnh báo (ngưỡng lúc mở /
+// lần cập nhật gần nhất). Dùng để phân biệt "ngưỡng đã đổi" với trạng thái lưng chừng tự nhiên (vd vắng 2 buổi rồi có mặt
+// 1 buổi: không còn đúng nhưng chưa đạt lại — vẫn giữ mở). Tín hiệu không có ngưỡng số (AI, phụ huynh) luôn false.
+func activeUnderStoredThreshold(signal string, in studentSignalInput, th dto.EffectiveAlertThresholdsDTO, today string, meta json.RawMessage) bool {
+	var m struct {
+		Threshold        *int `json:"threshold"`
+		Window           *int `json:"window"`
+		ThresholdPercent *int `json:"threshold_percent"`
+		ThresholdDays    *int `json:"threshold_days"`
+	}
+	if json.Unmarshal(meta, &m) != nil {
+		return false
+	}
+	switch signal {
+	case model.StudentAlertSignalAbsentStreak:
+		return m.Threshold != nil && *m.Threshold != th.AbsentConsecutive && evalAbsentStreak(in.attendance, *m.Threshold, true).active
+	case model.StudentAlertSignalMissedAssignments:
+		return m.Threshold != nil && *m.Threshold != th.MissedConsecutive && evalMissedAssignments(in.assignments, *m.Threshold, true).active
+	case model.StudentAlertSignalScoreDrop:
+		if m.Window == nil || m.ThresholdPercent == nil || (*m.Window == th.ScoreWindow && *m.ThresholdPercent == th.ScoreDropPercent) {
+			return false
+		}
+		return evalScoreDrop(in.scores, *m.Window, *m.ThresholdPercent, true).active
+	case model.StudentAlertSignalInactive:
+		return m.ThresholdDays != nil && *m.ThresholdDays != th.InactiveDays && evalInactive(in.lastActive, today, in.streak, *m.ThresholdDays, true).active
+	}
+	return false
 }

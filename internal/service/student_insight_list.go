@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/utils"
@@ -214,10 +216,29 @@ func (s *StudentInsightService) parentsOf(ctx context.Context, studentIDs []uuid
 func (s *StudentInsightService) DismissAlert(ctx context.Context, actorID, alertID uuid.UUID, note *string) (*dto.StudentAlertDTO, error) {
 	var a model.StudentAlert
 	if err := s.db.WithContext(ctx).Take(&a, "id = ?", alertID).Error; err != nil {
-		return nil, errInsightAlertNotFound
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errInsightAlertNotFound
+		}
+		return nil, fmt.Errorf("load alert: %w", err)
 	}
+	// Thứ tự: quyền (404) -> học viên còn học lớp (404, như danh sách không hiện) -> lớp chưa lưu trữ (409) -> còn mở (409).
 	if err := s.ensureManagesClass(ctx, actorID, a.ClassID); err != nil {
-		if err == errInsightClassNotFound {
+		if errors.Is(err, errInsightClassNotFound) {
+			return nil, errInsightAlertNotFound
+		}
+		return nil, err
+	}
+	if err := s.ensureStudentInClass(ctx, a.ClassID, a.StudentID); err != nil {
+		if errors.Is(err, errInsightStudentNotFound) {
+			return nil, errInsightAlertNotFound
+		}
+		return nil, err
+	}
+	if err := ensureClassWritable(ctx, s.classRepo, a.ClassID); err != nil {
+		switch {
+		case errors.Is(err, ErrClassArchived):
+			return nil, errInsightClassArchived
+		case errors.Is(err, ErrClassNotFound):
 			return nil, errInsightAlertNotFound
 		}
 		return nil, err
@@ -244,8 +265,12 @@ func (s *StudentInsightService) DismissAlert(ctx context.Context, actorID, alert
    c.name AS class_name, c.course_id, co.title AS course_title,
    (SELECT COUNT(*) FROM student_alerts o WHERE o.class_id = a.class_id AND o.student_id = a.student_id AND o.status = 'open') AS open_count
   FROM student_alerts a JOIN classes c ON c.id = a.class_id JOIN users u ON u.id = a.student_id LEFT JOIN courses co ON co.id = c.course_id
-  WHERE a.id = ?`, a.ID).Scan(&rows).Error; err != nil || len(rows) == 0 {
-		return nil, fmt.Errorf("reload alert: %v", err)
+  WHERE a.id = ?`, a.ID).Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("reload alert: %w", err)
+	}
+	if len(rows) == 0 {
+		// Lớp/học viên bị xoá cứng giữa chừng: cảnh báo đã bỏ qua nhưng không còn gì để trả.
+		return nil, errInsightAlertNotFound
 	}
 	items, err := s.alertDTOs(ctx, rows)
 	if err != nil {
@@ -279,7 +304,7 @@ var insightSortColumns = map[string]string{
 	"avg_score":       "avg_score",
 	"alert_level":     "open_alerts",
 	"open_alerts":     "open_alerts",
-	"last_active":     "last_active",
+	"last_active":     "m.last_active",
 	"enrolled_at":     "s.enrolled_at",
 }
 
@@ -456,8 +481,15 @@ func (s *StudentInsightService) ListStudents(ctx context.Context, actorID uuid.U
 		args["signal"] = f.Signal
 	}
 	nulls := "NULLS LAST"
+	// Ngày học gần nhất chỉ tính trong SQL khi sắp xếp theo nó (đắt: 6 nhánh mỗi dòng); khi đó dùng đúng giá trị hiển thị
+	// (effectiveLastActive: ngày VN, không sớm hơn ngày vào lớp). Không thì chỉ tính cho các dòng của trang (bên dưới).
+	lastActiveCol := "NULL::date"
+	if sortKey == "last_active" {
+		lastActiveCol = `GREATEST((` + lastActiveSQL + ` AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, (m.enrolled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)`
+	}
+	filtered := `r AS (SELECT m.*, ` + lastActiveCol + ` AS last_active FROM m WHERE ` + strings.Join(where, " AND ") + `)`
 	sql := `WITH ` + scope + `, ` + metricsCTE + `,
- r AS (SELECT m.*, ` + lastActiveSQL + ` AS last_active FROM m WHERE ` + strings.Join(where, " AND ") + `)
+ ` + filtered + `
  SELECT m.*, u.full_name, u.user_name, u.avatar_url, c.name AS class_name, c.course_id, co.title AS course_title,
   EXISTS (SELECT 1 FROM parent_student_relations p JOIN users pu ON pu.id = p.parent_user_id AND pu.deleted_at IS NULL AND pu.is_active
    WHERE p.student_user_id = m.student_id AND p.status = 'active') AS has_parent,
@@ -471,6 +503,13 @@ func (s *StudentInsightService) ListStudents(ctx context.Context, actorID uuid.U
 		return nil, fmt.Errorf("list student insights: %w", err)
 	}
 	if len(rows) == 0 {
+		if page > 1 {
+			// Trang vượt quá cuối: COUNT(*) OVER () không có dòng nào để mang tổng, đếm riêng.
+			if err := s.db.WithContext(ctx).Raw(`WITH `+scope+`, `+metricsCTE+`, `+filtered+` SELECT COUNT(*) FROM r`, args).
+				Scan(&out.Total).Error; err != nil {
+				return nil, fmt.Errorf("count student insights: %w", err)
+			}
+		}
 		return out, nil
 	}
 	out.Total = rows[0].Total

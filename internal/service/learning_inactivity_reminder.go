@@ -40,6 +40,8 @@ const (
 	inactivityParentWindowEnd = 10
 	inactivityStudentBatch    = 500
 	InactivityReminderEvery   = time.Hour
+	// InactivityReminderTimeout: asynq.Timeout của task nhắc học (ngắn hơn chu kỳ).
+	InactivityReminderTimeout = 50 * time.Minute
 )
 
 // InactivityReminderResult: số liệu một lượt (log + test).
@@ -68,6 +70,13 @@ func inactivityStudentNotice(inactiveDays, streak int) (kind, title, content str
 	}
 }
 
+type inactivityStudentRow struct {
+	StudentID      uuid.UUID
+	LatestEnrolled time.Time
+	FullName       *string
+	UserName       string
+}
+
 // RunInactivityReminders: một lượt job nhắc học tại now.
 func (s *StudentInsightService) RunInactivityReminders(ctx context.Context, now time.Time) (InactivityReminderResult, error) {
 	var res InactivityReminderResult
@@ -86,12 +95,7 @@ func (s *StudentInsightService) RunInactivityReminders(ctx context.Context, now 
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
-		var batch []struct {
-			StudentID      uuid.UUID
-			LatestEnrolled time.Time
-			FullName       *string
-			UserName       string
-		}
+		var batch []inactivityStudentRow
 		if err := s.db.WithContext(ctx).Raw(`SELECT sc.student_id, MAX(sc.enrolled_at) AS latest_enrolled, u.full_name, u.user_name
   FROM student_classes sc JOIN classes c ON c.id = sc.class_id AND c.deleted_at IS NULL AND c.status = 'active'
   JOIN users u ON u.id = sc.student_id AND u.deleted_at IS NULL AND u.is_active
@@ -101,6 +105,14 @@ func (s *StudentInsightService) RunInactivityReminders(ctx context.Context, now 
 		}
 		if len(batch) == 0 {
 			return res, nil
+		}
+		nextAfter := batch[len(batch)-1].StudentID
+		full := len(batch) == inactivityStudentBatch
+		// Học viên đã có lượt nhắc hôm nay (lượt chạy trước trong ngày đã xử lý cả học viên lẫn phụ huynh): bỏ qua trước
+		// khi tính hoạt động học, để các lượt 19h-23h không đọc lại hoạt động của họ.
+		batch, err := s.dropRemindedToday(ctx, batch, today)
+		if err != nil {
+			return res, err
 		}
 		ids := make([]uuid.UUID, len(batch))
 		for i, b := range batch {
@@ -115,10 +127,11 @@ func (s *StudentInsightService) RunInactivityReminders(ctx context.Context, now 
 			return res, err
 		}
 		type parentDue struct {
-			studentID uuid.UUID
-			name      string
-			days      int
-			last      string
+			studentID      uuid.UUID
+			name           string
+			days           int
+			last           string
+			fromEnrollment bool // chưa có hoạt động học nào kể từ khi vào lớp (last = ngày vào lớp)
 		}
 		var parentsDue []parentDue
 		for _, b := range batch {
@@ -126,11 +139,13 @@ func (s *StudentInsightService) RunInactivityReminders(ctx context.Context, now 
 			st := streakFromDays(days[b.StudentID], today)
 			last := effectiveLastActive(st.last, b.LatestEnrolled)
 			inactive := inactiveDaysSince(last, today)
-			if kind, title, content, ok := inactivityStudentNotice(inactive, st.current); ok && !muted[b.StudentID] {
+			// Học viên tắt push_streak_reminders: vẫn lưu thông báo trong hộp thư nhưng không đẩy realtime (cùng quy ước
+			// notification_push_preferences.go).
+			if kind, title, content, ok := inactivityStudentNotice(inactive, st.current); ok {
 				data := map[string]any{"inactive_days": inactive, "last_active_date": last, "current_streak": st.current,
 					"stage": reminderStageFor(inactive)}
 				sent, err := s.sendInactivityNotice(ctx, fmt.Sprintf("student:%s:%s", b.StudentID, today), b.StudentID, b.StudentID, kind,
-					inactive, last, "streak", "learning_streak", title, content, data, now)
+					inactive, last, "streak", "learning_streak", title, content, data, now, !muted[b.StudentID])
 				if err != nil {
 					res.Errors++
 					log.Printf("[INACTIVITY] nhắc học viên %s lỗi: %v", b.StudentID, err)
@@ -139,7 +154,7 @@ func (s *StudentInsightService) RunInactivityReminders(ctx context.Context, now 
 				}
 			}
 			if inactive >= inactivityParentDay && inactive <= inactivityParentWindowEnd {
-				parentsDue = append(parentsDue, parentDue{b.StudentID, insightName(b.FullName, b.UserName), inactive, last})
+				parentsDue = append(parentsDue, parentDue{b.StudentID, insightName(b.FullName, b.UserName), inactive, last, st.last != last})
 			}
 		}
 		if len(parentsDue) > 0 {
@@ -155,9 +170,14 @@ func (s *StudentInsightService) RunInactivityReminders(ctx context.Context, now 
 				for _, parentID := range parents[p.studentID] {
 					title := fmt.Sprintf("%s đã nghỉ học %d ngày", p.name, p.days)
 					content := fmt.Sprintf("%s chưa học bài nào trên 40Study từ ngày %s. Bạn hãy nhắc con quay lại học nhé.", p.name, viDate(p.last))
-					data := map[string]any{"child_id": p.studentID, "child_name": p.name, "inactive_days": p.days, "last_active_date": p.last}
+					if p.fromEnrollment {
+						title = fmt.Sprintf("%s chưa học %d ngày", p.name, p.days)
+						content = fmt.Sprintf("%s chưa có hoạt động học kể từ khi vào lớp ngày %s. Bạn hãy nhắc con bắt đầu học nhé.", p.name, viDate(p.last))
+					}
+					data := map[string]any{"child_id": p.studentID, "child_name": p.name, "inactive_days": p.days, "last_active_date": p.last,
+						"since_enrollment": p.fromEnrollment}
 					sent, err := s.sendInactivityNotice(ctx, fmt.Sprintf("parent:%s:%s:%s", p.studentID, parentID, p.last), p.studentID, parentID,
-						model.InactivityNoticeParent, p.days, p.last, model.NotificationTypeChildInactive, "user", title, content, data, now)
+						model.InactivityNoticeParent, p.days, p.last, model.NotificationTypeChildInactive, "user", title, content, data, now, true)
 					if err != nil {
 						res.Errors++
 						log.Printf("[INACTIVITY] báo phụ huynh %s của %s lỗi: %v", parentID, p.studentID, err)
@@ -167,11 +187,38 @@ func (s *StudentInsightService) RunInactivityReminders(ctx context.Context, now 
 				}
 			}
 		}
-		if len(batch) < inactivityStudentBatch {
+		if !full {
 			return res, nil
 		}
-		after = batch[len(batch)-1].StudentID
+		after = nextAfter
 	}
+}
+
+// dropRemindedToday bỏ khỏi batch học viên đã có dòng sổ nhắc học của hôm nay (một câu cho cả batch).
+func (s *StudentInsightService) dropRemindedToday(ctx context.Context, batch []inactivityStudentRow, today string) ([]inactivityStudentRow, error) {
+	keys := make([]string, len(batch))
+	for i, b := range batch {
+		keys[i] = fmt.Sprintf("student:%s:%s", b.StudentID, today)
+	}
+	var done []uuid.UUID
+	if err := s.db.WithContext(ctx).Model(&model.LearningInactivityNotice{}).Where("notice_key IN ?", keys).
+		Pluck("student_id", &done).Error; err != nil {
+		return nil, fmt.Errorf("load today's reminders: %w", err)
+	}
+	if len(done) == 0 {
+		return batch, nil
+	}
+	skip := make(map[uuid.UUID]bool, len(done))
+	for _, id := range done {
+		skip[id] = true
+	}
+	out := batch[:0]
+	for _, b := range batch {
+		if !skip[b.StudentID] {
+			out = append(out, b)
+		}
+	}
+	return out, nil
 }
 
 // streakRemindersMuted: học viên đã tắt push_streak_reminders (chưa lưu cài đặt = bật, như mặc định).
@@ -205,9 +252,9 @@ func (s *StudentInsightService) progressParentsOf(ctx context.Context, ids []uui
 }
 
 // sendInactivityNotice ghi sổ + thông báo trong MỘT transaction; notice_key đã có -> không làm gì (sent=false). Đẩy
-// realtime sau khi commit.
+// realtime sau khi commit nếu realtime=true.
 func (s *StudentInsightService) sendInactivityNotice(ctx context.Context, key string, studentID, recipientID uuid.UUID, kind string,
-	inactive int, last, notificationType, referenceType, title, content string, data map[string]any, now time.Time) (bool, error) {
+	inactive int, last, notificationType, referenceType, title, content string, data map[string]any, now time.Time, realtime bool) (bool, error) {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return false, err
@@ -239,7 +286,7 @@ func (s *StudentInsightService) sendInactivityNotice(ctx context.Context, key st
 	if err != nil {
 		return false, err
 	}
-	if sent && s.notifier != nil {
+	if sent && realtime && s.notifier != nil {
 		s.notifier.NotifyNewNotification(recipientID, notice.ID, title, content, notificationType, notice.ReferenceType, notice.ReferenceID)
 	}
 	return sent, nil

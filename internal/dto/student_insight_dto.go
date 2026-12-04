@@ -13,14 +13,14 @@ import (
 // cấp đó, nên gửi null để bỏ ghi đè một trường).
 type AlertThresholdValuesDTO struct {
 	AbsentEnabled           *bool `json:"absent_enabled"`
-	AbsentConsecutive       *int  `json:"absent_consecutive" validate:"omitempty,min=1,max=20"`
+	AbsentConsecutive       *int  `json:"absent_consecutive"`
 	MissedEnabled           *bool `json:"missed_enabled"`
-	MissedConsecutive       *int  `json:"missed_consecutive" validate:"omitempty,min=1,max=20"`
+	MissedConsecutive       *int  `json:"missed_consecutive"`
 	ScoreDropEnabled        *bool `json:"score_drop_enabled"`
-	ScoreDropPercent        *int  `json:"score_drop_percent" validate:"omitempty,min=5,max=100"`
-	ScoreWindow             *int  `json:"score_window" validate:"omitempty,min=2,max=10"`
+	ScoreDropPercent        *int  `json:"score_drop_percent"`
+	ScoreWindow             *int  `json:"score_window"`
 	InactiveEnabled         *bool `json:"inactive_enabled"`
-	InactiveDays            *int  `json:"inactive_days" validate:"omitempty,min=2,max=60"`
+	InactiveDays            *int  `json:"inactive_days"`
 	AINeedsAttentionEnabled *bool `json:"ai_needs_attention_enabled"`
 	NoParentEnabled         *bool `json:"no_parent_enabled"`
 }

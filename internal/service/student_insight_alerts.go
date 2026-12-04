@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,12 +32,17 @@ const (
 	StudentAlertDailyCron = "0 6 * * *"
 	// StudentAlertRecentInterval: chu kỳ quét lớp có buổi vừa kết thúc; recentSessionWindow: độ dài cửa sổ nhìn lại.
 	StudentAlertRecentInterval = 10 * time.Minute
-	recentSessionWindow        = 30 * time.Minute
-	studentAlertClassBatch     = 200
+	// StudentAlertDailyTimeout / StudentAlertRecentTimeout: asynq.Timeout của hai task (đăng ký ở app).
+	StudentAlertDailyTimeout  = 2 * time.Hour
+	StudentAlertRecentTimeout = 9 * time.Minute
+	recentSessionWindow       = 30 * time.Minute
+	studentAlertClassBatch    = 200
 	// Lý do tự đóng (student_alerts.resolution_reason).
 	alertResolutionRecovered = "signal_recovered"
 	alertResolutionDisabled  = "signal_disabled"
 	alertResolutionLeft      = "left_class"
+	// alertResolutionThreshold: giảng viên đổi ngưỡng, cảnh báo đang mở không còn đạt ngưỡng mới (nhưng chưa đạt lại).
+	alertResolutionThreshold = "threshold_changed"
 )
 
 // StudentAlertSweepResult: số liệu một lượt (log + test).
@@ -48,23 +54,55 @@ type StudentAlertSweepResult struct {
 // tryWindowLock: khoá phân tán cho một khung lịch; không nhả khoá — hết khung khoá tự hết hạn, nên task trùng (mỗi
 // instance có scheduler riêng) không chạy lại trong cùng khung. ok=true khi không có locker.
 func (s *StudentInsightService) tryWindowLock(ctx context.Context, key string, ttl time.Duration) (bool, error) {
-	if s.locker == nil {
-		return true, nil
-	}
-	_, ok, err := s.locker.TryLock(ctx, key, ttl)
-	if err != nil {
-		return false, fmt.Errorf("lock %s: %w", key, err)
-	}
-	return ok, nil
+	_, ok, err := s.tryLock(ctx, key, ttl)
+	return ok, err
 }
 
-// RunAlertSweep: lượt quét toàn bộ (mỗi sáng) tại now.
+// tryLock: như tryWindowLock nhưng trả hàm nhả khoá (không bao giờ nil).
+func (s *StudentInsightService) tryLock(ctx context.Context, key string, ttl time.Duration) (func(), bool, error) {
+	noop := func() {}
+	if s.locker == nil {
+		return noop, true, nil
+	}
+	release, ok, err := s.locker.TryLock(ctx, key, ttl)
+	if err != nil {
+		return noop, false, fmt.Errorf("lock %s: %w", key, err)
+	}
+	if release == nil {
+		release = noop
+	}
+	return release, ok, nil
+}
+
+// RunAlertSweep: lượt quét toàn bộ (mỗi sáng) tại now. Hai khoá Redis:
+//   - khoá chạy (TTL = StudentAlertDailyTimeout + dư) giữ trong lúc quét, LUÔN nhả khi kết thúc (kể cả lỗi/huỷ), nên
+//     task retry của asynq (hoặc instance khác) chạy được ngay sau khi lượt lỗi dừng; tiến trình chết giữa chừng thì
+//     khoá tự hết hạn sau timeout;
+//   - dấu "đã xong" theo ngày VN (20 giờ) chỉ đặt khi lượt chạy HẾT mà không lớp nào lỗi; các task trùng/lượt sau trong
+//     ngày thấy dấu này thì bỏ qua.
+//
+// Duyệt lớp theo trang khoá (id) studentAlertClassBatch lớp một trang; tính lại là idempotent nên retry quét lại từ đầu.
 func (s *StudentInsightService) RunAlertSweep(ctx context.Context, now time.Time) (StudentAlertSweepResult, error) {
 	var res StudentAlertSweepResult
-	if ok, err := s.tryWindowLock(ctx, "lock:student-alert-sweep:"+learningDayOf(now), 20*time.Hour); err != nil || !ok {
+	day := learningDayOf(now)
+	release, ok, err := s.tryLock(ctx, "lock:student-alert-sweep:run:"+day, StudentAlertDailyTimeout+5*time.Minute)
+	if err != nil || !ok {
 		res.Skipped = !ok
 		return res, err
 	}
+	defer release()
+	doneKey := "lock:student-alert-sweep:done:" + day
+	// Kiểm tra dấu "đã xong" (SweepLocker chỉ có SET NX): lấy được thì chưa ai xong, nhả ngay; đang giữ khoá chạy nên
+	// không instance nào chen vào giữa.
+	releaseDone, free, err := s.tryLock(ctx, doneKey, time.Minute)
+	if err != nil {
+		return res, err
+	}
+	if !free {
+		res.Skipped = true
+		return res, nil
+	}
+	releaseDone()
 	var after uuid.UUID
 	for {
 		if ctx.Err() != nil {
@@ -77,15 +115,26 @@ func (s *StudentInsightService) RunAlertSweep(ctx context.Context, now time.Time
 		}
 		s.evaluateClasses(ctx, ids, now, &res)
 		if len(ids) < studentAlertClassBatch {
-			return res, nil
+			break
 		}
 		after = ids[len(ids)-1]
 	}
+	if ctx.Err() != nil {
+		return res, ctx.Err()
+	}
+	if res.Errors > 0 {
+		return res, fmt.Errorf("student alert sweep: %d class(es) failed", res.Errors)
+	}
+	if _, _, err := s.tryLock(ctx, doneKey, 20*time.Hour); err != nil {
+		log.Printf("[STUDENT-ALERT] đặt dấu đã quét ngày %s: %v", day, err)
+	}
+	return res, nil
 }
 
 func (s *StudentInsightService) evaluateClasses(ctx context.Context, ids []uuid.UUID, now time.Time, res *StudentAlertSweepResult) {
+	locked := classesPartnerLocked(ctx, ids)
 	for _, id := range ids {
-		if ctx.Err() != nil || classPartnerLocked(ctx, id) {
+		if ctx.Err() != nil || locked[id] {
 			continue
 		}
 		counts, err := s.evaluateClass(ctx, id, now)
@@ -111,12 +160,18 @@ func (s *StudentInsightService) RunRecentSessionAlerts(ctx context.Context, now 
 		return res, err
 	}
 	from := now.Add(-recentSessionWindow)
+	// Hai nhánh, mỗi nhánh đi index riêng: buổi kết thúc trong cửa sổ chỉ có thể thuộc hôm nay/hôm qua (index
+	// class_sessions.date), điểm danh vừa ghi/sửa đi idx_session_attendances_updated_at.
 	var ids []uuid.UUID
-	if err := s.db.WithContext(ctx).Raw(`SELECT DISTINCT c.id FROM classes c JOIN class_sessions cs ON cs.class_id = c.id AND cs.deleted_at IS NULL
-  WHERE c.deleted_at IS NULL AND c.status = 'active' AND cs.status <> 'cancelled' AND (
-   ((cs.date + cs.end_time) AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN @from AND @now
-   OR EXISTS (SELECT 1 FROM session_attendances sa WHERE sa.session_id = cs.id AND sa.updated_at BETWEEN @from AND @now))
-  ORDER BY c.id`, map[string]interface{}{"from": from, "now": now}).Scan(&ids).Error; err != nil {
+	if err := s.db.WithContext(ctx).Raw(`SELECT DISTINCT c.id FROM classes c WHERE c.deleted_at IS NULL AND c.status = 'active' AND c.id IN (
+   SELECT cs.class_id FROM class_sessions cs
+    WHERE cs.deleted_at IS NULL AND cs.status <> 'cancelled' AND cs.date BETWEEN CAST(@yesterday AS date) AND CAST(@today AS date)
+     AND ((cs.date + cs.end_time) AT TIME ZONE 'Asia/Ho_Chi_Minh') BETWEEN @from AND @now
+   UNION
+   SELECT cs.class_id FROM session_attendances sa JOIN class_sessions cs ON cs.id = sa.session_id AND cs.deleted_at IS NULL
+    WHERE sa.updated_at >= @from AND sa.updated_at <= @now)
+  ORDER BY c.id`, map[string]interface{}{"from": from, "now": now, "today": learningDayOf(now),
+		"yesterday": learningDayOf(now.AddDate(0, 0, -1))}).Scan(&ids).Error; err != nil {
 		return res, fmt.Errorf("list classes with recent sessions: %w", err)
 	}
 	s.evaluateClasses(ctx, ids, now, &res)
@@ -126,8 +181,14 @@ func (s *StudentInsightService) RunRecentSessionAlerts(ctx context.Context, now 
 // RecomputeClassAlerts: POST /teachers/me/student-alerts/recompute — tính lại ngay cho một lớp người gọi quản lý (sau khi
 // đổi ngưỡng, hoặc khi không muốn chờ job).
 func (s *StudentInsightService) RecomputeClassAlerts(ctx context.Context, actorID, classID uuid.UUID) (*dto.StudentAlertRecomputeDTO, error) {
-	if err := s.ensureManagesClass(ctx, actorID, classID); err != nil {
+	if err := s.ensureCanWriteClass(ctx, actorID, classID); err != nil {
 		return nil, err
+	}
+	// Mỗi lớp tối đa 1 lần/phút (khoá Redis tự hết hạn, không nhả): tính lại đọc nhiều bảng cho cả lớp.
+	if ok, err := s.tryWindowLock(ctx, "lock:student-alert-recompute:"+classID.String(), time.Minute); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, errInsightRecomputeRateLimited
 	}
 	counts, err := s.evaluateClass(ctx, classID, s.now())
 	if err != nil {
@@ -359,6 +420,14 @@ func (s *StudentInsightService) evaluateClass(ctx context.Context, classID uuid.
 			lastActive: effectiveLastActive(streak.last, st.EnrolledAt), streak: streak.current}
 		for _, ev := range evaluateStudentSignals(in, th, today) {
 			k := key{st.StudentID, ev.signal}
+			if a := open[k]; a != nil && ev.enabled && !ev.active && !ev.isRecovered(json.RawMessage(a.Metadata)) &&
+				activeUnderStoredThreshold(ev.signal, in, th, today, json.RawMessage(a.Metadata)) {
+				// Còn đúng theo ngưỡng lúc mở nhưng không đạt ngưỡng hiện tại: ngưỡng đã đổi.
+				if err := s.closeAlert(ctx, a, alertResolutionThreshold, now, &counts); err != nil {
+					return counts, err
+				}
+				continue
+			}
 			if err := s.applySignal(ctx, classID, st.StudentID, ev, open[k], dismissed[k], now, &counts); err != nil {
 				return counts, err
 			}
@@ -390,14 +459,19 @@ func (s *StudentInsightService) applySignal(ctx context.Context, classID, studen
 			return err
 		}
 		if open != nil {
-			// Giữ occurrence_key và detected_at của lần mở; chỉ cập nhật lý do/metadata theo dữ liệu mới nhất.
+			// Giữ occurrence_key, detected_at và mốc so sánh lúc phát hiện (score_drop: previous_avg); chỉ cập nhật lý
+			// do/metadata theo dữ liệu mới nhất, và chỉ khi có thay đổi (lượt quét không đổi gì thì không ghi).
+			if meta, err = keepAlertBaseline(ev.signal, json.RawMessage(open.Metadata), meta); err != nil {
+				return err
+			}
+			if open.Reason == ev.reason && sameJSON(json.RawMessage(open.Metadata), meta) {
+				return nil
+			}
 			if err := db.Model(&model.StudentAlert{}).Where("id = ? AND status = ?", open.ID, model.StudentAlertOpen).
 				Updates(map[string]interface{}{"reason": ev.reason, "metadata": datatypes.JSON(meta), "evaluated_at": now}).Error; err != nil {
 				return fmt.Errorf("update alert: %w", err)
 			}
-			if open.Reason != ev.reason {
-				counts.Updated++
-			}
+			counts.Updated++
 			return nil
 		}
 		if episodeSignals[ev.signal] && len(dismissed) > 0 {
@@ -434,9 +508,13 @@ func (s *StudentInsightService) applySignal(ctx context.Context, classID, studen
 	}
 }
 
+// closeAlert tự đóng một cảnh báo đang mở. occurrence_key được đổi thành "<key>#closed:<id>": chỉ cảnh báo ĐÃ BỎ QUA
+// mới chặn tạo lại cùng lần xuất hiện; cảnh báo tự đóng (đạt lại, tắt tín hiệu, rời lớp, đổi ngưỡng) không chặn — bật lại
+// tín hiệu, vào lại lớp, hay cùng điều kiện quay lại (vd gỡ phụ huynh trong ngày) thì cảnh báo mới được mở.
 func (s *StudentInsightService) closeAlert(ctx context.Context, a *model.StudentAlert, reason string, now time.Time, counts *dto.StudentAlertRecomputeDTO) error {
 	res := s.db.WithContext(ctx).Model(&model.StudentAlert{}).Where("id = ? AND status = ?", a.ID, model.StudentAlertOpen).
-		Updates(map[string]interface{}{"status": model.StudentAlertAutoResolved, "resolved_at": now, "resolution_reason": reason, "evaluated_at": now})
+		Updates(map[string]interface{}{"status": model.StudentAlertAutoResolved, "resolved_at": now, "resolution_reason": reason,
+			"evaluated_at": now, "occurrence_key": gorm.Expr("occurrence_key || '#closed:' || id::text")})
 	if res.Error != nil {
 		return fmt.Errorf("resolve alert: %w", res.Error)
 	}
@@ -444,4 +522,29 @@ func (s *StudentInsightService) closeAlert(ctx context.Context, a *model.Student
 		counts.Closed++
 	}
 	return nil
+}
+
+// keepAlertBaseline: score_drop giữ previous_avg của lúc phát hiện (mốc tự đóng), không ghi đè bằng TB trước mới.
+func keepAlertBaseline(signal string, stored json.RawMessage, fresh []byte) ([]byte, error) {
+	if signal != model.StudentAlertSignalScoreDrop {
+		return fresh, nil
+	}
+	var old, cur map[string]any
+	if json.Unmarshal(stored, &old) != nil || old["previous_avg"] == nil {
+		return fresh, nil
+	}
+	if err := json.Unmarshal(fresh, &cur); err != nil {
+		return nil, err
+	}
+	cur["previous_avg"] = old["previous_avg"]
+	return json.Marshal(cur)
+}
+
+// sameJSON: hai JSON cùng giá trị (jsonb trả về đã chuẩn hoá thứ tự/khoảng trắng nên không so chuỗi).
+func sameJSON(a json.RawMessage, b []byte) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
 }

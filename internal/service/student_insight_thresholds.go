@@ -75,8 +75,8 @@ var thresholdFields = []thresholdField{
 		setBool: func(e *dto.EffectiveAlertThresholdsDTO, x bool) { e.NoParentEnabled = x }},
 }
 
-// validateAlertThresholds: mọi giá trị số phải nằm trong miền (cùng miền với tag validate của DTO; kiểm lại ở service
-// vì service còn được gọi ngoài handler).
+// validateAlertThresholds: mọi giá trị số phải nằm trong miền. Nơi kiểm DUY NHẤT (DTO không có tag validate miền), nên
+// mọi giá trị ngoài miền đều trả 400 INVALID_ALERT_THRESHOLD kèm field/min/max.
 func validateAlertThresholds(v dto.AlertThresholdValuesDTO) error {
 	for _, f := range thresholdFields {
 		if f.getInt == nil {
@@ -249,6 +249,9 @@ func (s *StudentInsightService) GetTeacherThresholds(ctx context.Context, actorI
 
 // PutTeacherThresholds ghi thay dòng cấp giảng viên của người gọi.
 func (s *StudentInsightService) PutTeacherThresholds(ctx context.Context, actorID uuid.UUID, v dto.AlertThresholdValuesDTO) (*dto.AlertThresholdsResponseDTO, error) {
+	if err := s.ensureTeacherCapable(ctx, actorID); err != nil {
+		return nil, err
+	}
 	if err := validateAlertThresholds(v); err != nil {
 		return nil, err
 	}
