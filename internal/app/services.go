@@ -10,6 +10,7 @@ import (
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/middleware"
 	rabbitmq_queue "study.com/v1/internal/queue/rabbitmq"
+	"study.com/v1/internal/repository"
 	"study.com/v1/internal/service"
 	"study.com/v1/internal/socket"
 	"study.com/v1/internal/thirdparty/oauth"
@@ -333,7 +334,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 
 	// Inject vào AuthService và OAuthService để gọi LinkInvitationToNewUser khi register
 	authSvc.SetParentInvitationService(parentInvitationSvc)
-	authSvc.SetTeacherMoneyReader(repos.Wallet) // DeleteAccount chặn khi ví giảng viên còn tiền (QA8 T10)
+	authSvc.SetAIChatHistoryPurger(repository.NewAIChatTurnRepository(resources.DB)) // xoá tài khoản xoá luôn lịch sử chat AI
+	authSvc.SetTeacherMoneyReader(repos.Wallet)                                      // DeleteAccount chặn khi ví giảng viên còn tiền (QA8 T10)
 
 	oauthSvc := service.NewOAuthService(
 		resources.Config,

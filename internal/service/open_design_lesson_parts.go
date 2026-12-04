@@ -59,6 +59,9 @@ type TeachingExercise struct {
 // designCountedOutput: loại học liệu mà "số lượng" trên thanh công cụ có nghĩa (số slide / số câu).
 func designCountedOutput(kind string) bool { return kind == "slides" || kind == "quiz" }
 
+// designAutoOutput: không gắn skill nên không có loại đầu ra; harness tự suy loại và số lượng từ yêu cầu.
+func designAutoOutput(kind string) bool { return kind == "" || kind == "auto" }
+
 // designOutputKinds: mọi loại học liệu AI Studio soạn được.
 var designOutputKinds = map[string]bool{"slides": true, "quiz": true, "outline": true, "reading": true, "exercise": true}
 
@@ -229,6 +232,9 @@ func renderReadingArticle(r *TeachingReading) string {
 
 // ErrDesignNeedsAgent: dàn ý / bài đọc / bài tập lập trình chỉ do trợ lý AI đầy đủ soạn; không có đường soạn dự phòng.
 var ErrDesignNeedsAgent = errors.New("Trợ lý AI soạn dàn ý, bài đọc và bài tập lập trình đang tạm gián đoạn. Bản nháp trước được giữ nguyên; vui lòng thử lại sau.")
+
+// ErrDesignAutoNeedsAgent: chế độ không gắn skill (hỏi đáp tự do, tự suy loại học liệu) chỉ chạy trên trợ lý AI đầy đủ.
+var ErrDesignAutoNeedsAgent = errors.New("Trợ lý AI đang tạm gián đoạn. Hãy thử lại sau, hoặc gắn skill (slide, trắc nghiệm) để soạn bằng chế độ dự phòng.")
 
 // ErrDesignExerciseSaveUnavailable: máy chủ chưa gắn dịch vụ bài tập cho AI Studio.
 var ErrDesignExerciseSaveUnavailable = errors.New("Chưa bật lưu bài tập lập trình vào bài giảng.")

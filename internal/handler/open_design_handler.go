@@ -101,7 +101,7 @@ func (h *OpenDesignHandler) Generate(c *fiber.Ctx) error {
 			status = 400
 		case errors.Is(err, service.ErrDesignLessonNotFound):
 			status = 404
-		case errors.Is(err, service.ErrDesignNotConfigured), errors.Is(err, service.ErrDesignNeedsAgent):
+		case errors.Is(err, service.ErrDesignNotConfigured), errors.Is(err, service.ErrDesignNeedsAgent), errors.Is(err, service.ErrDesignAutoNeedsAgent):
 			status = 503
 		case errors.Is(err, service.ErrDesignBusy):
 			status = 409

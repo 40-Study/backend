@@ -65,6 +65,13 @@ type DesignLessonBrief struct {
 	CourseID     string                     `json:"course_id"`
 	CourseTitle  string                     `json:"course_title"`
 	Contents     []DesignLessonContentBrief `json:"contents"`
+	// Attachments: tên tệp đính kèm của bài giảng (chỉ tên, nội dung tệp không đọc) để AI biết bài còn tài liệu nào dù chưa có chữ.
+	Attachments []DesignLessonAttachmentBrief `json:"attachments,omitempty"`
+}
+
+type DesignLessonAttachmentBrief struct {
+	FileName string `json:"file_name"`
+	FileType string `json:"file_type,omitempty"`
 }
 
 // DesignWorkspace: phần đọc bối cảnh, luôn giới hạn trong khoá học do giáo viên đó phụ trách.
@@ -343,6 +350,10 @@ func (s *OpenDesignService) RunAgent(ctx context.Context, user string, input Des
 	// AI harness (StudioAgent) khi cờ "studio" bật; không ra artifact hợp lệ thì chạy vòng Go bên dưới như cũ.
 	if res, ok := s.runHarnessStudio(ctx, user, input, workspace, tracker); ok {
 		return res, nil
+	}
+	if designAutoOutput(input.Output) {
+		// Không gắn skill: chỉ harness biết hỏi đáp tự do và tự suy loại học liệu.
+		return nil, ErrDesignAutoNeedsAgent
 	}
 	if !designCountedOutput(input.Output) {
 		// Vòng soạn dự phòng chỉ biết slide và trắc nghiệm.

@@ -131,6 +131,11 @@ type ParticipantResponseDTO struct {
 	Token     string    `json:"token,omitempty"`
 	ServerURL string    `json:"server_url,omitempty"`
 	RoomName  string    `json:"room_name,omitempty"`
+	// HostID/IsHost: chủ phòng của phiên, trả kèm khi vào phòng để client xác định ngay giao diện
+	// host mà không phải chờ GET /livestream/:id (gọi chậm/lỗi thì host bị hiện giao diện học sinh).
+	// Chỉ dùng cho hiển thị — mọi thao tác host vẫn do server kiểm quyền.
+	HostID uuid.UUID `json:"host_id"`
+	IsHost bool      `json:"is_host"`
 }
 
 // ScreenShareDTO — KHONG con user_id (finding review V3-6, issue #58): nguoi bat/tat chia se man

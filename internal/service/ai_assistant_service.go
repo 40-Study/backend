@@ -14,6 +14,7 @@ import (
 	"study.com/v1/internal/dto"
 	grpcclient "study.com/v1/internal/grpc"
 	"study.com/v1/internal/grpc/ai"
+	"study.com/v1/internal/repository"
 )
 
 // AIBackend là seam tới service AI (repo 40-Study/AI): *grpc.AIClient thật, fake trong test. nil = chưa cấu hình.
@@ -55,6 +56,8 @@ type AIAssistantService struct {
 	hints   CodeHintContextSource
 	// platform (tuỳ chọn): cổng tool nền tảng — kiểm đính kèm của lượt chat và thẻ hành động AI đề xuất.
 	platform *AIPlatformToolService
+	// history (tuỳ chọn): lịch sử chat do server giữ, để nạp lại phiên cho harness khi checkpoint của nó trống (ai_chat_history.go).
+	history repository.AIChatTurnRepositoryInterface
 }
 
 // SetPlatformTools nối cổng tool nền tảng cho chat qua AI harness (nil = chat không có ngữ cảnh trang/đính kèm/hành động).
@@ -152,7 +155,9 @@ func (s *AIAssistantService) ChatWithRole(ctx context.Context, userID uuid.UUID,
 	if err := validateChat(&req); err != nil {
 		return nil, err
 	}
+	s.loadHistory(ctx, userID, &req)
 	if out, ok := harnessChat(ctx, s.platform, userID, role, req); ok { // AI harness khi cờ "chat" bật
+		s.recordExchange(userID, out.SessionID, req.Message, out.Response)
 		return out, nil
 	}
 	if s.backend == nil {
@@ -168,6 +173,7 @@ func (s *AIAssistantService) ChatWithRole(ctx context.Context, userID uuid.UUID,
 	if !resp.GetSuccess() {
 		return nil, logAIError("chat", errString(resp.GetError()))
 	}
+	s.recordExchange(userID, sessionID, req.Message, resp.GetResponse())
 	// Không dùng session_id AI trả về: đó là id đã ghép user, client chỉ được nhận id gốc của nó.
 	return &dto.AIChatResponse{SessionID: sessionID, Response: resp.GetResponse(), TokensUsed: int(resp.GetTokensUsed())}, nil
 }
@@ -185,6 +191,7 @@ func (s *AIAssistantService) OpenChatStreamWithRole(userID uuid.UUID, role strin
 		return nil, "", nil, err
 	}
 	in, sessionID := chatRequest(userID, req)
+	s.loadHistory(context.Background(), userID, &req)
 	ctx, cancel := context.WithTimeout(context.Background(), aiStreamTimeout)
 	// AI harness khi cờ "chat" bật; lỗi harness -> mở luồng gRPC cũ ngay trong Recv đầu tiên.
 	var legacy func() (grpcclient.AIChatStream, error)
@@ -192,7 +199,7 @@ func (s *AIAssistantService) OpenChatStreamWithRole(userID uuid.UUID, role strin
 		legacy = func() (grpcclient.AIChatStream, error) { return s.backend.ChatStream(ctx, in) }
 	}
 	if stream := newHarnessChatStream(ctx, s.platform, userID, role, req, sessionID, legacy); stream != nil {
-		return stream, sessionID, cancel, nil
+		return s.recordStream(stream, userID, sessionID, req.Message), sessionID, cancel, nil
 	}
 	if s.backend == nil {
 		cancel()
@@ -203,7 +210,7 @@ func (s *AIAssistantService) OpenChatStreamWithRole(userID uuid.UUID, role strin
 		cancel()
 		return nil, "", nil, logAIError("chat stream", err)
 	}
-	return stream, sessionID, cancel, nil
+	return s.recordStream(stream, userID, sessionID, req.Message), sessionID, cancel, nil
 }
 
 type errString string

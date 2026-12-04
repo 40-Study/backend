@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	livekit "github.com/livekit/protocol/livekit"
 	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/config"
@@ -497,13 +498,60 @@ func (s *LivestreamService) GetByID(ctx context.Context, userID uuid.UUID, isAdm
 		LivestreamResponseDTO: s.responseFor(*session, userID),
 	}
 	if session.Status == model.LivestreamStatusLive {
-		if room, err := s.livekitSvc.GetRoom(ctx, session.RoomName); err == nil {
-			detail.ActiveParticipants = int(room.NumParticipants)
-			detail.NumPublishers = int(room.NumPublishers)
-			detail.ActiveRecording = room.ActiveRecording
+		s.fillLivekitDetail(ctx, session.RoomName, detail)
+	}
+	// C3: bản ghi Egress đang mở trong DB cũng tính là "đang ghi" (LiveKit chỉ báo khi GetRoom thành công).
+	if !detail.ActiveRecording && s.recordingActive != nil && s.recordingActive(ctx, session.ID) {
+		detail.ActiveRecording = true
+	}
+
+	return detail, nil
+}
+
+// livekitDetailTimeout: trần thời gian cho số liệu realtime LiveKit trong GetByID. LiveKit chậm/không tới được thì
+// chi tiết phiên vẫn trả ngay (không kèm số liệu realtime) thay vì treo tới khi client hết thời gian chờ — client cần
+// chi tiết này để biết ai là host.
+var livekitDetailTimeout = 3 * time.Second
+
+// fillLivekitDetail gọi GetRoom và ListParticipants song song, cùng chung một context có hạn livekitDetailTimeout.
+// Lỗi hay quá hạn đều bỏ qua: số liệu LiveKit chỉ là phần thêm của chi tiết phiên.
+func (s *LivestreamService) fillLivekitDetail(ctx context.Context, roomName string, detail *dto.LivestreamDetailDTO) {
+	lkCtx, cancel := context.WithTimeout(ctx, livekitDetailTimeout)
+	defer cancel()
+
+	type roomResult struct {
+		room *livekit.Room
+		err  error
+	}
+	type participantsResult struct {
+		participants []*livekit.ParticipantInfo
+		err          error
+	}
+	// Kênh có buffer: goroutine gọi chậm (client không tôn trọng ctx) vẫn gửi xong và kết thúc dù ta đã thôi chờ.
+	roomCh := make(chan roomResult, 1)
+	partCh := make(chan participantsResult, 1)
+	go func() {
+		room, err := s.livekitSvc.GetRoom(lkCtx, roomName)
+		roomCh <- roomResult{room: room, err: err}
+	}()
+	go func() {
+		participants, err := s.livekitSvc.ListParticipants(lkCtx, roomName)
+		partCh <- participantsResult{participants: participants, err: err}
+	}()
+
+	select {
+	case r := <-roomCh:
+		if r.err == nil && r.room != nil {
+			detail.ActiveParticipants = int(r.room.NumParticipants)
+			detail.NumPublishers = int(r.room.NumPublishers)
+			detail.ActiveRecording = r.room.ActiveRecording
 		}
-		if participants, err := s.livekitSvc.ListParticipants(ctx, session.RoomName); err == nil {
-			for _, p := range participants {
+	case <-lkCtx.Done():
+	}
+	select {
+	case r := <-partCh:
+		if r.err == nil {
+			for _, p := range r.participants {
 				detail.Participants = append(detail.Participants, dto.LivekitParticipantDTO{
 					Identity:     p.Identity,
 					Name:         p.Name,
@@ -514,13 +562,8 @@ func (s *LivestreamService) GetByID(ctx context.Context, userID uuid.UUID, isAdm
 				})
 			}
 		}
+	case <-lkCtx.Done():
 	}
-	// C3: bản ghi Egress đang mở trong DB cũng tính là "đang ghi" (LiveKit chỉ báo khi GetRoom thành công).
-	if !detail.ActiveRecording && s.recordingActive != nil && s.recordingActive(ctx, session.ID) {
-		detail.ActiveRecording = true
-	}
-
-	return detail, nil
 }
 
 func (s *LivestreamService) GetAll(ctx context.Context, userID uuid.UUID, isAdmin bool, page, pageSize int, status string, hostID *uuid.UUID, lessonContentID *uuid.UUID, classID *uuid.UUID) (*dto.LivestreamListDTO, error) {
@@ -1030,6 +1073,8 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		}
 		res := s.toParticipantResponseDTO(existing)
 		res.UserName = displayName
+		res.HostID = session.HostID
+		res.IsHost = userID == session.HostID
 		// V3-6 (issue #58): Identity PHAI la userID that (da xac thuc tu access token). Truoc day
 		// lay req.UserID tu body nen token mang danh tinh cua nguoi khac neu client khai vay.
 		token, err := s.livekitSvc.CreateJoinToken(ctx, session.RoomName, dto.JoinTokenDTO{
@@ -1066,6 +1111,8 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 	res := s.toParticipantResponseDTO(participant)
 	res.ID = participant.ID
 	res.UserName = displayName
+	res.HostID = session.HostID
+	res.IsHost = userID == session.HostID
 	token, err := s.livekitSvc.CreateJoinToken(ctx, session.RoomName, dto.JoinTokenDTO{
 		Identity:       userID.String(),
 		Name:           displayName,

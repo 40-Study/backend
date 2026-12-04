@@ -66,7 +66,9 @@ func registerStudyAssistRoutes(app *fiber.App, res *Resources, repos *Repositori
 		}
 		return content.LessonID.String()
 	}
-	h := handler.NewStudyAssistHandler(service.NewStudyAssistService(res.Config, res.Redis), access, permissions).WithLessonResolver(resolveLessonID)
+	assist := service.NewStudyAssistService(res.Config, res.Redis)
+	assist.SetChatHistory(repository.NewAIChatTurnRepository(res.DB)) // hỏi đáp live khôi phục được sau khi harness khởi động lại
+	h := handler.NewStudyAssistHandler(assist, access, permissions).WithLessonResolver(resolveLessonID)
 	h.WithNames(func(ctx context.Context, ids []string) map[string]string {
 		names := map[string]string{}
 		if len(ids) == 0 {

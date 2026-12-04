@@ -15,6 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/model"
 )
 
 func TestStudyAssist_SaveContextMergesDeduplicatesAndRetrievesGroundedSegments(t *testing.T) {
@@ -159,4 +160,92 @@ func TestStudyAssist_OpenAskStream_StreamsGroundedAnswerViaHarness(t *testing.T)
 	if !strings.Contains(string(raw), "[01:30 - 02:00]") || !strings.Contains(string(raw), "Slide bài 3") {
 		t.Fatalf("harness payload missing teacher transcript/materials: %s", raw)
 	}
+}
+
+// Hỏi đáp trong phòng live: lượt trọn được ghi theo (user, phiên live), lượt sau nạp lại cho harness; user khác cùng
+// chat_session_id không thấy lịch sử này.
+func TestStudyAssist_OpenAskStream_RecordsTurnsAndSeedsTheNextOne(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	svc := NewStudyAssistService(&config.Config{}, rdb)
+	repo := &keyedTurnRepo{rows: map[string][]string{}}
+	svc.SetChatHistory(repo)
+
+	sessionID := uuid.NewString()
+	user, other := uuid.New(), uuid.New()
+	key, _ := StudyScopeKey(StudyScope{SessionID: sessionID}, user)
+	if _, err := svc.SaveContext(context.Background(), key, StudyContextUpdate{
+		StudyScope: StudyScope{SessionID: sessionID},
+		Segments:   []StudySegment{{Start: 60, End: 90, Text: "Khi dùng range(len(arr)), chỉ số chạy từ 0 tới len(arr) - 1."}},
+		Append:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, _ := json.Marshal(map[string]interface{}{"ok": true, "result": map[string]interface{}{"status": "completed", "answer": "Ở mốc [01:00], chỉ số chạy từ 0."}})
+	f := startHarness(t, "chat", map[string]func(http.ResponseWriter){"runs": func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: ai.result\ndata: %s\n\n", result)
+	}})
+	ask := func(who uuid.UUID, q string) {
+		t.Helper()
+		stream, _, cancel, err := svc.OpenAskStream(key, who, "STUDENT", StudyAskRequest{StudyScope: StudyScope{SessionID: sessionID}, Question: q, ChatSessionID: "chat-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cancel()
+		for {
+			if _, err := stream.RecvEvent(); err != nil {
+				return
+			}
+		}
+	}
+
+	ask(user, "Chỉ số bắt đầu từ đâu?")
+	if len(repo.appended) != 1 || !strings.HasPrefix(repo.appended[0], "Chỉ số bắt đầu từ đâu?|Ở mốc [01:00]") {
+		t.Fatalf("turn not recorded: %v", repo.appended)
+	}
+	raw, _ := json.Marshal(f.payloads["runs"])
+	if strings.Contains(string(raw), `"history"`) {
+		t.Fatalf("first turn must not carry history: %s", raw)
+	}
+
+	ask(user, "Còn điểm kết thúc?")
+	raw, _ = json.Marshal(f.payloads["runs"])
+	if !strings.Contains(string(raw), `"history"`) || !strings.Contains(string(raw), "Chỉ số bắt đầu từ đâu?") {
+		t.Fatalf("second turn must be seeded with the first: %s", raw)
+	}
+
+	ask(other, "Tôi hỏi gì trước đó?")
+	raw, _ = json.Marshal(f.payloads["runs"])
+	if strings.Contains(string(raw), "Chỉ số bắt đầu từ đâu?") {
+		t.Fatalf("another user with the same chat_session_id must not read this history: %s", raw)
+	}
+	if k1, k2 := liveQAHistoryKey(key, "chat-1"), liveQAHistoryKey(key, "chat-2"); k1 == k2 || len(k1) > aiSessionIDMaxLen {
+		t.Fatalf("history key must differ per chat session and fit the column: %q %q", k1, k2)
+	}
+}
+
+// keyedTurnRepo giữ lượt theo "user|session" để kiểm tra phạm vi đọc.
+type keyedTurnRepo struct {
+	rows     map[string][]string
+	appended []string
+}
+
+func (r *keyedTurnRepo) Recent(_ context.Context, userID uuid.UUID, sessionID string, limit int) ([]model.AIChatTurn, error) {
+	var out []model.AIChatTurn
+	for _, line := range r.rows[userID.String()+"|"+sessionID] {
+		role, content, _ := strings.Cut(line, "|")
+		out = append(out, model.AIChatTurn{Role: role, Content: content})
+	}
+	return out, nil
+}
+
+func (r *keyedTurnRepo) DeleteByUser(context.Context, uuid.UUID) error { return nil }
+
+func (r *keyedTurnRepo) AppendExchange(_ context.Context, userID uuid.UUID, sessionID, q, a string) error {
+	k := userID.String() + "|" + sessionID
+	r.rows[k] = append(r.rows[k], "user|"+q, "assistant|"+a)
+	r.appended = append(r.appended, q+"|"+a)
+	return nil
 }

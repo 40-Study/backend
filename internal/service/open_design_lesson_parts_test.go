@@ -125,7 +125,7 @@ func TestHarnessFailureAnnouncesFallbackOnlyForSlidesAndQuiz(t *testing.T) {
 
 // Dòng thời gian của AI Studio chỉ hiện nhãn tiếng Việt, kể cả với công cụ chưa có nhãn.
 func TestStudioToolStepsNeverShowToolNames(t *testing.T) {
-	for _, tool := range []string{"get_course_outline", "extract_document_chunks", "todo_write", "generate_outline_artifact", "validate_artifact_schema", "tool_added_later"} {
+	for _, tool := range []string{"get_course_outline", "extract_document_chunks", "todo_write", "generate_outline_artifact", "verify_exercise_tests", "validate_artifact_schema", "tool_added_later"} {
 		ev, ok := harnessStudioEvent("rq", aiharness.Event{Type: "ai.tool_start", Data: map[string]interface{}{"tool": tool, "call_id": "c1"}})
 		if !ok || ev.Title == "" || strings.Contains(ev.Title, tool) || strings.Contains(ev.Title, "_") {
 			t.Errorf("%s: title %q", tool, ev.Title)
@@ -133,6 +133,20 @@ func TestStudioToolStepsNeverShowToolNames(t *testing.T) {
 	}
 	if got := designToolTitle("tool_added_later"); got != "Đang xử lý" {
 		t.Errorf("fallback title = %q", got)
+	}
+}
+
+// Mọi công cụ soạn học liệu của StudioAgent (configs/agent_config.yml của repo AI) phải có nhãn riêng, không rơi vào câu chung.
+func TestEveryStudioDraftToolHasItsOwnLabel(t *testing.T) {
+	for _, tool := range []string{
+		"extract_document_chunks", "get_course_outline", "get_lesson_brief", "list_live_sessions", "get_live_session_material",
+		"get_teaching_insights", "get_course_stats", "run_slide_python", "generate_slides_artifact", "generate_quiz_artifact",
+		"generate_outline_artifact", "generate_reading_artifact", "generate_exercise_artifact", "verify_exercise_tests",
+		"validate_artifact_schema", "patch_artifact", "todo_write", "ask_user", "read_skill", "fetch_artifact",
+	} {
+		if designToolTitle(tool) == designToolFallbackTitle {
+			t.Errorf("%s has no label", tool)
+		}
 	}
 }
 

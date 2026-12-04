@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,10 +32,10 @@ const (
 	// studyContextMaxSegmentRunes chặn một đoạn đơn lẻ quá dài: selectGroundedSegments luôn giữ đoạn mới nhất,
 	// nên nếu không có trần này một đoạn ~85k ký tự có thể đưa nguyên vào prompt của mỗi câu hỏi.
 	studyContextMaxSegmentRunes = 2000
-	studyAskMaxQuestionRunes = 2000
-	studyAskContextBudget    = 10000
-	studyAskMaterialBudget   = 3500
-	studyAskTimeout          = 120 * time.Second
+	studyAskMaxQuestionRunes    = 2000
+	studyAskContextBudget       = 10000
+	studyAskMaterialBudget      = 3500
+	studyAskTimeout             = 120 * time.Second
 )
 
 // StudyContextUpdate: giáo viên đồng bộ lời giảng live (micro/VTT/ghi tay) + học liệu để học sinh hỏi đáp AI.
@@ -667,8 +669,11 @@ func (s *StudyAssistService) OpenAskStream(
 	// Ưu tiên AI Harness (stream realtime thinking + subagent + completion gates). Live Q&A chạy agent root_edu,
 	// nên được bật bằng đúng cờ "chat" như mọi hội thoại khác. Không dùng cờ "study-pool" (sinh câu hỏi ôn tập):
 	// bật riêng flow đó không được âm thầm mở agent hội thoại cho học sinh.
+	store := chatHistoryStore{s.history}
+	historyKey := liveQAHistoryKey(key, chatSessionID)
 	if harnessClient := aiharness.ForFlow(harnessFlowChat); harnessClient != nil {
 		body := aiharness.RunBody{
+			History:        harnessHistory(store.load(ctx, userID, historyKey)),
 			Agent:          "root_edu",
 			ThreadID:       fmt.Sprintf("%s:liveqa:%s:%s", userID.String(), studyContextKey(key), chatSessionID),
 			Message:        groundedPrompt,
@@ -685,7 +690,7 @@ func (s *StudyAssistService) OpenAskStream(
 				return harnessClient.RunStream(ctx, body, onEvent)
 			},
 		}
-		return &liveAskStream{ctx: ctx, preamble: preamble, inner: stream}, chatSessionID, cancel, nil
+		return &liveAskStream{ctx: ctx, preamble: preamble, inner: recordedRich(store, stream, userID, historyKey, question)}, chatSessionID, cancel, nil
 	}
 
 	// Dự phòng: gọi trực tiếp Viettel AI với cùng ngữ cảnh bài giảng đã chọn.
@@ -698,11 +703,26 @@ func (s *StudyAssistService) OpenAskStream(
 	return &liveAskStream{
 		ctx:      ctx,
 		preamble: preamble,
-		inner: &viettelGroundedStream{
+		inner: recordedRich(store, &viettelGroundedStream{
 			ctx:     ctx,
 			llm:     s.llm,
 			system:  system,
 			userMsg: workspaceText + "\n\n" + groundedPrompt,
-		},
+		}, userID, historyKey, question),
 	}, chatSessionID, cancel, nil
+}
+
+// liveQAHistoryKey: khoá phiên hỏi đáp live trong ai_chat_turns = băm của (ngữ cảnh buổi/bài, chat_session_id của client).
+// Luôn đi kèm user_id khi đọc/ghi; băm giữ độ dài cố định (cột session_id tối đa 100 ký tự) và không lẫn với phiên chat chính.
+func liveQAHistoryKey(contextKey, chatSessionID string) string {
+	sum := sha1.Sum([]byte(studyContextKey(contextKey) + "\x00" + chatSessionID))
+	return "liveqa:" + hex.EncodeToString(sum[:16])
+}
+
+// recordedRich bọc luồng hỏi đáp live để ghi lượt; luồng vẫn là AIChatRichStream (liveAskStream cần RecvEvent).
+func recordedRich(store chatHistoryStore, in AIChatRichStream, userID uuid.UUID, historyKey, question string) AIChatRichStream {
+	if rich, ok := store.wrap(in, userID, historyKey, question).(AIChatRichStream); ok {
+		return rich
+	}
+	return in
 }
