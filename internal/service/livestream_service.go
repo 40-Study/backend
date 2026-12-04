@@ -738,6 +738,40 @@ func (s *LivestreamService) startAsSystemAt(ctx context.Context, id uuid.UUID, n
 	return s.startSession(ctx, session)
 }
 
+// livestreamRoomEmptyTimeout: số giây LiveKit giữ phòng trống trước khi tự xoá. Mọi phòng do backend tạo dùng cùng giá trị.
+const livestreamRoomEmptyTimeout = 3600
+
+// standardRoomRequest: cấu hình phòng LiveKit chuẩn của một phiên (empty_timeout, giới hạn người, metadata cài đặt phòng).
+// Dùng chung cho startSession và ensureEarlyJoinRoom để phòng luôn được tạo bởi backend với cùng cấu hình, không để LiveKit
+// tự tạo phòng với cấu hình mặc định (empty_timeout 300 giây) khi có người cầm token vào trước.
+func standardRoomRequest(session *model.LivestreamSession) dto.CreateRoomDTO {
+	settingsJSON, _ := json.Marshal(session.Settings)
+	return dto.CreateRoomDTO{
+		RoomName:        session.RoomName,
+		EmptyTimeout:    livestreamRoomEmptyTimeout,
+		MaxParticipants: uint32(session.MaxViewers),
+		Metadata:        string(settingsJSON),
+	}
+}
+
+// ensureEarlyJoinRoom: phiên chưa live (vào sớm trong khung T-15 phút, hoặc job/Dạy ngay chưa mở được phòng vì LiveKit lỗi) chỉ
+// được cấp token khi phòng đã có trên LiveKit với cấu hình chuẩn. CreateRoom của LiveKit idempotent (phòng đã có thì trả phòng
+// đó) nên gọi lặp an toàn. Không đổi trạng thái phiên: chuyển sang live (kèm thông báo "phòng đã mở", điểm danh) vẫn là việc
+// của job mở phòng / Start / Dạy ngay. LiveKit lỗi thì trả lỗi đã phân loại (503/502) thay vì token vào một phòng không có.
+func (s *LivestreamService) ensureEarlyJoinRoom(ctx context.Context, session *model.LivestreamSession) error {
+	if session.Status == model.LivestreamStatusLive {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, liveRoomCallTimeout)
+	defer cancel()
+	if _, err := s.livekitSvc.CreateRoom(callCtx, standardRoomRequest(session)); err != nil {
+		kind := classifyCreateRoomError(err)
+		logCreateRoomFailure(s.cfg, session.RoomName, kind, err)
+		return fmt.Errorf("failed to create livekit room: %w", kind)
+	}
+	return nil
+}
+
 // startSession la phan than dung chung cua Start/StartAsSystem (mot nguon su that duy nhat).
 func (s *LivestreamService) startSession(ctx context.Context, session *model.LivestreamSession) (*model.LivestreamSession, error) {
 	if session.Status != model.LivestreamStatusScheduled {
@@ -745,14 +779,7 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 	}
 
 	// Tạo room LiveKit khi start
-	settingsJSON, _ := json.Marshal(session.Settings)
-	livekitReq := dto.CreateRoomDTO{
-		RoomName:        session.RoomName,
-		EmptyTimeout:    3600,
-		MaxParticipants: uint32(session.MaxViewers),
-		Metadata:        string(settingsJSON),
-	}
-	if _, err := s.livekitSvc.CreateRoom(ctx, livekitReq); err != nil {
+	if _, err := s.livekitSvc.CreateRoom(ctx, standardRoomRequest(session)); err != nil {
 		// Chưa ghi DB nên phiên vẫn "scheduled". Lỗi mạng -> 503, lỗi khác của LiveKit -> 502 (xem classifyCreateRoomError).
 		kind := classifyCreateRoomError(err)
 		logCreateRoomFailure(s.cfg, session.RoomName, kind, err)
@@ -1097,6 +1124,11 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 	// Phòng đầy chỉ chặn người MỚI: người đang có mặt (mất mạng, tải lại trang, đổi thiết bị) đã được tính trong số
 	// đếm nên vào lại không làm phòng đông thêm; host luôn vào được phòng của mình.
 	if err := s.checkCapacity(ctx, session, userID, existing); err != nil {
+		return nil, err
+	}
+
+	// Phiên chưa live mà đã qua checkJoinable: tạo phòng chuẩn trước khi cấp token (xem ensureEarlyJoinRoom).
+	if err := s.ensureEarlyJoinRoom(ctx, session); err != nil {
 		return nil, err
 	}
 

@@ -35,6 +35,8 @@ var (
 	errStartNowTooLate       = apperr.BadRequestCode("ERR_START_NOW_TOO_LATE", "Sát nửa đêm nên không mở được buổi học ngay. Hãy xếp lịch cho ngày mai.")
 	errStartNowNoHost        = apperr.ConflictCode("ERR_CLASS_NO_TEACHER", "Lớp chưa có giảng viên dạy nên chưa mở phòng được. Hãy phân công giảng viên cho lớp.")
 	errStartNowRoomNotOpen   = &apperr.KnownError{Status: http.StatusServiceUnavailable, Code: "ERR_ROOM_NOT_OPEN", Message: "Chưa mở được phòng học. Hãy thử lại sau ít giây."}
+	// errStartNowSessionGone: thử mở lại phòng (session_id) cho buổi không còn diễn ra (đã hết giờ, bị huỷ, đã xong, không thuộc lớp).
+	errStartNowSessionGone = apperr.ConflictCode("ERR_START_NOW_SESSION_GONE", "Buổi học này không còn diễn ra nên không mở lại phòng được. Hãy bấm Dạy ngay để mở buổi mới.")
 )
 
 type ClassStartNowService struct {
@@ -65,6 +67,10 @@ func (s *ClassStartNowService) StartNow(ctx context.Context, classID, actorID uu
 		return nil, err
 	}
 	now := s.now()
+	if req.SessionID != nil {
+		// "Thử mở lại" sau 503 ERR_ROOM_NOT_OPEN: chỉ mở phòng của đúng buổi đã tạo (session_id trong body lỗi), không bao giờ tạo buổi mới.
+		return s.retryOpen(ctx, classID, *req.SessionID, now)
+	}
 	sessionID, running, err := s.runningSession(ctx, classID, now)
 	if err != nil {
 		return nil, err
@@ -90,6 +96,24 @@ func (s *ClassStartNowService) StartNow(ctx context.Context, classID, actorID uu
 		return nil, err
 	}
 	return s.openRoom(ctx, classID, sessionID, now, running)
+}
+
+// retryOpen mở lại phòng cho một buổi cụ thể của lớp. Buổi phải còn đang diễn ra (cùng điều kiện runningSession), không thì 409
+// ERR_START_NOW_SESSION_GONE để web mời bấm Dạy ngay lại thay vì thử mãi.
+func (s *ClassStartNowService) retryOpen(ctx context.Context, classID, sessionID uuid.UUID, now time.Time) (*dto.StartClassNowResponseDTO, error) {
+	var ids []uuid.UUID
+	if err := s.db.WithContext(ctx).Raw(`SELECT cs.id FROM class_sessions cs
+  WHERE cs.id = ? AND cs.class_id = ? AND cs.deleted_at IS NULL AND cs.status IN ('scheduled','in_progress')
+   AND `+vnClassSessionAt("start_time")+` <= ? AND `+vnClassSessionAt("end_time")+` > ?`, sessionID, classID, now, now).Scan(&ids).Error; err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, errStartNowSessionGone
+	}
+	if err := s.prepareRoom(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	return s.openRoom(ctx, classID, sessionID, now, true)
 }
 
 func classSessionHostMissing(tx *gorm.DB, cs *model.ClassSession) bool {
@@ -235,18 +259,23 @@ func (s *ClassStartNowService) openRoom(ctx context.Context, classID, sessionID 
 		if openErr != nil {
 			log.Printf("[START-NOW] mở phòng của buổi %s thất bại: %v", sessionID, openErr)
 		}
-		return nil, startNowRoomNotOpenErr(openErr) // LiveKit lỗi hoặc lớp chưa có giảng viên làm host: buổi vẫn còn, bấm lại sẽ thử mở tiếp
+		// LiveKit lỗi hoặc lớp chưa có giảng viên làm host: buổi vẫn còn, body lỗi mang session_id để web "Thử mở lại" đúng buổi này.
+		return nil, startNowRoomNotOpenErr(openErr, classID, &cs)
 	}
 	return &dto.StartClassNowResponseDTO{SessionID: cs.ID, ClassID: classID, LivestreamID: live.ID, RoomName: live.RoomName, JoinURL: "/rooms/" + live.ID.String(),
 		Date: cs.Date.Format("2006-01-02"), StartTime: cs.StartTime.String(), EndTime: cs.EndTime.String(), AlreadyRunning: already}, nil
 }
 
-// startNowRoomNotOpenErr: lỗi ERR_ROOM_NOT_OPEN (503) kèm reason đã phân loại khi phòng không mở được vì LiveKit
-// (LIVEKIT_UNREACHABLE, LIVEKIT_AUTH_FAILED, ...), để web và người vận hành biết vì sao. Lỗi khác giữ nguyên lỗi chung.
-func startNowRoomNotOpenErr(openErr error) error {
-	reason := LivekitFailureReason(openErr)
-	if reason == "" {
-		return errStartNowRoomNotOpen
+// startNowRoomNotOpenErr: lỗi ERR_ROOM_NOT_OPEN (503) kèm thông tin buổi đã tạo (session_id, class_id, livestream_id nếu đã gắn
+// phòng) để web thử mở lại đúng buổi đó (POST start-now với session_id) thay vì tạo buổi mới, và kèm reason đã phân loại khi phòng
+// không mở được vì LiveKit (LIVEKIT_UNREACHABLE, LIVEKIT_AUTH_FAILED, ...) để web và người vận hành biết vì sao.
+func startNowRoomNotOpenErr(openErr error, classID uuid.UUID, cs *model.ClassSession) error {
+	fields := map[string]any{"session_id": cs.ID.String(), "class_id": classID.String()}
+	if cs.LivestreamSessionID != nil {
+		fields["livestream_id"] = cs.LivestreamSessionID.String()
 	}
-	return errStartNowRoomNotOpen.WithFields(map[string]any{"reason": reason})
+	if reason := LivekitFailureReason(openErr); reason != "" {
+		fields["reason"] = reason
+	}
+	return errStartNowRoomNotOpen.WithFields(fields)
 }

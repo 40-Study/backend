@@ -222,6 +222,11 @@ func (s *LessonReminderService) dueOccurrences(ctx context.Context, now time.Tim
 	// Cửa sổ quét: từ 2 phút trước (bù worker lỡ nhịp) tới offset lớn nhất đang được cấu hình; điều kiện EXISTS cuối câu
 	// chỉ giữ lịch có mốc nhắc (giờ bắt đầu hoặc T−offset nào đó) vừa tới, nên lịch xa không kéo về Go mỗi 30 giây.
 	// Mọi giờ trong lịch là giờ Việt Nam.
+	//
+	// Buổi học được tạo khi đã tới giờ bắt đầu ("Dạy ngay" làm tròn giờ bắt đầu xuống phút hiện tại, hoặc tạo tay một buổi vừa
+	// bắt đầu) không nhận nhắc nào: mọi mốc nhắc trước đã qua, còn "Đến giờ vào học" sẽ bắn ngay lúc tạo, trùng với thông báo
+	// "Phòng học đã mở". Chỉ cần loại buổi tạo trong [giờ bắt đầu, giờ bắt đầu + reminderGrace]: tạo muộn hơn thì giờ bắt đầu đã
+	// nằm ngoài cửa sổ quét nên vốn không được nhắc (và dữ liệu cũ/nhập lùi ngày không bị ảnh hưởng).
 	from, to := now.Add(-reminderGrace), now.Add(time.Duration(offsets[len(offsets)-1])*time.Minute)
 	var occurrences []reminderOccurrence
 	err := s.db.WithContext(ctx).Raw(`
@@ -238,6 +243,8 @@ func (s *LessonReminderService) dueOccurrences(ctx context.Context, now time.Tim
   WHERE cs.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
    AND cs.status IN ('scheduled','in_progress')
    AND (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh' BETWEEN @from AND @to
+   AND NOT (cs.created_at >= (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh'
+    AND cs.created_at <= (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh' + make_interval(secs => @grace_secs))
   UNION ALL
   SELECT sc.id, sc.class_id, NULL::uuid, c.name,
    (d.day::date + sc.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'class_schedule', 'scheduled'
@@ -253,7 +260,7 @@ func (s *LessonReminderService) dueOccurrences(ctx context.Context, now time.Tim
  ) SELECT * FROM occurrences o
  WHERE o.starts_at <= @now OR EXISTS (SELECT 1 FROM unnest(CAST(@offsets AS int[])) m
   WHERE o.starts_at - make_interval(mins => m) BETWEEN @from AND @now)`,
-		map[string]interface{}{"from": from, "to": to, "now": now, "offsets": reminderOffsetsArray(offsets)}).Scan(&occurrences).Error
+		map[string]interface{}{"from": from, "to": to, "now": now, "offsets": reminderOffsetsArray(offsets), "grace_secs": reminderGrace.Seconds()}).Scan(&occurrences).Error
 	if err != nil {
 		return nil, fmt.Errorf("read lesson reminders: %w", err)
 	}
