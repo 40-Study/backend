@@ -370,6 +370,8 @@ func New() (*App, error) {
 	registerDiscoveryRoutes(fiberApp, resources, services, permChecker)
 	// Khoá học theo lớp: đăng ký nhận thông báo khai giảng - xem course_intake_routes.go.
 	registerCourseIntakeRoutes(fiberApp, resources, services)
+	// Quản lý bài tập của giảng viên (việc cần làm, nhắc nộp, chốt điểm, gia hạn...) - xem assignment_manage_routes.go.
+	registerAssignmentManageRoutes(fiberApp, resources, services, permChecker)
 
 	return &App{
 		Resources: resources,

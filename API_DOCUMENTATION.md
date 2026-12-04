@@ -1436,6 +1436,278 @@ Danh tính và vai trò chỉ lấy từ token; `args` (child_id, lesson_id...) 
 - Prompt: system prompt tiếng Việt cấm đưa lời giải hoàn chỉnh; mức 1 = một hướng tư duy, 2 = chỉ chỗ sai, 3 = giả mã từng bước.
   Chỉ gửi đề, tối đa 3 test CÔNG KHAI, kết quả chấm và code hiện tại; **không bao giờ gửi test ẩn**. Không trừ xu.
 
+### Quản lý bài tập của giảng viên (2026-12-04)
+
+Trang "Việc cần làm", danh sách bài có lọc, chi tiết bài (Tổng quan · Bài nộp · Chưa nộp · Gia hạn · Cài đặt) và badge menu.
+Code: `internal/service/assignment_manage_*.go`, `grade_assignment_finalize.go`, `submission_window_rejudge.go`,
+`internal/repository/assignment_manage_repository.go`, router `assignment_manage_router.go`. Mọi route cần đăng nhập
+(`AuthMiddleware`); thành công trả `{ "data": ... }`; lỗi `{ code, message, ...fields }`.
+
+**Định nghĩa chung**
+
+- Học viên của bài = học viên ĐANG học lớp của bài (`student_classes` active). Người đã rời lớp không được tính, không được nhắc,
+  không được chốt điểm.
+- Chỉ bài nộp **MỚI NHẤT** của mỗi học viên được tính (thống kê, chờ chốt, chốt điểm, chấm lại).
+- "Chờ chốt" = bài nộp mới nhất đã chấm tự động (code đã có verdict khác `pending`/`system_error`, hoặc trắc nghiệm) mà học
+  viên chưa có điểm đã chốt của bài (`grades.is_final=true`, `grades.assignment_id` = bài) trong sổ điểm lớp.
+- "Cần chấm tay" = bài nộp mới nhất ngôn ngữ không chấm tự động (tự luận `text`, ngôn ngữ ngoài máy chấm) chưa có điểm đã chốt.
+- "Kẹt" = bài code `pending` quá 15 phút; "lỗi chấm" = verdict `system_error`.
+- `status` của bài: `draft` (chưa công bố), `scheduled` (đã công bố, `start_time` ở tương lai), `closed` (đóng sớm,
+  `closed_at` ≤ bây giờ), `past_due` (`end_time` + `grace_period_minutes` đã qua; mặc định ân hạn 15 phút), `open`.
+- `kind`: `code` | `multiple_choice` (ngôn ngữ `json`) | `essay` (`text`).
+- Quyền:
+  - **Ghi** (nhắc nộp, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt/từ chối gia hạn, chốt điểm, cho 0 điểm) = chủ phiên live /
+    giảng viên khoá / giảng viên được gán lớp (`AssignmentService.CanManage`), admin (SYSTEM_SETTINGS_MANAGE), hoặc **chủ tổ
+    chức** của lớp (vai `ORG_OWNER` active trong tổ chức của lớp; quyết định PO 04/12: chủ tổ chức xem và sửa mọi thứ trong tổ
+    chức). Quản trị tổ chức khác (có `ORG_MEMBERS_MANAGE` nhưng không phải chủ) giữ luật cũ: chỉ đọc.
+  - **Đọc** (thống kê, danh sách học viên, lịch sử nhắc, danh sách gia hạn) = như ghi, hoặc chủ/quản trị tổ chức của lớp
+    (`CanSeeAnswerKey`).
+  - Không có quyền mà xem được bài (vd học viên) → 403 `ERR_FORBIDDEN`; không xem được → 404 `ERR_NOT_FOUND` (không lộ bài lớp
+    khác). Chốt điểm / cho 0 điểm còn qua `GradeService.inGradeWriteTx` (quyền chấm lớp, lớp chưa lưu trữ, lớp chưa chốt tổng kết).
+  - **Phí sàn**: quyền đến từ vai tổ chức (chủ tổ chức khi ghi, chủ/quản trị tổ chức khi đọc) theo cùng luật `classAccessAsAdmin`:
+    kiểm quyền trước (404/403 như trên), rồi lớp của đối tác đang hết hạn phí sàn → 403 `PLATFORM_FEE_EXPIRED`. Giảng viên quản lý
+    bài trực tiếp (`CanManage`) và admin không đi nhánh này (vai `TEACHER` hết hạn đã bị middleware `PlatformFeeLock` chặn).
+- Thời gian RFC3339, trả về UTC.
+
+**Lỗi chung của nhóm**: 400 `ERR_VALIDATION` (body sai, kèm `errors`), 400 `ERR_INVALID_REQUEST` (JSON hỏng), 400 `ERR_INVALID_ID`,
+400 `ERR_INVALID_TIME`, 400 `ERR_INVALID_FILTER` (kèm `value`), 401 `ERR_UNAUTHORIZED`, 403 `ERR_FORBIDDEN`, 404 `ERR_NOT_FOUND`,
+409 `CLASS_ARCHIVED` (lớp đã lưu trữ), 409 `ASSIGNMENT_NO_CLASS` (bài không gắn lớp), 409 `ASSIGNMENT_NOT_PUBLISHED`,
+409 `GRADES_FINALIZED` (lớp đã chốt điểm tổng kết), 403 `PLATFORM_FEE_EXPIRED` (quyền qua vai tổ chức, đối tác hết hạn phí sàn).
+
+#### Việc cần làm + badge
+
+**GET `/api/teacher/assignments/todo?class_id=&limit=&scope=`** — mặc định (`scope` rỗng hoặc `me`): bài người gọi quản lý (lớp
+chưa lưu trữ). `limit` = số mục tối đa mỗi nhóm (mặc định 20, tối đa 100); `count` của mỗi nhóm là tổng thật. Chỉ quét bài có hạn
+trong 30 ngày gần nhất, chưa có hạn, chưa công bố, hoặc còn bài nộp chưa chốt điểm / gia hạn chờ duyệt.
+
+`scope=org` (tuỳ chọn, cho chủ tổ chức): mọi bài của lớp thuộc **tổ chức đang chọn** trong token (`active_org_id`). Server kiểm lại
+trong DB rằng người gọi là chủ (`ORG_OWNER` active) của tổ chức đó; không có tổ chức đang chọn / không phải chủ → 403
+`ERR_FORBIDDEN` (không tin claim vai, không đọc tổ chức từ query); là chủ nhưng tổ chức đang hết hạn phí sàn → 403
+`PLATFORM_FEE_EXPIRED` (cả danh sách/việc cần làm/badge scope=org, không liệt kê lớp bị khoá). Ở scope=org: `badge_count = 0`, tổng việc nằm ở
+`org_badge_count` — **không cộng vào badge cá nhân**. `scope` khác `me`/`org` → 400 `ERR_INVALID_FILTER`.
+
+```json
+{ "data": {
+  "generated_at": "...", "scope": "me", "badge_count": 4, "org_badge_count": null,
+  "pending_extensions":    { "count": 1, "items": [ { "request_id", "assignment_id", "assignment_title", "class_id", "class_name",
+                              "student_id", "student_name", "reason", "requested_days", "requested_until", "created_at" } ] },
+  "awaiting_finalization": { "count": 1, "items": [TeacherAssignmentItem] },
+  "overdue_missing":       { "count": 1, "items": [TeacherAssignmentItem] },
+  "due_soon":              { "count": 1, "items": [TeacherAssignmentItem] },
+  "stuck_submissions":     { "count": 1, "items": [TeacherAssignmentItem] },
+  "unpublished":           { "count": 1, "items": [TeacherAssignmentItem] } } }
+```
+
+- `awaiting_finalization`: bài có `awaiting_finalization_count` + `needs_manual_grading_count` > 0.
+- `overdue_missing`: đã hết nhận bài trong 14 ngày gần nhất — `end_time` + ân hạn đã qua, HOẶC đóng sớm — và
+  `unresolved_missing_count` > 0 (chưa nộp, chưa có điểm của bài — vd chưa "cho 0 điểm" — và không có gia hạn riêng mà
+  `approved_until` + ân hạn còn ở tương lai).
+- `due_soon`: đang mở, hạn trong 48 giờ tới (kèm `submitted_count`/`student_count`).
+- `stuck_submissions`: `stuck_pending_count` + `judge_error_count` > 0.
+- `unpublished`: `draft` hoặc `scheduled`.
+- **`badge_count` = gia hạn chờ duyệt + số bài chờ chốt + số bài quá hạn còn người chưa nộp + số bài có bài nộp kẹt/lỗi chấm**
+  (KHÔNG tính sắp hạn, nháp — quyết định PO 04/12).
+
+**GET `/api/teacher/assignments/todo/count?scope=`** — chỉ các con số cho badge:
+`{ data: { scope, badge_count, org_badge_count?, pending_extensions, awaiting_finalization, overdue_missing, stuck_submissions, due_soon,
+unpublished } }`. Kết quả được cache trong Redis 30 giây theo (người gọi, scope, tổ chức); không chủ động xoá cache khi dữ liệu đổi,
+nên badge có thể trễ tối đa 30 giây. Cùng luật `scope` như trên.
+
+#### Danh sách bài có lọc
+
+**GET `/api/teacher/assignments`** — query: `scope` (`me` mặc định | `org`, như trên), `class_id`,
+`status` (csv: `draft,scheduled,open,past_due,closed,awaiting_finalization`; nhiều giá trị là phép **HỢP** — bài khớp bất kỳ trạng
+thái nào; `awaiting_finalization` = còn học viên chờ chốt hoặc cần chấm tay),
+`type` (csv: `live_coding,homework,project`), `kind` (csv: `code,multiple_choice,essay`), `due_from`, `due_to` (RFC3339, lọc `end_time`),
+`q` (tìm theo tên), `sort` (`due_asc` mặc định, `due_desc`, `created_desc`, `created_asc`, `title_asc`, `awaiting_desc`),
+`page` (≥1), `page_size` (mặc định 20, tối đa 100). Một câu SQL tổng hợp (CTE + `count(*) OVER()`), không N+1. Sĩ số và số liệu
+không tính học viên đã rời lớp hay tài khoản đã xoá mềm.
+
+`{ data: { items: [TeacherAssignmentItem], total, page, page_size } }` với
+
+`TeacherAssignmentItem` = `{ id, title, type, kind, status, class_id, class_name, session_id, start_time, end_time, closed_at,
+is_published, created_at, student_count, submitted_count, not_submitted_count, unresolved_missing_count,
+awaiting_finalization_count, needs_manual_grading_count, finalized_count, stuck_pending_count, judge_error_count,
+pending_extension_count }`.
+
+Giá trị lọc lạ → 400 `ERR_INVALID_FILTER`.
+
+#### Chi tiết bài
+
+**GET `/api/assignments/:id/stats`** (quyền đọc) — Tổng quan:
+`{ assignment: TeacherAssignmentRef, student_count, submitted_count, submit_rate, graded_count, accepted_count, accepted_rate,
+average_score, compile_error_count, late_count, awaiting_finalization_count, finalized_count, verdict_breakdown {verdict: n},
+score_distribution [{from, to, count}] (10 khoảng 0-9 … 90-100 trên điểm 0..100), most_failed_tests [{number, hidden, failed_count,
+run_count, fail_rate}] (top 10, từ `test_results` của bài nộp mới nhất), not_submitted [{student_id, student_name, user_name,
+avatar_url, last_reminded_at, can_remind_at}], quality_warnings [{code, message, value, test_number?}] }`. Tỉ lệ là phần trăm, 1 chữ
+số thập phân.
+
+Cảnh báo chất lượng (cần ≥ 5 bài đã chấm, bỏ qua bài tự luận): `LOW_ACCEPTED_RATE` (Accepted < 30%), `TEST_HOTSPOT` (một test
+trượt ≥ 60% với ≥ 5 lượt chạy), `MANY_COMPILE_ERRORS` (bài code, lỗi biên dịch ≥ 30%).
+
+**GET `/api/assignments/:id/roster?state=&page=&page_size=`** (quyền đọc) — tab Bài nộp / Chưa nộp. `state`: `all` (mặc định),
+`submitted`, `not_submitted`, `awaiting_finalization`, `needs_manual_grading`, `finalized`, `judging`, `stuck`. `page_size` mặc định 50.
+`{ assignment, counts {state: n}, items: [ { student_id, student_name, user_name, avatar_url, state, attempts,
+latest_submission {id, language, verdict, score, test_cases_passed, total_test_cases, is_late, submitted_at, regrading},
+grade {id, score, max_score, is_final, auto_zero}, last_reminded_at, can_remind_at,
+extension {id, status, requested_until, approved_until, active_until} } ],
+total, page, page_size }`. `state` của dòng: `not_submitted | finalized | needs_manual_grading | judge_error | stuck_pending | judging |
+awaiting_finalization`.
+
+#### Nhắc nộp
+
+**POST `/api/assignments/:id/reminders`** (quyền ghi, bài đã công bố, lớp chưa lưu trữ) — body `{ student_ids?: [uuid] (≤500),
+message?: string (≤500) }`. `student_ids` rỗng = mọi học viên đang học chưa nộp.
+→ `{ data: { reminded: [uuid], skipped: [{student_id, reason: "already_submitted"|"cooldown", next_allowed_at?}], cooldown_hours: 24 } }`.
+
+- Chỉ gửi **học viên** (không gửi phụ huynh), thông báo `assignment_reminder` (in-app + realtime), `reference_type=assignment`,
+  `data {assignment_id, class_id, end_time}`.
+- **Cooldown: mỗi (bài, học viên) nhắc tối đa 1 lần trong 24 giờ trượt** tính từ lần nhắc trước (`model.AssignmentReminderCooldown`;
+  quyết định PO 04/12: chọn cửa sổ 24 giờ thay cho "ngày lịch VN" để không nhắc 2 lần sát nhau qua nửa đêm). Kiểm trong transaction
+  có advisory lock theo bài nên gọi song song không nhắc trùng. Lịch sử ở bảng `assignment_reminders`.
+- Lỗi: 400 `STUDENT_NOT_IN_CLASS` (kèm `student_id`), 409 `REMINDER_COOLDOWN` (không ai được nhắc vì còn cooldown, kèm
+  `next_allowed_at`), 409 `NOTHING_TO_REMIND`.
+
+**GET `/api/assignments/:id/reminders`** (quyền đọc) — 200 dòng mới nhất:
+`[{ id, student_id, student_name, sent_by, sent_by_name, message, created_at }]`.
+
+#### Chốt điểm hàng loạt (có xem trước)
+
+**POST `/api/assignments/:id/finalize-grades`** (quyền ghi + quyền chấm sổ điểm lớp) — body `{ mode?: "accepted"|"auto_graded",
+student_ids?: [uuid], dry_run?: bool }`.
+
+- Bước 1 `dry_run: true`: trả danh sách sẽ chốt, KHÔNG ghi gì (chạy trong transaction rồi rollback, cùng mọi kiểm tra).
+  Bước 2 gọi lại `dry_run: false` để xác nhận.
+- `mode=accepted` (mặc định): chỉ bài nộp MỚI NHẤT đạt toàn bộ test/câu (`verdict=accepted`, `total_test_cases>0`).
+  `auto_graded`: mọi bài nộp mới nhất đã chấm tự động có kết quả.
+- Mỗi học viên: đã có điểm đã chốt → bỏ qua `already_final`; có điểm 0 TỰ ĐỘNG chưa chốt (do "cho 0 điểm", học viên nộp
+  sau đó) → thay bằng điểm tự động của bài nộp và chốt (`action=replace_auto_zero`); có điểm CHƯA chốt khác (giảng viên nhập tay)
+  → GIỮ điểm đó, chỉ đặt `is_final=true` (`action=keep_manual`); chưa có → tạo điểm `title="Bài tập: <tên bài>"`, `grade_type=assignment|project`,
+  thang 10 (hoặc thang của cột cùng tên + loại nếu có đúng một cột), `score = điểm bài nộp (0..100, đã trừ phạt nộp muộn) × thang / 100`,
+  `is_final=true` (`action=create`).
+- Kiểm lại trong khoá lớp: học viên đã rời lớp → `departed`.
+- KHÔNG đụng `final_grades`: chỉnh tay `letter_grade_overridden` / `gpa_overridden` (PR #240) giữ nguyên; điểm tổng kết tính lại khi
+  giảng viên bấm tính như trước.
+- `{ data: { dry_run, items: [{student_id, student_name, submission_id, auto_score, score, max_score,
+  action: "create"|"keep_manual"|"replace_auto_zero", grade_id (null khi dry_run)}], finalized, created, kept_manual, replaced_auto_zero,
+  skipped: [{student_id, reason}] } }`.
+- Lý do bỏ qua: `not_accepted`, `not_auto_graded` (cần chấm tay), `not_graded_yet` (đang chấm/kẹt/lỗi chấm), `already_final`,
+  `departed`, `column_conflict` / `column_ambiguous` (cột sổ điểm), `not_in_class`, `no_submission` (chỉ khi gửi `student_ids`).
+- Lỗi: 403 `ERR_FORBIDDEN` (không có quyền chấm lớp), 409 `GRADES_FINALIZED`, 409 `CLASS_ARCHIVED`.
+
+#### Cho 0 điểm
+
+**POST `/api/assignments/:id/zero-grades`** (quyền ghi + quyền chấm sổ điểm lớp) — body `{ student_ids?: [uuid] }` (rỗng = mọi
+học viên chưa nộp). Chỉ khi **đã hết cửa sổ nộp bài**: bài đã đóng sớm, hoặc đã qua `end_time` + ân hạn mà không cho nộp muộn,
+hoặc đã qua `end_time` + `max_late_days` khi cho nộp muộn (cho nộp muộn không giới hạn ngày thì chỉ khi đóng sớm) — cùng luật với
+đường nộp bài; không thì 409 `ASSIGNMENT_NOT_OVERDUE`. Bài phải đã công bố.
+
+- Ghi điểm 0 **chưa chốt** (`is_final=false`) có dấu `grades.auto_zero_at`, cùng tên/loại/cột như chốt điểm. Không báo phụ huynh.
+- Bỏ qua: `already_submitted`, `extension_active` (hạn riêng đã duyệt muộn nhất — `active_until` của roster — vẫn cho nộp),
+  `has_grade` (đã có điểm của bài), `departed`. "Chưa nộp" và "không có hạn riêng còn hiệu lực" được kiểm lại BÊN TRONG khoá sổ
+  điểm lớp.
+- → `{ data: { affected: [uuid], skipped: [{student_id, reason}] } }`. Học viên không thuộc lớp → 400 `STUDENT_NOT_IN_CLASS`.
+
+**POST `/api/assignments/:id/zero-grades/undo`** (quyền như trên) — hoàn tác: body `{ student_ids: [uuid] }` **bắt buộc, không rỗng**
+(≤500; thiếu → 400 `ERR_VALIDATION`). Chỉ gỡ điểm 0 TỰ ĐỘNG (có `auto_zero_at`) chưa chốt; điểm 0 giảng viên tự nhập không bao giờ
+bị gỡ (`no_auto_zero_grade`); điểm tự động đã chốt không gỡ (`grade_final`); không thuộc lớp → `not_in_class`. Giảng viên sửa
+điểm qua API sổ điểm thì dấu `auto_zero_at` bị xoá (điểm thành điểm giảng viên nhập). Cùng dạng phản hồi.
+
+#### Hạn nộp: gia hạn cả lớp, đóng sớm, mở lại
+
+- **POST `/api/assignments/:id/extend`** (quyền ghi) — body `{ end_time }` (bắt buộc; ở tương lai, không thì 400
+  `ERR_DUE_DATE_IN_PAST`; sau hạn hiện tại, không thì 400 `EXTEND_NOT_LATER`; sau `start_time`, không thì 400 `ERR_INVALID_TIME_RANGE`).
+  Đặt `end_time` mới và xoá `closed_at`. **Gia hạn riêng đã duyệt muộn hơn hạn mới vẫn giữ hiệu lực** (quyết định PO 04/12).
+- **POST `/api/assignments/:id/close`** (quyền ghi, bài đã công bố) — đặt `closed_at = now`. Từ đó học viên nộp bài nhận
+  409 `ASSIGNMENT_CLOSED`, trừ người có gia hạn riêng còn hiệu lực. Đua giữa đóng và nộp: bài nộp được ghi với `created_at` ≥
+  `closed_at` (đóng xen giữa lúc kiểm và lúc ghi) bị xoá mềm ngay và trả 409 `ASSIGNMENT_CLOSED`. Đã đóng → 409
+  `ASSIGNMENT_ALREADY_CLOSED`.
+- **POST `/api/assignments/:id/reopen`** (quyền ghi) — xoá `closed_at`, giữ `end_time`. Đang mở → 409 `ASSIGNMENT_NOT_CLOSED`.
+- Cả ba trả `{ data: TeacherAssignmentRef }` = `{ id, title, type, kind, status, class_id, class_name, session_id, start_time,
+  end_time, closed_at }` và (bài đã công bố) báo học viên đang học: `assignment_deadline_changed`,
+  `data {assignment_id, class_id, action: "extended"|"closed"|"reopened", end_time, closed_at}`.
+- `AssignmentResponseDTO` (mọi API bài tập cũ) thêm `closed_at` (omitempty).
+
+#### Nhân bản / giao cho lớp khác
+
+**POST `/api/assignments/:id/duplicate`** (quyền ghi trên bài gốc) — body `{ class_id (bắt buộc), title?, start_time?, end_time? }`.
+Người gọi phải quản lý lớp đích (`CanManageTarget`), là chủ tổ chức của lớp đích, hoặc là admin; lớp đích phải **cùng tổ chức** với
+lớp của bài gốc (hoặc cả hai là lớp cá nhân). Không đạt → 404 `ERR_NOT_FOUND` "Không tìm thấy lớp."; quyền trên lớp đích chỉ đến
+từ vai chủ tổ chức mà lớp đích đang khoá phí sàn → 403 `PLATFORM_FEE_EXPIRED`; lớp đích lưu trữ → 409
+`CLASS_ARCHIVED`. Bản sao là **bản nháp** (`is_published=false`, không đóng, gắn lớp, không gắn phiên live; `live_coding` →
+`homework`), sao **mọi test case kể cả test ẩn**, KHÔNG sao bài nộp/điểm/gia hạn/lịch sử nhắc. `start_time`/`end_time` theo body
+(`end_time` phải ở tương lai), không có thì giữ của bài gốc nếu còn ở tương lai; `start_time` phải trước `end_time` (400
+`ERR_INVALID_TIME_RANGE`). → 201 `{ data: { assignment: AssignmentResponse, test_case_count, hidden_test_case_count } }` — phản hồi
+không chứa test case / expected output.
+
+#### Chấm lại khi đổi test case
+
+Trước đây thêm / xoá / import test case **không** chấm lại gì (verdict cũ theo bộ test cũ). Nay:
+
+- Sau `POST /api/assignments/:id/testcases`, `POST /api/assignments/:id/testcases/import`, `DELETE /api/assignments/:id/testcases/:tcId`
+  thành công (các đường gọi `AssignmentService.AddTestCase/ImportTestCases/DeleteTestCase`): bài đang có dấu chấm lại được đặt lại
+  mốc, bài nộp **mới nhất** chưa có dấu của từng người (chỉ bài code đã có kết quả) được đánh dấu theo lô 500, thứ tự cố định, lặp
+  tới khi hết — không giới hạn tổng. Verdict cũ giữ nguyên tới khi có kết quả mới.
+- Một runner mỗi bài (khoá Redis `assignment:regrade:<id>` TTL 30 phút qua `SweepLocker`, khoá trong tiến trình khi không có Redis),
+  tối đa **2 runner mỗi tiến trình** (hết chỗ thì để job quét chạy sau), nghỉ 200 ms giữa hai lần chấm, chấm theo bộ test hiện tại.
+  **Chỉ xoá dấu khi chấm lại thành công**; xoá có điều kiện theo mốc (đổi test trong lúc chấm thì dấu mới được giữ để chấm lại).
+- Máy chấm không trả lời: dừng, **giữ verdict cũ và giữ dấu** (khác lần nộp đầu ghi `system_error`). Lỗi khác của một bài: giữ dấu,
+  bỏ qua bài đó trong lượt chạy. Job `assignment_regrade_sweep` (5 phút) chạy lại các bài còn dấu, kể cả khi tiến trình chết.
+- Index một phần `idx_submissions_regrade_mark` (assignment_id WHERE regrade_requested_at IS NOT NULL AND deleted_at IS NULL).
+- **Điểm đã chốt không tự cập nhật** khi chấm lại: phản hồi chấm lại tay có `finalized_grades` (số điểm đã chốt của bài) để giao
+  diện nhắc giảng viên xem lại.
+- **POST `/api/assignments/:id/regrade`** (quyền ghi) — chấm lại tay. → 202 `{ data: { marked, started, finalized_grades } }`. Bài
+  không phải code → 400 `ASSIGNMENT_NOT_AUTO_JUDGED`.
+
+#### Gia hạn từng học viên
+
+Bảng `extension_requests` có từ trước nhưng chưa có API nào; nay có luồng tối thiểu. Hạn của học viên khi nộp bài =
+max(`end_time`, `approved_until` muộn nhất đã duyệt); ân hạn / phạt nộp muộn tính từ hạn đó.
+
+- **POST `/api/assignments/:id/extension-requests`** (học viên đang học lớp) — body `{ reason (1..1000, cắt khoảng trắng rồi phải
+  khác rỗng — không thì 400 `ERR_VALIDATION`), requested_until }`.
+  Bài phải đã công bố, có hạn (409 `ASSIGNMENT_NO_DEADLINE`); `requested_until` sau hạn hiện tại và ở tương lai (400
+  `EXTENSION_UNTIL_INVALID`), tối đa 30 ngày sau hạn (400 `EXTENSION_TOO_LONG`); mỗi bài một yêu cầu đang chờ (409
+  `EXTENSION_REQUEST_EXISTS`). Không phải học viên đang học → 403 `ERR_FORBIDDEN`. → 201 `{ data: ExtensionRequest }`.
+- **GET `/api/assignments/:id/extension-requests?status=pending|approved|rejected`** — người quản lý/chủ tổ chức thấy tất cả;
+  học viên chỉ thấy của mình. status lạ → 400 `ERR_INVALID_STATUS`.
+- **POST `/api/extension-requests/:requestId/approve`** (quyền ghi trên bài) — body `{ approved_until?, note? (≤1000) }`
+  (`approved_until` mặc định = hạn học viên xin; phải ở tương lai và sau hạn của bài — 400 `EXTENSION_UNTIL_INVALID` — và tối đa 30
+  ngày sau hạn — 400 `EXTENSION_TOO_LONG`). **POST `/api/extension-requests/:requestId/reject`** — body
+  `{ note? }`. Yêu cầu đã xử lý → 409 `EXTENSION_REQUEST_NOT_PENDING`; không thấy / bài người khác → 404. Báo học viên
+  `assignment_extension_decided`. Phản hồi tạo / duyệt / từ chối có `student_name`.
+- `ExtensionRequest` = `{ id, assignment_id, student_id, student_name, reason, requested_days, requested_until, status, reviewed_by,
+  reviewed_at, review_note, approved_until, created_at }`.
+
+#### Báo phụ huynh khi quá hạn
+
+Job `assignment_overdue_parent_sweep` (15 phút, hàng đợi `notifications`): bài đã công bố, lớp chưa lưu trữ, `end_time` + ân hạn đã
+qua trong 7 ngày gần nhất **và sau lần đầu job chạy trên DB** (mốc ở bảng `assignment_job_markers`, để lần triển khai đầu không báo
+dồn bài đã quá hạn từ trước); học viên đang học (tài khoản chưa xoá) chưa nộp, và hạn của học viên = max(`end_time`, hạn riêng đã
+duyệt muộn nhất) + ân hạn đã qua → thông báo `child_assignment_overdue` cho phụ huynh liên kết `active` có `can_view_progress`,
+`data {child_id, child_name, assignment_id, assignment_title, class_id, end_time}`.
+**Một lần cho mỗi (bài, học viên)**: dấu ở bảng `assignment_overdue_parent_notices` (khoá chính ghép) được nhận bằng một câu
+`INSERT ... ON CONFLICT DO NOTHING RETURNING` trước khi gửi, nên nhiều instance cùng chạy không gửi trùng. Gửi thông báo lỗi → gỡ
+dấu, lần quét sau thử lại.
+
+#### Thông báo, migration, ghi chú vận hành
+
+- Loại thông báo mới (thêm vào `model.NotificationTypes` + tag CHECK): `assignment_reminder`, `child_assignment_overdue`,
+  `assignment_extension_decided`, `assignment_deadline_changed`. **CHECK** `chk_notifications_notification_type` nay đồng bộ kiểu
+  **chỉ mở rộng** (`buildGrowOnlyCheckConstraintSQL`): constraint đã chứa mọi giá trị yêu cầu (kể cả có giá trị thừa của bản backend
+  khác) thì để nguyên; thiếu thì thêm vào và giữ giá trị thừa đang có. **Lưu ý**: binary CŨ (trước thay đổi này) vẫn dùng bản đồng
+  bộ chính xác, nên nếu nó khởi động lại sau binary mới trên DB dùng chung thì CHECK bị thu hẹp → gửi 4 loại mới lỗi vi phạm CHECK
+  (chỉ ghi log, thao tác chính vẫn thành công) cho tới khi binary mới khởi động lại. Từ bản này trở đi các bản không thu hẹp nhau.
+- "Push" = bản ghi thông báo in-app + sự kiện WebSocket realtime (`NotificationService.SendNotification`); backend chưa có FCM.
+- Migration (chỉ thêm, idempotent, AutoMigrate lúc khởi động; binary cũ vẫn chạy được):
+  `assignments.closed_at timestamptz NULL`, `submissions.regrade_requested_at timestamptz NULL`, bảng `assignment_reminders`
+  (`id, assignment_id, student_id, sent_by, message, created_at`, index `(assignment_id, student_id, created_at)`, FK cascade),
+  bảng `assignment_overdue_parent_notices` (`assignment_id, student_id` khoá chính, `parent_count, created_at`),
+  bảng `assignment_job_markers` (`name` khoá chính, `started_at`), cột `grades.auto_zero_at timestamptz NULL`, index
+  `idx_submissions_latest` (assignment_id, user_id, created_at DESC, id DESC WHERE deleted_at IS NULL) và
+  `idx_submissions_regrade_mark` (đều `CREATE INDEX IF NOT EXISTS` trong post-migration).
+- Binary cũ không biết `closed_at` nên vẫn nhận bài nộp của bài đã đóng sớm cho tới khi mọi instance được cập nhật.
+
 ---
 
 ## Thay đổi hợp đồng QA3 (2026-11-04)

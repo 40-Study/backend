@@ -37,6 +37,10 @@ type Assignment struct {
 	PublishedAt  *time.Time `gorm:"type:timestamptz" json:"published_at,omitempty"`
 	StartTime    *time.Time `gorm:"type:timestamptz" json:"start_time,omitempty"` // Hen gio publish
 	EndTime      *time.Time `gorm:"type:timestamptz" json:"end_time,omitempty"`   // Deadline
+	// ClosedAt: giảng viên đóng bài sớm (POST /assignments/:id/close). Từ mốc này học viên không nộp được nữa (trừ người có
+	// gia hạn riêng đã duyệt còn hiệu lực), bất kể end_time / nộp muộn. NULL = chưa đóng; mở lại (reopen) hoặc gia hạn cả
+	// lớp (extend) đưa về NULL.
+	ClosedAt *time.Time `gorm:"type:timestamptz" json:"closed_at,omitempty"`
 
 	// Late submission settings
 	AllowLateSubmission  bool `gorm:"default:false" json:"allow_late_submission"`
@@ -116,6 +120,9 @@ type Submission struct {
 	// TestResults: per-test results (dto.ContestCodeTestResult); hidden tests carry only number,
 	// hidden, status and time.
 	TestResults datatypes.JSON `gorm:"type:jsonb" json:"tests,omitempty"`
+	// RegradeRequestedAt: bài nộp được đánh dấu chấm lại (giảng viên sửa test case hoặc bấm chấm lại). Verdict cũ giữ
+	// nguyên tới khi có kết quả mới; job chấm lại xoá dấu sau khi chấm xong (xem service/assignment_manage_regrade.go).
+	RegradeRequestedAt *time.Time `gorm:"type:timestamptz" json:"regrade_requested_at,omitempty"`
 
 	Assignment *Assignment `gorm:"foreignKey:AssignmentID" json:"-"`
 	User       *User       `gorm:"foreignKey:UserID" json:"-"`

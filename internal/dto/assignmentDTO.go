@@ -66,6 +66,8 @@ type AssignmentResponseDTO struct {
 	PublishedAt  *string    `json:"published_at,omitempty"`
 	StartTime    *string    `json:"start_time,omitempty"`
 	EndTime      *string    `json:"end_time,omitempty"`
+	// ClosedAt: giảng viên đã đóng bài sớm từ mốc này (học viên không nộp được nữa). Vắng = chưa đóng.
+	ClosedAt *string `json:"closed_at,omitempty"`
 	ShowInRecap  bool       `json:"show_in_recap"`
 	// Late submission settings
 	AllowLateSubmission bool `json:"allow_late_submission"`

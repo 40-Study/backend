@@ -183,6 +183,8 @@ type SubmissionService struct {
 	points *PointAwardService
 	// partnerGate: chặn nộp/chạy bài khi đối tác của lớp hết hạn phí sàn. nil = không chặn.
 	partnerGate PartnerGate
+	// extensions: hạn riêng đã duyệt của học viên (AssignmentManageService). nil = không có gia hạn riêng.
+	extensions submissionExtensionLookup
 }
 
 // SetPartnerGate nối kiểm tra khoá phí sàn (gọi một lần lúc khởi tạo).
@@ -324,7 +326,11 @@ func (s *SubmissionService) Submit(ctx context.Context, isAdmin bool, req dto.Cr
 	}
 	late, penalty := false, 0
 	if !manager {
-		if late, penalty, err = assignmentLateness(assignment, time.Now()); err != nil {
+		window, err := s.studentWindow(ctx, assignment, userID, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		if late, penalty, err = assignmentLateness(window, time.Now()); err != nil {
 			return nil, err
 		}
 	}
@@ -364,6 +370,11 @@ func (s *SubmissionService) Submit(ctx context.Context, isAdmin bool, req dto.Cr
 		}
 	} else if err := s.repo.Create(ctx, submission); err != nil {
 		return nil, err
+	}
+	if !manager {
+		if err := s.revokeIfClosedMeanwhile(ctx, submission.ID); err != nil {
+			return nil, err
+		}
 	}
 
 	if !judged {

@@ -45,6 +45,9 @@ type Grade struct {
 	GradedAt  time.Time       `gorm:"default:CURRENT_TIMESTAMP" json:"graded_at"`
 	Feedback  *string         `gorm:"type:text" json:"feedback,omitempty"`
 	IsFinal   bool            `gorm:"default:false" json:"is_final"` // Da chot diem
+	// AutoZeroAt: điểm 0 do "Cho 0 điểm" của quản lý bài tập tạo (học viên quá hạn chưa nộp). Chỉ dòng có dấu này mới được
+	// hoàn tác / thay bằng điểm tự động khi chốt; giảng viên sửa điểm thì dấu bị xoá. NULL = điểm bình thường.
+	AutoZeroAt *time.Time `gorm:"type:timestamptz" json:"auto_zero_at,omitempty"`
 
 	// Relationships
 	Student    User          `gorm:"foreignKey:StudentID;constraint:OnDelete:CASCADE" json:"-"`
