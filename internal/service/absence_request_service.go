@@ -16,10 +16,16 @@ import (
 	"study.com/v1/internal/utils"
 )
 
-// AbsenceRequestService — phụ huynh xin phép vắng cho con theo buổi học, giảng viên lớp duyệt (Discord #6, quyết định:
-// hành động phụ huynh CHỈ gồm xin phép vắng). Duyệt => điểm danh buổi đó của con thành "excused" trong cùng transaction.
+// AbsenceRequestService — xin phép vắng theo buổi học: phụ huynh xin cho con (Discord #6) hoặc học sinh tự xin; giảng viên
+// lớp duyệt. Chỉ xin được trước giờ bắt đầu buổi; có cảnh báo nghỉ nhiều (absence_request_stats.go) cần xác nhận nhưng không
+// chặn. Duyệt => điểm danh buổi đó thành "excused" trong cùng transaction (chỉ khi chưa điểm danh hoặc đang "absent").
 type AbsenceRequestServiceInterface interface {
 	Create(ctx context.Context, parentID, childID uuid.UUID, req dto.CreateAbsenceRequestDTO) (*dto.AbsenceRequestDTO, error)
+	PreviewForChild(ctx context.Context, parentID, childID uuid.UUID, sessionID string) (*dto.AbsencePreviewDTO, error)
+	CreateForStudent(ctx context.Context, studentID uuid.UUID, req dto.CreateAbsenceRequestDTO) (*dto.AbsenceRequestDTO, error)
+	PreviewForStudent(ctx context.Context, studentID uuid.UUID, sessionID string) (*dto.AbsencePreviewDTO, error)
+	ListForStudent(ctx context.Context, studentID uuid.UUID, status string, page, pageSize int) (*dto.AbsenceRequestListDTO, error)
+	CancelForStudent(ctx context.Context, studentID, requestID uuid.UUID) (*dto.AbsenceRequestDTO, error)
 	ListForChild(ctx context.Context, parentID, childID uuid.UUID, status string, page, pageSize int) (*dto.AbsenceRequestListDTO, error)
 	Cancel(ctx context.Context, parentID, childID, requestID uuid.UUID) (*dto.AbsenceRequestDTO, error)
 	ListForTeacher(ctx context.Context, actorID uuid.UUID, isAdmin bool, classID *uuid.UUID, status string, page, pageSize int) (*dto.AbsenceRequestListDTO, error)
@@ -53,6 +59,10 @@ const (
 	ErrAbsenceAlreadyApprovedCode     = "ERR_ABSENCE_ALREADY_APPROVED"
 	ErrAbsenceRequestNotPendingCode   = "ERR_ABSENCE_REQUEST_NOT_PENDING"
 	ErrAbsenceRequestInvalidStatusErr = "ERR_INVALID_STATUS"
+	// Học sinh tự xin phép + cảnh báo nghỉ nhiều.
+	ErrSessionAlreadyStartedCode      = "ERR_SESSION_ALREADY_STARTED"  // 422: chỉ xin trước giờ bắt đầu buổi
+	ErrAbsenceConfirmRequiredCode     = "ERR_ABSENCE_CONFIRM_REQUIRED" // 409: có cảnh báo nghỉ nhiều mà chưa xác nhận
+	ErrAbsenceRequestNotRequesterCode = "ERR_ABSENCE_NOT_REQUESTER"    // 403: học sinh huỷ đơn do phụ huynh gửi
 )
 
 var (
@@ -93,53 +103,12 @@ func validAbsenceStatus(status string) error {
 	return apperr.BadRequestCode(ErrAbsenceRequestInvalidStatusErr, "Trạng thái lọc không hợp lệ. Dùng một trong: "+strings.Join(model.AbsenceRequestStatuses, ", ")+".")
 }
 
+// Create: phụ huynh xin phép cho con (chỉ trước giờ bắt đầu buổi, có cảnh báo nghỉ nhiều cần xác nhận như học sinh).
 func (s *AbsenceRequestService) Create(ctx context.Context, parentID, childID uuid.UUID, req dto.CreateAbsenceRequestDTO) (*dto.AbsenceRequestDTO, error) {
 	if _, err := verifyParentChildRelation(ctx, s.links, parentID, childID); err != nil {
 		return nil, err
 	}
-	sessionID, err := uuid.Parse(req.SessionID)
-	if err != nil {
-		return nil, apperr.BadRequestCode("ERR_INVALID_ID", "ID buổi học không hợp lệ.")
-	}
-	reason := strings.TrimSpace(req.Reason)
-	if reason == "" {
-		return nil, apperr.BadRequestCode("ERR_VALIDATION", "Vui lòng nhập lý do xin phép.")
-	}
-	// Buổi phải thuộc lớp con ĐANG học (student_classes active); buổi lớp khác trả 404 như buổi không tồn tại.
-	session, err := s.scheduleRepo.GetSessionByID(ctx, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("load session: %w", err)
-	}
-	if session == nil {
-		return nil, errAbsenceSessionNotFound
-	}
-	inClass, err := s.scheduleRepo.StudentCanAttendSession(ctx, sessionID, childID)
-	if err != nil {
-		return nil, fmt.Errorf("check child session membership: %w", err)
-	}
-	if !inClass {
-		return nil, errAbsenceSessionNotFound
-	}
-	if session.Status == model.SessionCancelled {
-		return nil, apperr.ConflictCode(ErrSessionCancelledCode, "Buổi học đã bị huỷ, không cần xin phép.")
-	}
-	repo := s.repo(s.db)
-	row := &model.AbsenceRequest{ParentUserID: parentID, StudentUserID: childID, SessionID: sessionID, Reason: reason, Status: model.AbsenceRequestPending}
-	// Ràng buộc nằm ở DB (unique partial index trên đơn pending/approved, xem model.AbsenceRequest), không kiểm-rồi-ghi:
-	// hai phụ huynh gửi cùng lúc, hoặc gửi đúng lúc giảng viên vừa duyệt, thì INSERT sau bị DB từ chối. Chỉ SAU khi bị từ
-	// chối mới đọc để chọn mã lỗi đúng (đã duyệt hay đang chờ).
-	if err := repo.Create(ctx, row); err != nil {
-		if isUniqueViolation(err) {
-			return nil, s.activeRequestConflict(ctx, childID, sessionID)
-		}
-		return nil, fmt.Errorf("create absence request: %w", err)
-	}
-	created, err := s.load(ctx, row.ID)
-	if err != nil {
-		return nil, err
-	}
-	s.notifyTeachers(ctx, created)
-	return created, nil
+	return s.create(ctx, absenceRequester{id: parentID, role: model.AbsenceRequesterParent}, childID, req)
 }
 
 func (s *AbsenceRequestService) load(ctx context.Context, id uuid.UUID) (*dto.AbsenceRequestDTO, error) {
@@ -151,6 +120,7 @@ func (s *AbsenceRequestService) load(ctx context.Context, id uuid.UUID) (*dto.Ab
 		return nil, errAbsenceRequestNotFound
 	}
 	out := toAbsenceRequestDTO(row)
+	s.attachStats(ctx, []*dto.AbsenceRequestDTO{&out})
 	return &out, nil
 }
 
@@ -171,33 +141,33 @@ func (s *AbsenceRequestService) list(ctx context.Context, f repository.AbsenceRe
 		return nil, fmt.Errorf("list absence requests: %w", err)
 	}
 	items := make([]dto.AbsenceRequestDTO, len(rows))
+	ptrs := make([]*dto.AbsenceRequestDTO, len(rows))
 	for i := range rows {
 		items[i] = toAbsenceRequestDTO(&rows[i])
+		ptrs[i] = &items[i]
 	}
+	s.attachStats(ctx, ptrs)
 	return &dto.AbsenceRequestListDTO{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
-// Cancel: phụ huynh (bất kỳ phụ huynh nào đang liên kết với con) huỷ đơn còn chờ duyệt của con.
+// Cancel: phụ huynh (bất kỳ phụ huynh nào đang liên kết với con) huỷ đơn còn chờ duyệt do phụ huynh gửi. Đơn con tự gửi
+// -> 403 ERR_ABSENCE_NOT_REQUESTER (phụ huynh chỉ nhận thông báo, giảng viên duyệt).
 func (s *AbsenceRequestService) Cancel(ctx context.Context, parentID, childID, requestID uuid.UUID) (*dto.AbsenceRequestDTO, error) {
 	if _, err := verifyParentChildRelation(ctx, s.links, parentID, childID); err != nil {
 		return nil, err
 	}
-	repo := s.repo(s.db)
-	row, err := repo.FindByID(ctx, requestID)
+	row, err := s.repo(s.db).FindByID(ctx, requestID)
 	if err != nil {
 		return nil, fmt.Errorf("load absence request: %w", err)
 	}
 	if row == nil || row.StudentUserID != childID {
 		return nil, errAbsenceRequestNotFound
 	}
-	ok, err := repo.TransitionFromPending(ctx, requestID, model.AbsenceRequestCancelled, nil, nil, time.Now())
-	if err != nil {
-		return nil, fmt.Errorf("cancel absence request: %w", err)
+	// Đơn con tự gửi: phụ huynh chỉ được báo, không quyết định (huỷ = từ chối thay giảng viên).
+	if row.RequesterRole == model.AbsenceRequesterStudent {
+		return nil, errAbsenceParentCannotCancel
 	}
-	if !ok {
-		return nil, errAbsenceNotPending
-	}
-	return s.load(ctx, requestID)
+	return s.cancelPending(ctx, requestID)
 }
 
 // ListForTeacher: classID != nil -> đơn của lớp đó (người quản lý lớp; người khác 404 như danh sách điểm danh buổi).
@@ -254,6 +224,7 @@ func (s *AbsenceRequestService) GetForTeacher(ctx context.Context, actorID uuid.
 		return nil, classAccessErr(err)
 	}
 	out := toAbsenceRequestDTO(row)
+	s.attachStats(ctx, []*dto.AbsenceRequestDTO{&out})
 	return &out, nil
 }
 
@@ -283,6 +254,7 @@ func (s *AbsenceRequestService) Review(ctx context.Context, actorID uuid.UUID, i
 		status = model.AbsenceRequestApproved
 	}
 	now := time.Now()
+	attendanceUpdated := false
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.repo(tx)
 		if approve {
@@ -306,7 +278,9 @@ func (s *AbsenceRequestService) Review(ctx context.Context, actorID uuid.UUID, i
 		if !approve {
 			return nil
 		}
-		return repo.UpsertExcusedAttendance(ctx, row.SessionID, row.StudentUserID, actorID, "Có phép (phụ huynh xin): "+row.Reason)
+		// Chỉ đổi khi chưa điểm danh hoặc đang "absent"; có mặt/đi muộn giữ nguyên (đơn vẫn được duyệt).
+		attendanceUpdated, err = repo.UpsertExcusedAttendance(ctx, row.SessionID, row.StudentUserID, actorID, excusedAttendanceNote(row)+row.Reason)
+		return err
 	})
 	if err != nil {
 		var known *apperr.KnownError
@@ -319,6 +293,9 @@ func (s *AbsenceRequestService) Review(ctx context.Context, actorID uuid.UUID, i
 	if err != nil {
 		return nil, err
 	}
-	s.notifyParent(out, approve)
+	if approve {
+		out.AttendanceUpdated = &attendanceUpdated
+	}
+	s.notifyReviewResult(ctx, out, approve)
 	return out, nil
 }

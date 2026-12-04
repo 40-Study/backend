@@ -87,7 +87,7 @@ func TestAITools_Manage_AbsenceRequestsAreScopedToTheTeachersClasses(t *testing.
 	w.withManage()
 	class := w.class("Lớp Hoá 8C", "active", nil)
 	sess := w.session(class, 1, ictDay(12, 3), "")
-	w.must(w.db.Create(&model.AbsenceRequest{ParentUserID: w.parent.ID, StudentUserID: w.child.ID, SessionID: sess.ID, Reason: "Con bị ốm", Status: "pending"}).Error)
+	w.must(w.db.Create(&model.AbsenceRequest{ParentUserID: &w.parent.ID, StudentUserID: w.child.ID, SessionID: sess.ID, Reason: "Con bị ốm", Status: "pending"}).Error)
 	outsider := w.user("t2", "TEACHER")
 
 	got := w.wantOK(w.call("TEACHER", w.teacher, "get_absence_requests", nil))["requests"].([]map[string]interface{})
@@ -160,7 +160,7 @@ func TestAITools_Manage_TeacherActionsOnlyForOwnTargets(t *testing.T) {
 	sess := w.session(class, 1, ictDay(12, 3), "")
 	due := parentChildNow.Add(48 * time.Hour)
 	a := w.assignment(class, "Bài chấm tay", &due, true)
-	req := model.AbsenceRequest{ParentUserID: w.parent.ID, StudentUserID: w.child.ID, SessionID: sess.ID, Reason: "Con bị ốm", Status: "pending"}
+	req := model.AbsenceRequest{ParentUserID: &w.parent.ID, StudentUserID: w.child.ID, SessionID: sess.ID, Reason: "Con bị ốm", Status: "pending"}
 	w.must(w.db.Create(&req).Error)
 	outsider := w.user("t2", "TEACHER")
 	stranger := w.user("s2", "STUDENT")
@@ -217,12 +217,12 @@ func TestAITools_Manage_AbsenceCardsLookUpByIDNotByRecentPage(t *testing.T) {
 	w.withManage()
 	class := w.class("Lớp Sử 8A", "active", nil)
 	oldest := w.session(class, 1, ictDay(12, 3), "")
-	oldReq := model.AbsenceRequest{ParentUserID: w.parent.ID, StudentUserID: w.child.ID, SessionID: oldest.ID, Reason: "Con ốm", Status: "pending"}
+	oldReq := model.AbsenceRequest{ParentUserID: &w.parent.ID, StudentUserID: w.child.ID, SessionID: oldest.ID, Reason: "Con ốm", Status: "pending"}
 	w.must(w.db.Create(&oldReq).Error)
 	w.must(w.db.Model(&oldReq).Update("created_at", time.Now().Add(-72*time.Hour)).Error)
 	for n := 2; n < 62; n++ {
 		s := w.session(class, n, ictDay(12, 3).AddDate(0, 0, n), "")
-		w.must(w.db.Create(&model.AbsenceRequest{ParentUserID: w.parent.ID, StudentUserID: w.child.ID, SessionID: s.ID, Reason: "Việc nhà", Status: "pending"}).Error)
+		w.must(w.db.Create(&model.AbsenceRequest{ParentUserID: &w.parent.ID, StudentUserID: w.child.ID, SessionID: s.ID, Reason: "Việc nhà", Status: "pending"}).Error)
 	}
 	propose := func(kind string, id uuid.UUID) int {
 		out := map[string]interface{}{"actions": []interface{}{map[string]interface{}{"kind": kind, "target_id": id.String()}}}

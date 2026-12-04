@@ -1638,40 +1638,110 @@ hết hạn thì ghi `LOCKED` và báo khoá một lần. Thông báo tới gi�
 thành công báo qua kênh thanh toán chung: sự kiện socket `payment_status` `{ reference_type: "platform_fee_invoice",
 reference_id, status: "completed", amount, paid_at }` và thông báo in-app `payment_success` (đúng một lần mỗi hoá đơn).
 
-### Xin phép vắng (Discord #6)
+### Xin phép vắng (Discord #6) + học sinh tự xin phép, cảnh báo nghỉ nhiều (04/12/2026)
 
-Phụ huynh xin phép cho con vắng **một buổi học** (`class_sessions`) của lớp con đang học; giảng viên lớp duyệt hoặc từ chối.
-Duyệt thì điểm danh buổi đó của con thành `excused` (tạo dòng nếu chưa điểm danh, đổi trạng thái nếu đã có; ghi chú cũ giữ
-nguyên) trong cùng transaction. Trạng thái đơn: `pending`, `approved`, `rejected`, `cancelled` (phụ huynh huỷ khi còn chờ).
+Xin phép vắng **một buổi học** (`class_sessions`) của lớp học sinh đang học (`student_classes.status = active`): phụ huynh
+đã liên kết xin cho con, hoặc **học sinh tự xin**. Giảng viên lớp duyệt hoặc từ chối. Chỉ xin được **trước giờ bắt đầu**
+buổi (ngày + `start_time`, giờ Việt Nam; buổi đã `in_progress`/`completed` cũng coi là đã bắt đầu) — áp dụng cho cả phụ
+huynh (trước đây phụ huynh xin được cả buổi đã qua). Duyệt thì điểm danh buổi đó thành `excused` trong cùng transaction,
+**chỉ khi** chưa điểm danh hoặc đang `absent`; đã `present`/`late` thì giữ nguyên (đơn vẫn chuyển `approved`). Ghi chú
+điểm danh cũ giữ nguyên. Trạng thái đơn: `pending`, `approved`, `rejected`, `cancelled`.
+
+Học sinh tự gửi: phụ huynh đang liên kết **chỉ nhận thông báo** (không duyệt/từ chối/huỷ); không có phụ huynh thì đơn đi
+thẳng tới giảng viên. Mỗi bên chỉ huỷ được đơn `pending` **do bên mình gửi**: học sinh huỷ đơn phụ huynh gửi hoặc phụ huynh
+huỷ đơn con tự gửi đều `403 ERR_ABSENCE_NOT_REQUESTER`. Lớp đã lưu trữ không nhận đơn mới (`409 ERR_CLASS_ARCHIVED`), vì
+giảng viên không duyệt được đơn của lớp lưu trữ.
 
 | Method | Path | Ai | Body / query | Thành công |
 |---|---|---|---|---|
-| POST | `/api/parent/children/:id/absence-requests` | Phụ huynh đã liên kết | `{ "session_id": "<uuid>", "reason": "..." }` (reason bắt buộc, ≤ 1000) | `201` |
+| GET | `/api/student/absence-requests/preview` | Học sinh (`active_role` `STUDENT`/`ORG_STUDENT`) | `?session_id=` | `200` |
+| POST | `/api/student/absence-requests` | Học sinh | `{ "session_id", "reason", "confirm_warnings": false }` | `201` |
+| GET | `/api/student/absence-requests` | Học sinh | `?status=&page=&page_size=` (mọi đơn của mình, cả đơn phụ huynh gửi) | `200` |
+| POST | `/api/student/absence-requests/:requestId/cancel` | Học sinh gửi đơn | | `200` |
+| GET | `/api/parent/children/:id/absence-requests/preview` | Phụ huynh đã liên kết | `?session_id=` | `200` |
+| POST | `/api/parent/children/:id/absence-requests` | Phụ huynh đã liên kết | `{ "session_id": "<uuid>", "reason": "...", "confirm_warnings": false }` (reason bắt buộc, ≤ 1000) | `201` |
 | GET | `/api/parent/children/:id/absence-requests` | Phụ huynh đã liên kết | `?status=&page=&page_size=` | `200` |
 | POST | `/api/parent/children/:id/absence-requests/:requestId/cancel` | Phụ huynh đã liên kết | | `200` |
 | GET | `/api/absence-requests` | Giảng viên | `?class_id=&status=&page=&page_size=`; không có `class_id` = mọi lớp mình được phân công | `200` |
 | POST | `/api/absence-requests/:requestId/approve` | Người quản lý lớp | `{ "note": "..." }` tuỳ chọn | `200` |
 | POST | `/api/absence-requests/:requestId/reject` | Người quản lý lớp | `{ "note": "..." }` tuỳ chọn | `200` |
 
-Một đơn (`data`, danh sách là `data.items[]` kèm `total`, `page`, `page_size`; `page_size` tối đa 50):
+Route `/api/student/...` sai vai đang hoạt động: `403 NOT_STUDENT`.
+
+**Cảnh báo nghỉ nhiều (không bao giờ chặn, chỉ bắt xác nhận).** Thống kê tính **cả buổi đang xin**. Một buổi là "vắng" khi
+điểm danh `absent`/`excused` **hoặc** có đơn `pending`/`approved`; mỗi buổi đếm một lần (có cả hai dấu hiệu vẫn là 1). Chỉ
+xét buổi chưa huỷ, chưa xoá.
+
+- `MONTHLY_ABSENCES`: ≥ 3 buổi vắng (mọi lớp) trong tháng dương lịch của buổi đang xin.
+- `CLASS_ABSENCE_RATE`: số buổi vắng trong lớp ≥ 20% **số buổi của lớp** và ≥ 2 buổi. "Số buổi của lớp" = mọi buổi
+  chưa huỷ, chưa xoá của lớp (cả đã qua lẫn sắp tới), không phải chỉ các buổi đã diễn ra.
+- `CONSECUTIVE_ABSENCES`: chuỗi buổi vắng liền nhau có chứa buổi đang xin dài ≥ 3. Thứ tự = ngày + giờ bắt đầu trong các
+  buổi chưa huỷ của lớp (buổi huỷ không cắt chuỗi).
+
+`preview` trả buổi + thống kê (`data`):
+
+```json
+{ "session_id": "uuid", "class_id": "uuid", "class_name": "Toán 9A", "session_number": 7, "session_date": "2027-02-15",
+  "start_time": "08:00", "end_time": "09:30",
+  "absence_stats": { "month": "2027-02", "month_absences": 3, "class_sessions": 10, "class_absences": 3,
+    "class_absence_rate": 0.3, "consecutive_absences": 3,
+    "warnings": [ { "code": "MONTHLY_ABSENCES", "message": "Đây sẽ là buổi vắng thứ 3 trong tháng 02/2027." },
+                  { "code": "CLASS_ABSENCE_RATE", "message": "Số buổi vắng ở lớp Toán 9A sẽ là 3/10 buổi (30%)." },
+                  { "code": "CONSECUTIVE_ABSENCES", "message": "Đây sẽ là 3 buổi vắng liên tiếp ở lớp Toán 9A." } ] } }
+```
+
+Gửi đơn khi `warnings` không rỗng mà chưa xác nhận: `409 ERR_ABSENCE_CONFIRM_REQUIRED`, body
+`{ code, message, absence_stats }` (không lưu gì). Gửi lại với `confirm_warnings: true` là được. "Chưa xác nhận":
+
+- Route học sinh: `confirm_warnings` thiếu hoặc `false`.
+- Route phụ huynh: chỉ khi gửi **rõ** `confirm_warnings: false`. **Thiếu** trường (app mobile phụ huynh bản cũ chưa có
+  luồng xác nhận) được coi là đã xác nhận, để bản cũ không bị 409. Client mới luôn gửi trường này (web gửi `false` ở lần
+  đầu, `true` sau khi người dùng bấm "Vẫn gửi đơn").
+
+Một đơn (`data`, danh sách là `data.items[]` kèm `total`, `page`, `page_size`; `page_size` tối đa 50). `parent_id` chỉ có
+khi phụ huynh gửi (`parent_name` rỗng khi học sinh tự gửi); `requester_*` là người gửi; `absence_stats` như trên, tính cho
+buổi của đơn, **chỉ có ở đơn `pending`** (giảng viên dùng khi duyệt; đơn đã xử lý/huỷ không có). Phản hồi của `approve` có
+thêm `attendance_updated` (bool): `false` khi điểm danh đã là có mặt/đi muộn/có phép nên giữ nguyên:
 
 ```json
 { "id": "uuid", "student_id": "uuid", "student_name": "Nguyễn An", "parent_id": "uuid", "parent_name": "Nguyễn Bình",
+  "requester_id": "uuid", "requester_role": "PARENT", "requester_name": "Nguyễn Bình",
   "session_id": "uuid", "class_id": "uuid", "class_name": "Toán 9A", "session_number": 3, "session_date": "2026-12-02",
   "start_time": "08:00", "end_time": "09:30", "reason": "Con bị sốt", "status": "approved",
-  "review_note": "Đã nhận", "reviewed_by": "uuid", "reviewed_at": "2026-11-29T10:00:00+07:00", "created_at": "..." }
+  "review_note": "Đã nhận", "reviewed_by": "uuid", "reviewed_at": "2026-11-29T10:00:00+07:00", "created_at": "...",
+  "absence_stats": { "month": "2026-12", "month_absences": 1, "class_sessions": 12, "class_absences": 1,
+    "class_absence_rate": 0.0833, "consecutive_absences": 1, "warnings": [] } }
 ```
 
-Lỗi: chưa liên kết `403 ERR_CHILD_NOT_LINKED`; buổi không tồn tại hoặc không thuộc lớp con đang học (kể cả lớp đã rời)
-`404 ERR_NOT_FOUND`; buổi đã huỷ `409 ERR_SESSION_CANCELLED` (cả lúc gửi lẫn lúc duyệt: buổi bị huỷ sau khi gửi thì không duyệt được, chỉ từ chối); đã có đơn chờ duyệt cho con + buổi đó (kể cả do phụ huynh khác
-gửi) `409 ERR_ABSENCE_REQUEST_DUPLICATE`; buổi đã được cho phép `409 ERR_ABSENCE_ALREADY_APPROVED` (hai lỗi này do unique partial index trên đơn `pending`/`approved` chặn ở DB, an toàn khi gửi đồng thời); huỷ/duyệt đơn đã xử lý
-`409 ERR_ABSENCE_REQUEST_NOT_PENDING`; `status` lọc sai `400 ERR_INVALID_STATUS`. Duyệt/từ chối dùng đúng quyền ghi điểm danh
-buổi: thành viên lớp không quản lý `403 ERR_FORBIDDEN`, người không thấy lớp `404 ERR_NOT_FOUND`, lớp đã lưu trữ
+Lỗi: chưa liên kết `403 ERR_CHILD_NOT_LINKED`; buổi không tồn tại hoặc không thuộc lớp học sinh đang học (kể cả lớp đã rời)
+`404 ERR_NOT_FOUND`; `session_id` sai dạng `400 ERR_INVALID_ID`; buổi đã bắt đầu/đã qua `422 ERR_SESSION_ALREADY_STARTED`;
+buổi đã huỷ `409 ERR_SESSION_CANCELLED` (cả lúc gửi lẫn lúc duyệt: buổi bị huỷ sau khi gửi thì không duyệt được, chỉ từ
+chối); đã có đơn chờ duyệt cho học sinh + buổi đó (kể cả do người khác gửi) `409 ERR_ABSENCE_REQUEST_DUPLICATE`; buổi đã
+được cho phép `409 ERR_ABSENCE_ALREADY_APPROVED` (hai lỗi này còn được unique partial index trên đơn `pending`/`approved`
+chặn ở DB, an toàn khi gửi đồng thời; `preview` cũng trả hai lỗi này); có cảnh báo chưa xác nhận
+`409 ERR_ABSENCE_CONFIRM_REQUIRED`; học sinh huỷ đơn do phụ huynh gửi `403 ERR_ABSENCE_NOT_REQUESTER`; huỷ/duyệt đơn đã xử
+lý `409 ERR_ABSENCE_REQUEST_NOT_PENDING` (duyệt chuyển trạng thái có điều kiện `status = pending` trong transaction nên hai
+người duyệt cùng lúc chỉ một người thắng); `status` lọc sai `400 ERR_INVALID_STATUS`. Duyệt/từ chối dùng đúng quyền ghi
+điểm danh buổi: thành viên lớp không quản lý `403 ERR_FORBIDDEN`, người không thấy lớp `404 ERR_NOT_FOUND`, lớp đã lưu trữ
 `409 ERR_CLASS_ARCHIVED`.
 
-Thông báo (`notification_type` mới): `absence_request_created` cho giảng viên được phân công vào lớp khi có đơn mới;
-`absence_request_approved` / `absence_request_rejected` cho phụ huynh gửi đơn. `reference_type = "absence_request"`,
-`reference_id` = id đơn.
+Thông báo: `absence_request_created` cho giảng viên được phân công vào lớp khi có đơn mới (cả đơn học sinh tự gửi);
+`child_absence_requested` (mới) cho phụ huynh đang liên kết khi con tự gửi đơn; `absence_request_approved` /
+`absence_request_rejected` cho phụ huynh đang liên kết **và** cho chính học sinh (hai thông báo, câu chữ riêng).
+`reference_type = "absence_request"`, `reference_id` = id đơn, `data = { child_id, child_name, session_id, request_id }`.
+
+Lưu ý triển khai `child_absence_requested`: loại này nằm trong CHECK `chk_notifications_notification_type`, được
+RunPostMigrations đồng bộ theo `model.NotificationTypes` lúc khởi động. Nếu một backend bản CŨ (chưa có loại này) khởi động
+lại trên DB dùng chung, nó đồng bộ CHECK về danh sách cũ (NOT VALID rồi VALIDATE; các dòng `child_absence_requested` đã có
+làm VALIDATE thất bại nên constraint giữ trạng thái NOT VALID, backend cũ vẫn chạy). Trong khoảng đó INSERT thông báo
+`child_absence_requested` mới bị DB từ chối (backend chỉ ghi log, đơn vẫn lưu) cho tới khi bản mới khởi động lại và đồng bộ
+CHECK. Cùng rủi ro với mọi loại thông báo mới trước đây.
+
+Dữ liệu (`absence_requests`): thêm `requester_user_id` (uuid, nullable) và `requester_role` (`PARENT`|`STUDENT`, NOT NULL
+DEFAULT `'PARENT'`); `parent_user_id` thành nullable. Migration lúc khởi động chỉ thêm cột/nới ràng buộc: dòng cũ được điền
+`requester_user_id = parent_user_id`, `requester_role = 'PARENT'`; thêm CHECK `chk_absence_requests_has_requester`
+(`parent_user_id` hoặc `requester_user_id` khác NULL). `requester_user_id` để nullable vì backend bản cũ dùng chung DB vẫn
+INSERT không có cột này (role mặc định `PARENT` vẫn đúng; lần khởi động sau tự điền).
 
 ### Lịch dạy của giảng viên (Discord: đơn xin nghỉ, trạng thái buổi, buổi từ lịch lặp, quyền điểm danh, giảng viên chính)
 
@@ -2177,7 +2247,7 @@ Mọi kết quả chấm điểm đều **rule-based** (không AI), field `sourc
 cần `can_view_progress`). `reference_type: "user"`, `reference_id` = id con. Dữ liệu kèm ở field mới `data` (có ở
 `GET /api/notifications` và payload websocket, vắng mặt với loại cũ): `{ child_id, child_name, session_id?, late_minutes?,
 achievement_id?, achievement_name? }`. Mốc chuỗi ngày học: `StreakService.RecordActivity` (C3) gửi `child_achievement` sau khi ghi chuỗi khi chạm mốc 3, 7, 14, 30, 60, 100, 365 ngày (`achievement_id` vắng, `achievement_name` = "Chuỗi N ngày học liên tục").
-Thông báo đơn xin phép vắng (`absence_request_created`/`approved`/`rejected`) cũng kèm `data`: `{ child_id, child_name,
+Thông báo đơn xin phép vắng (`absence_request_created`/`approved`/`rejected`, `child_absence_requested`) cũng kèm `data`: `{ child_id, child_name,
 session_id, request_id }`; `reference_type: "absence_request"`, `reference_id` = id đơn như cũ.
 
 ### API học viên: hồ sơ, bài tập, diễn đàn, đánh giá, cuộc thi (12/2026)

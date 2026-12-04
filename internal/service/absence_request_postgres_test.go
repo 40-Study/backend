@@ -78,8 +78,9 @@ func (f *absenceFx) newSession(c model.Class, number int) model.ClassSession {
 	return s
 }
 
+// create: phụ huynh gửi đơn, đã xác nhận cảnh báo nghỉ nhiều (luồng xác nhận kiểm riêng ở absence_request_student_postgres_test.go).
 func (f *absenceFx) create(sessionID uuid.UUID) (*dto.AbsenceRequestDTO, error) {
-	return f.svc.Create(f.ctx, f.parent.ID, f.child.ID, dto.CreateAbsenceRequestDTO{SessionID: sessionID.String(), Reason: "Con bị sốt"})
+	return f.svc.Create(f.ctx, f.parent.ID, f.child.ID, dto.CreateAbsenceRequestDTO{SessionID: sessionID.String(), Reason: "Con bị sốt", ConfirmWarnings: boolPtr(true)})
 }
 
 func (f *absenceFx) attendance() *model.SessionAttendance {
@@ -179,11 +180,16 @@ func TestAbsenceRequest_ApproveMarksExcused(t *testing.T) {
 	if att.Status != model.AttendanceExcused || att.Note == nil || *att.Note != note || att.VerifiedBy == nil || *att.VerifiedBy != f.teacher.ID {
 		t.Fatalf("điểm danh sau duyệt: %+v", att)
 	}
-	last := f.notes.sent[len(f.notes.sent)-1]
-	if last.NotificationType != model.NotificationTypeAbsenceRequestApproved || last.UserIDs[0] != f.parent.ID {
-		t.Fatalf("thông báo cho phụ huynh: %+v", last)
+	// Kết quả gửi phụ huynh đang liên kết rồi tới chính học sinh.
+	toParent, toChild := f.notes.sent[len(f.notes.sent)-2], f.notes.sent[len(f.notes.sent)-1]
+	if toParent.NotificationType != model.NotificationTypeAbsenceRequestApproved || len(toParent.UserIDs) != 1 || toParent.UserIDs[0] != f.parent.ID {
+		t.Fatalf("thông báo cho phụ huynh: %+v", toParent)
 	}
-	wantAbsenceData(t, last, approved)
+	if toChild.NotificationType != model.NotificationTypeAbsenceRequestApproved || len(toChild.UserIDs) != 1 || toChild.UserIDs[0] != f.child.ID {
+		t.Fatalf("thông báo cho học sinh: %+v", toChild)
+	}
+	wantAbsenceData(t, toParent, approved)
+	wantAbsenceData(t, toChild, approved)
 
 	_, err = f.svc.Review(f.ctx, f.teacher.ID, false, req.ID, false, "")
 	wantKnown(t, err, 409, ErrAbsenceRequestNotPendingCode)
