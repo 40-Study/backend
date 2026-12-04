@@ -6,7 +6,10 @@ type WhiteboardSnapshotDTO struct {
 	SessionID string `json:"session_id" validate:"required,uuid"`
 	Elements  any    `json:"elements"`
 	AppState  any    `json:"app_state"`
-	Version   int    `json:"version"`
+	// Files: map fileId -> {id, mimeType, created, dataURL}. dataURL là URL ảnh đã upload (không nhúng base64) để
+	// người vào sau và tải lại trang vẫn thấy ảnh đã chèn.
+	Files   any `json:"files"`
+	Version int `json:"version"`
 }
 
 type WhiteboardSnapshotResponseDTO struct {
@@ -14,6 +17,7 @@ type WhiteboardSnapshotResponseDTO struct {
 	SessionID uuid.UUID `json:"session_id"`
 	Elements  any      `json:"elements"`
 	AppState  any      `json:"app_state"`
+	Files     any      `json:"files"`
 	Version   int      `json:"version"`
 	SavedAt   string   `json:"saved_at"`
 }
