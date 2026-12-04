@@ -81,3 +81,47 @@ func TestRespondForbiddenOrError_JoinAndStartFailuresHaveStableCodes(t *testing.
 		}
 	}
 }
+
+// Lệnh quản trị LiveKit trong phòng (tắt mic, chia sẻ màn hình, khoá bảng, ...) lỗi: cùng mã như mở phòng, reason đã
+// phân loại, câu thông báo nói về thao tác chứ không phải "không tạo được phòng", không lộ lỗi gốc (trước đây 500 thô).
+func TestRespondForbiddenOrError_LivekitAdminCallFailures(t *testing.T) {
+	raw := fmt.Errorf("twirp error unauthenticated: invalid token secret=abc")
+	cases := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+		reason string
+	}{
+		{"không gọi được", &service.LivekitCallError{Op: "tắt mic", Kind: service.ErrLivekitUnavailable, Err: raw},
+			fiber.StatusServiceUnavailable, "ERR_LIVE_UNAVAILABLE", "LIVEKIT_UNREACHABLE"},
+		{"sai khoá/secret", &service.LivekitCallError{Op: "chia sẻ màn hình", Kind: service.ErrLivekitAuthFailed, Err: raw},
+			fiber.StatusBadGateway, "ERR_LIVE_ROOM_FAILED", "LIVEKIT_AUTH_FAILED"},
+		{"LiveKit từ chối khác", &service.LivekitCallError{Op: "khoá bảng", Kind: service.ErrLivekitRequestFailed, Err: raw},
+			fiber.StatusBadGateway, "ERR_LIVE_ROOM_FAILED", "LIVEKIT_REQUEST_FAILED"},
+		{"mở phòng sai khoá/secret", fmt.Errorf("failed to create livekit room: %w", service.ErrLivekitAuthFailed),
+			fiber.StatusBadGateway, "ERR_LIVE_ROOM_FAILED", "LIVEKIT_AUTH_FAILED"},
+	}
+	for _, c := range cases {
+		app := fiber.New()
+		app.Post("/x", func(ctx *fiber.Ctx) error { return respondForbiddenOrError(ctx, c.err) })
+		res, err := app.Test(httptest.NewRequest("POST", "/x", nil), -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(res.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if res.StatusCode != c.status || body["code"] != c.code || body["reason"] != c.reason {
+			t.Errorf("%s: got %d %s, muốn %d %s %s", c.name, res.StatusCode, raw, c.status, c.code, c.reason)
+		}
+		msg, _ := body["message"].(string)
+		_, isCall := c.err.(*service.LivekitCallError)
+		if isCall && c.status == fiber.StatusBadGateway && strings.Contains(msg, "tạo được phòng") {
+			t.Errorf("%s: lệnh trong phòng không được báo \"không tạo được phòng\": %q", c.name, msg)
+		}
+		if strings.Contains(string(raw), "secret") {
+			t.Errorf("%s: lộ lỗi gốc: %s", c.name, raw)
+		}
+	}
+}

@@ -682,7 +682,7 @@ func (s *LivestreamService) Delete(ctx context.Context, userID uuid.UUID, isAdmi
 		return err
 	}
 
-	_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+	s.deleteRoomLogged(ctx, session, "xoá buổi")
 	return s.repo.Delete(ctx, id)
 }
 
@@ -761,7 +761,7 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 
 	if err := s.repo.StartSession(ctx, session.ID); err != nil {
 		// Cleanup room nếu update DB fail
-		_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+		s.deleteRoomLogged(ctx, session, "dọn phòng sau khi ghi DB bắt đầu buổi lỗi")
 		return nil, err
 	}
 
@@ -771,7 +771,7 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 	}
 	// StartSession chỉ đổi hàng còn "scheduled": buổi vừa bị kết thúc/huỷ/xoá giữa chừng thì không để lại phòng mồ côi.
 	if started == nil || started.Status != model.LivestreamStatusLive {
-		_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+		s.deleteRoomLogged(ctx, session, "dọn phòng của buổi vừa kết thúc/huỷ giữa chừng")
 		return nil, fmt.Errorf("%w: buổi học đã kết thúc hoặc bị huỷ", ErrLivestreamStateConflict)
 	}
 	return started, nil
@@ -800,7 +800,7 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 		}
 	}
 
-	_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+	s.deleteRoomLogged(ctx, session, "kết thúc buổi")
 	// Cleanup Redis joined set
 	if s.redis != nil {
 		s.redis.Del(ctx, livestreamJoinedKey(id))
@@ -811,6 +811,17 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 	}
 
 	return s.repo.GetByID(ctx, id)
+}
+
+// deleteRoomLogged xoá phòng LiveKit của phiên mà không chặn thao tác đang làm (giữ hành vi cũ), nhưng ghi log lỗi kèm
+// phòng, phiên và loại lỗi thay vì nuốt im lặng. Phòng không (còn) tồn tại là bình thường, không ghi.
+func (s *LivestreamService) deleteRoomLogged(ctx context.Context, session *model.LivestreamSession, why string) {
+	err := s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+	if err == nil || isLivekitRoomNotFound(err) {
+		return
+	}
+	log.Printf("[LIVEKIT] xoá phòng %s của phiên %s (%s) thất bại, %s, LiveKit tại %s: %v", session.RoomName, session.ID, why,
+		LivekitFailureReason(classifyLivekitError(err)), livekitAdminAddr(s.cfg), err)
 }
 
 // SetRecordingStopper: hàm dừng bản ghi đang mở của phiên (LivestreamRecordingService.StopAsSystem) cho EndAsSystem.
@@ -1245,7 +1256,7 @@ func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UU
 		CanPublishData: ptrBool(canPublishData),
 	}
 	_, err = s.livekitSvc.UpdateParticipant(ctx, session.RoomName, targetID.String(), updateReq)
-	return err
+	return livekitCallFailure(s.cfg, "tắt mic người tham gia", session.RoomName, err)
 }
 
 func (s *LivestreamService) KickParticipant(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {
@@ -1262,7 +1273,7 @@ func (s *LivestreamService) KickParticipant(ctx context.Context, actorID uuid.UU
 	}
 
 	if err := s.livekitSvc.RemoveParticipant(ctx, session.RoomName, targetID.String()); err != nil {
-		return err
+		return livekitCallFailure(s.cfg, "mời người tham gia ra khỏi phòng", session.RoomName, err)
 	}
 
 	// F-5 (issue #58 review vong 2): ghi BEN trang thai bi kick — truoc day chi goi
@@ -1289,7 +1300,7 @@ func (s *LivestreamService) LockWhiteboard(ctx context.Context, actorID uuid.UUI
 		Metadata: string(settingsJSON),
 	}
 	if _, err := s.livekitSvc.UpdateRoomMetadata(ctx, session.RoomName, updateReq); err != nil {
-		return err
+		return livekitCallFailure(s.cfg, "khoá/mở bảng trắng", session.RoomName, err)
 	}
 
 	if err := s.repo.Update(ctx, session); err != nil {
@@ -1371,7 +1382,7 @@ func (s *LivestreamService) StartScreenShare(ctx context.Context, actorID uuid.U
 		CanPublishSources: screenShareSources,
 		CanPublishData:    ptrBool(canPublishData),
 	})
-	return err
+	return livekitCallFailure(s.cfg, "cấp quyền chia sẻ màn hình", session.RoomName, err)
 }
 
 func (s *LivestreamService) StopScreenShare(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {
@@ -1393,7 +1404,7 @@ func (s *LivestreamService) StopScreenShare(ctx context.Context, actorID uuid.UU
 		CanPublish:     ptrBool(false),
 		CanPublishData: ptrBool(canPublishData),
 	})
-	return err
+	return livekitCallFailure(s.cfg, "thu quyền chia sẻ màn hình", session.RoomName, err)
 }
 
 // responseFor: DTO theo người xem (review L3). Buổi quá giờ chưa từng bắt đầu hiển thị "ended" cho mọi người, trừ CHỦ

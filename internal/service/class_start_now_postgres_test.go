@@ -212,8 +212,10 @@ func TestStartNow_LiveKitDownKeepsSessionAndRetrySucceeds_Postgres(t *testing.T)
 	f, svc := newStartNowFixture(t, liveRoomNow)
 	ctx := context.Background()
 	f.lk.createRoomErr = errors.New("livekit unreachable")
-	if _, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{}); !errors.Is(err, errStartNowRoomNotOpen) {
-		t.Fatalf("LiveKit lỗi: muốn ERR_ROOM_NOT_OPEN, nhận %v", err)
+	_, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+	var known *apperr.KnownError
+	if !errors.As(err, &known) || known.Code != "ERR_ROOM_NOT_OPEN" || known.Fields["reason"] != LivekitReasonRequestFailed {
+		t.Fatalf("LiveKit lỗi: muốn ERR_ROOM_NOT_OPEN kèm reason, nhận %v", err)
 	}
 	if f.sessionCount() != 1 {
 		t.Fatalf("buổi vẫn được giữ để thử lại, có %d", f.sessionCount())
