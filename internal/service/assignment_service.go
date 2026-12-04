@@ -88,6 +88,13 @@ type AssignmentService struct {
 	testCasesChanged func(ctx context.Context, assignmentID uuid.UUID)
 	// extensions: hạn riêng đã duyệt của học viên, để danh sách bài trả hạn hiệu lực của người gọi. nil = không có gia hạn.
 	extensions assignmentExtensionLookup
+	// published: gọi sau khi một bài tập của lớp chuyển từ chưa công bố sang đã công bố (báo học viên). nil = không làm gì.
+	published func(ctx context.Context, a *model.Assignment)
+}
+
+// SetPublishedHook nối việc báo học viên khi công bố bài (AssignmentManageService.OnAssignmentPublished).
+func (s *AssignmentService) SetPublishedHook(fn func(ctx context.Context, a *model.Assignment)) {
+	s.published = fn
 }
 
 // assignmentExtensionLookup: hạn riêng muộn nhất đã duyệt của một học viên theo từng bài (AssignmentManageService).
@@ -615,8 +622,12 @@ func (s *AssignmentService) Publish(ctx context.Context, id uuid.UUID, livekitSv
 		return nil, err
 	}
 
+	wasPublished := assignment.IsPublished
 	if err := s.repo.Publish(ctx, id); err != nil {
 		return nil, err
+	}
+	if !wasPublished && s.published != nil {
+		s.published(ctx, assignment)
 	}
 
 	// Broadcast to livestream room if session exists
