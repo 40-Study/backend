@@ -8,7 +8,11 @@ package service
 // — không cần fake/mock gRPC client nào.
 
 import (
+	"context"
+	"reflect"
 	"testing"
+
+	"github.com/livekit/protocol/auth"
 
 	"study.com/v1/internal/dto"
 )
@@ -58,5 +62,39 @@ func TestBuildUpdateParticipantRequest_KhongTruyenGiCa_KhongDungPermission(t *te
 	}
 	if got.Metadata != "abc" {
 		t.Errorf("Metadata = %q, muon %q", got.Metadata, "abc")
+	}
+}
+
+// Token hoc sinh (quyet dinh 05/12): CanPublish=true nhung chi mic + camera; token giao vien
+// khong truyen nguon thi khong gioi han.
+func TestCreateJoinToken_GhiGioiHanNguonPublish(t *testing.T) {
+	svc := &LivekitService{apiKey: "key", apiSecret: "secret", configured: true}
+	grantOf := func(req dto.JoinTokenDTO) *auth.VideoGrant {
+		t.Helper()
+		tok, err := svc.CreateJoinToken(context.Background(), "room-1", req)
+		if err != nil {
+			t.Fatalf("CreateJoinToken: %v", err)
+		}
+		v, err := auth.ParseAPIToken(tok)
+		if err != nil {
+			t.Fatalf("ParseAPIToken: %v", err)
+		}
+		_, grants, err := v.Verify("secret")
+		if err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+		return grants.Video
+	}
+	pub := true
+	student := grantOf(dto.JoinTokenDTO{Identity: "hs", CanPublish: &pub, CanPublishSources: []string{"microphone", "camera"}})
+	if !student.GetCanPublish() {
+		t.Error("hoc sinh: CanPublish phai true")
+	}
+	if want := []string{"microphone", "camera"}; !reflect.DeepEqual(student.CanPublishSources, want) {
+		t.Errorf("hoc sinh: nguon = %v, muon %v", student.CanPublishSources, want)
+	}
+	teacher := grantOf(dto.JoinTokenDTO{Identity: "gv", CanPublish: &pub, IsHost: true})
+	if len(teacher.CanPublishSources) != 0 {
+		t.Errorf("giao vien: nguon = %v, muon rong (khong gioi han)", teacher.CanPublishSources)
 	}
 }

@@ -16,6 +16,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -108,6 +109,33 @@ type fakeLivekitSvcJoin struct {
 	removeParticipantCalls []string
 	gotUpdateReq           dto.UpdateParticipantDTO
 	updateCalls            int
+	// participant/participantErr: ket qua GetParticipant (nil + nil = loi "not found" gia).
+	participant    *livekit.ParticipantInfo
+	participantErr error
+	mutedTrackSids []string
+	sentData       []dto.SendDataDTO
+}
+
+func (f *fakeLivekitSvcJoin) GetParticipant(ctx context.Context, roomName, identity string) (*livekit.ParticipantInfo, error) {
+	if f.participantErr != nil {
+		return nil, f.participantErr
+	}
+	if f.participant == nil {
+		return nil, errors.New("participant not found")
+	}
+	return f.participant, nil
+}
+
+func (f *fakeLivekitSvcJoin) MutePublishedTrack(ctx context.Context, roomName, identity, trackSid string, muted bool) (*livekit.TrackInfo, error) {
+	if muted {
+		f.mutedTrackSids = append(f.mutedTrackSids, trackSid)
+	}
+	return &livekit.TrackInfo{Sid: trackSid, Muted: muted}, nil
+}
+
+func (f *fakeLivekitSvcJoin) SendData(ctx context.Context, roomName string, req dto.SendDataDTO) error {
+	f.sentData = append(f.sentData, req)
+	return nil
 }
 
 func (f *fakeLivekitSvcJoin) RemoveParticipant(ctx context.Context, roomName, identity string) error {
@@ -464,8 +492,9 @@ func TestParticipantGrant_BangTheoVaiTroVaKhoaBang(t *testing.T) {
 	}{
 		{"teacher_bang_mo", model.ParticipantRoleTeacher, false, true, true, true},
 		{"teacher_bang_khoa", model.ParticipantRoleTeacher, true, true, true, true},
-		{"student_bang_mo", model.ParticipantRoleStudent, false, false, true, true},
-		{"student_bang_khoa", model.ParticipantRoleStudent, true, false, true, false},
+		// Quyet dinh 05/12: hoc sinh tu bat mic/camera — CanPublish=true, nguon gioi han rieng.
+		{"student_bang_mo", model.ParticipantRoleStudent, false, true, true, true},
+		{"student_bang_khoa", model.ParticipantRoleStudent, true, true, true, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -483,13 +512,22 @@ func TestParticipantGrant_BangTheoVaiTroVaKhoaBang(t *testing.T) {
 	}
 }
 
-// --- R3-2 (review vong 3): D5 khong co test — M-7 xoa CanPublishSources khoi StartScreenShare
-// (duyet chia se man hinh mo lai ca camera/microphone) ma suite van xanh.
+func TestParticipantPublishSources_HocSinhChiMicCamera_GiaoVienKhongGioiHan(t *testing.T) {
+	if got := participantPublishSources(model.ParticipantRoleTeacher); got != nil {
+		t.Errorf("teacher: nguon = %v, muon nil (khong gioi han)", got)
+	}
+	want := []string{"microphone", "camera"}
+	if got := participantPublishSources(model.ParticipantRoleStudent); !reflect.DeepEqual(got, want) {
+		t.Errorf("student: nguon = %v, muon %v (khong co chia se man hinh khi chua duoc duyet)", got, want)
+	}
+}
 
-func TestStartScreenShare_ChiCapNguonManHinh_KhongCamMic(t *testing.T) {
-	hostID := uuid.New()
-	sessionID := uuid.New()
-	targetID := uuid.New()
+// screenShareFixture: phien co host, target la hoc sinh (fakeClassRepoJoin rong -> resolveJoinRole
+// loi -> fallback student).
+func screenShareFixture(livekitSvc *fakeLivekitSvcJoin) (svc *LivestreamService, hostID, sessionID, targetID uuid.UUID) {
+	hostID = uuid.New()
+	sessionID = uuid.New()
+	targetID = uuid.New()
 	session := &model.LivestreamSession{
 		BaseModel: model.BaseModel{ID: sessionID},
 		HostID:    hostID,
@@ -497,8 +535,20 @@ func TestStartScreenShare_ChiCapNguonManHinh_KhongCamMic(t *testing.T) {
 		RoomName:  "room-1",
 	}
 	repo := &fakeLivestreamRepoJoin{session: session}
-	livekitSvc := &fakeLivekitSvcJoin{}
-	svc := newLivestreamServiceForJoin(&fakeClassRepoJoin{}, &fakeCourseRepoJoin{}, repo, &fakeParticipantRepoJoin{}, livekitSvc)
+	participantRepo := &fakeParticipantRepoJoin{existing: &model.Participant{BaseModel: model.BaseModel{ID: uuid.New()}, SessionID: sessionID, UserID: targetID}}
+	svc = newLivestreamServiceForJoin(&fakeClassRepoJoin{}, &fakeCourseRepoJoin{}, repo, participantRepo, livekitSvc)
+	return
+}
+
+func studentPermission(sources ...livekit.TrackSource) *livekit.ParticipantInfo {
+	return &livekit.ParticipantInfo{Permission: &livekit.ParticipantPermission{CanPublish: true, CanSubscribe: true, CanPublishSources: sources}}
+}
+
+// UpdateParticipant thay the toan bo nguon: duyet chia se man hinh phai GOP vao mic/camera dang co,
+// khong duoc lam hoc sinh mat mic/camera (D5 cu chi gui 2 nguon man hinh).
+func TestStartScreenShare_GopNguonManHinhVaoMicCamera(t *testing.T) {
+	livekitSvc := &fakeLivekitSvcJoin{participant: studentPermission(livekit.TrackSource_MICROPHONE, livekit.TrackSource_CAMERA)}
+	svc, hostID, sessionID, targetID := screenShareFixture(livekitSvc)
 
 	if err := svc.StartScreenShare(context.Background(), hostID, false, sessionID, targetID); err != nil {
 		t.Fatalf("khong mong doi loi: %v", err)
@@ -509,35 +559,112 @@ func TestStartScreenShare_ChiCapNguonManHinh_KhongCamMic(t *testing.T) {
 	if livekitSvc.gotUpdateReq.CanPublish == nil || !*livekitSvc.gotUpdateReq.CanPublish {
 		t.Error("CanPublish phai la true khi duyet chia se man hinh")
 	}
-	wantSources := []string{"screen_share", "screen_share_audio"}
-	if !reflect.DeepEqual(livekitSvc.gotUpdateReq.CanPublishSources, wantSources) {
-		t.Errorf("CanPublishSources = %v, muon %v (D5: khong duoc mo kem camera/microphone)",
-			livekitSvc.gotUpdateReq.CanPublishSources, wantSources)
+	want := []string{"microphone", "camera", "screen_share", "screen_share_audio"}
+	if !reflect.DeepEqual(livekitSvc.gotUpdateReq.CanPublishSources, want) {
+		t.Errorf("CanPublishSources = %v, muon %v", livekitSvc.gotUpdateReq.CanPublishSources, want)
 	}
 }
 
-// TestStopScreenShare_HaCanPublish_KhongConGioiHanNguon: StopScreenShare thu lai quyen bang cach
-// dat CanPublish=false — kiem tra khong con truyen CanPublishSources (khong can thiet khi da tat
-// publish hoan toan), tranh nham lan neu ai do sau nay vo tinh copy sai tu StartScreenShare.
-func TestStopScreenShare_HaCanPublish(t *testing.T) {
-	hostID := uuid.New()
-	sessionID := uuid.New()
-	targetID := uuid.New()
-	session := &model.LivestreamSession{
-		BaseModel: model.BaseModel{ID: sessionID},
-		HostID:    hostID,
-		ClassID:   uuid.New(),
-		RoomName:  "room-1",
-	}
-	repo := &fakeLivestreamRepoJoin{session: session}
+// Khong doc duoc quyen hien tai tu LiveKit thi dung baseline hoc sinh (mic + camera), khong mo them gi.
+func TestStartScreenShare_KhongDocDuocQuyen_DungBaselineHocSinh(t *testing.T) {
 	livekitSvc := &fakeLivekitSvcJoin{}
-	svc := newLivestreamServiceForJoin(&fakeClassRepoJoin{}, &fakeCourseRepoJoin{}, repo, &fakeParticipantRepoJoin{}, livekitSvc)
+	svc, hostID, sessionID, targetID := screenShareFixture(livekitSvc)
+
+	if err := svc.StartScreenShare(context.Background(), hostID, false, sessionID, targetID); err != nil {
+		t.Fatalf("khong mong doi loi: %v", err)
+	}
+	want := []string{"microphone", "camera", "screen_share", "screen_share_audio"}
+	if !reflect.DeepEqual(livekitSvc.gotUpdateReq.CanPublishSources, want) {
+		t.Errorf("CanPublishSources = %v, muon %v", livekitSvc.gotUpdateReq.CanPublishSources, want)
+	}
+}
+
+// Host tu chia se: giao vien khong bi gioi han nguon, khong duoc goi UpdateParticipant (truoc day
+// gioi han host chi con nguon man hinh, mat mic/camera).
+func TestStartScreenShare_HostTuChiaSe_KhongGioiHanLaiNguon(t *testing.T) {
+	livekitSvc := &fakeLivekitSvcJoin{}
+	svc, hostID, sessionID, _ := screenShareFixture(livekitSvc)
+
+	if err := svc.StartScreenShare(context.Background(), hostID, false, sessionID, hostID); err != nil {
+		t.Fatalf("khong mong doi loi: %v", err)
+	}
+	if livekitSvc.updateCalls != 0 {
+		t.Errorf("UpdateParticipant duoc goi %d lan cho host, muon 0", livekitSvc.updateCalls)
+	}
+}
+
+// Thu chia se man hinh chi go 2 nguon man hinh, giu mic/camera (truoc day ha CanPublish=false).
+func TestStopScreenShare_GoNguonManHinh_GiuMicCamera(t *testing.T) {
+	livekitSvc := &fakeLivekitSvcJoin{participant: studentPermission(
+		livekit.TrackSource_MICROPHONE, livekit.TrackSource_CAMERA, livekit.TrackSource_SCREEN_SHARE, livekit.TrackSource_SCREEN_SHARE_AUDIO)}
+	svc, hostID, sessionID, targetID := screenShareFixture(livekitSvc)
+
+	if err := svc.StopScreenShare(context.Background(), hostID, false, sessionID, targetID); err != nil {
+		t.Fatalf("khong mong doi loi: %v", err)
+	}
+	if livekitSvc.gotUpdateReq.CanPublish == nil || !*livekitSvc.gotUpdateReq.CanPublish {
+		t.Error("CanPublish phai van true (hoc sinh con mic/camera)")
+	}
+	want := []string{"microphone", "camera"}
+	if !reflect.DeepEqual(livekitSvc.gotUpdateReq.CanPublishSources, want) {
+		t.Errorf("CanPublishSources = %v, muon %v", livekitSvc.gotUpdateReq.CanPublishSources, want)
+	}
+}
+
+// Danh sach nguon rong = "khong gioi han" o LiveKit: neu chi con nguon man hinh thi phai ha
+// CanPublish=false, khong duoc gui danh sach rong (se mo moi nguon).
+func TestStopScreenShare_KhongConNguon_HaCanPublish(t *testing.T) {
+	livekitSvc := &fakeLivekitSvcJoin{participant: studentPermission(livekit.TrackSource_SCREEN_SHARE, livekit.TrackSource_SCREEN_SHARE_AUDIO)}
+	svc, hostID, sessionID, targetID := screenShareFixture(livekitSvc)
 
 	if err := svc.StopScreenShare(context.Background(), hostID, false, sessionID, targetID); err != nil {
 		t.Fatalf("khong mong doi loi: %v", err)
 	}
 	if livekitSvc.gotUpdateReq.CanPublish == nil || *livekitSvc.gotUpdateReq.CanPublish {
-		t.Error("CanPublish phai la false sau khi thu hoi chia se man hinh")
+		t.Error("CanPublish phai la false khi khong con nguon nao")
+	}
+}
+
+// Tat mic: chi tat track microphone dang phat (hoc sinh tu bat lai duoc), KHONG goi
+// UpdateParticipant thu quyen (giu camera + chia se man hinh), va bao rieng cho nguoi bi tat.
+func TestMuteParticipant_TatTrackMic_KhongThuQuyenPublish(t *testing.T) {
+	info := studentPermission(livekit.TrackSource_MICROPHONE, livekit.TrackSource_CAMERA)
+	info.Tracks = []*livekit.TrackInfo{
+		{Sid: "TR_mic", Source: livekit.TrackSource_MICROPHONE},
+		{Sid: "TR_cam", Source: livekit.TrackSource_CAMERA},
+	}
+	livekitSvc := &fakeLivekitSvcJoin{participant: info}
+	svc, hostID, sessionID, targetID := screenShareFixture(livekitSvc)
+
+	if err := svc.MuteParticipant(context.Background(), hostID, false, sessionID, targetID); err != nil {
+		t.Fatalf("khong mong doi loi: %v", err)
+	}
+	if !reflect.DeepEqual(livekitSvc.mutedTrackSids, []string{"TR_mic"}) {
+		t.Errorf("track bi tat = %v, muon [TR_mic]", livekitSvc.mutedTrackSids)
+	}
+	if livekitSvc.updateCalls != 0 {
+		t.Errorf("UpdateParticipant duoc goi %d lan, muon 0 (khong thu quyen publish)", livekitSvc.updateCalls)
+	}
+	if len(livekitSvc.sentData) != 1 {
+		t.Fatalf("SendData duoc goi %d lan, muon 1", len(livekitSvc.sentData))
+	}
+	sent := livekitSvc.sentData[0]
+	if sent.Topic != "moderation" || !reflect.DeepEqual(sent.Identities, []string{targetID.String()}) || sent.Data != `{"type":"mic_muted"}` {
+		t.Errorf("thong bao = %+v, muon gui rieng nguoi bi tat tren topic moderation", sent)
+	}
+}
+
+func TestMuteParticipant_MicDaTatHoacChuaBat_KhongLamGi(t *testing.T) {
+	info := studentPermission(livekit.TrackSource_MICROPHONE, livekit.TrackSource_CAMERA)
+	info.Tracks = []*livekit.TrackInfo{{Sid: "TR_mic", Source: livekit.TrackSource_MICROPHONE, Muted: true}}
+	livekitSvc := &fakeLivekitSvcJoin{participant: info}
+	svc, hostID, sessionID, targetID := screenShareFixture(livekitSvc)
+
+	if err := svc.MuteParticipant(context.Background(), hostID, false, sessionID, targetID); err != nil {
+		t.Fatalf("khong mong doi loi: %v", err)
+	}
+	if len(livekitSvc.mutedTrackSids) != 0 || len(livekitSvc.sentData) != 0 {
+		t.Errorf("khong mong doi tat track/gui thong bao: muted=%v sent=%v", livekitSvc.mutedTrackSids, livekitSvc.sentData)
 	}
 }
 
