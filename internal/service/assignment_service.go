@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -61,10 +63,12 @@ type AssignmentServiceInterface interface {
 	Unpublish(ctx context.Context, id uuid.UUID) (*model.Assignment, error)
 	AddTestCase(ctx context.Context, assignmentID uuid.UUID, req dto.CreateTestCaseDTO) (*model.TestCase, error)
 	DeleteTestCase(ctx context.Context, assignmentID, testCaseID uuid.UUID) error
+	// UpdateTestCase: sửa một test case của bài; đổi input/expected_output/is_hidden thì chấm lại như thêm/xoá.
+	UpdateTestCase(ctx context.Context, assignmentID, testCaseID uuid.UUID, req dto.UpdateTestCaseDTO) (*model.TestCase, error)
 	ImportTestCases(ctx context.Context, assignmentID uuid.UUID, req dto.ImportTestCasesDTO) ([]model.TestCase, error)
 	GetTestCases(ctx context.Context, assignmentID uuid.UUID, includeHidden bool) ([]model.TestCase, error)
 	GetSandbox(ctx context.Context, assignmentID uuid.UUID, userID uuid.UUID) (*dto.SandboxResponseDTO, error)
-	// CanManage (S2): người được xem test case ẩn và sửa test case — chủ assignment hoặc admin.
+	// CanManage (S2): chủ assignment hoặc admin. Handler sửa bài dùng AssignmentManageService.AuthorizeEdit (thêm chủ tổ chức).
 	CanManage(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error)
 	// CanView (S3): chủ/admin, hoặc thành viên phiên/lớp của assignment ĐÃ publish.
 	CanView(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error)
@@ -261,15 +265,15 @@ func (s *AssignmentService) Create(ctx context.Context, actorID uuid.UUID, isAdm
 		return nil, err
 	}
 
-	if req.StartTime != nil {
-		if t, err := time.Parse(time.RFC3339, *req.StartTime); err == nil {
-			assignment.StartTime = &t
-		}
+	var err error
+	if assignment.StartTime, err = parseAssignmentTime(req.StartTime, "start_time"); err != nil {
+		return nil, err
 	}
-	if req.EndTime != nil {
-		if t, err := time.Parse(time.RFC3339, *req.EndTime); err == nil {
-			assignment.EndTime = &t
-		}
+	if assignment.EndTime, err = parseAssignmentTime(req.EndTime, "end_time"); err != nil {
+		return nil, err
+	}
+	if !timeRangeOK(assignment.StartTime, assignment.EndTime) {
+		return nil, errStartAfterEnd
 	}
 
 	if err := ensureDueInFuture(assignment.EndTime, time.Now()); err != nil {
@@ -493,23 +497,34 @@ func (s *AssignmentService) Update(ctx context.Context, id uuid.UUID, req dto.Up
 	if err := applyLateSettings(assignment, req.AllowLateSubmission, req.LatePenaltyPercent, req.MaxLateDays, req.GracePeriodMinutes); err != nil {
 		return nil, err
 	}
-	if req.StartTime != nil {
-		if t, err := time.Parse(time.RFC3339, *req.StartTime); err == nil {
-			assignment.StartTime = &t
-		}
+	newStart, err := parseAssignmentTime(req.StartTime, "start_time")
+	if err != nil {
+		return nil, err
 	}
-	if req.EndTime != nil {
-		if t, err := time.Parse(time.RFC3339, *req.EndTime); err == nil {
-			// QA4-T08: chỉ kiểm khi hạn nộp THAY ĐỔI — sửa tiêu đề một bài đã quá hạn (web gửi lại end_time cũ)
-			// không bị chặn, nhưng đặt một hạn mới đã qua thì bị chặn.
-			// So tới giây: API trả end_time dạng RFC3339 (giây), còn dòng đã lưu có thể có micro giây.
-			if assignment.EndTime == nil || !assignment.EndTime.Truncate(time.Second).Equal(t.Truncate(time.Second)) {
-				if err := ensureDueInFuture(&t, time.Now()); err != nil {
-					return nil, err
-				}
+	newEnd, err := parseAssignmentTime(req.EndTime, "end_time")
+	if err != nil {
+		return nil, err
+	}
+	prevStart, prevEnd := assignment.StartTime, assignment.EndTime
+	if newStart != nil {
+		assignment.StartTime = newStart
+	}
+	if newEnd != nil {
+		t := *newEnd
+		// QA4-T08: chỉ kiểm khi hạn nộp THAY ĐỔI — sửa tiêu đề một bài đã quá hạn (web gửi lại end_time cũ)
+		// không bị chặn, nhưng đặt một hạn mới đã qua thì bị chặn.
+		// So tới giây: API trả end_time dạng RFC3339 (giây), còn dòng đã lưu có thể có micro giây.
+		if assignment.EndTime == nil || !assignment.EndTime.Truncate(time.Second).Equal(t.Truncate(time.Second)) {
+			if err := ensureDueInFuture(&t, time.Now()); err != nil {
+				return nil, err
 			}
-			assignment.EndTime = &t
 		}
+		assignment.EndTime = &t
+	}
+	// start_time / end_time THỰC SỰ đổi (so tới giây như trên): sau khi gộp với giá trị đang lưu, start_time phải trước
+	// end_time. Gửi lại đúng giá trị cũ (kể cả dòng cũ đang lệch) không bị chặn.
+	if (!sameSecond(prevStart, assignment.StartTime) || !sameSecond(prevEnd, assignment.EndTime)) && !timeRangeOK(assignment.StartTime, assignment.EndTime) {
+		return nil, errStartAfterEnd
 	}
 
 	if err := s.repo.Update(ctx, assignment); err != nil {
@@ -517,6 +532,31 @@ func (s *AssignmentService) Update(ctx context.Context, id uuid.UUID, req dto.Up
 	}
 
 	return assignment, nil
+}
+
+// parseAssignmentTime: start_time / end_time client gửi khi tạo / sửa bài. nil hoặc chuỗi rỗng = không gửi; sai RFC3339 ->
+// 400 ERR_INVALID_TIME kèm field (trước đây bị bỏ qua im lặng).
+func parseAssignmentTime(raw *string, field string) (*time.Time, error) {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil, nil
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(*raw))
+	if err != nil {
+		return nil, errManageInvalidTime.WithFields(map[string]any{"field": field})
+	}
+	return &t, nil
+}
+
+// timeRangeOK: thiếu một trong hai mốc thì không xét; có cả hai thì start_time phải trước end_time.
+func timeRangeOK(start, end *time.Time) bool {
+	return start == nil || end == nil || start.Before(*end)
+}
+
+func sameSecond(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Truncate(time.Second).Equal(b.Truncate(time.Second))
 }
 
 func (s *AssignmentService) Delete(ctx context.Context, id uuid.UUID) error {
@@ -654,6 +694,49 @@ func (s *AssignmentService) DeleteTestCase(ctx context.Context, assignmentID, te
 	return nil
 }
 
+var errTestCaseNotFound = apperr.NotFound("Không tìm thấy test case.")
+
+// UpdateTestCase: sửa input / expected_output / is_hidden / display_order của một test case thuộc đúng bài (test case bài khác
+// hoặc không tồn tại -> 404). Đổi input, expected_output hoặc is_hidden thì gọi cùng hook chấm lại như thêm/xoá test case.
+func (s *AssignmentService) UpdateTestCase(ctx context.Context, assignmentID, testCaseID uuid.UUID, req dto.UpdateTestCaseDTO) (*model.TestCase, error) {
+	if err := s.requireClassWritableFor(ctx, assignmentID); err != nil {
+		return nil, err
+	}
+	tc, err := s.testCaseRepo.GetFromAssignment(ctx, assignmentID, testCaseID)
+	if err != nil {
+		return nil, err
+	}
+	if tc == nil {
+		return nil, errTestCaseNotFound
+	}
+	contentChanged := false
+	if req.Input != nil && *req.Input != tc.Input {
+		tc.Input, contentChanged = *req.Input, true
+	}
+	if req.ExpectedOutput != nil && *req.ExpectedOutput != tc.ExpectedOutput {
+		tc.ExpectedOutput, contentChanged = *req.ExpectedOutput, true
+	}
+	// Đổi ẩn/hiện cũng chấm lại: test_results của bài nộp cũ chụp lại theo trạng thái ẩn lúc chấm (test vừa bị ẩn không còn lộ
+	// input/output qua kết quả cũ).
+	if req.IsHidden != nil && *req.IsHidden != tc.IsHidden {
+		tc.IsHidden, contentChanged = *req.IsHidden, true
+	}
+	if req.DisplayOrder != nil {
+		tc.DisplayOrder = *req.DisplayOrder
+	}
+	updated, err := s.testCaseRepo.UpdateContent(ctx, tc)
+	if err != nil {
+		return nil, err
+	}
+	if updated == nil {
+		return nil, errTestCaseNotFound
+	}
+	if contentChanged {
+		s.afterTestCasesChanged(ctx, assignmentID)
+	}
+	return updated, nil
+}
+
 // ensureTestCasesForCode: ErrAssignmentNoTestCases for a code assignment without any test case.
 func (s *AssignmentService) ensureTestCasesForCode(ctx context.Context, assignment *model.Assignment) error {
 	if !assignmentNeedsTestCases(assignment.Language) {
@@ -699,7 +782,8 @@ func (s *AssignmentService) orgManagesAssignment(ctx context.Context, assignment
 }
 
 // CanSeeAnswerKey: CanManage, hoặc chủ/quản trị tổ chức của lớp chứa bài (họ chấm bài của lớp tổ chức mình nên cần
-// đáp án). Chỉ dùng để quyết định gỡ đáp án khỏi bản TRẢ VỀ; không mở quyền sửa bài (vẫn theo CanManage).
+// đáp án). Chỉ dùng để quyết định gỡ đáp án khỏi bản TRẢ VỀ; không mở quyền sửa bài. Quyền sửa bài là
+// AssignmentManageService.AuthorizeEdit (CanManage, admin, hoặc CHỦ tổ chức của lớp — quản trị tổ chức không phải chủ thì không).
 func (s *AssignmentService) CanSeeAnswerKey(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error) {
 	if ok, err := s.CanManage(ctx, assignmentID, userID, isAdmin); err != nil || ok {
 		return ok, err

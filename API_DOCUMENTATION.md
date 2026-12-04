@@ -946,6 +946,40 @@ path/body field nào — chỉ thêm kiểm quyền.
 | POST | `/api/assignments/:id/testcases` | AddTestCase | Thêm test case |
 | POST | `/api/assignments/:id/testcases/import` | ImportTestCases | Import test cases |
 | DELETE | `/api/assignments/:id/testcases/:tcId` | DeleteTestCase | Xóa test case |
+| PUT | `/api/assignments/:id/testcases/:tcId` | UpdateTestCase | Sửa một test case (2026-12-04) |
+
+**Quyền nhóm sửa bài (2026-12-04, quyết định PO 04/12: chủ tổ chức xem và sửa mọi thứ trong tổ chức):** `PUT /api/assignments/:id`,
+`DELETE /api/assignments/:id`, `POST .../publish`, `POST .../unpublish`, `POST .../testcases`, `POST .../testcases/import`,
+`PUT .../testcases/:tcId`, `DELETE .../testcases/:tcId` dùng cùng luật **ghi** của "Quản lý bài tập của giảng viên"
+(`AssignmentManageService.AuthorizeEdit`): chủ phiên live / giảng viên khoá / giảng viên lớp (`CanManage`), admin, hoặc **chủ tổ
+chức** (`ORG_OWNER` active) của lớp chứa bài. Quản trị tổ chức không phải chủ: không sửa được. Không xem được bài (người ngoài, chủ
+tổ chức khác) → 404 `ERR_NOT_FOUND`; xem được mà không có quyền (học viên) → 403 `ERR_FORBIDDEN`; quyền đến từ vai chủ tổ chức mà lớp
+của đối tác đang hết hạn phí sàn → 403 `PLATFORM_FEE_EXPIRED`; người không có quyền trên bài ở lớp đang khoá phí sàn (học viên, người
+ngoài) → 404 như bài không xem được (không lộ bài tồn tại / đang khoá). Thân lỗi quyền (404/403) giờ là `{ code, message }` (trước là
+`{ error }`); 401 thiếu đăng nhập và 400 id sai định dạng vẫn là `{ error }` như cũ. `POST .../testcases` và `.../import` cũng chạy
+validator: `input`/`expected_output` bắt buộc, import ≥ 1 mục → 400 `ERR_VALIDATION` kèm `errors`.
+`GET .../testcases` vẫn theo quyền xem; `include_hidden=true` có hiệu lực với người sửa được bài (kể cả chủ tổ chức).
+
+**PUT `/api/assignments/:id`** — mọi trường tuỳ chọn (bỏ trống = giữ nguyên): `title` (3..255), `description`, `difficulty`
+(`easy|medium|hard`), `language` (mảng, ≥ 1 phần tử), `starter_code`, `time_limit`, `memory_limit`, `start_time`, `end_time` (RFC3339;
+`null`, bỏ trống hoặc chuỗi rỗng = giữ nguyên — không xoá được mốc qua PUT),
+`allow_late_submission`, `late_penalty_percent`, `max_late_days`, `grace_period_minutes`. Không đổi được qua đây: `type`, lớp/phiên,
+`closed_at` (dùng `/close`, `/reopen`, `/extend`), công bố (dùng `/publish`, `/unpublish`). Lỗi:
+- 400 `ERR_VALIDATION` `{ code, message, errors: [{field, tag, message}] }` khi sai tag (tên quá ngắn, difficulty lạ, `language: []`).
+- 400 `ERR_INVALID_TIME` (kèm `field`: `start_time` | `end_time`) khi thời điểm không đúng RFC3339 — trước đây bị bỏ qua im lặng.
+- 400 `ERR_INVALID_TIME_RANGE` khi `start_time` hoặc `end_time` THỰC SỰ đổi (so tới giây) mà sau khi gộp với giá trị đang lưu
+  `start_time` không trước `end_time`. Gửi lại đúng giá trị cũ không bị xét (bài cũ đang lệch vẫn sửa được tiêu đề).
+- `POST /api/assignments` (tạo bài) theo cùng luật: thời điểm sai RFC3339 → 400 `ERR_INVALID_TIME` (kèm `field`; trước đây bị bỏ qua),
+  có cả hai mốc mà `start_time` không trước `end_time` → 400 `ERR_INVALID_TIME_RANGE`; chuỗi rỗng = không gửi. Web (`toISOString`,
+  `formatLocalISO`) và mobile (`toUtc().toIso8601String()`) đều gửi RFC3339 hợp lệ.
+- 400 `ERR_DUE_DATE_IN_PAST` khi đổi `end_time` sang mốc đã qua (gửi lại `end_time` cũ thì không bị chặn).
+
+**PUT `/api/assignments/:id/testcases/:tcId`** — body `{ input?, expected_output?, is_hidden?, display_order? }` (bỏ trống = giữ
+nguyên; `input`/`expected_output` gửi thì không rỗng; `display_order` ≥ 0; sai → 400 `ERR_VALIDATION`). Test case không thuộc bài /
+không tồn tại → 404 `ERR_NOT_FOUND`. Đổi `input` hoặc `expected_output` thì chấm lại như thêm/xoá test case (xem "Chấm lại khi đổi
+test case"); đổi `is_hidden` (ẩn ↔ hiện) cũng chấm lại để `test_results` của bài nộp cũ được chụp lại theo trạng thái ẩn mới; chỉ
+đổi `display_order` thì không chấm lại. Test case bị xoá giữa chừng (không ghi được dòng nào) → 404. → `{ message, data: TestCase }`
+(dòng đọc lại sau khi ghi, `updated_at` mới).
 
 **Schedule fields:**
 - `start_time` - Giờ mở assignment
@@ -1475,7 +1509,8 @@ Code: `internal/service/assignment_manage_*.go`, `grade_assignment_finalize.go`,
   `closed_at` ≤ bây giờ), `past_due` (`end_time` + `grace_period_minutes` đã qua; mặc định ân hạn 15 phút), `open`.
 - `kind`: `code` | `multiple_choice` (ngôn ngữ `json`) | `essay` (`text`).
 - Quyền:
-  - **Ghi** (nhắc nộp, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt/từ chối gia hạn, chốt điểm, cho 0 điểm) = chủ phiên live /
+  - **Ghi** (nhắc nộp, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt/từ chối gia hạn, chốt điểm, cho 0 điểm; và cả nhóm sửa bài
+    `PUT`/`DELETE /api/assignments/:id`, công bố/huỷ công bố, thêm/import/sửa/xoá test case — xem mục 14.1) = chủ phiên live /
     giảng viên khoá / giảng viên được gán lớp (`AssignmentService.CanManage`), admin (SYSTEM_SETTINGS_MANAGE), hoặc **chủ tổ
     chức** của lớp (vai `ORG_OWNER` active trong tổ chức của lớp; quyết định PO 04/12: chủ tổ chức xem và sửa mọi thứ trong tổ
     chức). Quản trị tổ chức khác (có `ORG_MEMBERS_MANAGE` nhưng không phải chủ) giữ luật cũ: chỉ đọc.
@@ -1545,9 +1580,24 @@ không tính học viên đã rời lớp hay tài khoản đã xoá mềm.
 `{ data: { items: [TeacherAssignmentItem], total, page, page_size } }` với
 
 `TeacherAssignmentItem` = `{ id, title, type, kind, status, class_id, class_name, session_id, start_time, end_time, closed_at,
-is_published, created_at, student_count, submitted_count, not_submitted_count, unresolved_missing_count,
-awaiting_finalization_count, needs_manual_grading_count, finalized_count, stuck_pending_count, judge_error_count,
-pending_extension_count }`.
+is_published, created_at, allow_late_submission, max_late_days, grace_period_minutes, zero_grade_allowed, can_write, student_count,
+submitted_count, not_submitted_count, unresolved_missing_count, awaiting_finalization_count, needs_manual_grading_count,
+finalized_count, stuck_pending_count, judge_error_count, pending_extension_count }`.
+
+Luật hạn nộp trên mỗi `TeacherAssignmentItem` (cả danh sách và mọi nhóm của "Việc cần làm"; lấy từ cột `assignments` trong cùng câu
+SQL tổng hợp, không truy vấn thêm) — để web quyết định nút "Cho 0 điểm" không cần gọi thêm:
+
+- `allow_late_submission` (bool), `max_late_days` (số ngày nộp muộn tối đa; **`null` = không giới hạn ngày** — cột lưu 0; chỉ có
+  nghĩa khi `allow_late_submission=true`), `grace_period_minutes` (ân hạn, phút), `closed_at` (đóng sớm; vắng nếu không đặt).
+- `zero_grade_allowed` (bool, tính lúc trả lời): `POST /api/assignments/:id/zero-grades` sẽ KHÔNG bị chặn bởi luật thời gian — dùng
+  đúng hàm của endpoint đó: bài đã công bố VÀ đã hết cửa sổ nộp bài chung (đóng sớm; hoặc qua `end_time` + ân hạn khi không cho nộp
+  muộn; hoặc qua `end_time` + `max_late_days` ngày khi cho nộp muộn có giới hạn; cho nộp muộn không giới hạn → chỉ khi đã đóng sớm;
+  không có `end_time` → chỉ khi đã đóng sớm). `false` ↔ endpoint trả 409 `ASSIGNMENT_NOT_PUBLISHED` / `ASSIGNMENT_NOT_OVERDUE`. Cờ
+  KHÔNG xét quyền (xem `can_write`), quyền chấm sổ điểm, lớp đã chốt tổng kết, hay hạn riêng từng học viên (học viên còn hạn riêng
+  vẫn bị bỏ qua với `extension_active`). **Web hiện nút "Cho 0 điểm" khi `zero_grade_allowed && can_write`.**
+- `can_write` (bool): người gọi qua được luật **ghi** (`authorizeWrite`) trên bài. Tính trong cùng câu SQL: phạm vi cá nhân chỉ gồm
+  bài người gọi quản lý nên luôn `true`; `scope=org`: người gọi là chủ (`ORG_OWNER` active) của tổ chức sở hữu lớp (tổ chức đang hết
+  hạn phí sàn thì cả `scope=org` đã trả 403 trước).
 
 Giá trị lọc lạ → 400 `ERR_INVALID_FILTER`.
 
@@ -1619,7 +1669,8 @@ student_ids?: [uuid], dry_run?: bool }`.
 **POST `/api/assignments/:id/zero-grades`** (quyền ghi + quyền chấm sổ điểm lớp) — body `{ student_ids?: [uuid] }` (rỗng = mọi
 học viên chưa nộp). Chỉ khi **đã hết cửa sổ nộp bài**: bài đã đóng sớm, hoặc đã qua `end_time` + ân hạn mà không cho nộp muộn,
 hoặc đã qua `end_time` + `max_late_days` khi cho nộp muộn (cho nộp muộn không giới hạn ngày thì chỉ khi đóng sớm) — cùng luật với
-đường nộp bài; không thì 409 `ASSIGNMENT_NOT_OVERDUE`. Bài phải đã công bố.
+đường nộp bài; không thì 409 `ASSIGNMENT_NOT_OVERDUE`. Bài phải đã công bố. Web đọc trước được qua `zero_grade_allowed` của
+`TeacherAssignmentItem` (danh sách / việc cần làm).
 
 - Ghi điểm 0 **chưa chốt** (`is_final=false`) có dấu `grades.auto_zero_at`, cùng tên/loại/cột như chốt điểm. Không báo phụ huynh.
 - Bỏ qua: `already_submitted`, `extension_active` (hạn riêng đã duyệt muộn nhất — `active_until` của roster — vẫn cho nộp),
@@ -1663,8 +1714,9 @@ không chứa test case / expected output.
 
 Trước đây thêm / xoá / import test case **không** chấm lại gì (verdict cũ theo bộ test cũ). Nay:
 
-- Sau `POST /api/assignments/:id/testcases`, `POST /api/assignments/:id/testcases/import`, `DELETE /api/assignments/:id/testcases/:tcId`
-  thành công (các đường gọi `AssignmentService.AddTestCase/ImportTestCases/DeleteTestCase`): bài đang có dấu chấm lại được đặt lại
+- Sau `POST /api/assignments/:id/testcases`, `POST /api/assignments/:id/testcases/import`, `DELETE /api/assignments/:id/testcases/:tcId`,
+  `PUT /api/assignments/:id/testcases/:tcId` (khi đổi input/expected_output/is_hidden)
+  thành công (các đường gọi `AssignmentService.AddTestCase/ImportTestCases/DeleteTestCase/UpdateTestCase`): bài đang có dấu chấm lại được đặt lại
   mốc, bài nộp **mới nhất** chưa có dấu của từng người (chỉ bài code đã có kết quả) được đánh dấu theo lô 500, thứ tự cố định, lặp
   tới khi hết — không giới hạn tổng. Verdict cũ giữ nguyên tới khi có kết quả mới.
 - Một runner mỗi bài (khoá Redis `assignment:regrade:<id>` TTL 30 phút qua `SweepLocker`, khoá trong tiến trình khi không có Redis),

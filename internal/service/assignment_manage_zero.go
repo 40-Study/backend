@@ -50,6 +50,19 @@ func submissionWindowClosed(a *model.Assignment, activeUntil *time.Time, now tim
 	return err != nil
 }
 
+// zeroGradeBlocked: luật thời gian của ZeroGrades ở cấp bài (chưa xét học viên): bài chưa công bố -> ASSIGNMENT_NOT_PUBLISHED;
+// còn nhận bài (submissionWindowClosed với hạn chung) -> ASSIGNMENT_NOT_OVERDUE; nil = được cho 0 điểm. Dùng chung cho cờ
+// zero_grade_allowed của danh sách / việc cần làm.
+func zeroGradeBlocked(a *model.Assignment, now time.Time) error {
+	if !a.IsPublished {
+		return errManageNotPublished
+	}
+	if !submissionWindowClosed(a, nil, now) {
+		return errAssignmentNotOverdue
+	}
+	return nil
+}
+
 // ZeroGrades ghi điểm 0 CHƯA CHỐT (đánh dấu auto_zero_at) cho học viên đang học chưa nộp mà đã hết cửa sổ nộp bài.
 // student_ids rỗng = mọi học viên như vậy. Bỏ qua: đã nộp (already_submitted), còn nộp được nhờ hạn riêng
 // (extension_active), đã có điểm của bài (has_grade). Kiểm lại "chưa nộp" và "không có hạn riêng còn hiệu lực" BÊN TRONG
@@ -60,11 +73,8 @@ func (s *AssignmentManageService) ZeroGrades(ctx context.Context, assignmentID, 
 		return nil, err
 	}
 	now := s.now()
-	if !a.IsPublished {
-		return nil, errManageNotPublished
-	}
-	if !submissionWindowClosed(a, nil, now) {
-		return nil, errAssignmentNotOverdue
+	if err := zeroGradeBlocked(a, now); err != nil {
+		return nil, err
 	}
 	requested, err := parseStudentIDs(req.StudentIDs)
 	if err != nil {

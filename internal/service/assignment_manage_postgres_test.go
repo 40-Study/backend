@@ -780,3 +780,79 @@ func TestAssignmentManage_ZeroGradesReversibleUntilFinal(t *testing.T) {
 		t.Fatal("hoàn tác không có student_ids được chấp nhận")
 	}
 }
+
+// Mục việc cần làm / danh sách mang luật hạn nộp + zero_grade_allowed khớp với kết quả thật của ZeroGrades.
+func TestAssignmentManage_TodoItemsCarryLateRules(t *testing.T) {
+	e := newManageEnv(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	strict := e.assignment(t, model.Assignment{Title: "quá hạn cứng", IsPublished: true, EndTime: tptr(now.Add(-48 * time.Hour)), GracePeriodMinutes: 30})
+	lateWindow := e.assignment(t, model.Assignment{Title: "còn hạn muộn", IsPublished: true, EndTime: tptr(now.Add(-24 * time.Hour)),
+		AllowLateSubmission: true, MaxLateDays: 3, GracePeriodMinutes: 5})
+	unlimited := e.assignment(t, model.Assignment{Title: "muộn không giới hạn", IsPublished: true, EndTime: tptr(now.Add(-5 * 24 * time.Hour)),
+		AllowLateSubmission: true})
+	// max_late_days = 0 (GORM bỏ giá trị 0 khi tạo, ghi lại bằng Update).
+	if err := e.f.db.Model(&model.Assignment{}).Where("id = ?", unlimited.ID).Update("max_late_days", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	closed := e.assignment(t, model.Assignment{Title: "đóng sớm", IsPublished: true, EndTime: tptr(now.Add(-24 * time.Hour)),
+		AllowLateSubmission: true, MaxLateDays: 3, ClosedAt: tptr(now.Add(-time.Hour))})
+
+	todo, err := e.svc.Todo(ctx, e.owner.ID, ManageScope{}, nil, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overdue := map[uuid.UUID]dto.TeacherAssignmentItem{}
+	for _, it := range todo.OverdueMissing.Items {
+		overdue[it.ID] = it
+	}
+	intp := func(v int) *int { return &v }
+	want := []struct {
+		a       model.Assignment
+		late    bool
+		maxDays *int
+		grace   int
+		allowed bool
+		closed  bool
+	}{
+		{strict, false, intp(3), 30, true, false},
+		{lateWindow, true, intp(3), 5, false, false},
+		{unlimited, true, nil, 15, false, false},
+		{closed, true, intp(3), 15, true, true},
+	}
+	for _, w := range want {
+		it, ok := overdue[w.a.ID]
+		if !ok {
+			t.Errorf("%s: không ở overdue_missing: %+v", w.a.Title, todo.OverdueMissing)
+			continue
+		}
+		maxOK := (w.maxDays == nil) == (it.MaxLateDays == nil) && (w.maxDays == nil || *w.maxDays == *it.MaxLateDays)
+		if it.AllowLateSubmission != w.late || !maxOK || it.GracePeriodMinutes != w.grace || it.ZeroGradeAllowed != w.allowed ||
+			(it.ClosedAt != nil) != w.closed {
+			t.Errorf("%s: allow_late=%v max_late_days=%v grace=%d zero_grade_allowed=%v closed_at=%v", w.a.Title,
+				it.AllowLateSubmission, it.MaxLateDays, it.GracePeriodMinutes, it.ZeroGradeAllowed, it.ClosedAt)
+		}
+		// Cờ phải khớp với kết quả thật của endpoint cho 0 điểm.
+		_, zerr := e.svc.ZeroGrades(ctx, w.a.ID, e.owner.ID, false, dto.ZeroGradesDTO{})
+		if w.allowed && zerr != nil {
+			t.Errorf("%s: zero_grade_allowed=true nhưng ZeroGrades lỗi %v", w.a.Title, zerr)
+		}
+		if !w.allowed {
+			wantCode(t, zerr, "ASSIGNMENT_NOT_OVERDUE")
+		}
+	}
+
+	list, err := e.svc.ListAssignments(ctx, e.owner.ID, TeacherAssignmentQuery{ClassID: &e.class.ID, PageSize: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range list.Items {
+		if it.ID == lateWindow.ID && (!it.AllowLateSubmission || it.MaxLateDays == nil || *it.MaxLateDays != 3 || it.ZeroGradeAllowed) {
+			t.Errorf("danh sách: %+v", it)
+		}
+		if it.ID == strict.ID && !it.ZeroGradeAllowed {
+			t.Errorf("danh sách (bài quá hạn cứng): %+v", it)
+		}
+	}
+}

@@ -17,7 +17,8 @@ import (
 // registerAssignmentManageRoutes: quản lý bài tập của giảng viên (việc cần làm, thống kê, nhắc nộp, chốt điểm, gia hạn,
 // đóng/nhân bản, chấm lại khi đổi test case) + hai job nền: báo phụ huynh khi quá hạn (15 phút) và quét chấm lại (5 phút).
 // Cả hai job chạy được trên nhiều instance (dấu ON CONFLICT cho phụ huynh, khoá Redis theo bài cho chấm lại).
-func registerAssignmentManageRoutes(fiberApp *fiber.App, res *Resources, services *Services, permChecker *middleware.PermissionChecker) {
+func registerAssignmentManageRoutes(fiberApp *fiber.App, res *Resources, services *Services, permChecker *middleware.PermissionChecker,
+	assignmentHandler *handler.AssignmentHandler) {
 	if services.Assignment == nil || services.Submission == nil || services.Grade == nil {
 		return
 	}
@@ -29,6 +30,10 @@ func registerAssignmentManageRoutes(fiberApp *fiber.App, res *Resources, service
 		repository.NewTestCaseRepository(res.DB), services.Grade, services.Notification, services.Submission, locker)
 	svc.SetCache(res.Redis)
 	services.Assignment.SetTestCasesChangedHook(svc.OnTestCasesChanged)
+	// Nhóm sửa bài /assignments/:id theo cùng luật ghi (chủ tổ chức sửa được, quyết định PO 04/12).
+	if assignmentHandler != nil {
+		assignmentHandler.SetEditAuthorizer(svc)
+	}
 	services.Submission.SetExtensionLookup(svc)
 	router.SetupAssignmentManageRoutes(fiberApp.Group("/api"), res.Config, handler.NewAssignmentManageHandler(svc, permChecker), res.Redis)
 	if res.Queue == nil {

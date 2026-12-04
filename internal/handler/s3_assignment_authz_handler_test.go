@@ -115,7 +115,8 @@ func s3AssignmentApp(svc *s3AssignmentSvc) *fiber.App {
 
 func s3Do(t *testing.T, app *fiber.App, method, path string) (int, string) {
 	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+	// Body hợp lệ cho cả thêm test case và import (hai route này chạy validator); các route khác bỏ qua trường thừa.
+	req := httptest.NewRequest(method, path, strings.NewReader(`{"input":"1","expected_output":"1","test_cases":[{"input":"1","expected_output":"1"}]}`))
 	req.Header.Set("Content-Type", "application/json")
 	res, err := app.Test(req, -1)
 	if err != nil {

@@ -366,7 +366,7 @@ func TestQA7R_M2_Assignment_LoiKhongXacDinh_500Chung(t *testing.T) {
 		{"POST", "/assignments/" + id + "/publish", ""},
 		{"POST", "/assignments/" + id + "/unpublish", ""},
 		{"POST", "/assignments/" + id + "/test-cases", `{"input":"1","expected_output":"1"}`},
-		{"POST", "/assignments/" + id + "/test-cases/import", `{"test_cases":[]}`},
+		{"POST", "/assignments/" + id + "/test-cases/import", `{"test_cases":[{"input":"1","expected_output":"1"}]}`},
 		{"GET", "/assignments/" + id + "/test-cases", ""},
 		{"GET", "/assignments/" + id + "/sandbox", ""},
 	} {

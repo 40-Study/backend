@@ -9,7 +9,8 @@ package service
 //     live, giảng viên lớp, giảng viên chủ khoá). scope=org (tuỳ chọn): mọi bài của lớp thuộc tổ chức đang chọn trong token,
 //     chỉ khi người gọi là CHỦ tổ chức đó (vai ORG_OWNER, kiểm lại trong DB); số đếm trả ở org_badge_count, không cộng vào
 //     badge cá nhân.
-//   - Thao tác GHI trên một bài (nhắc, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt gia hạn, chốt điểm, cho 0 điểm):
+//   - Thao tác GHI trên một bài (nhắc, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt gia hạn, chốt điểm, cho 0 điểm; và qua
+//     AuthorizeEdit cả nhóm sửa bài: PUT/DELETE /assignments/:id, công bố/huỷ công bố, thêm/import/sửa/xoá test case):
 //     CanManage, admin, hoặc CHỦ tổ chức của lớp (quyết định PO 04/12: ORG_OWNER xem và sửa mọi thứ trong tổ chức).
 //     Quản trị tổ chức khác (ORG_MEMBERS_MANAGE không phải chủ) giữ nguyên luật cũ: chỉ đọc.
 //   - ĐỌC số liệu một bài (thống kê, danh sách học viên, lịch sử nhắc, danh sách gia hạn): như trên, hoặc chủ/quản trị tổ
@@ -104,8 +105,9 @@ func (s *AssignmentManageService) authorizeWrite(ctx context.Context, assignment
 		return nil, err
 	}
 	viaOrg := false
+	var classID *uuid.UUID
 	if !ok {
-		if ok, err = s.orgOwnsAssignment(ctx, assignmentID, actorID); err != nil {
+		if ok, classID, err = s.orgOwnsAssignment(ctx, assignmentID, actorID); err != nil {
 			return nil, err
 		}
 		viaOrg = ok
@@ -114,12 +116,18 @@ func (s *AssignmentManageService) authorizeWrite(ctx context.Context, assignment
 	if err != nil {
 		return nil, err
 	}
-	if viaOrg {
-		if err := s.ensureOrgPathUnlocked(ctx, assignmentID); err != nil {
-			return nil, err
-		}
+	if viaOrg && classID != nil && classPartnerLocked(ctx, *classID) {
+		return nil, ErrPartnerFeeExpiredManage
 	}
 	return a, nil
+}
+
+// AuthorizeEdit: quyền SỬA bài của nhóm route /assignments/:id (PUT, xoá, công bố/huỷ công bố, thêm/import/sửa/xoá test
+// case) — cùng luật authorizeWrite (quyết định PO 04/12: chủ tổ chức sửa được mọi thứ trong tổ chức). Không có quyền mà
+// xem được bài: 403 ERR_FORBIDDEN; không xem được: 404; vai chủ tổ chức trên lớp đối tác hết hạn: 403 PLATFORM_FEE_EXPIRED.
+func (s *AssignmentManageService) AuthorizeEdit(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) error {
+	_, err := s.authorizeWrite(ctx, assignmentID, actorID, isAdmin)
+	return err
 }
 
 // ensureOrgPathUnlocked: quyền đến từ vai tổ chức (chủ / quản trị) -> lớp của bài thuộc đối tác hết hạn phí sàn thì
@@ -135,13 +143,15 @@ func (s *AssignmentManageService) ensureOrgPathUnlocked(ctx context.Context, ass
 	return nil
 }
 
-// orgOwnsAssignment: lớp của bài thuộc một tổ chức mà actorID là chủ (ORG_OWNER).
-func (s *AssignmentManageService) orgOwnsAssignment(ctx context.Context, assignmentID, actorID uuid.UUID) (bool, error) {
+// orgOwnsAssignment: lớp của bài thuộc một tổ chức mà actorID là chủ (ORG_OWNER). Trả kèm lớp của bài (nil = bài không gắn
+// lớp) để authorizeWrite kiểm khoá phí sàn mà không tra lại.
+func (s *AssignmentManageService) orgOwnsAssignment(ctx context.Context, assignmentID, actorID uuid.UUID) (bool, *uuid.UUID, error) {
 	classID, err := s.repo.AssignmentClassID(ctx, assignmentID)
 	if err != nil || classID == nil {
-		return false, err
+		return false, nil, err
 	}
-	return s.repo.IsOrgOwnerOfClass(ctx, *classID, actorID)
+	ok, err := s.repo.IsOrgOwnerOfClass(ctx, *classID, actorID)
+	return ok, classID, err
 }
 
 // authorizeRead: CanManage / admin, hoặc chủ/quản trị tổ chức của lớp (chỉ đọc). Đọc qua vai tổ chức theo cùng khoá phí
@@ -170,10 +180,15 @@ func (s *AssignmentManageService) authorizeRead(ctx context.Context, assignmentI
 	return a, nil
 }
 
-// loadAuthorized: allowed=false -> xem được bài mà không có quyền: 403; không xem được: 404.
+// loadAuthorized: allowed=false -> xem được bài mà không có quyền: 403; không xem được (kể cả lớp đang khoá phí sàn): 404.
 func (s *AssignmentManageService) loadAuthorized(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin, allowed bool) (*model.Assignment, error) {
 	if !allowed {
 		view, err := s.assignments.CanView(ctx, assignmentID, actorID, isAdmin)
+		// Lớp của bài đang khoá phí sàn: CanView trả ErrPartnerLocked trước khi xét người xem. Người gọi ở đây không có quyền
+		// quản lý / quyền tổ chức trên bài nên trả 404 như bài không xem được — không lộ bài tồn tại (và đang khoá).
+		if errors.Is(err, ErrPartnerLocked) {
+			return nil, errManageAssignmentNotFound
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -218,10 +233,24 @@ func clampTodoLimit(limit int) int {
 	return limit
 }
 
-func toTeacherAssignmentItem(r repository.ManagedAssignmentRow) dto.TeacherAssignmentItem {
+// zeroGradeAllowedForRow: zeroGradeBlocked trên các cột luật hạn nộp của dòng gộp (không truy vấn thêm).
+func zeroGradeAllowedForRow(r repository.ManagedAssignmentRow, now time.Time) bool {
+	a := model.Assignment{
+		IsPublished: r.IsPublished, EndTime: r.EndTime, ClosedAt: r.ClosedAt, GracePeriodMinutes: r.GracePeriodMinutes,
+		AllowLateSubmission: r.AllowLateSubmission, MaxLateDays: r.MaxLateDays,
+	}
+	return zeroGradeBlocked(&a, now) == nil
+}
+
+func toTeacherAssignmentItem(r repository.ManagedAssignmentRow, now time.Time) dto.TeacherAssignmentItem {
 	notSubmitted := r.StudentCount - r.SubmittedCount
 	if notSubmitted < 0 {
 		notSubmitted = 0
+	}
+	var maxLateDays *int
+	if r.MaxLateDays > 0 {
+		d := r.MaxLateDays
+		maxLateDays = &d
 	}
 	return dto.TeacherAssignmentItem{
 		TeacherAssignmentRef: dto.TeacherAssignmentRef{
@@ -229,7 +258,10 @@ func toTeacherAssignmentItem(r repository.ManagedAssignmentRow) dto.TeacherAssig
 			SessionID: r.SessionID, StartTime: utcPtr(r.StartTime), EndTime: utcPtr(r.EndTime), ClosedAt: utcPtr(r.ClosedAt),
 		},
 		IsPublished: r.IsPublished, CreatedAt: r.CreatedAt.UTC(),
-		StudentCount: r.StudentCount, SubmittedCount: r.SubmittedCount, NotSubmittedCount: notSubmitted,
+		AllowLateSubmission: r.AllowLateSubmission, MaxLateDays: maxLateDays, GracePeriodMinutes: r.GracePeriodMinutes,
+		ZeroGradeAllowed: zeroGradeAllowedForRow(r, now),
+		CanWrite:         r.CanWrite,
+		StudentCount:     r.StudentCount, SubmittedCount: r.SubmittedCount, NotSubmittedCount: notSubmitted,
 		UnresolvedMissingCount: r.UnresolvedMissingCount,
 		AwaitingFinalization:   r.AwaitingCount, NeedsManualGrading: r.ManualCount, FinalizedCount: r.FinalizedCount,
 		StuckPendingCount: r.StuckPendingCount, JudgeErrorCount: r.JudgeErrorCount, PendingExtensionCount: r.PendingExtensionCount,
@@ -299,13 +331,13 @@ func splitTodo(rows []repository.ManagedAssignmentRow, now time.Time) todoBucket
 	return b
 }
 
-func todoBucketOf(rows []repository.ManagedAssignmentRow, limit int) dto.TodoBucket[dto.TeacherAssignmentItem] {
+func todoBucketOf(rows []repository.ManagedAssignmentRow, limit int, now time.Time) dto.TodoBucket[dto.TeacherAssignmentItem] {
 	out := dto.TodoBucket[dto.TeacherAssignmentItem]{Count: int64(len(rows)), Items: []dto.TeacherAssignmentItem{}}
 	for i, r := range rows {
 		if i >= limit {
 			break
 		}
-		out.Items = append(out.Items, toTeacherAssignmentItem(r))
+		out.Items = append(out.Items, toTeacherAssignmentItem(r, now))
 	}
 	return out
 }
@@ -382,11 +414,11 @@ func (s *AssignmentManageService) Todo(ctx context.Context, actorID uuid.UUID, s
 		GeneratedAt:          now.UTC(),
 		Scope:                scopeName(scope),
 		PendingExtensions:    dto.TodoBucket[dto.TodoExtensionItem]{Count: extTotal, Items: []dto.TodoExtensionItem{}},
-		AwaitingFinalization: todoBucketOf(b.awaiting, limit),
-		OverdueMissing:       todoBucketOf(b.overdue, limit),
-		DueSoon:              todoBucketOf(b.dueSoon, limit),
-		StuckSubmissions:     todoBucketOf(b.stuck, limit),
-		Unpublished:          todoBucketOf(b.unpublished, limit),
+		AwaitingFinalization: todoBucketOf(b.awaiting, limit, now),
+		OverdueMissing:       todoBucketOf(b.overdue, limit, now),
+		DueSoon:              todoBucketOf(b.dueSoon, limit, now),
+		StuckSubmissions:     todoBucketOf(b.stuck, limit, now),
+		Unpublished:          todoBucketOf(b.unpublished, limit, now),
 	}
 	if badge := todoBadge(extTotal, b); scope.OrgID != nil {
 		out.OrgBadgeCount = &badge
@@ -514,7 +546,7 @@ func (s *AssignmentManageService) ListAssignments(ctx context.Context, actorID u
 	}
 	out := &dto.TeacherAssignmentListDTO{Items: make([]dto.TeacherAssignmentItem, 0, len(rows)), Total: total, Page: page, PageSize: pageSize}
 	for _, r := range rows {
-		out.Items = append(out.Items, toTeacherAssignmentItem(r))
+		out.Items = append(out.Items, toTeacherAssignmentItem(r, now))
 	}
 	return out, nil
 }
