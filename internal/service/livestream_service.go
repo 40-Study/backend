@@ -163,6 +163,30 @@ var (
 	ErrLivestreamStateConflict = errors.New("buổi học không ở trạng thái phù hợp")
 )
 
+// Hai nhánh 409 của End (bọc ErrLivestreamStateConflict nên errors.Is cũ vẫn đúng); handler gắn mã riêng cho từng nhánh
+// (LivestreamConflictCode) để web chỉ coi "đã kết thúc" là thành công.
+var (
+	ErrLivestreamAlreadyEnded = fmt.Errorf("%w: buổi học đã kết thúc", ErrLivestreamStateConflict)
+	ErrLivestreamNotStarted   = fmt.Errorf("%w: buổi học chưa bắt đầu, chưa thể kết thúc", ErrLivestreamStateConflict)
+)
+
+// Mã lỗi ổn định của 409 khi kết thúc buổi học.
+const (
+	LiveCodeAlreadyEnded = "ERR_LIVE_ALREADY_ENDED"
+	LiveCodeNotStarted   = "ERR_LIVE_NOT_STARTED"
+)
+
+// LivestreamConflictCode trả mã riêng của lỗi 409 sai trạng thái (rỗng nếu không có mã riêng).
+func LivestreamConflictCode(err error) string {
+	switch {
+	case errors.Is(err, ErrLivestreamAlreadyEnded):
+		return LiveCodeAlreadyEnded
+	case errors.Is(err, ErrLivestreamNotStarted):
+		return LiveCodeNotStarted
+	}
+	return ""
+}
+
 // livestreamClockSkew: dung sai khi so scheduled_at với "bây giờ" — form web chọn giờ theo phút nên
 // một buổi "bắt đầu ngay" đã chậm vài giây khi tới server; không muốn chặn nhầm trường hợp đó.
 const livestreamClockSkew = time.Minute
@@ -783,9 +807,9 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 		return nil, err
 	}
 
-	if session.Status != model.LivestreamStatusLive {
-		// B-21: 409 (đúng người, sai trạng thái), không phải 500.
-		return nil, fmt.Errorf("%w: buổi học chưa bắt đầu hoặc đã kết thúc", ErrLivestreamStateConflict)
+	// B-21: sai trạng thái là 409 (đúng người), có mã riêng để web phân biệt "đã kết thúc" (coi như xong) với "chưa kết thúc được".
+	if err := checkEndable(session, time.Now()); err != nil {
+		return nil, err
 	}
 
 	s.stopOpenRecording(ctx, id)
@@ -800,7 +824,9 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 		}
 	}
 
-	_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+	// DB đã chốt ended (nguồn sự thật: không ai vào lại được, checkJoinable chặn). Xoá phòng lỗi thì vẫn trả phiên đã kết thúc,
+	// kèm cờ room_close_failed để client biết người trong phòng có thể chưa bị ngắt.
+	roomErr := s.closeLivekitRoom(ctx, id, session.RoomName)
 	// Cleanup Redis joined set
 	if s.redis != nil {
 		s.redis.Del(ctx, livestreamJoinedKey(id))
@@ -810,7 +836,51 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 		s.onSessionEnded(id)
 	}
 
-	return s.repo.GetByID(ctx, id)
+	ended, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if ended != nil && roomErr != nil {
+		ended.RoomCloseFailed = true
+	}
+	return ended, nil
+}
+
+// checkEndable: phiên live kết thúc được; phiên scheduled (vd "Dạy ngay" mà phòng chưa mở được) kết thúc được khi đã tới khung
+// giờ vào phòng của host (cùng điều kiện checkJoinable); phiên đã kết thúc/huỷ trả ErrLivestreamAlreadyEnded.
+func checkEndable(session *model.LivestreamSession, now time.Time) error {
+	switch session.Status {
+	case model.LivestreamStatusLive:
+		return nil
+	case model.LivestreamStatusEnded, model.LivestreamStatusCancelled:
+		return ErrLivestreamAlreadyEnded
+	case model.LivestreamStatusScheduled:
+		if checkJoinable(session, true, now) == nil {
+			return nil
+		}
+	}
+	return ErrLivestreamNotStarted
+}
+
+// LiveTopicSessionEnded: topic của gói data báo buổi học đã kết thúc, gửi cho mọi người trong phòng ngay trước khi xoá phòng.
+// Client nghe gói này (ngoài sự kiện ROOM_DELETED của LiveKit) để rời phòng và làm mới lịch.
+const LiveTopicSessionEnded = "session_ended"
+
+// closeLivekitRoom báo session_ended cho cả phòng rồi xoá phòng LiveKit (ngắt mọi người). Phòng chưa từng mở / đã xoá
+// (not_found) là xong. Lỗi khác được ghi log và trả về để người gọi đánh dấu; không hoàn tác việc chốt ended ở DB.
+func (s *LivestreamService) closeLivekitRoom(ctx context.Context, id uuid.UUID, roomName string) error {
+	if s.livekitSvc == nil {
+		return nil
+	}
+	payload, _ := json.Marshal(map[string]string{"type": LiveTopicSessionEnded, "session_id": id.String()})
+	if err := s.livekitSvc.SendData(ctx, roomName, dto.SendDataDTO{Data: string(payload), Topic: LiveTopicSessionEnded}); err != nil && !isLivekitRoomNotFound(err) {
+		log.Printf("[LIVEKIT] gửi session_ended vào phòng %s thất bại: %v", roomName, err)
+	}
+	if err := s.livekitSvc.DeleteRoom(ctx, roomName); err != nil && !isLivekitRoomNotFound(err) {
+		log.Printf("[LIVEKIT] CẢNH BÁO: phiên %s đã chốt ended nhưng xoá phòng %s thất bại, người trong phòng có thể chưa bị ngắt: %v", id, roomName, err)
+		return err
+	}
+	return nil
 }
 
 // SetRecordingStopper: hàm dừng bản ghi đang mở của phiên (LivestreamRecordingService.StopAsSystem) cho EndAsSystem.
@@ -831,7 +901,8 @@ func (s *LivestreamService) stopOpenRecording(ctx context.Context, id uuid.UUID)
 
 // EndAsSystem đóng phiên cho job nền (buổi học theo lịch hết giờ +15 phút), không có người gọi nên không xét quyền,
 // không gọi từ handler. Phiên còn scheduled (phòng chưa từng mở được, vd LiveKit lỗi suốt buổi) hoặc live đều chốt
-// ended; phiên đã kết thúc/huỷ thì không làm gì (chạy lại an toàn). Dừng ghi hình, xoá phòng LiveKit, dọn Redis.
+// ended; phiên đã kết thúc/huỷ thì không làm gì (chạy lại an toàn). Dừng ghi hình, báo session_ended và xoá phòng LiveKit
+// (nếu còn), dọn Redis.
 func (s *LivestreamService) EndAsSystem(ctx context.Context, id uuid.UUID) error {
 	session, err := s.repo.GetByID(ctx, id)
 	if err != nil {
@@ -844,11 +915,8 @@ func (s *LivestreamService) EndAsSystem(ctx context.Context, id uuid.UUID) error
 	if err := s.repo.EndSession(ctx, id); err != nil {
 		return err
 	}
-	if session.Status == model.LivestreamStatusLive {
-		if err := s.livekitSvc.DeleteRoom(ctx, session.RoomName); err != nil {
-			log.Printf("[LIVEKIT] xoá phòng %s khi đóng phiên thất bại: %v", session.RoomName, err)
-		}
-	}
+	// Phiên scheduled cũng có thể đã có phòng (mở rồi StartSession lỗi, token cũ tạo lại phòng): luôn thử xoá, not_found là xong.
+	_ = s.closeLivekitRoom(ctx, id, session.RoomName)
 	if s.redis != nil {
 		s.redis.Del(ctx, livestreamJoinedKey(id))
 	}
