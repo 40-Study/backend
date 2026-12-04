@@ -36,10 +36,14 @@ func TestStartNow_CreatesRealSessionAndOpensRoom_Postgres(t *testing.T) {
 	f, svc := newStartNowFixture(t, now)
 	ctx := context.Background()
 	// Học viên chỉ thấy lớp của khoá cohort trên lịch khi có ghi danh khoá (luật của lịch, không phải của "Dạy ngay").
-	var courseID uuid.UUID
-	f.db.Raw(`SELECT course_id FROM classes WHERE id = ?`, f.classID).Scan(&courseID)
-	f.db.Model(&model.Course{}).Where("id = ?", courseID).Update("delivery_mode", "cohort")
-	mustCreate(t, f.db, &model.Enrollment{UserID: f.student, CourseID: courseID})
+	var class model.Class
+	if err := f.db.First(&class, "id = ?", f.classID).Error; err != nil || class.CourseID == nil {
+		t.Fatalf("lớp của fixture phải gắn khoá: %v", err)
+	}
+	if err := f.db.Model(&model.Course{}).Where("id = ?", *class.CourseID).Update("delivery_mode", "cohort").Error; err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, f.db, &model.Enrollment{UserID: f.student, CourseID: *class.CourseID})
 
 	out, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{DurationMinutes: 90, Topic: "Ôn tập giữa kỳ"})
 	if err != nil {
