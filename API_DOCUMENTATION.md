@@ -1855,6 +1855,14 @@ Thay đổi đều là bổ sung, các trường cũ giữ nguyên.
 
 - `name` trong body **không còn bắt buộc và bị bỏ qua**. Tên hiển thị trong token LiveKit lấy từ hồ sơ (`full_name`,
   không có thì `user_name`). Response thêm `data.user_name` (cùng giá trị).
+- Response thêm `data.host_id` (UUID chủ phòng của phiên) và `data.is_host` (`true` khi người gọi chính là `host_id`),
+  có ở cả lần vào đầu lẫn vào lại. Client dùng để hiện ngay giao diện host, không phải chờ `GET /api/livestream/:id`.
+  Chỉ dùng cho hiển thị: mọi thao tác quản trị phiên vẫn do server kiểm quyền. Lưu ý `role: "teacher"` không đồng
+  nghĩa là host (GV lớp, instructor khoá, admin giám sát cũng là `teacher`).
+
+**`GET /api/livestream/:id`**: số liệu realtime LiveKit (`active_participants`, `num_publishers`, `participants`, ...)
+lấy song song với trần 3 giây. LiveKit chậm hoặc không tới được thì vẫn trả chi tiết phiên ngay, chỉ thiếu số liệu
+realtime (giá trị 0 / không có `participants`).
 - Lỗi (trước đây `500 { "error": "..." }`); `error` vẫn giữ chuỗi cũ:
 
 | Trường hợp | Status | `code` | `error` |
