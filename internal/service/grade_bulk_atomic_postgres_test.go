@@ -53,7 +53,7 @@ func TestBulkCreateGrades_InvalidRowWritesNothing(t *testing.T) {
 	if !errors.Is(err, ErrGradeScoreOutOfRange) {
 		t.Fatalf("lô có dòng 15/10: err=%v, muốn ErrGradeScoreOutOfRange", err)
 	}
-	if mine, err := svc.GetMyGrades(ctx, e.student.ID); err != nil || len(mine) != 0 {
+	if mine, err := svc.GetStudentGrades(ctx, e.class.ID, e.student.ID, e.coTeacher.ID); err != nil || len(mine) != 0 {
 		t.Fatalf("lô bị từ chối vẫn để lại %d dòng điểm (err=%v)", len(mine), err)
 	}
 
@@ -63,7 +63,7 @@ func TestBulkCreateGrades_InvalidRowWritesNothing(t *testing.T) {
 	if _, err := svc.BulkCreateGrades(ctx, e.class.ID, e.coTeacher.ID, dto.BulkCreateGradesDTO{Grades: []dto.CreateGradeDTO{row(7), missing}}); err == nil {
 		t.Fatal("lô có dòng thiếu score được chấp nhận")
 	}
-	if mine, _ := svc.GetMyGrades(ctx, e.student.ID); len(mine) != 0 {
+	if mine, _ := svc.GetStudentGrades(ctx, e.class.ID, e.student.ID, e.coTeacher.ID); len(mine) != 0 {
 		t.Fatalf("lô thiếu score vẫn để lại %d dòng điểm", len(mine))
 	}
 

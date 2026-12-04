@@ -239,7 +239,7 @@ func (s *ParentDashboardService) GetChildGrades(ctx context.Context, parentID, c
 		return nil, childPermissionDenied("Không có quyền xem điểm số.")
 	}
 
-	grades, err := s.gradeRepo.GetGradesByStudentID(ctx, childID)
+	grades, err := s.gradeRepo.GetFinalGradesByStudentID(ctx, childID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get grades: %w", err)
 	}

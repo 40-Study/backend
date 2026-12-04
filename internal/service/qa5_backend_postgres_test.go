@@ -157,7 +157,7 @@ func TestQA5_AssignmentList_MySubmissionLatestAndGrade(t *testing.T) {
 	af.submit(me.ID, graded, model.VerdictAccepted, 4, 4)
 	af.submit(other.ID, onlyOther, model.VerdictAccepted, 4, 4)
 	qa5Must(t, f.db.Create(&model.Grade{StudentID: me.ID, ClassID: class.ID, AssignmentID: &graded.ID, GradeType: model.GradeAssignment, Title: "g",
-		Score: decimal.NewFromFloat(9), MaxScore: decimal.NewFromInt(10), Weight: decimal.NewFromInt(1), GradedBy: teacher.ID, GradedAt: time.Now()}).Error)
+		Score: decimal.NewFromFloat(9), MaxScore: decimal.NewFromInt(10), Weight: decimal.NewFromInt(1), GradedBy: teacher.ID, GradedAt: time.Now(), IsFinal: true}).Error)
 
 	svc := &AssignmentService{submissionRepo: repository.NewSubmissionRepository(f.db)}
 	data, err := svc.toResponseDTOsWithMySubmission(ctx, me.ID, []model.Assignment{untouched, submitted, graded, onlyOther}, false)

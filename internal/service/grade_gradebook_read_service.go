@@ -126,9 +126,14 @@ func (s *GradeService) GetStudentGrades(ctx context.Context, classID, studentID,
 		return nil, err
 	}
 
-	result := make([]dto.GradeResponseDTO, len(grades))
-	for i, g := range grades {
-		result[i] = *s.mapGradeToDTO(&g)
+	// Người xem là chính học viên (kể cả /me/grades/class/:classId): chỉ điểm đã chốt. Giảng viên của lớp thấy cả điểm nháp.
+	studentView := requesterID == studentID
+	result := make([]dto.GradeResponseDTO, 0, len(grades))
+	for i := range grades {
+		if studentView && !grades[i].IsFinal {
+			continue
+		}
+		result = append(result, *s.mapGradeToDTO(&grades[i]))
 	}
 	return result, nil
 }

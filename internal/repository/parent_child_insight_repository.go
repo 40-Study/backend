@@ -19,12 +19,12 @@ type ChildGradePoint struct {
 	MaxScore decimal.Decimal
 }
 
-// ListChildGradesBetween: điểm của con chấm trong [from, to).
+// ListChildGradesBetween: điểm ĐÃ CHỐT của con chấm trong [from, to).
 func (r *ParentChildReadRepository) ListChildGradesBetween(ctx context.Context, childID uuid.UUID, from, to time.Time) ([]ChildGradePoint, error) {
 	var rows []ChildGradePoint
 	err := r.db.WithContext(ctx).Model(&model.Grade{}).
 		Select("graded_at, score, max_score").
-		Where("student_id = ? AND graded_at >= ? AND graded_at < ?", childID, from, to).
+		Where("student_id = ? AND is_final = TRUE AND graded_at >= ? AND graded_at < ?", childID, from, to).
 		Order("graded_at").
 		Scan(&rows).Error
 	return rows, err

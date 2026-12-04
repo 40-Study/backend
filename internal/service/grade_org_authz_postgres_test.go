@@ -216,8 +216,8 @@ func TestL2_ClassLane_Postgres(t *testing.T) {
 			t.Fatalf("giảng viên chấm: graded_by=%v tên=%q", g.GradedBy, g.GradedByName)
 		}
 
-		score := 9.5
-		up, err := e.svc.UpdateGrade(ctx, g.ID, e.ownerA.ID, dto.UpdateGradeDTO{Score: &score})
+		score, final := 9.5, true // chốt luôn: học viên chỉ đọc được điểm đã chốt
+		up, err := e.svc.UpdateGrade(ctx, g.ID, e.ownerA.ID, dto.UpdateGradeDTO{Score: &score, IsFinal: &final})
 		if err != nil {
 			t.Fatalf("chủ tổ chức sửa điểm: %v", err)
 		}
