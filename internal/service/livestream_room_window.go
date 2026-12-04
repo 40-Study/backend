@@ -36,6 +36,8 @@ func checkRoomWindow(session *model.LivestreamSession, now time.Time) error {
 type classSessionRoomBinder interface {
 	IsAttached(ctx context.Context, liveID uuid.UUID) (bool, error)
 	AttachOnCreate(ctx context.Context, classID uuid.UUID, classSessionID *uuid.UUID, fresh *model.LivestreamSession) (*model.LivestreamSession, bool, error)
+	// CompleteForLive chốt completed buổi học gắn với phiên live vừa kết thúc tay (cùng điều kiện như khi job đóng phòng).
+	CompleteForLive(ctx context.Context, liveID uuid.UUID) error
 }
 
 // SetClassSessionRooms nối job phòng buổi học (app.go). nil (test) = mọi phiên coi như buổi lẻ, không gắn buổi học khi tạo.

@@ -103,6 +103,13 @@ func (s *ClassStartNowService) prepareRoom(ctx context.Context, sessionID uuid.U
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", sessionID).Take(&cs).Error; err != nil {
 			return err
 		}
+		// Kết thúc phòng tay chốt buổi completed; giảng viên bấm "Dạy ngay" lại khi buổi còn trong giờ là muốn dạy tiếp, nên mở lại buổi.
+		if cs.Status == model.SessionCompleted {
+			if err := tx.Model(&model.ClassSession{}).Where("id = ?", cs.ID).Update("status", model.SessionScheduled).Error; err != nil {
+				return err
+			}
+			cs.Status = model.SessionScheduled
+		}
 		if cs.LivestreamSessionID != nil {
 			var status string
 			if err := tx.Raw(`SELECT status FROM livestream_sessions WHERE id = ? AND deleted_at IS NULL`, *cs.LivestreamSessionID).Scan(&status).Error; err != nil {
@@ -146,11 +153,12 @@ func (s *ClassStartNowService) requireOpenable(ctx context.Context, classID uuid
 	return nil
 }
 
-// runningSession: buổi của lớp đang diễn ra tại `now` (chưa huỷ/xong, đã tới giờ bắt đầu, chưa hết giờ).
+// runningSession: buổi của lớp đang diễn ra tại `now` (chưa huỷ, đã tới giờ bắt đầu, chưa hết giờ). Buổi đã chốt completed vì giảng
+// viên kết thúc phòng tay vẫn tính khi còn trong giờ: "Dạy ngay" mở lại buổi đó (prepareRoom) thay vì báo trùng giờ với chính nó.
 func (s *ClassStartNowService) runningSession(ctx context.Context, classID uuid.UUID, now time.Time) (uuid.UUID, bool, error) {
 	var ids []uuid.UUID
 	err := s.db.WithContext(ctx).Raw(`SELECT cs.id FROM class_sessions cs
-  WHERE cs.class_id = ? AND cs.deleted_at IS NULL AND cs.status IN ('scheduled','in_progress')
+  WHERE cs.class_id = ? AND cs.deleted_at IS NULL AND cs.status IN ('scheduled','in_progress','completed')
    AND `+vnClassSessionAt("start_time")+` <= ? AND `+vnClassSessionAt("end_time")+` > ?
   ORDER BY cs.date, cs.start_time, cs.id LIMIT 1`, classID, now, now).Scan(&ids).Error
 	if err != nil || len(ids) == 0 {

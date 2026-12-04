@@ -59,11 +59,17 @@ func (s *ClassSessionLiveRoomService) closeOne(ctx context.Context, classSession
 	if !wasLive {
 		return
 	}
-	if err := s.db.WithContext(ctx).Model(&model.ClassSession{}).
-		Where("id = ? AND status IN ?", classSessionID, []model.ClassSessionStatus{model.SessionScheduled, model.SessionInProgress}).
-		Update("status", model.SessionCompleted).Error; err != nil {
+	if err := s.CompleteForLive(ctx, liveID); err != nil {
 		log.Printf("[LIVE-ROOM] chốt buổi %s completed thất bại: %v", classSessionID, err)
 	}
+}
+
+// CompleteForLive chốt completed buổi học đang gắn với phiên live `liveID`: chỉ buổi còn scheduled/in_progress (buổi đã huỷ hay
+// đã xong giữ nguyên), nên gọi lại an toàn. Dùng cho job đóng phòng và cho giảng viên kết thúc buổi bằng tay.
+func (s *ClassSessionLiveRoomService) CompleteForLive(ctx context.Context, liveID uuid.UUID) error {
+	return s.db.WithContext(ctx).Model(&model.ClassSession{}).
+		Where("livestream_session_id = ? AND status IN ?", liveID, []model.ClassSessionStatus{model.SessionScheduled, model.SessionInProgress}).
+		Update("status", model.SessionCompleted).Error
 }
 
 // deferClose: true khi chưa đóng phòng ở lượt này. Trước hết tôn trọng hạn hoãn đã ghi (Redis); hết hạn thì hỏi LiveKit

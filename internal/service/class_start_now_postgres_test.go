@@ -20,6 +20,7 @@ func newStartNowFixture(t *testing.T, now time.Time) (*liveRoomFixture, *ClassSt
 	t.Helper()
 	f, rooms := newClassSessionLiveRoomFixture(t)
 	sched := NewScheduleService(repository.NewScheduleRepository(f.db), repository.NewClassRepository(f.db), repository.NewCourseRepository(f.db), nil, nil)
+	f.svc.SetClassSessionRooms(rooms) // như app.go: kết thúc phòng tay chốt buổi học gắn với phòng
 	svc := NewClassStartNowService(f.db, sched, rooms)
 	svc.now = func() time.Time { return now }
 	return f, svc
@@ -247,8 +248,8 @@ func TestStartNow_ReopensAFreshRoomAfterTheTeacherEndedIt_Postgres(t *testing.T)
 	if _, err := f.svc.End(ctx, f.teacher, false, first.LivestreamID); err != nil {
 		t.Fatalf("giảng viên kết thúc phòng: %v", err)
 	}
-	if cs := reloadClassSession(t, f, first.SessionID); cs.Status == model.SessionCompleted {
-		t.Fatalf("kết thúc phòng tay không chốt buổi: %+v", cs)
+	if cs := reloadClassSession(t, f, first.SessionID); cs.Status != model.SessionCompleted {
+		t.Fatalf("kết thúc phòng tay chốt buổi completed: %+v", cs)
 	}
 	second, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
 	if err != nil {
@@ -256,6 +257,9 @@ func TestStartNow_ReopensAFreshRoomAfterTheTeacherEndedIt_Postgres(t *testing.T)
 	}
 	if second.SessionID != first.SessionID || second.LivestreamID == first.LivestreamID || !second.AlreadyRunning || f.sessionCount() != 1 {
 		t.Fatalf("phải mở phòng mới cho đúng buổi cũ: %+v / %+v (%d buổi)", first, second, f.sessionCount())
+	}
+	if cs := reloadClassSession(t, f, first.SessionID); cs.Status != model.SessionScheduled {
+		t.Fatalf("dạy tiếp thì buổi được mở lại: %+v", cs)
 	}
 	var old, fresh model.LivestreamSession
 	f.db.First(&old, "id = ?", first.LivestreamID)
