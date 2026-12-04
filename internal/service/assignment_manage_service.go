@@ -130,6 +130,20 @@ func (s *AssignmentManageService) AuthorizeEdit(ctx context.Context, assignmentI
 	return err
 }
 
+// canWrite: người gọi có qua authorizeWrite không — gọi đúng authorizeWrite một lần, không lặp luật. Bị từ chối (403
+// ERR_FORBIDDEN / 404) hay vai chủ tổ chức vướng khoá phí sàn (403 PLATFORM_FEE_EXPIRED) -> false, không phải lỗi (dùng
+// khi người gọi đã qua quyền đọc); lỗi khác (DB...) trả nguyên.
+func (s *AssignmentManageService) canWrite(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (bool, error) {
+	_, err := s.authorizeWrite(ctx, assignmentID, actorID, isAdmin)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, errManageAssignmentDenied), errors.Is(err, errManageAssignmentNotFound), errors.Is(err, ErrPartnerFeeExpiredManage):
+		return false, nil
+	}
+	return false, err
+}
+
 // ensureOrgPathUnlocked: quyền đến từ vai tổ chức (chủ / quản trị) -> lớp của bài thuộc đối tác hết hạn phí sàn thì
 // ErrPartnerFeeExpiredManage (như classAccessAsAdmin không nâng quyền trên lớp bị khoá).
 func (s *AssignmentManageService) ensureOrgPathUnlocked(ctx context.Context, assignmentID uuid.UUID) error {

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/middleware"
+	"study.com/v1/internal/model"
 	"study.com/v1/internal/service"
 	"study.com/v1/internal/utils"
 )
@@ -169,7 +170,10 @@ func (h *AssignmentHandler) GetByID(c *fiber.Ctx) error {
 
 	// S2: include_hidden chỉ có hiệu lực với chủ assignment/admin; người khác bị hạ về false
 	// (vẫn nhận bài, chỉ không có test case ẩn) thay vì báo lỗi để không lộ sự tồn tại của test ẩn.
-	includeHidden := c.QueryBool("include_hidden", false) && h.canSeeHiddenTests(c, id)
+	// can_write: người gọi sửa được bài (cùng luật quyền sửa — AuthorizeEdit; lỗi tra cứu coi như không). Chỉ để client
+	// ẩn/hiện nút sửa; các route ghi vẫn tự kiểm quyền.
+	canWrite := h.canSeeHiddenTests(c, id)
+	includeHidden := c.QueryBool("include_hidden", false) && canWrite
 
 	assignment, err := h.svc.GetByID(c.Context(), id, includeHidden)
 	if err != nil {
@@ -184,7 +188,13 @@ func (h *AssignmentHandler) GetByID(c *fiber.Ctx) error {
 		assignment.StarterCode = service.RedactAnswerKey(assignment.StarterCode)
 	}
 
-	return c.JSON(fiber.Map{"data": assignment})
+	return c.JSON(fiber.Map{"data": assignmentDetailResponse{Assignment: assignment, CanWrite: canWrite}})
+}
+
+// assignmentDetailResponse: GET /assignments/:id = các trường của bài + can_write.
+type assignmentDetailResponse struct {
+	*model.Assignment
+	CanWrite bool `json:"can_write"`
 }
 
 func (h *AssignmentHandler) GetBySession(c *fiber.Ctx) error {
