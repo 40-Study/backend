@@ -13,9 +13,14 @@ import (
 // để chấm điểm. Quyền chấm (ensureClassGrade) đã có nhánh tổ chức từ trước nhưng hai bước đứng trước nó trong
 // màn chấm là đọc bài tập (CanView) và liệt kê bài nộp (canManageAssignment) thì không, nên chủ tổ chức chấm
 // được qua API mà không mở nổi màn chấm. CHỈ cho đọc: sửa/publish/test case vẫn theo CanManage (giảng viên).
+//
+// GD0 B0b: OrgManagesClass / ClassAudience theo orgAssignmentReadPerms; OrgClassGrant / OrgAllows cho trang quản lý bài tập
+// (ghi: orgAssignmentWritePerms), đều qua org_access.go.
 type assignmentOrgAccess interface {
 	OrgManagesClass(ctx context.Context, classID, userID uuid.UUID) (bool, error)
 	ClassAudience(ctx context.Context, classID, userID uuid.UUID, isAdmin bool) (ClassAudience, error)
+	OrgClassGrant(ctx context.Context, classID, userID uuid.UUID, perms ...string) (granted, locked bool, err error)
+	OrgAllows(ctx context.Context, orgID, userID uuid.UUID, perms ...string) (bool, error)
 }
 
 // ClassAudience: người gọi là ai đối với một lớp, để quyết định xem được bài tập nào.
@@ -48,7 +53,21 @@ func (a *classOrgAccess) OrgManagesClass(ctx context.Context, classID, userID uu
 		// Lớp không đọc được thì không có căn cứ cấp quyền: từ chối (fail-closed), không báo lỗi hạ tầng giả.
 		return false, nil
 	}
-	return orgManagesClass(ctx, a.classRepo, a.authz, userID, class)
+	return orgManagesClass(ctx, a.classRepo, a.authz, userID, class, orgAssignmentReadPerms...)
+}
+
+// OrgClassGrant: orgClassGrant trên lớp classID (lớp không đọc được / không tồn tại: không có quyền).
+func (a *classOrgAccess) OrgClassGrant(ctx context.Context, classID, userID uuid.UUID, perms ...string) (bool, bool, error) {
+	class, err := a.classRepo.GetByID(ctx, classID)
+	if err != nil {
+		return false, false, fmt.Errorf("failed to load class: %w", err)
+	}
+	return orgClassGrant(ctx, a.classRepo, a.authz, userID, class, perms...)
+}
+
+// OrgAllows: orgAllows trên tổ chức orgID.
+func (a *classOrgAccess) OrgAllows(ctx context.Context, orgID, userID uuid.UUID, perms ...string) (bool, error) {
+	return orgAllows(ctx, a.classRepo, a.authz, userID, &orgID, perms...)
 }
 
 // EnsureClassWritable (W3-BE): lớp đã lưu trữ -> ErrClassArchived; dùng chung ensureClassWritable với các service khác.
@@ -76,7 +95,7 @@ func (a *classOrgAccess) ClassAudience(ctx context.Context, classID, userID uuid
 	if teacher {
 		return ClassAudienceManager, nil
 	}
-	org, err := orgManagesClass(ctx, a.classRepo, a.authz, userID, class)
+	org, err := orgManagesClass(ctx, a.classRepo, a.authz, userID, class, orgAssignmentReadPerms...)
 	if err != nil {
 		return ClassAudienceNone, err
 	}

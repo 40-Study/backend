@@ -18,7 +18,7 @@ import (
 //
 // Phạm vi quyền (một luật duy nhất): giảng viên chỉ thấy học viên của lớp mình QUẢN LÝ — đúng tập người có quyền ghi vào
 // lớp của ensureClassManageWrite: giảng viên được phân công (teacher_classes, cả trợ giảng), người tạo lớp, giảng viên
-// chủ khoá của lớp, chủ/quản trị tổ chức sở hữu lớp (ORG_MEMBERS_MANAGE). Admin hệ thống KHÔNG được nâng quyền ở tính
+// chủ khoá của lớp, người có TRACKING_VIEW_ORG_STUDENTS hoặc ORG_STUDENTS_VIEW ở tổ chức sở hữu lớp (ghi cảnh báo / ngưỡng: ORG_STUDENT_ALERTS_MANAGE). Admin hệ thống KHÔNG được nâng quyền ở tính
 // năng này (đây là màn làm việc của giảng viên, không phải màn quản trị). Lớp của đối tác hết hạn phí sàn bị loại. Người
 // ngoài phạm vi luôn nhận 404 (không dò được id lớp/học viên/cảnh báo).
 type StudentInsightService struct {
@@ -66,7 +66,7 @@ var (
 
 // managedClassIDs: lớp người gọi quản lý (luật ở chú thích kiểu), lọc theo trạng thái lớp, bỏ lớp của đối tác hết hạn.
 func (s *StudentInsightService) managedClassIDs(ctx context.Context, actorID uuid.UUID, statuses []string) ([]uuid.UUID, error) {
-	orgs, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID)
+	orgs, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID, nil, orgInsightReadPerms...)
 	if err != nil {
 		return nil, fmt.Errorf("load managed organizations: %w", err)
 	}
@@ -93,11 +93,12 @@ func (s *StudentInsightService) managedClassIDs(ctx context.Context, actorID uui
 	return out, nil
 }
 
-// ensureManagesClass: người gọi quản lý lớp (cùng luật ghi lớp ensureClassManageWrite, không nâng quyền admin). Kiểm
+// ensureManagesClass: người gọi quản lý lớp (cùng luật ghi lớp ensureClassManageWrite, không nâng quyền admin); nhánh tổ
+// chức theo orgPerms (đọc: orgInsightReadPerms, ghi cảnh báo / ngưỡng: orgAlertWritePerms). Kiểm
 // QUYỀN trước, khoá phí sàn sau: người ngoài phạm vi luôn 404 (không dò được lớp nào đang bị khoá), người quản lý lớp
 // của đối tác hết hạn nhận 403 PLATFORM_FEE_EXPIRED như mọi thao tác quản lý lớp.
-func (s *StudentInsightService) ensureManagesClass(ctx context.Context, actorID, classID uuid.UUID) error {
-	err := ensureClassManageWrite(WithPartnerGate(ctx, nil), s.classRepo, s.courseRepo, s.authz, actorID, classID, false)
+func (s *StudentInsightService) ensureManagesClass(ctx context.Context, actorID, classID uuid.UUID, orgPerms []string) error {
+	err := ensureClassManageWriteOrg(WithPartnerGate(ctx, nil), s.classRepo, s.courseRepo, s.authz, actorID, classID, false, orgPerms)
 	switch {
 	case err == nil:
 		return ensureClassPartnerActive(ctx, classID, ErrPartnerFeeExpiredManage)
@@ -130,7 +131,7 @@ func (s *StudentInsightService) ensureTeacherCapable(ctx context.Context, actorI
 
 // ensureCanWriteClass: quản lý lớp và lớp chưa lưu trữ (lưu cấu hình ngưỡng là thao tác ghi vào lớp).
 func (s *StudentInsightService) ensureCanWriteClass(ctx context.Context, actorID, classID uuid.UUID) error {
-	if err := s.ensureManagesClass(ctx, actorID, classID); err != nil {
+	if err := s.ensureManagesClass(ctx, actorID, classID, orgAlertWritePerms); err != nil {
 		return err
 	}
 	if err := ensureClassWritable(ctx, s.classRepo, classID); err != nil {

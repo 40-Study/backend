@@ -104,7 +104,7 @@ func optionalTimeQuery(c *fiber.Ctx, key string) (*time.Time, bool, error) {
 }
 
 // scope: ?scope= rỗng / "me" = bài của chính người gọi; "org" = mọi bài của tổ chức đang chọn trong token, chỉ khi người
-// gọi là chủ tổ chức đó (kiểm lại trong DB ở service, không tin claim vai).
+// gọi có ORG_CLASSES_VIEW / ORG_CLASSES_MANAGE / ORG_ASSIGNMENTS_MANAGE ở tổ chức đó (kiểm lại trong DB ở service).
 func (h *AssignmentManageHandler) scope(c *fiber.Ctx, userID uuid.UUID) (service.ManageScope, bool, error) {
 	switch strings.TrimSpace(c.Query("scope")) {
 	case "", "me":

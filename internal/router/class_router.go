@@ -16,10 +16,10 @@ func SetupClassRoutes(
 	redis *redis.Client,
 	permChecker *middleware.PermissionChecker,
 ) {
-	// B-02: danh sách lớp của một tổ chức cho chủ/quản trị tổ chức. Cùng quyền ORG_MEMBERS_MANAGE với orgManagesClass
-	// (class_access.go) và route thành viên; active_org_id phải khớp tổ chức trên URL.
+	// B-02: danh sách lớp của một tổ chức. GD0 B0b: ORG_CLASSES_VIEW hoặc ORG_CLASSES_MANAGE (cùng tập quyền đọc lớp
+	// orgClassReadPerms ở service/org_access.go); active_org_id phải khớp tổ chức trên URL.
 	api.Get("/organizations/:organization_id/classes", middleware.AuthMiddleware(cfg, redis),
-		permChecker.RequireOrgPermission("organization_id", "ORG_MEMBERS_MANAGE"), classHandler.GetOrganizationClasses)
+		permChecker.RequireOrgAnyPermission("organization_id", "ORG_CLASSES_VIEW", "ORG_CLASSES_MANAGE"), classHandler.GetOrganizationClasses)
 
 	classes := api.Group("/classes", middleware.AuthMiddleware(cfg, redis))
 	{

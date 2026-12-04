@@ -91,13 +91,21 @@ func (s *ScheduleService) classTeachingAccess(ctx context.Context, classID, acto
 	if class == nil {
 		return sessionActorAccess{}, ErrClassNotFound
 	}
-	orgManages, err := orgManagesClass(ctx, s.classRepo, s.authz, actorID, class)
+	// GD0 B0b: quyền tổ chức trên lớp — quản lý lịch / lớp (orgScheduleWritePerms) đọc và ghi điểm danh; chỉ xem lớp
+	// (orgScheduleReadPerms) thì chỉ đọc.
+	orgWrites, err := orgManagesClass(ctx, s.classRepo, s.authz, actorID, class, orgScheduleWritePerms...)
 	if err != nil {
 		return sessionActorAccess{}, err
 	}
-	if orgManages {
-		// Chủ/quản trị tổ chức của lớp là "quản trị viên có quyền với lớp": đọc và ghi điểm danh.
+	if orgWrites {
 		return sessionActorAccess{role: sessionRoleManager, canRead: true, canWrite: true}, nil
+	}
+	orgReads, err := orgManagesClass(ctx, s.classRepo, s.authz, actorID, class, orgScheduleReadPerms...)
+	if err != nil {
+		return sessionActorAccess{}, err
+	}
+	if orgReads {
+		return sessionActorAccess{role: sessionRoleManager, canRead: true}, nil
 	}
 	// Người tạo lớp hoặc chủ khoá chưa được phân công dạy: chỉ xem.
 	manages, err := classTeacherOrInstructor(ctx, s.classRepo, s.courseRepo, actorID, class)

@@ -83,14 +83,14 @@ func (s *ClassService) ensureOwnerWritable(ctx context.Context, classID, actorUs
 	return ensureClassWritable(ctx, s.classRepo, classID)
 }
 
-// accessAsAdmin: isAdmin nâng lên cho chủ/quản trị tổ chức của lớp, chỉ để kiểm quyền truy cập lớp.
-func (s *ClassService) accessAsAdmin(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool) (bool, error) {
-	return classAccessAsAdmin(ctx, s.classRepo, s.authz, actorUserID, classID, isAdmin)
+// accessAsAdmin: isAdmin nâng lên cho người có quyền tổ chức orgPerms trên lớp, chỉ để kiểm quyền truy cập lớp.
+func (s *ClassService) accessAsAdmin(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, orgPerms []string) (bool, error) {
+	return classAccessAsAdmin(ctx, s.classRepo, s.authz, actorUserID, classID, isAdmin, orgPerms)
 }
 
 // ensureVisible / ensureOwner: ensureClassVisible / ensureClassOwner với quyền đã nâng cho chủ tổ chức của lớp.
 func (s *ClassService) ensureVisible(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool) error {
-	elevated, err := s.accessAsAdmin(ctx, classID, actorUserID, isAdmin)
+	elevated, err := s.accessAsAdmin(ctx, classID, actorUserID, isAdmin, orgClassReadPerms)
 	if err != nil {
 		return err
 	}
@@ -98,7 +98,7 @@ func (s *ClassService) ensureVisible(ctx context.Context, classID, actorUserID u
 }
 
 func (s *ClassService) ensureOwner(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool) error {
-	elevated, err := s.accessAsAdmin(ctx, classID, actorUserID, isAdmin)
+	elevated, err := s.accessAsAdmin(ctx, classID, actorUserID, isAdmin, orgClassWritePerms)
 	if err != nil {
 		return err
 	}
@@ -353,9 +353,9 @@ func (s *ClassService) GetAllClasses(ctx context.Context, actorUserID uuid.UUID,
 	}, nil
 }
 
-// managedOrgIDs: tổ chức mà actor quản trị lớp (cùng quyền orgClassManagePermission như orgManagesClass). authz nil = không ai.
+// managedOrgIDs: tổ chức mà actor XEM được lớp (orgClassReadPerms, cùng tập quyền với ensureVisible). authz nil = không ai.
 func (s *ClassService) managedOrgIDs(ctx context.Context, actorUserID uuid.UUID) ([]uuid.UUID, error) {
-	return managedOrgIDsOf(ctx, s.classRepo, s.authz, actorUserID)
+	return managedOrgIDsOf(ctx, s.classRepo, s.authz, actorUserID, nil, orgClassReadPerms...)
 }
 
 func (s *ClassService) GetOrganizationClasses(ctx context.Context, orgID uuid.UUID, page, pageSize int, keyword, classStatus string) (*dto.ClassListResponseDTO, error) {

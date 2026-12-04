@@ -179,7 +179,7 @@ func (s *AbsenceRequestService) ListForTeacher(ctx context.Context, actorID uuid
 	page, pageSize = absencePaging(page, pageSize)
 	var classIDs []uuid.UUID
 	if classID != nil {
-		elevated, err := classAccessAsAdmin(ctx, s.classRepo, s.authz, actorID, *classID, isAdmin)
+		elevated, err := classAccessAsAdmin(ctx, s.classRepo, s.authz, actorID, *classID, isAdmin, orgScheduleReadPerms)
 		if err != nil {
 			return nil, classAccessErr(err)
 		}
@@ -213,7 +213,7 @@ func (s *AbsenceRequestService) GetForTeacher(ctx context.Context, actorID uuid.
 	}
 	classID := row.Session.ClassID
 	if forReview {
-		err = ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, s.authz, actorID, classID, isAdmin)
+		err = ensureClassWriteOpenOrg(ctx, s.classRepo, s.courseRepo, s.authz, actorID, classID, isAdmin, orgScheduleWritePerms)
 	} else {
 		err = ensureClassManageOrNotFound(ctx, s.classRepo, s.courseRepo, actorID, classID, isAdmin)
 	}
@@ -238,7 +238,7 @@ func (s *AbsenceRequestService) Review(ctx context.Context, actorID uuid.UUID, i
 	if row == nil {
 		return nil, errAbsenceRequestNotFound
 	}
-	if err := ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, s.authz, actorID, row.Session.ClassID, isAdmin); err != nil {
+	if err := ensureClassWriteOpenOrg(ctx, s.classRepo, s.courseRepo, s.authz, actorID, row.Session.ClassID, isAdmin, orgScheduleWritePerms); err != nil {
 		if errors.Is(err, ErrClassNotFound) {
 			return nil, errAbsenceRequestNotFound // không thấy lớp thì cũng không thấy đơn của lớp
 		}
