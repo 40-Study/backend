@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 	"study.com/v1/internal/model"
 )
 
@@ -64,12 +65,30 @@ func (s *ClassSessionLiveRoomService) closeOne(ctx context.Context, classSession
 	}
 }
 
-// CompleteForLive chốt completed buổi học đang gắn với phiên live `liveID`: chỉ buổi còn scheduled/in_progress (buổi đã huỷ hay
-// đã xong giữ nguyên), nên gọi lại an toàn. Dùng cho job đóng phòng và cho giảng viên kết thúc buổi bằng tay.
+// CompleteForLive chốt completed buổi học đang gắn với phiên live `liveID` khi job đóng phòng ở giờ kết thúc tự nhiên: chỉ buổi còn
+// scheduled/in_progress (buổi đã huỷ hay đã xong giữ nguyên), không đổi giờ. Gọi lại an toàn.
 func (s *ClassSessionLiveRoomService) CompleteForLive(ctx context.Context, liveID uuid.UUID) error {
+	return s.completeForLive(ctx, liveID, map[string]interface{}{"status": model.SessionCompleted})
+}
+
+// CompleteEndedEarly: như CompleteForLive cho buổi mà giảng viên kết thúc phòng tay, và cắt end_time về phút hiện tại (làm tròn
+// xuống) khi lúc đó nằm trong [giờ bắt đầu, giờ kết thúc dự kiến) của buổi hôm nay. Thời khoá biểu hiện giờ thật của buổi, và buổi
+// đã xong không còn chiếm phần giờ còn lại nên "Dạy ngay" tạo được buổi mới. Kết thúc trước giờ bắt đầu (host vào sớm), sau giờ kết
+// thúc dự kiến, hoặc ở ngày khác thì giữ nguyên giờ.
+func (s *ClassSessionLiveRoomService) CompleteEndedEarly(ctx context.Context, liveID uuid.UUID) error {
+	local := s.now().In(sessionDayZone)
+	clock := local.Format("15:04")
+	return s.completeForLive(ctx, liveID, map[string]interface{}{
+		"status": model.SessionCompleted,
+		"end_time": gorm.Expr(`CASE WHEN class_sessions.date = ?::date AND ?::time >= class_sessions.start_time AND ?::time < class_sessions.end_time THEN ?::time ELSE class_sessions.end_time END`,
+			local.Format("2006-01-02"), clock, clock, clock),
+	})
+}
+
+func (s *ClassSessionLiveRoomService) completeForLive(ctx context.Context, liveID uuid.UUID, set map[string]interface{}) error {
 	return s.db.WithContext(ctx).Model(&model.ClassSession{}).
 		Where("livestream_session_id = ? AND status IN ?", liveID, []model.ClassSessionStatus{model.SessionScheduled, model.SessionInProgress}).
-		Update("status", model.SessionCompleted).Error
+		Updates(set).Error
 }
 
 // deferClose: true khi chưa đóng phòng ở lượt này. Trước hết tôn trọng hạn hoãn đã ghi (Redis); hết hạn thì hỏi LiveKit

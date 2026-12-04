@@ -780,7 +780,7 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 	// Phiên là phòng của một buổi học: kết thúc tay cũng chốt buổi completed (job đóng phòng chỉ chốt phiên còn live nên không
 	// còn thấy phiên này nữa).
 	if s.classRooms != nil {
-		if err := s.classRooms.CompleteForLive(ctx, id); err != nil {
+		if err := s.classRooms.CompleteEndedEarly(ctx, id); err != nil {
 			log.Printf("[LIVE] chốt buổi học của phiên %s completed thất bại: %v", id, err)
 		}
 	}
