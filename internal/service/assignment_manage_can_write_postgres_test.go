@@ -47,8 +47,8 @@ func TestAssignmentManageStats_CanWrite(t *testing.T) {
 	// Lớp khoá phí sàn: đường ghi của chủ tổ chức bị chặn -> can_write=false (không phải lỗi). Đường đọc qua vai tổ chức
 	// cũng theo khoá nên Stats của chủ tổ chức trả 403 PLATFORM_FEE_EXPIRED; giảng viên quản lý bài vẫn can_write=true.
 	locked := WithPartnerGate(ctx, manageLockGate{db: e.f.db, classes: map[uuid.UUID]bool{e.class.ID: true}})
-	if ok, err := e.svc.canWrite(locked, a.ID, orgOwner.ID, false); err != nil || ok {
-		t.Errorf("chủ tổ chức khi khoá: can_write=%v err=%v, muốn false nil", ok, err)
+	if e.svc.canWrite(locked, a.ID, orgOwner.ID, false) {
+		t.Error("chủ tổ chức khi khoá: can_write=true, muốn false")
 	}
 	if _, err := e.svc.Stats(locked, a.ID, orgOwner.ID, false); !errors.Is(err, ErrPartnerFeeExpiredManage) {
 		t.Errorf("Stats chủ tổ chức khi khoá: err=%v, muốn PLATFORM_FEE_EXPIRED", err)
@@ -56,8 +56,14 @@ func TestAssignmentManageStats_CanWrite(t *testing.T) {
 	if stats, err := e.svc.Stats(locked, a.ID, e.owner.ID, false); err != nil || !stats.Assignment.CanWrite {
 		t.Errorf("giảng viên khi khoá: %+v err=%v", stats, err)
 	}
-	// Không có quyền ghi lẫn đọc: canWrite trả false, không lỗi (404/403 nuốt lại).
-	if ok, err := e.svc.canWrite(ctx, a.ID, e.stranger.ID, false); err != nil || ok {
-		t.Errorf("người lạ: can_write=%v err=%v", ok, err)
+	// Không có quyền ghi lẫn đọc: canWrite trả false (404/403 nuốt lại).
+	if e.svc.canWrite(ctx, a.ID, e.stranger.ID, false) {
+		t.Error("người lạ: can_write=true")
+	}
+	// Lỗi hạ tầng (truy vấn hỏng vì context đã huỷ): ghi log, false — không làm hỏng lần đọc.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if e.svc.canWrite(cancelled, a.ID, e.owner.ID, false) {
+		t.Error("lỗi truy vấn: can_write=true, muốn false")
 	}
 }
