@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
@@ -43,6 +44,14 @@ type ClassSelectionService struct {
 	// recoverGrace: thời gian chừa sau lúc đơn hoàn tất trước khi RecoverPending chạy lại bước xếp lớp (lượt ngay sau commit có
 	// thể còn đang chạy). Test đặt 0.
 	recoverGrace time.Duration
+	// timetableCache: xoá cache GET /me/timetable của học viên vừa được xếp vào lớp (nil = không cache). Xem WithTimetableCache.
+	timetableCache *redis.Client
+}
+
+// WithTimetableCache nối Redis để học viên được xếp lớp thấy lịch lớp ngay thay vì sau khi cache thời khoá biểu hết hạn.
+func (s *ClassSelectionService) WithTimetableCache(rdb *redis.Client) *ClassSelectionService {
+	s.timetableCache = rdb
+	return s
 }
 
 func NewClassSelectionService(repo *repository.ClassSelectionRepository, classRepo repository.ClassRepositoryInterface) *ClassSelectionService {
