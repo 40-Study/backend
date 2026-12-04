@@ -16,14 +16,6 @@ import (
 	"study.com/v1/internal/repository"
 )
 
-var (
-	courseOrgAcademicPerms = []string{
-		"ORG_DASHBOARD_VIEW", "ORG_CATEGORIES_MANAGE", "COURSES_APPROVE_OWN_ORG", "ORG_COURSES_VIEW", "ORG_COURSES_MANAGE",
-		"ORG_CLASSES_VIEW", "ORG_CLASSES_MANAGE",
-	}
-	courseOrgAccountantPerms = []string{"ORG_DASHBOARD_VIEW", "ORG_FINANCE_VIEW", "ORG_PLATFORM_FEE_MANAGE", "REPORTS_VIEW_ORG"}
-)
-
 type courseOrgEnv struct {
 	*s6OrgEnv
 	owner, admin, academic, accountant, orgTeacher, authorTeacher, newTeacher, outsider, ownerB, revoked model.User
@@ -50,23 +42,43 @@ func newCourseOrgEnv(t *testing.T) *courseOrgEnv {
 	} {
 		*u = e.user(name)
 	}
-	all := data.OrgPermissionNames()
-	e.grant(e.owner, e.orgA, e.orgRole(e.orgA, "ORG_OWNER", all...))
-	e.grant(e.admin, e.orgA, e.orgRole(e.orgA, "ORG_ADMIN", all...))
-	e.grant(e.academic, e.orgA, e.orgRole(e.orgA, "ORG_ACADEMIC", courseOrgAcademicPerms...))
-	e.grant(e.accountant, e.orgA, e.orgRole(e.orgA, "ORG_ACCOUNTANT", courseOrgAccountantPerms...))
-	teacherRole := e.orgTeacherRole(e.orgA) // vai ORG_TEACHER không quyền: dùng chung cho mọi giảng viên của tổ chức A
-	e.grant(e.orgTeacher, e.orgA, teacherRole)
-	e.grant(e.authorTeacher, e.orgA, teacherRole)
-	e.grant(e.newTeacher, e.orgA, teacherRole)
-	e.grant(e.ownerB, e.orgB, e.orgRole(e.orgB, "ORG_OWNER", all...))
-	e.grant(e.revoked, e.orgA, e.orgRole(e.orgA, "ORG_OWNER", all...))
+	// Vai mặc định THẬT của tổ chức (BackfillOrgRolePermissions), không dựng tay: ma trận quyền test là ma trận chạy thật.
+	for _, name := range data.OrgPermissionNames() {
+		if _, ok := e.permIDs[name]; !ok {
+			p := model.Permission{Name: name}
+			if err := e.db.Create(&p).Error; err != nil {
+				t.Fatal(err)
+			}
+			e.permIDs[name] = p.ID
+		}
+	}
+	if _, err := repository.BackfillOrgRolePermissions(context.Background(), e.db); err != nil {
+		t.Fatal(err)
+	}
+	e.grant(e.owner, e.orgA, e.defaultRole(e.orgA, "ORG_OWNER"))
+	e.grant(e.admin, e.orgA, e.defaultRole(e.orgA, "ORG_ADMIN"))
+	e.grant(e.academic, e.orgA, e.defaultRole(e.orgA, "ORG_ACADEMIC"))
+	e.grant(e.accountant, e.orgA, e.defaultRole(e.orgA, "ORG_ACCOUNTANT"))
+	for _, u := range []model.User{e.orgTeacher, e.authorTeacher, e.newTeacher} {
+		e.grant(u, e.orgA, e.defaultRole(e.orgA, "ORG_TEACHER"))
+	}
+	e.grant(e.ownerB, e.orgB, e.defaultRole(e.orgB, "ORG_OWNER"))
+	e.grant(e.revoked, e.orgA, e.defaultRole(e.orgA, "ORG_OWNER"))
 	if err := e.db.Model(&model.UserOrganizationRole{}).Where("user_id = ?", e.revoked.ID).
 		Update("status", model.UserOrgRoleStatusInactive).Error; err != nil {
 		t.Fatal(err)
 	}
 	e.teachers = map[uuid.UUID]bool{e.authorTeacher.ID: true, e.newTeacher.ID: true, e.orgTeacher.ID: true, e.outsider.ID: true}
 	return e
+}
+
+func (e *courseOrgEnv) defaultRole(org model.Organization, name string) model.Role {
+	e.t.Helper()
+	var r model.Role
+	if err := e.db.Where("organization_id = ? AND name = ?", org.ID, name).First(&r).Error; err != nil {
+		e.t.Fatalf("vai mặc định %s: %v", name, err)
+	}
+	return r
 }
 
 func (e *courseOrgEnv) svc() *CourseService {
