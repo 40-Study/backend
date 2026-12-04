@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,11 +58,12 @@ func (s *WhiteboardService) GetSnapshot(ctx context.Context, userID, sessionID u
 	}
 	if snapshot == nil {
 		return &dto.WhiteboardSnapshotResponseDTO{
-			SessionID:  sessionID,
-			Elements:   []any{},
-			AppState:   map[string]any{},
-			Version:    0,
-			SavedAt:    time.Now().Format(time.RFC3339),
+			SessionID: sessionID,
+			Elements:  []any{},
+			AppState:  map[string]any{},
+			Files:     map[string]dto.WhiteboardFileDTO{},
+			Version:   0,
+			SavedAt:   time.Now().Format(time.RFC3339),
 		}, nil
 	}
 
@@ -75,6 +77,7 @@ func (s *WhiteboardService) GetSnapshot(ctx context.Context, userID, sessionID u
 		SessionID: snapshot.SessionID,
 		Elements:  data["elements"],
 		AppState:  data["app_state"],
+		Files:     sanitizeWhiteboardFiles(data["files"]),
 		Version:   snapshot.Version,
 		SavedAt:   snapshot.SavedAt.Format(time.RFC3339),
 	}, nil
@@ -112,6 +115,7 @@ func (s *WhiteboardService) SaveSnapshot(ctx context.Context, userID uuid.UUID, 
 	data := map[string]any{
 		"elements":  req.Elements,
 		"app_state": req.AppState,
+		"files":     sanitizeWhiteboardFiles(req.Files),
 	}
 	jsonData, err := json.Marshal(data)
 	if err != nil {
@@ -127,6 +131,44 @@ func (s *WhiteboardService) SaveSnapshot(ctx context.Context, userID uuid.UUID, 
 	}
 
 	return s.repo.SaveSnapshot(ctx, snapshot)
+}
+
+// maxWhiteboardFiles: trần số ảnh lưu trong một snapshot — chặn client gửi map khổng lồ phình cột jsonb.
+const maxWhiteboardFiles = 200
+
+// sanitizeWhiteboardFiles giữ lại các ảnh hợp lệ của bảng vẽ (map fileId -> file). Chỉ nhận dataURL
+// là URL http(s) (ảnh đã tải lên qua POST /api/upload) và mimeType "image/...": dataURL base64 bị bỏ để
+// snapshot không phình to, các scheme khác (javascript:, blob:...) bị bỏ vì client khác sẽ tải theo.
+// Mục sai kiểu bị bỏ qua thay vì làm hỏng cả lần lưu nét vẽ. Luôn trả map khác nil.
+func sanitizeWhiteboardFiles(raw any) map[string]dto.WhiteboardFileDTO {
+	out := map[string]dto.WhiteboardFileDTO{}
+	entries, ok := raw.(map[string]any)
+	if !ok {
+		return out
+	}
+	for key, value := range entries {
+		if len(out) >= maxWhiteboardFiles {
+			break
+		}
+		b, err := json.Marshal(value)
+		if err != nil {
+			continue
+		}
+		var f dto.WhiteboardFileDTO
+		if err := json.Unmarshal(b, &f); err != nil {
+			continue
+		}
+		if f.ID == "" {
+			f.ID = key
+		}
+		lowerURL := strings.ToLower(f.DataURL)
+		if f.ID != key || len(f.DataURL) > 2048 || !strings.HasPrefix(strings.ToLower(f.MimeType), "image/") ||
+			!(strings.HasPrefix(lowerURL, "https://") || strings.HasPrefix(lowerURL, "http://")) {
+			continue
+		}
+		out[key] = f
+	}
+	return out
 }
 
 func (s *WhiteboardService) BroadcastEvent(ctx context.Context, userID, sessionID uuid.UUID, event dto.WhiteboardEventDTO, livekitSvc LivekitServiceInterface) error {
