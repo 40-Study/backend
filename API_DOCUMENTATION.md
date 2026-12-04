@@ -211,7 +211,7 @@ Mỗi tổ chức có 6 vai mặc định: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEM
   (`SYSTEM_SETTINGS_MANAGE`). Chủ tổ chức và `ORG_ADMIN` nhận `403`.
 - **Gán/gỡ vai `ORG_OWNER` qua API thành viên** (`POST /api/users/:user_id/org-roles`, `DELETE
   /api/users/:user_id/org-roles/:org_role_id`): **đổi hành vi**, người không phải quản trị hệ thống (kể cả chủ tổ chức,
-  `ORG_ADMIN`) nhận `403 {"code": "USE_OWNERSHIP_TRANSFER"}` (chuyển quyền sở hữu là luồng riêng, sắp có). Gỡ bản gán
+  `ORG_ADMIN`) nhận `403 {"code": "USE_OWNERSHIP_TRANSFER"}` (chuyển quyền sở hữu là luồng riêng, xem §3c). Gỡ bản gán
   `ORG_OWNER` đang hiệu lực **cuối cùng** của một tổ chức còn hoạt động trả `409 {"code": "LAST_ORG_OWNER"}`, kể cả quản trị
   hệ thống (xoá tổ chức không bị ảnh hưởng).
 - **`DELETE /api/auth/me`** (xoá tài khoản): **đổi hành vi**, người là chủ tổ chức duy nhất của một tổ chức còn hoạt động
@@ -309,7 +309,12 @@ vẫn bị khoá toàn bộ như trước. Middleware `PlatformFeeLock` (theo t�
 | POST | `/api/organizations` | CreateOrganization | Tạo organization |
 | GET | `/api/organizations` | GetAllOrganizations | Lấy tất cả organizations |
 | GET | `/api/organizations/:id` | GetOrganization | Lấy organization theo ID |
-| PUT | `/api/organizations/:id` | UpdateOrganization | Cập nhật organization |
+| PUT | `/api/organizations/:id` | UpdateOrganization | Cập nhật hồ sơ tổ chức (`ORG_PROFILE_MANAGE`, xem §3b) |
+| GET | `/api/organizations/:id/profile` | GetOrganizationProfile | Hồ sơ tổ chức cho màn cài đặt (`ORG_PROFILE_MANAGE`, §3b) |
+| GET | `/api/organizations/:id/ownership-transfer` | OrgOwnershipTransferHandler.Get | Yêu cầu chuyển quyền sở hữu đang chờ (§3c) |
+| POST | `/api/organizations/:id/ownership-transfer` | OrgOwnershipTransferHandler.Request | Chủ tổ chức tạo yêu cầu chuyển quyền (§3c) |
+| DELETE | `/api/organizations/:id/ownership-transfer` | OrgOwnershipTransferHandler.Cancel | Chủ tổ chức huỷ yêu cầu (§3c) |
+| POST | `/api/organizations/:id/ownership-transfer/accept` | OrgOwnershipTransferHandler.Accept | Người nhận xác nhận bằng OTP (§3c) |
 | DELETE | `/api/organizations/:id` | DeleteOrganization | Xóa organization |
 | GET | `/api/organizations/:organization_id/members` | GetOrganizationMembers | Lấy members |
 | GET | `/api/organizations/:organization_id/roles/:role_id/users` | GetUsersWithOrgRole | Lấy users với role |
@@ -342,15 +347,134 @@ vẫn bị khoá toàn bộ như trước. Middleware `PlatformFeeLock` (theo t�
   Query và response giống `GET /api/admin/audit-logs` (`page`, `page_size` ≤ 100, `actor_id`, `action`, `target_type`,
   `target_id`, `from`, `to`; `{data: {items, total, page, page_size}}`), nhưng **luôn** chỉ trả dòng của tổ chức trên URL: không
   có tham số nào ghi đè tổ chức (gửi `organization_id` trong query bị bỏ qua). `action` phải thuộc danh sách của `/actions`,
-  khác: `400 INVALID_FILTER`.
+  khác: `400 INVALID_FILTER`. Bị chặn quyền (cổng `RequireOrgPermission`, dùng chung cho mọi route `ORG_*` theo URL):
+  `403 {"code": "ERR_FORBIDDEN", "message": "Bạn không có quyền thực hiện thao tác này.", "error": "...", "success": false}`,
+  với `error` = `"forbidden: missing permission ORG_AUDIT_VIEW"` (không có quyền trong tổ chức trên URL) hoặc `"forbidden:
+  active organization does not match"` (có quyền nhưng token đang chọn tổ chức khác: đổi tổ chức rồi gọi lại). Web rẽ nhánh
+  theo `code`/status, không theo `error`. `:organization_id` không phải UUID ở bước này: `400 {"message": "invalid
+  organization_id"}` (code mặc định của 400). Thiếu/sai token: `401`.
   **Che người ngoài tổ chức** (người chưa từng có bản gán vai trò trong tổ chức, mọi trạng thái, và chưa từng là đối tượng của dòng
   `user.org_role_assign` của tổ chức): người thực hiện ngoài tổ chức
-  (vd quản trị hệ thống) hiện `actor: {id, name: "Quản trị hệ thống", email: ""}` và `ip: null`; đối tượng là người dùng ngoài
-  tổ chức thì `metadata.target_user_name` (và `metadata.target_name` khi `target_type = "user"`) bị bỏ. Nhật ký admin không che.
+  (vd quản trị hệ thống) hiện `actor: {id: null, name: "Quản trị hệ thống", email: ""}`, `ip: null` và `actor_masked: true`;
+  đối tượng là người dùng ngoài tổ chức thì `metadata.target_user_name`, `metadata.target_user_id` (và `metadata.target_name`,
+  `target_id` khi `target_type = "user"`) bị bỏ/null, kèm `target_masked: true`. Hai khoá `actor_masked`/`target_masked` chỉ
+  xuất hiện khi `true` (dòng không bị che không có khoá). **Đổi hành vi (GD0 B0d)**: trước đây `actor.id` của người ngoài
+  vẫn hiện và không có cờ. Lọc `actor_id` bằng id của người ngoài tổ chức trả danh sách rỗng (`total: 0`), không phải lỗi,
+  để không dò được id quản trị hệ thống; tương tự lọc `target_id` khi `target_type = user`, hoặc `target_type` bỏ trống mà
+  `target_id` là id một tài khoản ngoài tổ chức (id vai trò/tổ chức... lọc bình thường). Nhật ký admin không che, không có hai
+  cờ.
 - **`GET /api/organizations/:organization_id/audit-logs/actions`**: cùng quyền, trả các mã ở bảng trên (`organization.update`,
   `org_role.create`, `org_role.update`, `org_role.delete`, `org_role.restore`, `org_role.permissions_change`,
-  `user.org_role_assign`, `user.org_role_revoke`). Các PR sau thêm mã khi bắt đầu ghi kèm tổ chức.
+  `user.org_role_assign`, `user.org_role_revoke`, và từ GD0 B0d `organization.ownership_transfer_request`,
+  `organization.ownership_transfer_accept`, `organization.ownership_transfer_cancel`, `organization.ownership_transfer_decline`).
+  Các PR sau thêm mã khi bắt đầu ghi
+  kèm tổ chức.
 - **`GET /api/admin/audit-logs`** (+ `/actions`): không đổi, vẫn trả mọi dòng (có hoặc không có tổ chức).
+
+#### 3b. Hồ sơ tổ chức (GD0 B0d, 04/12/2026)
+
+- **`GET /api/organizations/:id/profile`** (mới): quản trị hệ thống, hoặc org role có `ORG_PROFILE_MANAGE` (mặc định
+  `ORG_OWNER`, `ORG_ADMIN`) trong đúng tổ chức và đang chọn tổ chức đó; khác `403` (vd `ORG_ACADEMIC`). Trả
+  `{data: {id, name, description?, status, timezone?, created_at, updated_at}}`. Tổ chức không tồn tại: `404 ERR_NOT_FOUND`.
+- **`PUT /api/organizations/:id`**: thêm trường `timezone` (tên múi giờ IANA, vd `Asia/Ho_Chi_Minh`; tên không có hoặc dài
+  quá 50 ký tự: `400 ERR_VALIDATION`; server nhúng CSDL múi giờ nên không phụ thuộc máy chủ). Lỗi validate của POST/PUT tổ chức
+  nay có `code: "ERR_VALIDATION"` ngay từ handler.
+  Chỉ sửa được `name`, `description`, `timezone`; `status` và mọi trường khác gửi kèm **bị bỏ qua** (kể cả quản trị hệ thống),
+  không có trường phí sàn nào sửa qua route này. Nhật ký `organization.update` (gắn tổ chức) thêm `metadata.fields` = danh sách
+  trường đã gửi (không ghi giá trị).
+- Response tổ chức (`POST`/`PUT`/`GET /api/organizations...`) có thêm `timezone` (bỏ khi null).
+
+#### 3c. Chuyển quyền sở hữu tổ chức (GD0 B0d, 04/12/2026)
+
+Chủ tổ chức chuyển quyền cho một thành viên; người nhận xác nhận bằng OTP gửi tới email của **người nhận**. Phân quyền theo
+**tên vai** `ORG_OWNER` (bản gán active, tài khoản hoạt động), không theo quyền: `ORG_ADMIN` và quản trị hệ thống (không là
+chủ) nhận `403 ORG_OWNER_ONLY`. Route chỉ cần đăng nhập; không phụ thuộc tổ chức đang chọn trong token. Mỗi tổ chức có tối đa
+một yêu cầu đang chờ (Redis, hết hạn sau **15 phút**); tạo yêu cầu mới **ghi đè** yêu cầu cũ (mã cũ hết hiệu lực, đặt lại số
+lần sai).
+
+- **`POST /api/organizations/:id/ownership-transfer`** `{target_user_id: uuid, keep_as: "ORG_ADMIN" | "none", password?:
+  string, initiator_otp?: "6 chữ số"}` → `201 {message, data: Transfer}`. `keep_as`: sau khi chuyển, người chuyển giữ vai
+  `ORG_ADMIN` hay không giữ vai quản trị nào. Các vai khác của hai người (vd `ORG_TEACHER`) giữ nguyên.
+  **Xác nhận người chuyển** (review bảo mật, 05/12), theo `has_password` của `GET /api/auth/me`:
+  - `has_password = true`: gửi `password` (mật khẩu của **người chuyển**); `initiator_otp` bị bỏ qua.
+  - `has_password = false` (chỉ đăng nhập Google/Facebook), giống xoá tài khoản bằng OTP:
+    1. Gửi body **không** có `initiator_otp` → nếu qua mọi kiểm tra (chủ, tổ chức, phí sàn, người nhận, vai mặc định), máy
+       chủ gửi mã 6 số tới **email người chuyển** và trả `202 {code: "INITIATOR_OTP_SENT", message}` (không có `data`, CHƯA
+       tạo yêu cầu, người nhận chưa nhận gì). Gửi lại bước 1 thì mã mới thay mã cũ.
+    2. Gửi lại **cùng** `target_user_id`, `keep_as` kèm `initiator_otp` → `201` như trên. Mã hiệu lực 15 phút, dùng một lần,
+       tối đa 5 lượt nhập mỗi mã (lượt thứ 5 sai thì huỷ mã), gắn với đúng người nhận + `keep_as` của bước 1 (đổi thì
+       `ERR_OTP_EXPIRED`, quay lại bước 1). Máy chủ chỉ lưu hash của mã, không ghi log/nhật ký mã. Lượt 202 có dòng nhật ký
+       `..._request` (status 202, `metadata.result = "initiator_otp_sent"`).
+  Thứ tự kiểm: người gọi là chủ → mật khẩu / mã người chuyển → tổ chức/phí sàn → người nhận → vai mặc định, nên người không
+  phải chủ luôn nhận `403` (kể cả khi tổ chức không tồn tại). `:id` được chuẩn hoá (mọi cách viết uuid hợp lệ là cùng một tổ
+  chức); `:id` sai định dạng hoặc toàn số 0: `400 INVALID_ORGANIZATION_ID` trước khi tính giới hạn.
+  **Giới hạn** (tính mọi request kể cả lỗi: sai mật khẩu, sai mã người chuyển, lượt 202 lấy mã): tối đa **3** request / 15
+  phút cho mỗi (người gọi, tổ chức) **và** tối đa **5** request / 15 phút cho mỗi người gọi cộng dồn mọi tổ chức; vượt một
+  trong hai: `429 {code: "ERR_RATE_LIMITED", message, retry_after}` (giây, kèm header `Retry-After`). Redis lỗi ở bộ đếm
+  giới hạn: `503 {code: "ERR_SERVICE_UNAVAILABLE"}`. Khi tạo yêu cầu thành công,
+  người chuyển và mọi chủ tổ chức khác nhận **email báo** (không có mã); người nhận nhận email mã, kèm link
+  `<FRONTEND_URL>/ownership-transfer/accept?org=<orgID>` (web cần có route này; `FRONTEND_URL` rỗng thì email không có link).
+  Kết quả / lỗi:
+  | Status | code | Khi |
+  |--------|------|-----|
+  | 202 | `INITIATOR_OTP_SENT` | `has_password = false`, chưa gửi `initiator_otp`: đã gửi mã tới email người chuyển (bước 1) |
+  | 400 | `INVALID_ORGANIZATION_ID` | `:id` sai định dạng |
+  | 400 | `ERR_VALIDATION` | thiếu/sai `target_user_id`, `keep_as`; `initiator_otp` không phải 6 chữ số |
+  | 400 | `ERR_PASSWORD_REQUIRED` | tài khoản có mật khẩu mà không gửi `password` |
+  | 400 | `ERR_INVALID_PASSWORD` | sai mật khẩu (cùng mã với xoá tài khoản; message tiếng Việt) |
+  | 400 | `ERR_INVALID_OTP` | sai `initiator_otp` (còn lượt) |
+  | 400 | `ERR_OTP_EXPIRED` | `initiator_otp` hết hạn, chưa lấy, đã dùng, hoặc khác người nhận/`keep_as` của bước 1 |
+  | 429 | `ERR_OTP_TOO_MANY_ATTEMPTS` | sai `initiator_otp` lượt thứ 5 (mã bị huỷ, quay lại bước 1) |
+  | 409 | `ORG_DEFAULT_ROLE_MISSING` | tổ chức thiếu vai `ORG_OWNER` (hoặc `ORG_ADMIN` khi `keep_as = ORG_ADMIN`) |
+  | 429 | `ERR_RATE_LIMITED` | quá 3 lần / 15 phút cho tổ chức này, hoặc 5 lần / 15 phút của người gọi trên mọi tổ chức |
+  | 503 | `ERR_SERVICE_UNAVAILABLE` | Redis lỗi ở bộ đếm giới hạn |
+  | 400 | `TRANSFER_TARGET_SELF` | chuyển cho chính mình |
+  | 400 | `TRANSFER_TARGET_NOT_MEMBER` | người nhận không tồn tại, bị khoá/xoá, hoặc không có vai active trong tổ chức |
+  | 400 | `TRANSFER_TARGET_UNVERIFIED` | người nhận chưa xác minh email |
+  | 403 | `ORG_OWNER_ONLY` | người gọi không phải chủ tổ chức |
+  | 403 | `PLATFORM_FEE_EXPIRED` | tổ chức đang hết hạn phí sàn (cùng mã với khoá phí sàn) |
+  | 404 | `ORG_NOT_FOUND` | tổ chức đã xoá mềm mà người gọi vẫn còn bản gán chủ (hiếm) |
+  | 409 | `ORG_NOT_ACTIVE` | tổ chức có `status` khác `active` |
+  | 409 | `TRANSFER_TARGET_ALREADY_OWNER` | người nhận đã là chủ |
+  | 503 | `ERR_OTP_UNAVAILABLE` | Redis lỗi (đọc/ghi yêu cầu hoặc mã người chuyển) |
+  | 500 | `ERR_INTERNAL` | lỗi khác của máy chủ (vd CSDL) |
+- **`GET /api/organizations/:id/ownership-transfer`** → `200 {data: Transfer}` cho chủ tổ chức hoặc chính người nhận; người
+  khác hoặc không có yêu cầu: `404 TRANSFER_NOT_FOUND`.
+- **`DELETE /api/organizations/:id/ownership-transfer`** → `200 {message, declined: bool}`. Chủ tổ chức (bất kỳ chủ đang hiệu
+  lực nào) huỷ yêu cầu (`declined: false`, nhật ký `..._cancel`), hoặc **người nhận từ chối** (`declined: true`, nhật ký
+  `organization.ownership_transfer_decline`). Người khác: `403 ORG_OWNER_ONLY`; chủ mà không có yêu cầu: `404
+  TRANSFER_NOT_FOUND`. Chỉ xoá đúng yêu cầu đã đọc (yêu cầu mới ghi đè giữa chừng không bị xoá).
+- **`POST /api/organizations/:id/ownership-transfer/accept`** `{otp: "6 chữ số"}` → `200 {message, data: Transfer}`. Chỉ người
+  nhận; người khác nhận `404 TRANSFER_NOT_FOUND` (không tốn lượt thử). Mỗi lượt nhập mã (đúng hay sai) tốn một lượt, tối đa
+  **5** lượt mỗi yêu cầu; lượt thứ 5 sai thì yêu cầu bị huỷ. Mã dùng một lần: nhiều request đồng thời cùng mã chỉ một request
+  thành công. Mã sai/hết lượt có dòng nhật ký `..._accept` với status 400/429 và `metadata.result` = `invalid_otp` |
+  `too_many_attempts` (không ghi mã). Thành công: người nhận thành `ORG_OWNER`, mọi bản gán `ORG_OWNER` của người chuyển bị thu hồi, `keep_as =
+  ORG_ADMIN` thì người chuyển được gán (hoặc bật lại) `ORG_ADMIN`; tổ chức luôn còn ít nhất một chủ. Access token cũ của **cả
+  hai** người trả `401 ROLE_CHANGED`; web làm mới token (refresh vẫn được chấp nhận, như sau khi duyệt giáo viên). Refresh của
+  chủ cũ đang ở `active_role = ORG_OWNER` của tổ chức này trả `role_changed: true` và `active_role` mới: `ORG_ADMIN` (giữ
+  `active_org`) khi `keep_as = ORG_ADMIN` (bản gán active, tổ chức còn hoạt động), ngược lại vai vào cửa (system role ưu
+  tiên cao nhất, token không còn `active_org`);
+  không còn vai nào thì refresh lỗi như cũ (phải đăng nhập lại). Người
+  chuyển và mọi chủ khác (trừ người nhận) nhận email báo đã chuyển. Xoá/khoá tài khoản của người chuyển hoặc người nhận chạy
+  cùng lúc được xếp hàng (khoá dòng tài khoản): không bao giờ để tổ chức chỉ còn chủ là tài khoản đã khoá. Lỗi:
+  | Status | code | Khi |
+  |--------|------|-----|
+  | 400 | `ERR_VALIDATION` | `otp` không phải 6 chữ số |
+  | 400 | `ERR_INVALID_OTP` | sai mã (còn lượt) |
+  | 429 | `ERR_OTP_TOO_MANY_ATTEMPTS` | hết 5 lượt; yêu cầu bị huỷ, chủ phải tạo lại |
+  | 404 | `TRANSFER_NOT_FOUND` | không có yêu cầu/hết hạn/đã dùng/đã huỷ/bị ghi đè, hoặc email người nhận đã đổi |
+  | 403 | `PLATFORM_FEE_EXPIRED` | tổ chức hết hạn phí sàn (không tốn lượt thử) |
+  | 409 | `ORG_NOT_ACTIVE` / 404 `ORG_NOT_FOUND` | tổ chức không còn hoạt động |
+  | 409 | `TRANSFER_STALE` | lúc xác nhận: người chuyển không còn là chủ, hoặc người nhận không còn hợp lệ (mã đã bị dùng) |
+  | 503 | `ERR_OTP_UNAVAILABLE` | Redis lỗi |
+- `Transfer` = `{organization_id, from: {id, user_name, full_name?}, to: {id, user_name, full_name?}, keep_as, expires_at}`.
+  Không bao giờ chứa OTP hay email.
+- Khoá phí sàn ở cấp app (`PLATFORM_FEE_EXPIRED`) vẫn áp như mọi route ghi khi vai đang chọn làm việc cho tổ chức hết hạn.
+- Nhật ký (gắn tổ chức, hiện trong §3a): `organization.ownership_transfer_request` (người chuyển), `..._cancel` (chủ huỷ),
+  `..._decline` (người nhận từ chối), `..._accept` (người nhận; cả lần nhập mã sai), `metadata`: `from_user_id`,
+  `target_user_id`, `target_user_name`, `keep_as` (lần sai: `result`, `target_user_id`). Không ghi OTP hay mật khẩu.
+- **Xoá tài khoản** (`DELETE /api/auth/me`) khi là chủ duy nhất của một tổ chức còn hoạt động vẫn `409 LAST_ORG_OWNER` (GD0
+  B0a); chuyển quyền trước rồi xoá. **Xoá tổ chức** (kể cả `hard_delete=true`) vẫn chỉ quản trị hệ thống.
 
 ---
 

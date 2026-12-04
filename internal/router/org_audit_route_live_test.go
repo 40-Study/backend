@@ -299,14 +299,17 @@ func TestOrgAuditRoute_GhiVaDocTheoToChuc(t *testing.T) {
 	type maskedItem struct {
 		Action string `json:"action"`
 		Actor  *struct {
-			ID    uuid.UUID `json:"id"`
-			Name  string    `json:"name"`
-			Email string    `json:"email"`
+			ID    *uuid.UUID `json:"id"`
+			Name  string     `json:"name"`
+			Email string     `json:"email"`
 		} `json:"actor"`
-		TargetID *string        `json:"target_id"`
-		IP       *string        `json:"ip"`
-		Metadata map[string]any `json:"metadata"`
+		TargetID     *string        `json:"target_id"`
+		IP           *string        `json:"ip"`
+		Metadata     map[string]any `json:"metadata"`
+		ActorMasked  *bool          `json:"actor_masked"`
+		TargetMasked *bool          `json:"target_masked"`
 	}
+	isID := func(p *uuid.UUID, id uuid.UUID) bool { return p != nil && *p == id }
 	readItems := func(tok, path string) []maskedItem {
 		t.Helper()
 		status, raw := e.do(tok, "GET", path, "")
@@ -323,17 +326,23 @@ func TestOrgAuditRoute_GhiVaDocTheoToChuc(t *testing.T) {
 	}
 	sawAdmin, sawOutsider, sawMember := false, false, false
 	for _, it := range readItems(ownerATok, pathA+"?page_size=100") {
-		if it.Actor != nil && it.Actor.ID == admin.ID {
+		if it.Action == model.AuditActionOrganizationUpdate && it.ActorMasked != nil && *it.ActorMasked {
 			sawAdmin = true
-			if it.Actor.Name != "Quản trị hệ thống" || it.Actor.Email != "" || it.IP != nil {
-				t.Errorf("admin (ngoài tổ chức) trong nhật ký tổ chức phải bị che: %+v ip=%v", *it.Actor, it.IP)
+			if it.Actor == nil || it.Actor.ID != nil || it.Actor.Name != "Quản trị hệ thống" || it.Actor.Email != "" || it.IP != nil {
+				t.Errorf("admin (ngoài tổ chức) trong nhật ký tổ chức phải bị che, kể cả id: %+v ip=%v", it.Actor, it.IP)
 			}
 		}
-		if it.Actor != nil && it.Actor.ID == ownerA.ID && it.Actor.Email != ownerA.Email {
-			t.Errorf("chủ A là thành viên, email phải hiện: %+v", *it.Actor)
+		if it.Actor != nil && isID(it.Actor.ID, admin.ID) {
+			t.Errorf("id của quản trị hệ thống lộ trong nhật ký tổ chức: %+v", *it.Actor)
 		}
-		if it.TargetID != nil && *it.TargetID == outsider.ID.String() {
+		if it.Actor != nil && isID(it.Actor.ID, ownerA.ID) && (it.Actor.Email != ownerA.Email || it.ActorMasked != nil) {
+			t.Errorf("chủ A là thành viên, email phải hiện, không gắn cờ che: %+v", *it.Actor)
+		}
+		if it.Action == model.AuditActionUserOrgRoleRevoke && it.TargetMasked != nil && *it.TargetMasked {
 			sawOutsider = true
+			if it.TargetID != nil || it.Metadata["target_user_id"] != nil {
+				t.Errorf("id người ngoài tổ chức lộ: target_id=%v meta=%v", it.TargetID, it.Metadata)
+			}
 			if _, ok := it.Metadata["target_user_name"]; ok {
 				t.Errorf("tên người ngoài tổ chức lộ: %v", it.Metadata)
 			}
@@ -352,13 +361,27 @@ func TestOrgAuditRoute_GhiVaDocTheoToChuc(t *testing.T) {
 		t.Fatalf("thiếu dòng kiểm che: admin=%v outsider=%v member=%v", sawAdmin, sawOutsider, sawMember)
 	}
 	// Nhật ký admin không che.
+	// Lọc actor_id của người ngoài (admin) trên nhật ký tổ chức: rỗng, không dò được id.
+	if items := readItems(ownerATok, pathA+"?actor_id="+admin.ID.String()); len(items) != 0 {
+		t.Errorf("lọc actor_id=admin trên nhật ký tổ chức trả %d dòng, muốn 0", len(items))
+	}
+	sawAdminInAdminList := false
 	for _, it := range readItems(sysTok, "/api/admin/audit-logs?page_size=100") {
-		if it.Actor != nil && it.Actor.ID == admin.ID && it.Actor.Email != admin.Email {
+		if it.ActorMasked != nil || it.TargetMasked != nil {
+			t.Errorf("GET /admin/audit-logs không được gắn cờ che: %+v", it)
+		}
+		if it.Actor != nil && isID(it.Actor.ID, admin.ID) {
+			sawAdminInAdminList = true
+		}
+		if it.Actor != nil && isID(it.Actor.ID, admin.ID) && it.Actor.Email != admin.Email {
 			t.Errorf("GET /admin/audit-logs không được che: %+v", *it.Actor)
 		}
 		if it.TargetID != nil && *it.TargetID == outsider.ID.String() && it.Metadata["target_user_name"] != "Người ngoài" {
 			t.Errorf("GET /admin/audit-logs không được bỏ tên: %v", it.Metadata)
 		}
+	}
+	if !sawAdminInAdminList {
+		t.Error("GET /admin/audit-logs phải giữ id của quản trị hệ thống")
 	}
 
 	// --- /actions ---

@@ -36,6 +36,8 @@ func SetupOrganizationRoutes(
 		// hình đăng ký/đăng nhập nào cần danh sách này trước khi có token, nên gate `auth` an toàn.
 		organizations.Get("/", authMiddleware, organizationHandler.GetAllOrganizations)
 		organizations.Get("/:id", authMiddleware, organizationHandler.GetOrganization)
+		// Hồ sơ tổ chức cho màn cài đặt (GD0 B0d): cùng điều kiện với PUT /:id.
+		organizations.Get("/:id/profile", authMiddleware, permChecker.RequireOrgPermission("id", "ORG_PROFILE_MANAGE"), organizationHandler.GetOrganizationProfile)
 		// Sửa hồ sơ tổ chức (GD0): quản trị hệ thống, hoặc org role có ORG_PROFILE_MANAGE trong ĐÚNG tổ chức đó và đang chọn
 		// tổ chức đó (RequireOrgPermission). Trước đây dùng ORG_ROLES_MANAGE.
 		// Nhật ký gắn organization_id = :id (đã được RequireOrgPermission phân quyền), hiện trong nhật ký của tổ chức (B0c).

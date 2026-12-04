@@ -45,6 +45,14 @@ func TestRegisterAssignmentManageRoutes_WiresEditAuthorizer(t *testing.T) {
 	mk(&org)
 	role := model.Role{Name: "ORG_OWNER", OrganizationID: &org.ID, Status: model.RoleStatusActive, Description: sql.NullString{String: "chủ", Valid: true}}
 	mk(&role)
+	// Từ GD0 B0b quyền sửa bài của tổ chức theo ORG_ASSIGNMENTS_MANAGE (không theo tên vai): cấp cho vai chủ như backfill.
+	for _, name := range []string{"ORG_ASSIGNMENTS_MANAGE", "ORG_CLASSES_VIEW"} {
+		var perm model.Permission
+		if err := db.Where(model.Permission{Name: name}).Attrs(model.Permission{Status: "active"}).FirstOrCreate(&perm).Error; err != nil {
+			t.Fatal(err)
+		}
+		mk(&model.RolePermission{RoleID: role.ID, PermissionID: perm.ID})
+	}
 	mk(&model.UserOrganizationRole{UserID: owner.ID, RoleID: role.ID, OrganizationID: org.ID, Status: model.UserOrgRoleStatusActive})
 	class := model.Class{Name: "Lớp wire edit", Status: "active", OrganizationID: &org.ID}
 	mk(&class)

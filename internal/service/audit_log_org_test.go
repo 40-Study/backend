@@ -94,7 +94,9 @@ type orgMaskFakeRepo struct {
 	auditFakeRepo
 	rows    []repository.AuditLogRow
 	members []uuid.UUID
-	asked   []uuid.UUID
+	// userNames: TargetName("user", id) cho id có trong bảng users.
+	userNames map[uuid.UUID]string
+	asked     []uuid.UUID
 }
 
 func (f *orgMaskFakeRepo) List(_ context.Context, flt repository.AuditLogFilter) ([]repository.AuditLogRow, int64, error) {
@@ -133,8 +135,18 @@ func TestAuditService_ListForOrganization_AnThongTinNguoiNgoaiToChuc(t *testing.
 		it[0].Metadata["target_user_name"] != "TV" || it[0].Metadata["target_name"] != "TV" {
 		t.Errorf("dòng của thành viên bị che nhầm: %+v %+v", it[0].Actor, it[0].Metadata)
 	}
-	if it[1].Actor == nil || it[1].Actor.ID != admin || it[1].Actor.Name != "Quản trị hệ thống" || it[1].Actor.Email != "" || it[1].IP != nil {
-		t.Errorf("người thực hiện ngoài tổ chức phải bị che: %+v ip=%v", it[1].Actor, it[1].IP)
+	if it[1].Actor == nil || it[1].Actor.ID != nil || it[1].Actor.Name != "Quản trị hệ thống" || it[1].Actor.Email != "" || it[1].IP != nil || !it[1].ActorMasked {
+		t.Errorf("người thực hiện ngoài tổ chức phải bị che (kể cả id): %+v ip=%v masked=%v", it[1].Actor, it[1].IP, it[1].ActorMasked)
+	}
+	// GD0 B0d: đối tượng ngoài tổ chức: không lộ id (target_id, metadata.target_user_id), có cờ target_masked.
+	if !it[1].TargetMasked || it[1].TargetID != nil || it[1].Metadata["target_user_id"] != nil {
+		t.Errorf("đối tượng ngoài tổ chức phải bị che id: masked=%v target_id=%v meta=%v", it[1].TargetMasked, it[1].TargetID, it[1].Metadata)
+	}
+	if it[0].ActorMasked || it[0].TargetMasked || it[0].Actor.ID == nil || *it[0].Actor.ID != member || it[0].TargetID == nil {
+		t.Errorf("dòng thành viên không được gắn cờ che: %+v", it[0])
+	}
+	if it[2].TargetMasked {
+		t.Errorf("dòng 2 không có người dùng là đối tượng, không gắn target_masked")
 	}
 	if _, ok := it[1].Metadata["target_user_name"]; ok {
 		t.Errorf("tên người ngoài tổ chức lộ: %v", it[1].Metadata)
@@ -152,7 +164,78 @@ func TestAuditService_ListForOrganization_AnThongTinNguoiNgoaiToChuc(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	if a := adminOut.Items[1]; a.ActorMasked || a.TargetMasked || a.Actor.ID == nil || *a.Actor.ID != admin || a.TargetID == nil {
+		t.Errorf("GET /admin/audit-logs không được che id / gắn cờ: %+v", a)
+	}
 	if repo.asked != nil || adminOut.Items[1].Actor.Email != "a@x.test" || adminOut.Items[1].Metadata["target_user_name"] != "Người ngoài" {
 		t.Errorf("GET /admin/audit-logs không được che: %+v %v", adminOut.Items[1].Actor, adminOut.Items[1].Metadata)
+	}
+}
+
+// GD0 B0d: lọc actor_id là người ngoài tổ chức trả rỗng (không chạm bảng nhật ký), để không dò được id quản trị hệ thống;
+// lọc theo thành viên vẫn chạy bình thường. Nhật ký admin không bị giới hạn.
+func TestAuditService_ListForOrganization_LocActorNgoaiToChucTraRong(t *testing.T) {
+	member, outsider := uuid.New(), uuid.New()
+	repo := &orgMaskFakeRepo{members: []uuid.UUID{member}, rows: []repository.AuditLogRow{
+		{AuditLog: model.AuditLog{ID: uuid.New(), ActorID: outsider, Action: model.AuditActionOrganizationUpdate, TargetType: "organization"}},
+	}}
+	svc := NewAuditLogService(repo)
+	out, err := svc.ListForOrganization(t.Context(), uuid.New(), dto.AuditLogFilterDTO{ActorID: outsider.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Total != 0 || len(out.Items) != 0 || repo.filter.ActorID != nil {
+		t.Errorf("lọc actor ngoài tổ chức: total=%d items=%d (đã gọi List=%v), muốn rỗng và không truy vấn", out.Total, len(out.Items), repo.filter.ActorID != nil)
+	}
+	if _, err := svc.ListForOrganization(t.Context(), uuid.New(), dto.AuditLogFilterDTO{ActorID: member.String()}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.filter.ActorID == nil || *repo.filter.ActorID != member {
+		t.Errorf("lọc actor là thành viên phải truy vấn với actor_id: %+v", repo.filter.ActorID)
+	}
+	repo.filter = repository.AuditLogFilter{}
+	adminOut, err := svc.List(t.Context(), dto.AuditLogFilterDTO{ActorID: outsider.String()})
+	if err != nil || adminOut.Total != 1 || repo.filter.ActorID == nil {
+		t.Errorf("nhật ký admin lọc actor bất kỳ: %+v err=%v", adminOut, err)
+	}
+}
+
+func (f *orgMaskFakeRepo) TargetName(_ context.Context, targetType string, id uuid.UUID) (string, error) {
+	if targetType != "user" {
+		return "", nil
+	}
+	return f.userNames[id], nil
+}
+
+// Review L7: lọc target_id là người dùng ngoài tổ chức (target_type = user, hoặc bỏ trống mà id là tài khoản) trả rỗng; id
+// không phải tài khoản (vai trò, tổ chức) hoặc là thành viên thì lọc bình thường.
+func TestAuditService_ListForOrganization_LocTargetNguoiNgoaiTraRong(t *testing.T) {
+	member, outsider, roleID := uuid.New(), uuid.New(), uuid.New()
+	repo := &orgMaskFakeRepo{members: []uuid.UUID{member}, userNames: map[uuid.UUID]string{member: "TV", outsider: "Ngoài"},
+		rows: []repository.AuditLogRow{{AuditLog: model.AuditLog{ID: uuid.New(), ActorID: member, Action: model.AuditActionOrgRoleUpdate, TargetType: "org_role"}}}}
+	svc := NewAuditLogService(repo)
+	for _, c := range []struct {
+		name       string
+		q          dto.AuditLogFilterDTO
+		wantRepoID string
+	}{
+		{"user ngoài", dto.AuditLogFilterDTO{TargetType: "user", TargetID: outsider.String()}, ""},
+		{"bỏ trống loại, id tài khoản ngoài", dto.AuditLogFilterDTO{TargetID: outsider.String()}, ""},
+		{"user thành viên", dto.AuditLogFilterDTO{TargetType: "user", TargetID: member.String()}, member.String()},
+		{"bỏ trống loại, id vai trò", dto.AuditLogFilterDTO{TargetID: roleID.String()}, roleID.String()},
+		{"loại khác", dto.AuditLogFilterDTO{TargetType: "org_role", TargetID: outsider.String()}, outsider.String()},
+	} {
+		repo.filter = repository.AuditLogFilter{}
+		out, err := svc.ListForOrganization(t.Context(), uuid.New(), c.q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.wantRepoID == "" {
+			if out.Total != 0 || repo.filter.TargetID != "" {
+				t.Errorf("%s: phải rỗng không truy vấn, total=%d filter=%q", c.name, out.Total, repo.filter.TargetID)
+			}
+		} else if repo.filter.TargetID != c.wantRepoID {
+			t.Errorf("%s: phải truy vấn với target_id, có %q", c.name, repo.filter.TargetID)
+		}
 	}
 }
