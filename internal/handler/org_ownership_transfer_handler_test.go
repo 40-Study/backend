@@ -25,6 +25,7 @@ type fakeTransferSvc struct {
 	keepAs   string
 	otp      string
 	password string
+	initOTP  string
 	declined bool
 }
 
@@ -33,10 +34,11 @@ func (f *fakeTransferSvc) out(orgID uuid.UUID) *dto.OrgOwnershipTransferDTO {
 		To: dto.OrgOwnershipTransferUserDTO{ID: "to", UserName: "nguoi-nhan"}, KeepAs: f.keepAs}
 }
 
-func (f *fakeTransferSvc) Request(_ context.Context, orgID, _, _ uuid.UUID, keepAs, password string) (*dto.OrgOwnershipTransferDTO, error) {
+func (f *fakeTransferSvc) Request(_ context.Context, orgID, _, _ uuid.UUID, keepAs, password, initiatorOTP string) (*dto.OrgOwnershipTransferDTO, error) {
 	f.calls++
 	f.keepAs = keepAs
 	f.password = password
+	f.initOTP = initiatorOTP
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -113,6 +115,8 @@ func TestOrgOwnershipTransferHandler_KiemDuLieuVao(t *testing.T) {
 		{"keep_as sai", "POST", "/o/" + org + "/t", `{"target_user_id":"` + target + `","keep_as":"ADMIN"}`, 400, "ERR_VALIDATION"},
 		{"thiếu keep_as", "POST", "/o/" + org + "/t", `{"target_user_id":"` + target + `"}`, 400, "ERR_VALIDATION"},
 		{"body hỏng", "POST", "/o/" + org + "/t", `{`, 400, "ERR_VALIDATION"},
+		{"initiator_otp chữ", "POST", "/o/" + org + "/t", `{"target_user_id":"` + target + `","keep_as":"none","initiator_otp":"12a456"}`, 400, "ERR_VALIDATION"},
+		{"initiator_otp ngắn", "POST", "/o/" + org + "/t", `{"target_user_id":"` + target + `","keep_as":"none","initiator_otp":"12345"}`, 400, "ERR_VALIDATION"},
 		{"otp chữ", "POST", "/o/" + org + "/t/accept", `{"otp":"12345a"}`, 400, "ERR_VALIDATION"},
 		{"otp ngắn", "POST", "/o/" + org + "/t/accept", `{"otp":"12345"}`, 400, "ERR_VALIDATION"},
 		{"thiếu otp", "POST", "/o/" + org + "/t/accept", `{}`, 400, "ERR_VALIDATION"},
@@ -257,5 +261,30 @@ func TestOrgOwnershipTransferHandler_NhanThatBaiCoNhatKy(t *testing.T) {
 			*e.OrganizationID != org || e.Metadata["result"] != c.result || strings.Contains(string(raw), "654321") {
 			t.Errorf("%v: nhật ký %+v", c.err, e)
 		}
+	}
+}
+
+// Review verify: người chuyển chưa có mật khẩu, lần đầu -> 202 {code: INITIATOR_OTP_SENT, message}, nhật ký request có
+// result = initiator_otp_sent (không mã); lần sau initiator_otp chuyển nguyên văn tới service, không vào nhật ký.
+func TestOrgOwnershipTransferHandler_OTPNguoiChuyen(t *testing.T) {
+	org := uuid.New()
+	svc, spy := &fakeTransferSvc{err: service.ErrOwnershipTransferInitiatorOTPSent}, &transferAuditSpy{}
+	app := newTransferApp(svc, spy)
+	status, body := callTransfer(t, app, "POST", "/o/"+org.String()+"/t", `{"target_user_id":"`+uuid.NewString()+`","keep_as":"none"}`)
+	if status != 202 || body["code"] != "INITIATOR_OTP_SENT" || body["message"] == "" || body["data"] != nil {
+		t.Fatalf("lần đầu: %d %v", status, body)
+	}
+	if len(spy.entries) != 1 || spy.entries[0].StatusCode != 202 || spy.entries[0].OrganizationID == nil || *spy.entries[0].OrganizationID != org ||
+		spy.entries[0].Metadata["result"] != "initiator_otp_sent" {
+		t.Fatalf("nhật ký lượt lấy mã: %+v", spy.entries)
+	}
+	svc.err = nil
+	status, body = callTransfer(t, app, "POST", "/o/"+org.String()+"/t", `{"target_user_id":"`+uuid.NewString()+`","keep_as":"none","initiator_otp":"482913"}`)
+	if status != 201 || svc.initOTP != "482913" {
+		t.Fatalf("lần hai: %d %v initiator_otp=%q", status, body, svc.initOTP)
+	}
+	raw, _ := json.Marshal(spy.entries)
+	if strings.Contains(string(raw), "482913") {
+		t.Errorf("nhật ký chứa mã: %s", raw)
 	}
 }

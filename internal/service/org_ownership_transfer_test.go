@@ -14,6 +14,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/crypto/bcrypt"
 	"study.com/v1/internal/constants"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
@@ -119,6 +120,9 @@ type transferFixture struct {
 	notices                   chan OwnershipTransferNotice
 }
 
+// transferTestPassword: mật khẩu của chủ tổ chức trong fixture (hash bcrypt MinCost cho nhanh).
+const transferTestPassword = "Demo@123"
+
 func newTransferFixture(t *testing.T) *transferFixture {
 	t.Helper()
 	mr := miniredis.RunT(t)
@@ -136,10 +140,17 @@ func newTransferFixture(t *testing.T) *transferFixture {
 			f.adm:    {Active: true, Verified: true, Member: true},
 		},
 	}
+	ownerHash, err := bcrypt.GenerateFromPassword([]byte(transferTestPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
 	users := map[uuid.UUID]*model.User{}
 	for name, id := range map[string]uuid.UUID{"owner": f.owner, "target": f.target, "other": f.other, "adm": f.adm} {
 		u := &model.User{Email: strings.ToUpper(name) + "@40study.test", UserName: name, IsActive: true, IsVerified: true}
 		u.ID = id
+		if id == f.owner {
+			u.PasswordHash = string(ownerHash)
+		}
 		users[id] = u
 	}
 	f.svc = NewOrgOwnershipTransferService(f.store, fakeOrgReader{orgs: map[uuid.UUID]*model.Organization{f.org.ID: f.org}},
@@ -179,7 +190,7 @@ func (f *transferFixture) drainNotices(want int) []OwnershipTransferNotice {
 
 func (f *transferFixture) request(to uuid.UUID, keepAs string) string {
 	f.t.Helper()
-	if _, err := f.svc.Request(context.Background(), f.org.ID, f.owner, to, keepAs, ""); err != nil {
+	if _, err := f.svc.Request(context.Background(), f.org.ID, f.owner, to, keepAs, transferTestPassword, ""); err != nil {
 		f.t.Fatalf("Request: %v", err)
 	}
 	select {
@@ -337,11 +348,11 @@ func TestOwnershipTransfer_NguoiNhanKhongHopLe(t *testing.T) {
 		{"đã là chủ", coOwner, ErrOwnershipTransferTargetAlreadyOwner},
 	}
 	for _, c := range cases {
-		if _, err := f.svc.Request(ctx, f.org.ID, f.owner, c.to, dto.OwnershipKeepAsNone, ""); !errors.Is(err, c.want) {
+		if _, err := f.svc.Request(ctx, f.org.ID, f.owner, c.to, dto.OwnershipKeepAsNone, transferTestPassword, ""); !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v, muốn %v", c.name, err, c.want)
 		}
 	}
-	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, "ADMIN", ""); !errors.Is(err, ErrOwnershipTransferInvalidKeepAs) {
+	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, "ADMIN", transferTestPassword, ""); !errors.Is(err, ErrOwnershipTransferInvalidKeepAs) {
 		t.Errorf("keep_as sai: err = %v", err)
 	}
 	if f.mr.Exists(constants.KeyOrgOwnerTransfer(f.org.ID.String())) || len(f.otps) != 0 {
@@ -352,7 +363,7 @@ func TestOwnershipTransfer_NguoiNhanKhongHopLe(t *testing.T) {
 func TestOwnershipTransfer_KhongPhaiChu_403(t *testing.T) {
 	f := newTransferFixture(t)
 	// ORG_ADMIN (hay quản trị hệ thống) có đủ quyền tổ chức nhưng không phải chủ theo tên vai.
-	if _, err := f.svc.Request(context.Background(), f.org.ID, f.adm, f.target, dto.OwnershipKeepAsNone, ""); !errors.Is(err, ErrOwnershipTransferOwnerOnly) {
+	if _, err := f.svc.Request(context.Background(), f.org.ID, f.adm, f.target, dto.OwnershipKeepAsNone, transferTestPassword, ""); !errors.Is(err, ErrOwnershipTransferOwnerOnly) {
 		t.Fatalf("ORG_ADMIN tạo yêu cầu: err = %v, muốn ORG_OWNER_ONLY", err)
 	}
 	if got := ErrOwnershipTransferOwnerOnly.Status; got != 403 {
@@ -365,12 +376,12 @@ func TestOwnershipTransfer_ToChucKhongHoatDong(t *testing.T) {
 	ctx := context.Background()
 	// Review L4: kiểm chủ trước, nên tổ chức không tồn tại (không ai là chủ) cũng là 403 như mọi người không phải chủ.
 	f.store.owners = map[uuid.UUID]bool{f.owner: true}
-	if _, err := f.svc.Request(ctx, uuid.New(), f.adm, f.target, dto.OwnershipKeepAsNone, ""); !errors.Is(err, ErrOwnershipTransferOwnerOnly) {
+	if _, err := f.svc.Request(ctx, uuid.New(), f.adm, f.target, dto.OwnershipKeepAsNone, transferTestPassword, ""); !errors.Is(err, ErrOwnershipTransferOwnerOnly) {
 		t.Errorf("tổ chức không tồn tại, người không phải chủ: err = %v", err)
 	}
 	otp := f.request(f.target, dto.OwnershipKeepAsNone)
 	f.org.Status = "suspended"
-	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, ""); !errors.Is(err, ErrOwnershipTransferOrgInactive) {
+	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, transferTestPassword, ""); !errors.Is(err, ErrOwnershipTransferOrgInactive) {
 		t.Errorf("tổ chức tạm dừng: err = %v", err)
 	}
 	if _, err := f.svc.Accept(ctx, f.org.ID, f.target, otp); !errors.Is(err, ErrOwnershipTransferOrgInactive) {
@@ -383,7 +394,7 @@ func TestOwnershipTransfer_HetHanPhiSan_403(t *testing.T) {
 	ctx := context.Background()
 	otp := f.request(f.target, dto.OwnershipKeepAsNone)
 	f.fee.locked.Store(true)
-	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, ""); !errors.Is(err, ErrOwnershipTransferFeeLocked) {
+	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, transferTestPassword, ""); !errors.Is(err, ErrOwnershipTransferFeeLocked) {
 		t.Fatalf("tạo yêu cầu khi hết hạn phí: err = %v", err)
 	}
 	if ErrOwnershipTransferFeeLocked.Code != "PLATFORM_FEE_EXPIRED" || ErrOwnershipTransferFeeLocked.Status != 403 {
@@ -481,26 +492,26 @@ func TestOwnershipTransfer_XacNhanMatKhauNguoiChuyen(t *testing.T) {
 	}
 	users := f.svc.users.(fakeUserReader).users
 	users[f.owner].PasswordHash = hash
-	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, ""); !errors.Is(err, ErrOwnershipTransferPasswordRequired) {
+	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, "", ""); !errors.Is(err, ErrOwnershipTransferPasswordRequired) {
 		t.Fatalf("thiếu mật khẩu: err = %v", err)
 	}
-	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, "sai"); !errors.Is(err, ErrOwnershipTransferInvalidPassword) ||
+	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, "sai", ""); !errors.Is(err, ErrOwnershipTransferInvalidPassword) ||
 		ErrOwnershipTransferInvalidPassword.Code != "ERR_INVALID_PASSWORD" {
 		t.Fatalf("sai mật khẩu: err = %v", err)
 	}
 	if f.mr.Exists(constants.KeyOrgOwnerTransfer(f.org.ID.String())) || len(f.otps) != 0 || len(f.notices) != 0 {
 		t.Fatal("sai mật khẩu không được tạo yêu cầu, gửi mã hay email")
 	}
-	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, "Demo@123"); err != nil {
+	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, "Demo@123", ""); err != nil {
 		t.Fatalf("đúng mật khẩu: %v", err)
 	}
 	// Người không phải chủ: 403 trước bước mật khẩu (không thành chỗ đoán mật khẩu).
-	if _, err := f.svc.Request(ctx, f.org.ID, f.adm, f.target, dto.OwnershipKeepAsNone, ""); !errors.Is(err, ErrOwnershipTransferOwnerOnly) {
+	if _, err := f.svc.Request(ctx, f.org.ID, f.adm, f.target, dto.OwnershipKeepAsNone, "", ""); !errors.Is(err, ErrOwnershipTransferOwnerOnly) {
 		t.Fatalf("không phải chủ: err = %v", err)
 	}
 	users[f.owner].PasswordHash = "$oauth$no-password"
-	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, ""); err != nil {
-		t.Fatalf("tài khoản OAuth không cần mật khẩu: %v", err)
+	if _, err := f.svc.Request(ctx, f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, "", ""); !errors.Is(err, ErrOwnershipTransferInitiatorOTPSent) {
+		t.Fatalf("tài khoản OAuth không nhập mật khẩu mà phải qua OTP người chuyển: %v", err)
 	}
 }
 
@@ -547,14 +558,14 @@ func TestOwnershipTransfer_EmailBaoChoCacChu(t *testing.T) {
 func TestOwnershipTransfer_ThieuVaiMacDinh(t *testing.T) {
 	f := newTransferFixture(t)
 	f.store.missingRoles = map[string]bool{repository.OrgAdminRoleName: true}
-	if _, err := f.svc.Request(context.Background(), f.org.ID, f.owner, f.target, dto.OwnershipKeepAsAdmin, ""); !errors.Is(err, ErrOwnershipTransferRoleMissing) {
+	if _, err := f.svc.Request(context.Background(), f.org.ID, f.owner, f.target, dto.OwnershipKeepAsAdmin, transferTestPassword, ""); !errors.Is(err, ErrOwnershipTransferRoleMissing) {
 		t.Fatalf("thiếu ORG_ADMIN, keep_as=ORG_ADMIN: err = %v", err)
 	}
-	if _, err := f.svc.Request(context.Background(), f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, ""); err != nil {
+	if _, err := f.svc.Request(context.Background(), f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, transferTestPassword, ""); err != nil {
 		t.Fatalf("thiếu ORG_ADMIN, keep_as=none vẫn được: %v", err)
 	}
 	f.store.missingRoles = map[string]bool{repository.OrgOwnerRoleName: true}
-	if _, err := f.svc.Request(context.Background(), f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, ""); !errors.Is(err, ErrOwnershipTransferRoleMissing) {
+	if _, err := f.svc.Request(context.Background(), f.org.ID, f.owner, f.target, dto.OwnershipKeepAsNone, transferTestPassword, ""); !errors.Is(err, ErrOwnershipTransferRoleMissing) {
 		t.Fatalf("thiếu ORG_OWNER: err = %v", err)
 	}
 }
@@ -602,5 +613,102 @@ func TestOwnershipTransfer_XoaSoSanhVaBoDemCoHan(t *testing.T) {
 	raw, _ := f.rdb.Get(ctx, constants.KeyOrgOwnerTransfer(f.org.ID.String())).Result()
 	if ok, err := f.svc.deleteIfSame(ctx, f.org.ID, raw); err != nil || !ok || f.mr.Exists(failsKey) {
 		t.Fatalf("xoá đúng bản: ok=%v err=%v, bộ đếm còn=%v", ok, err, f.mr.Exists(failsKey))
+	}
+}
+
+// Review verify: người chuyển chưa có mật khẩu (Google/Facebook) xác nhận bằng OTP gửi tới email của mình, như xoá tài khoản.
+func TestOwnershipTransfer_OTPNguoiChuyenChuaCoMatKhau(t *testing.T) {
+	f := newTransferFixture(t)
+	ctx := context.Background()
+	users := f.svc.users.(fakeUserReader).users
+	users[f.owner].PasswordHash = "$oauth$no-password"
+	codes := make(chan string, 8)
+	f.svc.SetInitiatorOTPSender(func(to, orgName, toName, otp string) error {
+		if to != "owner@40study.test" {
+			t.Errorf("OTP người chuyển gửi sai địa chỉ %q", to)
+		}
+		codes <- otp
+		return nil
+	})
+	next := func() string {
+		t.Helper()
+		select {
+		case c := <-codes:
+			return c
+		case <-time.After(3 * time.Second):
+			t.Fatal("không nhận được OTP người chuyển")
+			return ""
+		}
+	}
+	key := constants.KeyOrgOwnerTransferInitiatorOTP(f.org.ID.String(), f.owner.String())
+	req := func(to uuid.UUID, otp string) error {
+		_, err := f.svc.Request(ctx, f.org.ID, f.owner, to, dto.OwnershipKeepAsNone, "", otp)
+		return err
+	}
+	wrong := func(code string) string {
+		if code == "000000" {
+			return "111111"
+		}
+		return "000000"
+	}
+
+	// Người nhận không hợp lệ: báo lỗi ngay, không gửi mã.
+	f.store.targets[f.other] = repository.OwnershipTransferTarget{Active: true, Verified: false, Member: true}
+	if err := req(f.other, ""); !errors.Is(err, ErrOwnershipTransferTargetUnverified) || f.mr.Exists(key) {
+		t.Fatalf("người nhận chưa xác minh: err = %v, có mã = %v", err, f.mr.Exists(key))
+	}
+	f.store.targets[f.other] = repository.OwnershipTransferTarget{Active: true, Verified: true, Member: true}
+
+	if err := req(f.target, "123456"); !errors.Is(err, ErrDeleteOTPExpired) {
+		t.Fatalf("chưa lấy mã mà gửi mã: err = %v", err)
+	}
+	if err := req(f.target, ""); !errors.Is(err, ErrOwnershipTransferInitiatorOTPSent) || ErrOwnershipTransferInitiatorOTPSent.Status != 202 {
+		t.Fatalf("lần đầu: err = %v, muốn 202 INITIATOR_OTP_SENT", err)
+	}
+	code := next()
+	if raw, _ := f.mr.Get(key); strings.Contains(raw, code) || f.mr.TTL(key) <= 0 {
+		t.Fatal("Redis chỉ được lưu hash của mã, có hạn")
+	}
+	if f.mr.Exists(constants.KeyOrgOwnerTransfer(f.org.ID.String())) || len(f.otps) != 0 || len(f.notices) != 0 {
+		t.Fatal("lượt lấy mã không được tạo yêu cầu, gửi mã người nhận hay email báo")
+	}
+	if err := req(f.target, wrong(code)); !errors.Is(err, ErrDeleteOTPInvalid) {
+		t.Fatalf("sai mã: err = %v", err)
+	}
+	// Mã gắn với người nhận đã yêu cầu: đổi người nhận thì mã cũ hết hiệu lực.
+	if err := req(f.other, code); !errors.Is(err, ErrDeleteOTPExpired) || f.mr.Exists(key) {
+		t.Fatalf("đổi người nhận: err = %v", err)
+	}
+
+	if err := req(f.target, ""); !errors.Is(err, ErrOwnershipTransferInitiatorOTPSent) {
+		t.Fatal(err)
+	}
+	code = next()
+	if err := req(f.target, code); err != nil {
+		t.Fatalf("đúng mã: %v", err)
+	}
+	if !f.mr.Exists(constants.KeyOrgOwnerTransfer(f.org.ID.String())) || f.mr.Exists(key) {
+		t.Fatal("đúng mã phải tạo yêu cầu và dùng hết mã người chuyển")
+	}
+	if err := req(f.target, code); !errors.Is(err, ErrDeleteOTPExpired) {
+		t.Fatalf("dùng lại mã: err = %v", err)
+	}
+
+	// Tối đa 5 lượt mỗi mã; lượt thứ 5 sai thì huỷ mã.
+	if err := req(f.target, ""); !errors.Is(err, ErrOwnershipTransferInitiatorOTPSent) {
+		t.Fatal(err)
+	}
+	code = next()
+	for i := 1; i <= orgOwnerTransferMaxAttempts; i++ {
+		err := req(f.target, wrong(code))
+		if i < orgOwnerTransferMaxAttempts && !errors.Is(err, ErrDeleteOTPInvalid) {
+			t.Fatalf("lượt %d: err = %v", i, err)
+		}
+		if i == orgOwnerTransferMaxAttempts && !errors.Is(err, ErrDeleteOTPTooManyTries) {
+			t.Fatalf("lượt cuối: err = %v", err)
+		}
+	}
+	if err := req(f.target, code); !errors.Is(err, ErrDeleteOTPExpired) {
+		t.Fatalf("mã đã huỷ vẫn dùng được: err = %v", err)
 	}
 }
