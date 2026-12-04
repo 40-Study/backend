@@ -77,7 +77,7 @@ func (s *TeacherLeaveReviewService) leaveDecider(ctx context.Context, actorID uu
 	if role == repository.TeacherRolePrimary {
 		return true, nil
 	}
-	return orgManagesClass(ctx, s.classRepo, s.authz, actorID, class)
+	return orgManagesClass(ctx, s.classRepo, s.authz, actorID, class, orgLeaveApprovePerms...)
 }
 
 // loadForDecision tải đơn và lớp, kiểm người gọi được quyết định đơn. Người không liên quan tới lớp nhận 404 (không dò được id
@@ -163,7 +163,7 @@ func (s *TeacherLeaveReviewService) List(ctx context.Context, actorID uuid.UUID,
 // SQL (ReviewCandidateClassIDs), rồi bỏ lớp đang khoá phí sàn (leaveDecider từ chối người không phải admin trên lớp đó). Nhờ
 // vậy danh sách không bao giờ hiện đơn mà GET/duyệt trả 404/403. Lớp đã lưu trữ VẪN hiện: vẫn xem và từ chối được (chỉ duyệt bị 409).
 func (s *TeacherLeaveReviewService) reviewableClassIDs(ctx context.Context, actorID uuid.UUID, status string) ([]uuid.UUID, error) {
-	managed, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID)
+	managed, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID, nil, orgLeaveApprovePerms...)
 	if err != nil {
 		return nil, fmt.Errorf("load managed organizations: %w", err)
 	}
@@ -361,26 +361,4 @@ func leaveTxErr(op string, err error) error {
 		return err
 	}
 	return fmt.Errorf("%s leave request: %w", op, err)
-}
-
-// managedOrgIDsOf: tổ chức mà userID quản trị lớp (cùng quyền orgClassManagePermission như orgManagesClass). authz nil = không ai.
-func managedOrgIDsOf(ctx context.Context, classRepo repository.ClassRepositoryInterface, authz ClassAuthorizer, userID uuid.UUID) ([]uuid.UUID, error) {
-	if authz == nil {
-		return nil, nil
-	}
-	orgIDs, err := classRepo.ActiveOrgIDsOfUser(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	var managed []uuid.UUID
-	for _, id := range orgIDs {
-		ok, err := authz.HasOrgRolePermission(ctx, userID, id, orgClassManagePermission)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			managed = append(managed, id)
-		}
-	}
-	return managed, nil
 }

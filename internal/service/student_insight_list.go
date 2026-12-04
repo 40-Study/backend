@@ -222,7 +222,7 @@ func (s *StudentInsightService) DismissAlert(ctx context.Context, actorID, alert
 		return nil, fmt.Errorf("load alert: %w", err)
 	}
 	// Thứ tự: quyền (404) -> học viên còn học lớp (404, như danh sách không hiện) -> lớp chưa lưu trữ (409) -> còn mở (409).
-	if err := s.ensureManagesClass(ctx, actorID, a.ClassID); err != nil {
+	if err := s.ensureManagesClass(ctx, actorID, a.ClassID, orgAlertWritePerms); err != nil {
 		if errors.Is(err, errInsightClassNotFound) {
 			return nil, errInsightAlertNotFound
 		}

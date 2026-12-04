@@ -52,11 +52,11 @@ func (s *AttendanceService) WithAuthorizer(authz ClassAuthorizer) *AttendanceSer
 func (s *AttendanceService) manage(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool) error {
 	// W2-A: route ghi, người không xem được lớp nhận 404 (người xem được mà không quản lý vẫn 403); W3-BE: lớp đã
 	// lưu trữ nhận 409.
-	return ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, s.authz, actorUserID, classID, isAdmin)
+	return ensureClassWriteOpenOrg(ctx, s.classRepo, s.courseRepo, s.authz, actorUserID, classID, isAdmin, orgScheduleWritePerms)
 }
 
 func (s *AttendanceService) manageOrNotFound(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool) error {
-	elevated, err := classAccessAsAdmin(ctx, s.classRepo, s.authz, actorUserID, classID, isAdmin)
+	elevated, err := classReadAccessAsAdmin(ctx, s.classRepo, s.authz, actorUserID, classID, isAdmin, orgScheduleReadPerms)
 	if err != nil {
 		return err
 	}

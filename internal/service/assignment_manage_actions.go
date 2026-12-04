@@ -330,7 +330,7 @@ func (s *AssignmentManageService) Reopen(ctx context.Context, assignmentID, acto
 // ============================================================================
 
 // Duplicate sao bài (kể cả mọi test case, test ẩn giữ nguyên ẩn; không sao bài nộp, điểm, gia hạn, lịch sử nhắc) sang lớp
-// classID. Quyền: ghi trên bài gốc + quản lý lớp đích (CanManageTarget, chủ tổ chức của lớp đích, hoặc admin). Lớp đích phải
+// classID. Quyền: ghi trên bài gốc + quản lý lớp đích (CanManageTarget, ORG_ASSIGNMENTS_MANAGE ở tổ chức của lớp đích, hoặc admin). Lớp đích phải
 // CÙNG tổ chức với lớp của bài gốc (hoặc cả hai là lớp cá nhân), không thì 404 như lớp không tồn tại. Bản sao là BẢN NHÁP
 // (chưa công bố, chưa đóng), gắn lớp (không gắn phiên live; bài live_coding thành homework). start_time / end_time: theo
 // body, không có thì giữ của bài gốc nếu còn ở tương lai; start_time phải trước end_time. Phản hồi không chứa test case.
@@ -355,17 +355,18 @@ func (s *AssignmentManageService) Duplicate(ctx context.Context, assignmentID, a
 		if err != nil {
 			return nil, err
 		}
-		viaOrg := false
+		locked := false
 		if !ok {
-			if ok, err = s.repo.IsOrgOwnerOfClass(ctx, classID, actorID); err != nil {
-				return nil, err
+			if access := s.orgAccess(); access != nil {
+				if ok, locked, err = access.OrgClassGrant(ctx, classID, actorID, orgAssignmentWritePerms...); err != nil {
+					return nil, err
+				}
 			}
-			viaOrg = ok
 		}
 		if !ok {
 			return nil, errTargetClassNotFound
 		}
-		if viaOrg && classPartnerLocked(ctx, classID) {
+		if locked {
 			return nil, ErrPartnerFeeExpiredManage
 		}
 	}

@@ -52,8 +52,8 @@ func TestL7_ClassFollowups_Postgres(t *testing.T) {
 	t.Run("tổ chức bị xoá mềm: chủ cũ không chấm được, không tạo thêm lớp", func(t *testing.T) {
 		orgC := newOrg("org C")
 		ownerC, memberC := e.user("owner-c"), e.user("member-c")
-		e.grant(ownerC, orgC, e.orgRole(orgC, "ORG_OWNER", "ORG_MEMBERS_MANAGE"))
-		e.grant(memberC, orgC, e.orgRole(orgC, "THANH_VIEN"))
+		e.grant(ownerC, orgC, e.orgRole(orgC, "ORG_OWNER", legacyOrgManagerPerms()...))
+		e.grant(memberC, orgC, e.orgTeacherRole(orgC)) // GD0 B0b: tạo lớp cần ORG_TEACHER
 		class := classIn(orgC, e.instructor)
 		svc := newClassSvc(memberC)
 
@@ -94,7 +94,7 @@ func TestL7_ClassFollowups_Postgres(t *testing.T) {
 	// 2. Role tổ chức `inactive` không cấp quyền, kể cả cho đường chấm điểm.
 	t.Run("role tổ chức inactive không cấp quyền", func(t *testing.T) {
 		owner := e.user("owner-inactive-role")
-		role := e.orgRole(e.orgA, "ORG_OWNER_X", "ORG_MEMBERS_MANAGE")
+		role := e.orgRole(e.orgA, "ORG_OWNER_X", legacyOrgManagerPerms()...)
 		e.grant(owner, e.orgA, role)
 		class := e.classInOrgA(t)
 
@@ -119,7 +119,7 @@ func TestL7_ClassFollowups_Postgres(t *testing.T) {
 		}
 
 		// Người giữ thêm một role KHÁC còn active vẫn có quyền: chỉ role inactive bị bỏ qua, không phải cả user.
-		e.grant(owner, e.orgA, e.orgRole(e.orgA, "ORG_OWNER_Y", "ORG_MEMBERS_MANAGE"))
+		e.grant(owner, e.orgA, e.orgRole(e.orgA, "ORG_OWNER_Y", legacyOrgManagerPerms()...))
 		if !e.has(owner, &e.orgA, "ORG_MEMBERS_MANAGE") {
 			t.Error("người còn role active khác phải giữ quyền")
 		}

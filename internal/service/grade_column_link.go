@@ -67,7 +67,16 @@ const (
 // inGradeWriteTx: quyền chấm + lớp chưa lưu trữ (ngoài transaction), rồi fn chạy trong transaction đã khoá dòng
 // lớp, sau khi kiểm lớp chưa chốt điểm bên trong khoá. fn nhận repository gắn transaction.
 func (s *GradeService) inGradeWriteTx(ctx context.Context, classID, userID uuid.UUID, fn func(r repository.GradeRepositoryInterface) error) error {
-	if err := s.requireClassGraderWritable(ctx, classID, userID); err != nil {
+	return s.inGradeWriteTxOrg(ctx, classID, userID, orgClassWritePerms, fn)
+}
+
+// inGradeWriteTxOrg: inGradeWriteTx với tập quyền tổ chức của thao tác (chốt điểm / điểm 0 của bài tập:
+// orgAssignmentGradePerms, khớp can_write của trang quản lý bài tập).
+func (s *GradeService) inGradeWriteTxOrg(ctx context.Context, classID, userID uuid.UUID, orgPerms []string, fn func(r repository.GradeRepositoryInterface) error) error {
+	if err := ensureClassGradeOrg(ctx, s.classRepo, s.courseRepo, s.authz, userID, classID, orgPerms); err != nil {
+		return err
+	}
+	if err := ensureClassWritable(ctx, s.classRepo, classID); err != nil {
 		return err
 	}
 	err := s.repo.WithClassLock(ctx, classID, func(r repository.GradeRepositoryInterface) error {

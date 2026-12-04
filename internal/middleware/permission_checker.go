@@ -280,6 +280,19 @@ func (pc *PermissionChecker) HasOrgRolePermission(ctx context.Context, userID, o
 	return hasAllPermissions(granted, []string{permission}), nil
 }
 
+// HasAnyOrgRolePermission: như HasOrgRolePermission nhưng any-of, đọc tập quyền tổ chức MỘT lần cho cả danh sách (tầng
+// service gọi qua service/org_access.go). Không truyền quyền nào: false.
+func (pc *PermissionChecker) HasAnyOrgRolePermission(ctx context.Context, userID, orgID uuid.UUID, permissions ...string) (bool, error) {
+	if len(permissions) == 0 {
+		return false, nil
+	}
+	granted, err := pc.resolveOrgRolePermissions(ctx, userID, orgID)
+	if err != nil {
+		return false, err
+	}
+	return hasAnyPermission(granted, permissions), nil
+}
+
 // IsSystemAdmin: user có quyền quản trị hệ thống (SYSTEM_SETTINGS_MANAGE, cùng permission isAdminActor ở
 // handler) qua system role. Org role không thể cộng quyền này (bộ lọc S6) nên bỏ qua active_org_id không
 // đổi kết quả.
@@ -426,6 +439,19 @@ const systemAdminPermission = "SYSTEM_SETTINGS_MANAGE"
 // ORG_OWNER (data/roles.json) mang sẵn các quyền tổ chức nên ai giữ nó qua cổng này ở MỌI tổ chức. Nay system role chỉ
 // được tính khi là quản trị hệ thống; quyền tổ chức chỉ tính từ org role của chính tổ chức được thao tác.
 func (pc *PermissionChecker) RequireOrgPermission(paramName, orgPermission string) fiber.Handler {
+	return pc.requireOrg(paramName, []string{orgPermission}, "forbidden: missing permission "+orgPermission)
+}
+
+// RequireOrgAnyPermission (GD0 B0b): như RequireOrgPermission nhưng cho qua khi có ÍT NHẤT MỘT trong orgPermissions (MANAGE
+// ngụ ý VIEW: danh sách lớp của tổ chức nhận ORG_CLASSES_VIEW hoặc ORG_CLASSES_MANAGE). Cùng luật: quản trị hệ thống theo vai
+// đang chọn (SYSTEM_SETTINGS_MANAGE và một trong các quyền), hoặc org role active trong ĐÚNG tổ chức trên URL và tổ chức đó là
+// active_org_id. Không truyền quyền nào thì không ai qua (thất bại đóng).
+func (pc *PermissionChecker) RequireOrgAnyPermission(paramName string, orgPermissions ...string) fiber.Handler {
+	return pc.requireOrg(paramName, orgPermissions, "forbidden: requires one of permissions "+strings.Join(orgPermissions, ", "))
+}
+
+// requireOrg: phần chung của RequireOrgPermission / RequireOrgAnyPermission (any-of trên orgPermissions).
+func (pc *PermissionChecker) requireOrg(paramName string, orgPermissions []string, deniedMsg string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		userID, ok := localsUUID(c, "user_id")
 		if !ok || userID == uuid.Nil {
@@ -433,6 +459,15 @@ func (pc *PermissionChecker) RequireOrgPermission(paramName, orgPermission strin
 				"success": false,
 				"message": "unauthorized",
 			})
+		}
+		forbidden := func(msg string) error {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"success": false,
+				"message": msg,
+			})
+		}
+		if len(orgPermissions) == 0 {
+			return forbidden(deniedMsg)
 		}
 
 		activeRole, activeOrgID := ActorScope(c)
@@ -448,7 +483,7 @@ func (pc *PermissionChecker) RequireOrgPermission(paramName, orgPermission strin
 		if err != nil {
 			return resolveFailed()
 		}
-		if hasAllPermissions(systemPerms, []string{systemAdminPermission, orgPermission}) {
+		if hasAllPermissions(systemPerms, []string{systemAdminPermission}) && hasAnyPermission(systemPerms, orgPermissions) {
 			return c.Next()
 		}
 
@@ -465,21 +500,25 @@ func (pc *PermissionChecker) RequireOrgPermission(paramName, orgPermission strin
 		if err != nil {
 			return resolveFailed()
 		}
-		if !hasAllPermissions(orgPerms, []string{orgPermission}) {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-				"success": false,
-				"message": "forbidden: missing permission " + orgPermission,
-			})
+		if !hasAnyPermission(orgPerms, orgPermissions) {
+			return forbidden(deniedMsg)
 		}
 		if activeOrgID == nil || *activeOrgID != targetOrgID {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-				"success": false,
-				"message": "forbidden: active organization does not match",
-			})
+			return forbidden("forbidden: active organization does not match")
 		}
 
 		return c.Next()
 	}
+}
+
+// hasAnyPermission: granted có ít nhất một quyền trong wanted (cùng luật wildcard của hasAllPermissions).
+func hasAnyPermission(granted, wanted []string) bool {
+	for _, p := range wanted {
+		if hasAllPermissions(granted, []string{p}) {
+			return true
+		}
+	}
+	return false
 }
 
 // GrantedPermissions tra tap permission THUC TE ma server dang ap dung cho user (dung resolvePermissions

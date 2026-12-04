@@ -21,7 +21,7 @@ import (
 type leaveOrgAuthz struct{ manager, orgID uuid.UUID }
 
 func (a leaveOrgAuthz) IsSystemAdmin(context.Context, uuid.UUID) (bool, error) { return false, nil }
-func (a leaveOrgAuthz) HasOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, _ string) (bool, error) {
+func (a leaveOrgAuthz) HasAnyOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, _ ...string) (bool, error) {
 	return userID == a.manager && orgID == a.orgID, nil
 }
 

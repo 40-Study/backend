@@ -7,14 +7,14 @@ package service
 // Quyền (một định nghĩa với phần còn lại của bài tập):
 //   - Phạm vi "Việc cần làm" và danh sách (mặc định): chỉ bài người gọi là CHỦ (AssignmentRepository.CanManage: host phiên
 //     live, giảng viên lớp, giảng viên chủ khoá). scope=org (tuỳ chọn): mọi bài của lớp thuộc tổ chức đang chọn trong token,
-//     chỉ khi người gọi là CHỦ tổ chức đó (vai ORG_OWNER, kiểm lại trong DB); số đếm trả ở org_badge_count, không cộng vào
-//     badge cá nhân.
+//     chỉ khi người gọi có ORG_CLASSES_VIEW / ORG_CLASSES_MANAGE / ORG_ASSIGNMENTS_MANAGE ở tổ chức đó (org role, kiểm lại
+//     trong DB qua org_access.go); số đếm trả ở org_badge_count, không cộng vào badge cá nhân.
 //   - Thao tác GHI trên một bài (nhắc, gia hạn, đóng/mở, nhân bản, chấm lại, duyệt gia hạn, chốt điểm, cho 0 điểm; và qua
 //     AuthorizeEdit cả nhóm sửa bài: PUT/DELETE /assignments/:id, công bố/huỷ công bố, thêm/import/sửa/xoá test case):
-//     CanManage, admin, hoặc CHỦ tổ chức của lớp (quyết định PO 04/12: ORG_OWNER xem và sửa mọi thứ trong tổ chức).
-//     Quản trị tổ chức khác (ORG_MEMBERS_MANAGE không phải chủ) giữ nguyên luật cũ: chỉ đọc.
-//   - ĐỌC số liệu một bài (thống kê, danh sách học viên, lịch sử nhắc, danh sách gia hạn): như trên, hoặc chủ/quản trị tổ
-//     chức của lớp (CanSeeAnswerKey) — cùng luật đọc bài nộp để chấm (R4).
+//     CanManage, admin, hoặc người có ORG_ASSIGNMENTS_MANAGE ở tổ chức của lớp (GD0 B0b; ORG_OWNER có mọi quyền tổ chức
+//     nên vẫn sửa được mọi thứ trong tổ chức như quyết định PO 04/12).
+//   - ĐỌC số liệu một bài (thống kê, danh sách học viên, lịch sử nhắc, danh sách gia hạn): như trên, hoặc người có
+//     ORG_CLASSES_VIEW / ORG_CLASSES_MANAGE / ORG_ASSIGNMENTS_MANAGE ở tổ chức của lớp — cùng luật đọc bài nộp để chấm (R4).
 //   - Người xem được bài (học viên) mà không có quyền: 403; không xem được (hoặc bài không tồn tại): 404, không dò được id.
 //   - Chốt điểm / cho 0 điểm: thêm quyền chấm sổ điểm lớp (GradeService, khoá lớp, lớp chưa chốt tổng kết).
 
@@ -97,27 +97,25 @@ func NewAssignmentManageService(repo *repository.AssignmentManageRepository, ass
 // Quyền
 // ============================================================================
 
-// authorizeWrite: quyền GHI trên một bài: CanManage, admin, hoặc chủ tổ chức của lớp của bài. Quyền đến từ vai chủ tổ
-// chức thì còn theo khoá phí sàn như classAccessAsAdmin: kiểm quyền trước (404/403), lớp của đối tác hết hạn -> 403
+// authorizeWrite: quyền GHI trên một bài: CanManage, admin, hoặc ORG_ASSIGNMENTS_MANAGE ở tổ chức của lớp của bài. Quyền đến
+// từ vai tổ chức thì còn theo khoá phí sàn như classAccessAsAdmin: kiểm quyền trước (404/403), lớp của đối tác hết hạn -> 403
 // PLATFORM_FEE_EXPIRED.
 func (s *AssignmentManageService) authorizeWrite(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (*model.Assignment, error) {
 	ok, err := s.assignments.CanManage(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
-	viaOrg := false
-	var classID *uuid.UUID
+	locked := false
 	if !ok {
-		if ok, classID, err = s.orgOwnsAssignment(ctx, assignmentID, actorID); err != nil {
+		if ok, locked, err = s.orgGrantOnAssignment(ctx, assignmentID, actorID, orgAssignmentWritePerms...); err != nil {
 			return nil, err
 		}
-		viaOrg = ok
 	}
 	a, err := s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
 	if err != nil {
 		return nil, err
 	}
-	if viaOrg && classID != nil && classPartnerLocked(ctx, *classID) {
+	if locked {
 		return nil, ErrPartnerFeeExpiredManage
 	}
 	return a, nil
@@ -146,54 +144,41 @@ func (s *AssignmentManageService) canWrite(ctx context.Context, assignmentID, ac
 	return false
 }
 
-// ensureOrgPathUnlocked: quyền đến từ vai tổ chức (chủ / quản trị) -> lớp của bài thuộc đối tác hết hạn phí sàn thì
-// ErrPartnerFeeExpiredManage (như classAccessAsAdmin không nâng quyền trên lớp bị khoá).
-func (s *AssignmentManageService) ensureOrgPathUnlocked(ctx context.Context, assignmentID uuid.UUID) error {
-	classID, err := s.repo.AssignmentClassID(ctx, assignmentID)
-	if err != nil {
-		return err
+// orgGrantOnAssignment: quyền tổ chức perms trên lớp của bài (org_access.go: org role active của tổ chức sở hữu lớp, tổ chức
+// còn sống). locked = lớp đang khoá phí sàn (chỉ khi granted). Bài không gắn lớp / không có bộ kiểm tổ chức: không có quyền.
+func (s *AssignmentManageService) orgGrantOnAssignment(ctx context.Context, assignmentID, actorID uuid.UUID, perms ...string) (granted, locked bool, err error) {
+	access := s.orgAccess()
+	if access == nil {
+		return false, false, nil
 	}
-	if classID != nil && classPartnerLocked(ctx, *classID) {
-		return ErrPartnerFeeExpiredManage
-	}
-	return nil
-}
-
-// orgOwnsAssignment: lớp của bài thuộc một tổ chức mà actorID là chủ (ORG_OWNER). Trả kèm lớp của bài (nil = bài không gắn
-// lớp) để authorizeWrite kiểm khoá phí sàn mà không tra lại.
-func (s *AssignmentManageService) orgOwnsAssignment(ctx context.Context, assignmentID, actorID uuid.UUID) (bool, *uuid.UUID, error) {
 	classID, err := s.repo.AssignmentClassID(ctx, assignmentID)
 	if err != nil || classID == nil {
-		return false, nil, err
+		return false, false, err
 	}
-	ok, err := s.repo.IsOrgOwnerOfClass(ctx, *classID, actorID)
-	return ok, classID, err
+	return access.OrgClassGrant(ctx, *classID, actorID, perms...)
 }
 
-// authorizeRead: CanManage / admin, hoặc chủ/quản trị tổ chức của lớp (chỉ đọc). Đọc qua vai tổ chức theo cùng khoá phí
-// sàn như authorizeWrite.
+// orgAccess: bộ kiểm quyền tổ chức dùng chung với AssignmentService (nil = không ai được nâng quyền qua tổ chức).
+func (s *AssignmentManageService) orgAccess() assignmentOrgAccess {
+	if s.assignments == nil {
+		return nil
+	}
+	return s.assignments.orgAccess
+}
+
+// authorizeRead: CanManage / admin, hoặc quyền đọc bài tập của tổ chức sở hữu lớp (orgAssignmentReadPerms). Khoá phí sàn
+// không chặn quyền đọc đến từ vai tổ chức (lớp khoá là chỉ đọc với vai tổ chức, quyết định 04/12); ghi vẫn qua authorizeWrite.
 func (s *AssignmentManageService) authorizeRead(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (*model.Assignment, error) {
 	ok, err := s.assignments.CanManage(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
-	viaOrg := false
 	if !ok {
-		if ok, err = s.assignments.CanSeeAnswerKey(ctx, assignmentID, actorID, isAdmin); err != nil {
-			return nil, err
-		}
-		viaOrg = ok
-	}
-	a, err := s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
-	if err != nil {
-		return nil, err
-	}
-	if viaOrg {
-		if err := s.ensureOrgPathUnlocked(ctx, assignmentID); err != nil {
+		if ok, _, err = s.orgGrantOnAssignment(ctx, assignmentID, actorID, orgAssignmentReadPerms...); err != nil {
 			return nil, err
 		}
 	}
-	return a, nil
+	return s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
 }
 
 // loadAuthorized: allowed=false -> xem được bài mà không có quyền: 403; không xem được (kể cả lớp đang khoá phí sàn): 404.
@@ -372,36 +357,45 @@ const todoScanWindow = 30 * 24 * time.Hour
 // (chỉ dựng qua ResolveOrgScope).
 type ManageScope struct {
 	OrgID *uuid.UUID
+	// CanWrite: phạm vi tổ chức — người gọi có ORG_ASSIGNMENTS_MANAGE ở tổ chức OrgID (ghi được mọi bài của tổ chức).
+	CanWrite bool
 }
 
-var errOrgScopeDenied = apperr.ForbiddenCode("ERR_FORBIDDEN", "scope=org chỉ dành cho chủ của tổ chức đang chọn.")
+var errOrgScopeDenied = apperr.ForbiddenCode("ERR_FORBIDDEN", "scope=org chỉ dành cho người quản lý lớp / bài tập của tổ chức đang chọn.")
 
-// ResolveOrgScope: scope=org hợp lệ khi token có tổ chức đang chọn và người gọi là CHỦ tổ chức đó (kiểm trong DB, không
-// tin claim vai): active_org_id giả / không còn là chủ -> 403.
+// ResolveOrgScope: scope=org hợp lệ khi token có tổ chức đang chọn và người gọi có quyền đọc bài tập của tổ chức đó
+// (orgAssignmentReadPerms qua org role, kiểm trong DB, không tin claim vai): active_org_id giả / không còn quyền -> 403.
+// CanWrite = có ORG_ASSIGNMENTS_MANAGE ở tổ chức đó và tổ chức không khoá phí sàn (can_write của từng dòng, khớp
+// authorizeWrite).
 func (s *AssignmentManageService) ResolveOrgScope(ctx context.Context, actorID uuid.UUID, activeOrgID *uuid.UUID) (ManageScope, error) {
-	if activeOrgID == nil || *activeOrgID == uuid.Nil {
+	access := s.orgAccess()
+	if activeOrgID == nil || *activeOrgID == uuid.Nil || access == nil {
 		return ManageScope{}, errOrgScopeDenied
 	}
-	ok, err := s.repo.IsOrgOwner(ctx, *activeOrgID, actorID)
+	ok, err := access.OrgAllows(ctx, *activeOrgID, actorID, orgAssignmentReadPerms...)
 	if err != nil {
 		return ManageScope{}, err
 	}
 	if !ok {
 		return ManageScope{}, errOrgScopeDenied
 	}
-	// Phí sàn: tổ chức hết hạn thì mọi lớp của tổ chức bị khoá với chủ tổ chức (như middleware PlatformFeeLock và
-	// classAccessAsAdmin), nên cả danh sách scope=org trả 403 PLATFORM_FEE_EXPIRED thay vì liệt kê lớp bị khoá.
-	if orgPartnerLocked(ctx, *activeOrgID) {
-		return ManageScope{}, ErrPartnerFeeExpiredManage
+	canWrite, err := access.OrgAllows(ctx, *activeOrgID, actorID, orgAssignmentWritePerms...)
+	if err != nil {
+		return ManageScope{}, err
+	}
+	// Phí sàn: tổ chức hết hạn thì lớp của tổ chức CHỈ ĐỌC với vai tổ chức (quyết định 04/12): danh sách scope=org vẫn trả,
+	// nhưng can_write theo quyền tổ chức tắt (ghi trả 403 PLATFORM_FEE_EXPIRED ở authorizeWrite).
+	if canWrite && orgPartnerLocked(ctx, *activeOrgID) {
+		canWrite = false
 	}
 	org := *activeOrgID
-	return ManageScope{OrgID: &org}, nil
+	return ManageScope{OrgID: &org, CanWrite: canWrite}, nil
 }
 
 func (s *AssignmentManageService) todoRows(ctx context.Context, actorID uuid.UUID, scope ManageScope, classID *uuid.UUID, now time.Time) ([]repository.ManagedAssignmentRow, error) {
 	since := now.Add(-todoScanWindow)
 	rows, _, err := s.repo.ListManagedAssignments(ctx, actorID, now, now.Add(-todoStuckPendingAfter), judgeableLanguageNames(),
-		repository.ManagedAssignmentFilter{ClassID: classID, OrgID: scope.OrgID, ExcludeArchived: true, TodoSince: &since})
+		repository.ManagedAssignmentFilter{ClassID: classID, OrgID: scope.OrgID, OrgCanWrite: scope.CanWrite, ExcludeArchived: true, TodoSince: &since})
 	return rows, err
 }
 
@@ -544,7 +538,7 @@ func (s *AssignmentManageService) ListAssignments(ctx context.Context, actorID u
 	if q.DueFrom != nil && q.DueTo != nil && q.DueTo.Before(*q.DueFrom) {
 		return nil, errManageInvalidFilter.WithFields(map[string]any{"value": "due_to"})
 	}
-	f := repository.ManagedAssignmentFilter{ClassID: q.ClassID, OrgID: q.Scope.OrgID, Types: q.Types, Kinds: q.Kinds, DueFrom: q.DueFrom, DueTo: q.DueTo,
+	f := repository.ManagedAssignmentFilter{ClassID: q.ClassID, OrgID: q.Scope.OrgID, OrgCanWrite: q.Scope.CanWrite, Types: q.Types, Kinds: q.Kinds, DueFrom: q.DueFrom, DueTo: q.DueTo,
 		Search: q.Search, Sort: q.Sort}
 	for _, st := range q.Statuses {
 		if st == "awaiting_finalization" {

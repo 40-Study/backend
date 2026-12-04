@@ -34,10 +34,19 @@ type ClassLessonContentService struct {
 	livestreamSvc  LivestreamServiceInterface
 	// partnerGate: chặn học viên xem lịch nội dung lớp của đối tác hết hạn phí sàn. nil = không chặn.
 	partnerGate PartnerGate
+	// authz (GD0 B0b): người có ORG_CLASSES_MANAGE ở tổ chức của lớp gán / gỡ nội dung bài học vào lớp (ensureClassWriteOpen,
+	// lớp khoá phí sàn thì không). nil = không ai được nâng quyền qua tổ chức.
+	authz ClassAuthorizer
 }
 
 // SetPartnerGate nối kiểm tra khoá phí sàn (gọi một lần lúc khởi tạo).
 func (s *ClassLessonContentService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }
+
+// WithAuthorizer gắn PermissionChecker cho nhánh quyền tổ chức (orgClassWritePerms).
+func (s *ClassLessonContentService) WithAuthorizer(authz ClassAuthorizer) *ClassLessonContentService {
+	s.authz = authz
+	return s
+}
 
 func NewClassLessonContentService(
 	clcRepo repository.ClassLessonContentRepositoryInterface,
@@ -79,7 +88,7 @@ func (s *ClassLessonContentService) AssignClassToContent(ctx context.Context, co
 	// V3-7 (issue #58): truoc day bat ky user dang nhap nao cung gan duoc mot lesson content vao
 	// BAT KY lop nao cua cung khoa hoc — ke ca hoc sinh. Gio chi giao vien cua lop / instructor
 	// cua khoa chua lop (hoac admin) moi duoc gan lich.
-	if err := ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, nil, userID, req.ClassID, isAdmin); err != nil {
+	if err := ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, s.authz, userID, req.ClassID, isAdmin); err != nil {
 		return nil, err
 	}
 
@@ -144,7 +153,7 @@ func (s *ClassLessonContentService) AssignClassToContent(ctx context.Context, co
 
 func (s *ClassLessonContentService) UpdateClassContentSchedule(ctx context.Context, contentID, classID, userID uuid.UUID, isAdmin bool, req dto.UpdateClassContentScheduleDTO) (*dto.ClassLessonContentResponseDTO, error) {
 	// V3-7 (issue #58): doi lich hoc cua lop la thao tac GHI len lop — truoc day khong kiem quyen.
-	if err := ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, nil, userID, classID, isAdmin); err != nil {
+	if err := ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, s.authz, userID, classID, isAdmin); err != nil {
 		return nil, err
 	}
 
@@ -214,7 +223,7 @@ func (s *ClassLessonContentService) UpdateClassContentSchedule(ctx context.Conte
 
 func (s *ClassLessonContentService) RemoveClassFromContent(ctx context.Context, contentID, classID, userID uuid.UUID, isAdmin bool) error {
 	// V3-7 (issue #58): go mot lesson content khoi lop la thao tac GHI (xoa lich cua ca lop).
-	if err := ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, nil, userID, classID, isAdmin); err != nil {
+	if err := ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, s.authz, userID, classID, isAdmin); err != nil {
 		return err
 	}
 
@@ -371,7 +380,7 @@ func (s *ClassLessonContentService) BulkAssignClassesToContent(ctx context.Conte
 		// nay da load `class` cho muc dich khac) — khong ton them truy van nao. Duong
 		// `req.ClassIDs` rong chi goi ham nay KHONG tu kiem quyen gi ca (khac voi
 		// AssignClassToContent), nen neu bo qua cho nay thi "gan ca khoa" van la mot lo hong mo.
-		if err := ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, nil, userID, classID, isAdmin); err != nil {
+		if err := ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, s.authz, userID, classID, isAdmin); err != nil {
 			return nil, err
 		}
 

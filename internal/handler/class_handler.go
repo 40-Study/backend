@@ -213,8 +213,8 @@ func (h *ClassHandler) GetAllClasses(c *fiber.Ctx) error {
 	})
 }
 
-// GetOrganizationClasses: GET /organizations/:organization_id/classes. Router đã đòi ORG_MEMBERS_MANAGE trên đúng tổ chức
-// (RequireOrgPermission), nên ở đây chỉ phân tích tham số.
+// GetOrganizationClasses: GET /organizations/:organization_id/classes. Router đã đòi ORG_CLASSES_VIEW/MANAGE trên đúng tổ chức
+// (RequireOrgAnyPermission), nên ở đây chỉ phân tích tham số.
 func (h *ClassHandler) GetOrganizationClasses(c *fiber.Ctx) error {
 	orgID, err := uuid.Parse(c.Params("organization_id"))
 	if err != nil {

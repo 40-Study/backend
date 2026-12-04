@@ -238,7 +238,7 @@ func TestGetMyClasses_SubstituteClassesOpenFullUpcomingMinimal_Postgres(t *testi
 type failingOrgAuthz struct{}
 
 func (failingOrgAuthz) IsSystemAdmin(context.Context, uuid.UUID) (bool, error) { return false, nil }
-func (failingOrgAuthz) HasOrgRolePermission(context.Context, uuid.UUID, uuid.UUID, string) (bool, error) {
+func (failingOrgAuthz) HasAnyOrgRolePermission(context.Context, uuid.UUID, uuid.UUID, ...string) (bool, error) {
 	return false, errors.New("org role lookup failed")
 }
 

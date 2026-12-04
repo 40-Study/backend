@@ -51,8 +51,10 @@ type ManagedAssignmentFilter struct {
 	Search          string
 	ExcludeArchived bool
 	AwaitingOnly    bool // status gồm awaiting_finalization: bài có học viên chờ chốt / cần chấm tay (HỢP với Statuses)
-	// OrgID: phạm vi tổ chức (scope=org của chủ tổ chức): mọi bài của lớp thuộc tổ chức này thay cho "bài userID quản lý".
+	// OrgID: phạm vi tổ chức (scope=org): mọi bài của lớp thuộc tổ chức này thay cho "bài userID quản lý".
 	OrgID *uuid.UUID
+	// OrgCanWrite: phạm vi tổ chức — người gọi có ORG_ASSIGNMENTS_MANAGE ở OrgID (service tính qua org_access.go).
+	OrgCanWrite bool
 	// TodoSince: chỉ xét bài còn có thể sinh việc — hạn sau mốc này, chưa có hạn, chưa công bố, còn bài nộp chưa chốt điểm
 	// hoặc còn yêu cầu gia hạn chờ duyệt (giới hạn quét cho trang việc cần làm / badge).
 	TodoSince      *time.Time
@@ -100,10 +102,11 @@ type ManagedAssignmentRow struct {
 func managedAssignmentsSQL(extra string, org bool) string {
 	owner := scopeJoins("a.deleted_at IS NULL"+extra, org)
 	// can_write: người gọi qua được AssignmentManageService.authorizeWrite. Phạm vi cá nhân chỉ gồm bài người gọi quản lý
-	// (CanManage) nên luôn đúng; phạm vi tổ chức: người gọi là chủ (ORG_OWNER active) của tổ chức sở hữu lớp.
+	// (CanManage) nên luôn đúng; phạm vi tổ chức: người gọi có ORG_ASSIGNMENTS_MANAGE ở tổ chức (@org_can_write, tính ở
+	// service qua org_access.go) HOẶC tự là chủ bài (cùng luật assignmentOwnerJoinsAndCheck).
 	canWrite := "TRUE"
 	if org {
-		canWrite = fmt.Sprintf(orgOwnerExists, "c.organization_id")
+		canWrite = orgScopeCanWrite
 	}
 	return `
 WITH managed AS (
@@ -225,6 +228,7 @@ func (r *AssignmentManageRepository) ListManagedAssignments(ctx context.Context,
 	}
 	if f.OrgID != nil {
 		params["org"] = *f.OrgID
+		params["org_can_write"] = f.OrgCanWrite
 	}
 	if f.TodoSince != nil {
 		extra += ` AND (a.end_time IS NULL OR a.end_time > @todo_since OR NOT a.is_published
@@ -297,7 +301,7 @@ SELECT result.*, count(*) OVER () AS total_rows FROM result WHERE ` + strings.Jo
 	return rows, total, nil
 }
 
-// orgScopeJoins: như assignmentOwnerJoinsAndCheck nhưng phạm vi là mọi bài của lớp thuộc tổ chức @org (chủ tổ chức).
+// orgScopeJoins: như assignmentOwnerJoinsAndCheck nhưng phạm vi là mọi bài của lớp thuộc tổ chức @org (scope=org).
 const orgScopeJoins = `
     LEFT JOIN livestream_sessions ls ON ls.id = a.session_id AND ls.deleted_at IS NULL
     JOIN classes c ON c.id = COALESCE(a.class_id, ls.class_id) AND c.deleted_at IS NULL
@@ -311,30 +315,11 @@ func scopeJoins(where string, org bool) string {
 	return fmt.Sprintf(assignmentOwnerJoinsAndCheck, where)
 }
 
-// orgOwnerExists: @uid đang giữ vai ORG_OWNER (org role do hệ thống tạo, active) trong tổ chức %s còn hoạt động.
-const orgOwnerExists = `EXISTS (
-  SELECT 1 FROM user_organization_roles uor
-  JOIN roles r ON r.id = uor.role_id AND r.deleted_at IS NULL AND r.status = 'active' AND r.name = 'ORG_OWNER'
-              AND r.organization_id = uor.organization_id
-  JOIN organizations o ON o.id = uor.organization_id AND o.deleted_at IS NULL AND o.status = 'active'
-  WHERE uor.user_id = @uid AND uor.organization_id = %s AND uor.status = 'active' AND uor.deleted_at IS NULL)`
-
-// IsOrgOwner: userID là chủ tổ chức orgID (vai ORG_OWNER active).
-func (r *AssignmentManageRepository) IsOrgOwner(ctx context.Context, orgID, userID uuid.UUID) (bool, error) {
-	var ok bool
-	err := r.db.WithContext(ctx).Raw("SELECT "+fmt.Sprintf(orgOwnerExists, "@org"),
-		map[string]interface{}{"uid": userID, "org": orgID}).Scan(&ok).Error
-	return ok, err
-}
-
-// IsOrgOwnerOfClass: lớp classID thuộc một tổ chức mà userID là chủ.
-func (r *AssignmentManageRepository) IsOrgOwnerOfClass(ctx context.Context, classID, userID uuid.UUID) (bool, error) {
-	var ok bool
-	err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM classes c WHERE c.id = @cid AND c.deleted_at IS NULL
-  AND c.organization_id IS NOT NULL AND `+fmt.Sprintf(orgOwnerExists, "c.organization_id")+`)`,
-		map[string]interface{}{"uid": userID, "cid": classID}).Scan(&ok).Error
-	return ok, err
-}
+// orgScopeCanWrite: can_write của một dòng trong phạm vi tổ chức (bảng a, ls, c của orgScopeJoins).
+const orgScopeCanWrite = `(@org_can_write
+  OR ls.host_id = @uid
+  OR EXISTS (SELECT 1 FROM courses co WHERE co.id = COALESCE(c.course_id, ls.course_id) AND co.deleted_at IS NULL AND co.instructor_id = @uid)
+  OR EXISTS (SELECT 1 FROM teacher_classes tc WHERE tc.class_id = c.id AND tc.teacher_id = @uid))`
 
 // ClassOrganizationID: tổ chức của lớp (nil = lớp cá nhân); found=false khi lớp không tồn tại.
 func (r *AssignmentManageRepository) ClassOrganizationID(ctx context.Context, classID uuid.UUID) (orgID *uuid.UUID, found bool, err error) {

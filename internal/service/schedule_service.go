@@ -229,12 +229,12 @@ func requireCheckInOpen(session *model.ClassSession, now time.Time) error {
 // requireClassWrite: người quản lý lớp và admin qua; người xem được lớp mà không quản lý nhận
 // ErrNotClassTeacher (403); người không xem được nhận ErrClassNotFound (404); lớp đã lưu trữ ErrClassArchived (409).
 func (s *ScheduleService) requireClassWrite(ctx context.Context, actorID uuid.UUID, isAdmin bool, classID uuid.UUID) error {
-	return ensureClassWriteOpen(ctx, s.classRepo, s.courseRepo, s.authz, actorID, classID, isAdmin)
+	return ensureClassWriteOpenOrg(ctx, s.classRepo, s.courseRepo, s.authz, actorID, classID, isAdmin, orgScheduleWritePerms)
 }
 
 // requireClassRead: thành viên lớp, người quản lý lớp, admin; người khác 404.
 func (s *ScheduleService) requireClassRead(ctx context.Context, actorID uuid.UUID, isAdmin bool, classID uuid.UUID) error {
-	elevated, err := classAccessAsAdmin(ctx, s.classRepo, s.authz, actorID, classID, isAdmin)
+	elevated, err := classReadAccessAsAdmin(ctx, s.classRepo, s.authz, actorID, classID, isAdmin, orgScheduleReadPerms)
 	if err != nil {
 		return err
 	}

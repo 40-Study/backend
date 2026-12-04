@@ -815,7 +815,7 @@ func TestStudentInsight_ProfileTabsAndIDOR(t *testing.T) {
 type fakeOrgAuthz struct{ orgAdmin map[uuid.UUID]uuid.UUID }
 
 func (a fakeOrgAuthz) IsSystemAdmin(context.Context, uuid.UUID) (bool, error) { return false, nil }
-func (a fakeOrgAuthz) HasOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, _ string) (bool, error) {
+func (a fakeOrgAuthz) HasAnyOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, _ ...string) (bool, error) {
 	return a.orgAdmin[userID] == orgID, nil
 }
 

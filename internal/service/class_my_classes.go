@@ -102,7 +102,9 @@ func (s *ClassService) orgManagesClassCached(ctx context.Context, userID uuid.UU
 	if v, ok := cache[orgID]; ok {
 		return v
 	}
-	ok, err := s.authz.HasOrgRolePermission(ctx, userID, orgID, orgClassManagePermission)
+	// Cờ CanManage/CanAssignTeachers = quyền GHI lớp (orgClassWritePerms), như ensureClassManageWrite / ensureOwner. Khoá phí
+	// sàn đã có ở myClassFlags (locked) nên không cần orgManagesClass.
+	ok, err := orgAllows(ctx, knownOrgLive(f.OrgLive), s.authz, userID, &orgID, orgClassWritePerms...)
 	if err != nil {
 		log.Printf("[CLASSES-ME] tra vai tổ chức %s của %s lỗi (tắt cờ quản trị tổ chức): %v", orgID, userID, err)
 		ok = false

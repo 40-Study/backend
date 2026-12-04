@@ -75,6 +75,17 @@ func (e *s6OrgEnv) ids(names ...string) []uuid.UUID {
 }
 
 // orgRole tạo role của tổ chức org (ghi thẳng DB, không qua service) rồi gán các quyền.
+// orgTeacherRole: vai tên đúng ORG_TEACHER (không hậu tố) của tổ chức, không quyền — GD0 B0b: tạo lớp trong tổ chức theo tên
+// vai này (hoặc ORG_CLASSES_MANAGE).
+func (e *s6OrgEnv) orgTeacherRole(org model.Organization) model.Role {
+	e.t.Helper()
+	r := model.Role{Name: repository.OrgTeacherRoleName, OrganizationID: &org.ID, Status: "active"}
+	if err := e.db.Create(&r).Error; err != nil {
+		e.t.Fatalf("tạo role ORG_TEACHER: %v", err)
+	}
+	return r
+}
+
 func (e *s6OrgEnv) orgRole(org model.Organization, name string, perms ...string) model.Role {
 	e.t.Helper()
 	r := model.Role{Name: name + "-" + uuid.NewString()[:6], OrganizationID: &org.ID, Status: "active"}
@@ -82,11 +93,24 @@ func (e *s6OrgEnv) orgRole(org model.Organization, name string, perms ...string)
 		e.t.Fatalf("tạo role: %v", err)
 	}
 	for _, p := range perms {
+		if _, ok := e.permIDs[p]; !ok { // quyền tổ chức GD0 chưa seed sẵn trong s6AllPerms: tạo khi cần
+			perm := model.Permission{Name: p}
+			if err := e.db.Create(&perm).Error; err != nil {
+				e.t.Fatalf("tạo permission %s: %v", p, err)
+			}
+			e.permIDs[p] = perm.ID
+		}
 		if err := e.db.Create(&model.RolePermission{RoleID: r.ID, PermissionID: e.permIDs[p]}).Error; err != nil {
 			e.t.Fatalf("gán quyền %s: %v", p, err)
 		}
 	}
 	return r
+}
+
+// legacyOrgManagerPerms: quyền của một vai quản trị tổ chức tạo trước GD0 (ORG_MEMBERS_MANAGE) SAU khi backfill tương thích
+// cấp các quyền tách khỏi nó (repository.BackfillOrgRolePermissions, gd0CompatPerms). Fixture ghi thẳng DB không chạy backfill.
+func legacyOrgManagerPerms(extra ...string) []string {
+	return append(append([]string{"ORG_MEMBERS_MANAGE"}, gd0CompatPerms...), extra...)
 }
 
 func (e *s6OrgEnv) grant(user model.User, org model.Organization, role model.Role) {

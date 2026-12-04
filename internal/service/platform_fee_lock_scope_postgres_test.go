@@ -21,7 +21,7 @@ import (
 type pfOrgAuthz struct{ owner, orgID uuid.UUID }
 
 func (a pfOrgAuthz) IsSystemAdmin(context.Context, uuid.UUID) (bool, error) { return false, nil }
-func (a pfOrgAuthz) HasOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, _ string) (bool, error) {
+func (a pfOrgAuthz) HasAnyOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, _ ...string) (bool, error) {
 	return userID == a.owner && orgID == a.orgID, nil
 }
 
@@ -83,7 +83,7 @@ func TestPlatformFee_LockedClassManageBlockedRegardlessOfTokenContext(t *testing
 	if err := ensureClassManage(ctx, classRepo, courseRepo, o.teacher.ID, o.class.ID, false); err != nil {
 		t.Fatalf("còn hạn: giảng viên lớp quản lý được: %v", err)
 	}
-	if ok, err := classAccessAsAdmin(ctx, classRepo, authz, ownerUser.ID, o.class.ID, false); err != nil || !ok {
+	if ok, err := classAccessAsAdmin(ctx, classRepo, authz, ownerUser.ID, o.class.ID, false, orgClassWritePerms); err != nil || !ok {
 		t.Fatalf("còn hạn: chủ trung tâm quản lý được lớp: %v %v", ok, err)
 	}
 	if err := live.canManageSession(ctx, o.teacher.ID, false, session); err != nil {
@@ -97,7 +97,7 @@ func TestPlatformFee_LockedClassManageBlockedRegardlessOfTokenContext(t *testing
 	if err := ensureClassManageWrite(ctx, classRepo, courseRepo, authz, ownerUser.ID, o.class.ID, false); !errors.Is(err, ErrPartnerFeeExpiredManage) {
 		t.Fatalf("hết hạn: chủ trung tâm (bất kể vai / tổ chức đang chọn) phải bị chặn ghi: err=%v", err)
 	}
-	if ok, _ := classAccessAsAdmin(ctx, classRepo, authz, ownerUser.ID, o.class.ID, false); ok {
+	if ok, _ := classAccessAsAdmin(ctx, classRepo, authz, ownerUser.ID, o.class.ID, false, orgClassWritePerms); ok {
 		t.Fatal("hết hạn: chủ trung tâm không còn được nâng quyền trên lớp")
 	}
 	if err := live.canManageSession(ctx, o.teacher.ID, false, session); !errors.Is(err, ErrPartnerFeeExpiredManage) {
@@ -243,12 +243,15 @@ func TestPlatformFee_LockedClassAttendanceBlocked(t *testing.T) {
 			_, err := sched.UpdateAttendance(ctx, session.ID, attID, dto.UpdateSessionAttendanceDTO{Status: &status}, o.teacher.ID, false)
 			return err
 		},
-		"read (giảng viên)":    func() error { _, err := sched.GetSessionAttendances(ctx, session.ID, o.teacher.ID, false); return err },
-		"read (chủ trung tâm)": func() error { _, err := sched.GetSessionAttendances(ctx, session.ID, owner.ID, false); return err },
+		"read (giảng viên)": func() error { _, err := sched.GetSessionAttendances(ctx, session.ID, o.teacher.ID, false); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrPartnerFeeExpiredManage) {
 			t.Errorf("hết hạn: %s phải bị chặn bằng PLATFORM_FEE_EXPIRED, err=%v", name, err)
 		}
+	}
+	// Quyết định 04/12: vai tổ chức (chủ trung tâm) CHỈ ĐỌC trên lớp khoá: xem điểm danh được, ghi 403 (ở trên).
+	if _, err := sched.GetSessionAttendances(ctx, session.ID, owner.ID, false); err != nil {
+		t.Errorf("hết hạn: chủ trung tâm vẫn xem được điểm danh (chỉ đọc), err=%v", err)
 	}
 	if _, err := sched.StudentCheckIn(ctx, session.ID, o.student.ID); !errors.Is(err, ErrPartnerLocked) {
 		t.Errorf("hết hạn: học viên tự điểm danh phải bị chặn, err=%v", err)

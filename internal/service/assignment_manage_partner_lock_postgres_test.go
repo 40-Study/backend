@@ -39,13 +39,31 @@ func (g manageLockGate) OwnerLocked(_ context.Context, ownerType string, id uuid
 	return ownerType == model.PlatformFeeTargetOrg && g.orgs[id], nil
 }
 
-// manageOrgAuthz: managers[user] = tổ chức user quản trị lớp (đủ cho CanSeeAnswerKey qua vai tổ chức).
-type manageOrgAuthz struct{ managers map[uuid.UUID]uuid.UUID }
+// manageOrgAuthz: managers[user] = tổ chức user có vai trong đó. perms[user] (tuỳ chọn) = các quyền tổ chức user có ở đó;
+// user không có trong perms thì có mọi quyền (như ORG_OWNER).
+type manageOrgAuthz struct {
+	managers map[uuid.UUID]uuid.UUID
+	perms    map[uuid.UUID][]string
+}
 
 func (a manageOrgAuthz) IsSystemAdmin(context.Context, uuid.UUID) (bool, error) { return false, nil }
-func (a manageOrgAuthz) HasOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, _ string) (bool, error) {
+func (a manageOrgAuthz) HasAnyOrgRolePermission(_ context.Context, userID, orgID uuid.UUID, perms ...string) (bool, error) {
 	org, ok := a.managers[userID]
-	return ok && org == orgID, nil
+	if !ok || org != orgID {
+		return false, nil
+	}
+	granted, limited := a.perms[userID]
+	if !limited {
+		return true, nil
+	}
+	for _, p := range granted {
+		for _, want := range perms {
+			if p == want {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func TestAssignmentManagePartnerLock_OrgOwnerPaths(t *testing.T) {
@@ -75,17 +93,17 @@ func TestAssignmentManagePartnerLock_OrgOwnerPaths(t *testing.T) {
 	if _, err := e.svc.Close(locked, a.ID, orgOwner.ID, false); !errors.Is(err, ErrPartnerFeeExpiredManage) {
 		t.Fatalf("chủ tổ chức đóng bài khi khoá: err=%v", err)
 	}
-	// Đọc qua vai tổ chức cũng theo khoá.
-	if _, err := e.svc.Reminders(locked, a.ID, orgOwner.ID, false); !errors.Is(err, ErrPartnerFeeExpiredManage) {
-		t.Fatalf("chủ tổ chức đọc lịch sử nhắc khi khoá: err=%v", err)
+	// Quyết định 04/12: lớp khoá là CHỈ ĐỌC với vai tổ chức — đọc qua vai tổ chức vẫn được.
+	if _, err := e.svc.Reminders(locked, a.ID, orgOwner.ID, false); err != nil {
+		t.Fatalf("chủ tổ chức đọc lịch sử nhắc khi khoá (chỉ đọc): err=%v", err)
 	}
 	// Kiểm quyền trước khoá: bài của tổ chức khác vẫn 404, không lộ là lớp đang khoá.
 	if _, err := e.svc.Close(locked, b.ID, orgOwner.ID, false); !errors.Is(err, errManageAssignmentNotFound) {
 		t.Fatalf("bài tổ chức B khi khoá: err=%v, muốn 404", err)
 	}
-	// scope=org: chủ tổ chức đang khoá -> 403 PLATFORM_FEE_EXPIRED; không phải chủ vẫn 403 ERR_FORBIDDEN trước.
-	if _, err := e.svc.ResolveOrgScope(locked, orgOwner.ID, &orgA); !errors.Is(err, ErrPartnerFeeExpiredManage) {
-		t.Fatalf("scope=org khi tổ chức khoá: err=%v", err)
+	// scope=org: tổ chức đang khoá -> vẫn liệt kê nhưng không ghi qua vai tổ chức; không phải chủ vẫn 403 ERR_FORBIDDEN.
+	if sc, err := e.svc.ResolveOrgScope(locked, orgOwner.ID, &orgA); err != nil || sc.OrgID == nil || sc.CanWrite {
+		t.Fatalf("scope=org khi tổ chức khoá = %+v err=%v, muốn chỉ đọc", sc, err)
 	}
 	if _, err := e.svc.ResolveOrgScope(locked, orgOwner.ID, &orgB); !errors.Is(err, errOrgScopeDenied) {
 		t.Fatalf("scope tổ chức không làm chủ khi khoá: err=%v", err)
