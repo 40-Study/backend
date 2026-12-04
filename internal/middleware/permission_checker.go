@@ -22,17 +22,7 @@ type PermissionChecker struct {
 	systemRoleRepo     repository.SystemRoleRepositoryInterface
 	userOrgRoleRepo    repository.UserOrganizationRoleRepositoryInterface
 	roleRepo           repository.RoleRepositoryInterface
-	orgs               OrgStatusReader
 }
-
-// OrgStatusReader: đọc tổ chức (bỏ qua tổ chức đã xoá mềm), để quyền org role chỉ có hiệu lực ở tổ chức còn hoạt động.
-type OrgStatusReader interface {
-	GetOrganizationByID(ctx context.Context, id uuid.UUID) (*model.Organization, error)
-}
-
-// SetOrgStatusReader (GD0): bật kiểm tổ chức còn hoạt động (chưa xoá mềm, status = active) khi tính quyền org role. Gọi một
-// lần lúc khởi tạo. Không gọi (test dùng repo giả) thì không kiểm.
-func (pc *PermissionChecker) SetOrgStatusReader(orgs OrgStatusReader) { pc.orgs = orgs }
 
 // NewPermissionChecker khởi tạo PermissionChecker từ các repository đã có sẵn trong app.
 func NewPermissionChecker(
@@ -228,6 +218,16 @@ func (pc *PermissionChecker) holdsOrgRoleNamed(ctx context.Context, userID, orgI
 	return false, nil
 }
 
+// activeOrgRoles: bản gán org role active của user trong orgID. Với repo thật, tổ chức đã xoá mềm hoặc không còn hoạt động
+// (status khác active) được loại ngay trong câu truy vấn (GD0 L1: tổ chức không hoạt động không cấp quyền tổ chức); repo
+// giả trong test dùng truy vấn chung.
+func (pc *PermissionChecker) activeOrgRoles(ctx context.Context, userID, orgID uuid.UUID) ([]model.UserOrganizationRole, error) {
+	if r, ok := pc.userOrgRoleRepo.(*repository.UserOrganizationRoleRepository); ok {
+		return r.FindActiveInActiveOrganization(ctx, userID, orgID)
+	}
+	return pc.userOrgRoleRepo.FindByUserAndOrganization(ctx, userID, orgID, model.UserOrgRoleStatusActive)
+}
+
 // resolveOrgRolePermissions: quyền user có TRONG MỘT tổ chức, chỉ từ org role đang active. Tách khỏi
 // resolvePermissions để HasOrgRolePermission (không cần JWT active_org_id) dùng đúng bộ lọc S6 này,
 // không chép lại.
@@ -236,18 +236,7 @@ func (pc *PermissionChecker) resolveOrgRolePermissions(ctx context.Context, user
 	if pc.userOrgRoleRepo == nil || pc.roleRepo == nil { // không cấu hình repo org role: không có quyền tổ chức
 		return nil, nil
 	}
-	// GD0: tổ chức đã xoá mềm hoặc không còn hoạt động (status khác active) không cấp quyền tổ chức nào. Quản trị hệ thống
-	// không đi qua đây (quyền đến từ system role).
-	if pc.orgs != nil {
-		org, err := pc.orgs.GetOrganizationByID(ctx, orgID)
-		if err != nil {
-			return nil, err
-		}
-		if org == nil || org.Status != model.OrganizationStatusActive {
-			return nil, nil
-		}
-	}
-	orgRoles, err := pc.userOrgRoleRepo.FindByUserAndOrganization(ctx, userID, orgID, model.UserOrgRoleStatusActive)
+	orgRoles, err := pc.activeOrgRoles(ctx, userID, orgID)
 	if err != nil {
 		return nil, err
 	}

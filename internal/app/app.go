@@ -62,7 +62,6 @@ func New() (*App, error) {
 	// SectionHandler/LessonHandler/ClassHandler — các handler này cần permChecker để tính
 	// "actor có phải SYSTEM_ADMIN không" (override quyền owner/teacher).
 	permChecker := middleware.NewPermissionChecker(repos.UserSystemRole, repos.SystemRole, repos.UserOrganizationRole, repos.Role)
-	permChecker.SetOrgStatusReader(repos.Organization) // GD0: quyền org role chỉ ở tổ chức còn hoạt động
 
 	seeder := seeds.NewSeeder(resources.DB)
 	if err := seeder.SeedAll("./data"); err != nil {
