@@ -5,9 +5,12 @@ package middleware
 //   - ORG_PLATFORM_FEE_MANAGE: xem mức phí/hoá đơn, tạo hoá đơn, kiểm tra thanh toán (ORG_OWNER, ORG_ADMIN, ORG_ACCOUNTANT
 //     mặc định có);
 //   - ORG_FINANCE_VIEW: chỉ xem (GET), không tạo / không đóng.
-// Vai TEACHER đóng phí của chính mình, không qua kiểm tra này.
+// Vai TEACHER đóng phí của chính mình, không qua kiểm tra này. Chỉ vai làm việc cho tổ chức (không thuộc
+// platformFeeExemptOrgRoles) mới được xét.
 
 import (
+	"strings"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
@@ -31,7 +34,10 @@ func (pc *PermissionChecker) PlatformFeeOrgAccess(pay bool) fiber.Handler {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"success": false, "message": "unauthorized"})
 		}
 		role, orgID := ActorScope(c)
-		if role == "TEACHER" || orgID == nil || *orgID == uuid.Nil {
+		// TEACHER: phí của chính mình (handler). Vai không làm việc cho tổ chức (học viên, phụ huynh, admin hệ thống, ứng
+		// viên giảng viên; cùng tập miễn khoá platformFeeExemptOrgRoles) không xem / đóng phí tổ chức dù giữ org role có quyền.
+		role = strings.ToUpper(strings.TrimSpace(role))
+		if role == "" || role == "TEACHER" || platformFeeExemptOrgRoles[role] || orgID == nil || *orgID == uuid.Nil {
 			return c.Next()
 		}
 		perms, err := pc.resolveOrgRolePermissions(c.Context(), userID, *orgID)

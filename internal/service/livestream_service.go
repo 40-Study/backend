@@ -453,9 +453,18 @@ func defaultLivestreamSettings() model.LivestreamSettings {
 
 // ensureMemberOfSession la phan than dung chung cho GetByID/GetParticipants/EnsureSessionMember —
 // giu MOT dinh nghia "thanh vien" duy nhat (resolveJoinRole), khong lam lai o tung noi goi.
+//
+// Đường này chỉ ĐỌC (chi tiết phiên, người tham gia, bản ghi, trang AI). Lớp của TỔ CHỨC hết hạn phí sàn: tổ chức chỉ đọc
+// (chốt 04/12/2026, GD0 B0e) nên người dạy của phiên (host, giảng viên lớp, người dạy thay) vẫn đọc được; học viên vẫn
+// nhận ErrPartnerLocked (khoá học viên không đổi). Lớp cá nhân của giảng viên hết hạn giữ khoá toàn bộ (luật 02/12).
 func (s *LivestreamService) ensureMemberOfSession(ctx context.Context, userID uuid.UUID, session *model.LivestreamSession) error {
+	orgReadOnly := false
 	if err := s.partnerSessionGate(ctx, userID, session); err != nil {
-		return err
+		og, ok := s.partnerGate.(orgClassLockGate)
+		if !ok || !og.OrgClassLocked(ctx, session.ClassID) {
+			return err
+		}
+		orgReadOnly = true
 	}
 	// R3-5 (issue #58 review vong 3): truoc day chi uy quyen cho resolveJoinRole, khong kiem
 	// IsKicked nhu EnsureSessionMember (duong gac cua chat/bang trang) — hai dinh nghia "thanh
@@ -472,8 +481,14 @@ func (s *LivestreamService) ensureMemberOfSession(ctx context.Context, userID uu
 			return ErrParticipantKicked
 		}
 	}
-	_, err := s.resolveJoinRole(ctx, userID, session)
-	return err
+	role, err := s.resolveJoinRole(ctx, userID, session)
+	if err != nil {
+		return err
+	}
+	if orgReadOnly && role != model.ParticipantRoleTeacher && role != model.ParticipantRoleAssistant {
+		return ErrPartnerLocked
+	}
+	return nil
 }
 
 func (s *LivestreamService) GetByID(ctx context.Context, userID uuid.UUID, isAdmin bool, id uuid.UUID) (*dto.LivestreamDetailDTO, error) {
@@ -1480,9 +1495,14 @@ func ptrToStr(s *string) string {
 // SetPartnerGate nối kiểm tra khoá phí sàn cho Join (gọi một lần lúc khởi tạo).
 func (s *LivestreamService) SetPartnerGate(g PartnerGate) { s.partnerGate = g }
 
+// orgClassLockGate: phần tuỳ chọn của PartnerGate (PlatformFeeLock có) cho biết lớp bị khoá vì TỔ CHỨC chủ lớp hết hạn.
+type orgClassLockGate interface {
+	OrgClassLocked(ctx context.Context, classID uuid.UUID) bool
+}
+
 // partnerSessionGate: phiên thuộc lớp của đối tác đang hết hạn phí sàn -> học viên nhận ErrPartnerLocked, host nhận
-// ErrPartnerFeeExpiredManage (xem chi tiết phiên, người tham gia, bản ghi, chat, bảng trắng). Host cũng bị chặn ở đây
-// vì đổi vai / rời tổ chức thì middleware không còn chặn host.
+// ErrPartnerFeeExpiredManage (vào phòng, chat, bảng trắng; đường đọc ensureMemberOfSession nới cho lớp tổ chức). Host
+// cũng bị chặn ở đây vì đổi vai / rời tổ chức thì middleware không còn chặn host.
 func (s *LivestreamService) partnerSessionGate(ctx context.Context, userID uuid.UUID, session *model.LivestreamSession) error {
 	if s.partnerGate == nil || session == nil || !s.partnerGate.ClassLocked(ctx, session.ClassID) {
 		return nil

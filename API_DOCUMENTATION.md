@@ -2027,6 +2027,9 @@ học (cửa hàng, học viên tự học) vẫn theo đăng ký của giảng 
   hàng loạt, kể cả người dạy thay), bài tập, chấm điểm, nội dung lớp, điều hành phiên live, kể cả host) và mọi thao tác
   sửa / tạo khoá học của giảng viên hết hạn (kể cả sửa quiz / câu hỏi đã có) trả
   `403 PLATFORM_FEE_EXPIRED`. Chủ trung tâm hết hạn mất quyền quản trị lớp của trung tâm. Admin hệ thống không bị chặn.
+  Ngoại lệ chỉ đọc cho lớp của **tổ chức** hết hạn (04/12): đọc phiên live (chi tiết phiên, người tham gia, bản ghi) vẫn mở
+  cho người dạy của phiên (host, giảng viên lớp, người dạy thay); vào phòng, chat, bảng trắng vẫn `403 PLATFORM_FEE_EXPIRED`,
+  học viên vẫn `PARTNER_FEE_EXPIRED`. Lớp cá nhân của giảng viên hết hạn khoá cả đọc như trước.
 - Học viên của đối tác bị khoá: xem bài học / nội dung bài / tài liệu đính kèm / `GET /courses/:id`, quiz (xem, bắt
   đầu, lưu đáp án, nộp), nộp và chạy bài tập lớp, lịch nội dung lớp, vào phòng live, xem phiên / bản ghi / chat / bảng
   trắng của phiên, tự điểm danh vào / ra trả `403 { code: "PARTNER_FEE_EXPIRED", message }`. Job tự mở phòng live
