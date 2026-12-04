@@ -28,9 +28,8 @@ func SetupOrgCourseRoutes(
 
 	// Duyệt nội bộ: tổ chức duyệt khoá của mình TRƯỚC khi khoá lên hàng chờ admin hệ thống (/admin/courses). Cần
 	// COURSES_APPROVE_OWN_ORG trong đúng tổ chức trên URL; nhật ký gắn tổ chức đó.
-	approve := permChecker.RequireOrgAnyPermission("organization_id", "COURSES_APPROVE_OWN_ORG")
-	api.Post("/organizations/:organization_id/courses/:id/approve", auth, approve,
+	api.Post("/organizations/:organization_id/courses/:id/approve", auth, permChecker.RequireOrgAnyPermission("organization_id", "COURSES_APPROVE_OWN_ORG"),
 		middleware.AuditOrg(auditRec, model.AuditActionCourseOrgReviewApprove, "course", "id", "organization_id"), approvalHandler.OrgApproveCourse)
-	api.Post("/organizations/:organization_id/courses/:id/reject", auth, approve,
+	api.Post("/organizations/:organization_id/courses/:id/reject", auth, permChecker.RequireOrgAnyPermission("organization_id", "COURSES_APPROVE_OWN_ORG"),
 		middleware.AuditOrg(auditRec, model.AuditActionCourseOrgReviewReject, "course", "id", "organization_id"), approvalHandler.OrgRejectCourse)
 }

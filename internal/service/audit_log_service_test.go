@@ -26,6 +26,11 @@ type auditFakeRepo struct {
 	filter  repository.AuditLogFilter
 }
 
+// OrgMemberIDs: repo giả coi mọi người là thành viên tổ chức (ca che người ngoài dùng orgMaskFakeRepo).
+func (f *auditFakeRepo) OrgMemberIDs(_ context.Context, _ uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	return ids, nil
+}
+
 func (f *auditFakeRepo) Create(_ context.Context, l *model.AuditLog) error {
 	f.created = append(f.created, l)
 	return nil
@@ -188,7 +193,7 @@ func TestAuditService_List_FiltersJoinAndOrderOnPostgres(t *testing.T) {
 	if all.Items[0].Actor != nil || all.Items[0].TargetID != nil || all.Items[0].Metadata != nil || all.Items[0].TargetType != "" {
 		t.Errorf("actor đã mất / không đích phải null: %+v", all.Items[0])
 	}
-	if a := all.Items[3].Actor; a == nil || a.Name != full || a.Email != admin.Email || a.ID != admin.ID {
+	if a := all.Items[3].Actor; a == nil || a.Name != full || a.Email != admin.Email || a.ID == nil || *a.ID != admin.ID {
 		t.Errorf("actor = %+v, muốn tên đầy đủ + email", a)
 	}
 	if a := all.Items[1].Actor; a == nil || a.Name != "plain1" {
