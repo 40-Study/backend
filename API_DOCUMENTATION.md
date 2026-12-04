@@ -274,9 +274,10 @@ Mỗi tổ chức có 6 vai mặc định: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEM
 
 #### 3a. Nhật ký hoạt động tổ chức (GD0 B0c, 04/12/2026)
 
-- **Cột mới** `audit_logs.organization_id` (uuid, **nullable**) + index `idx_audit_logs_org_created (organization_id,
-  created_at DESC)`, tạo bằng AutoMigrate (thêm cột, chạy lại không lỗi). Dòng cũ **không** được điền lại: chúng là `NULL` và
-  không hiện trong nhật ký tổ chức.
+- **Cột mới** `audit_logs.organization_id` (uuid, **nullable**, thêm lúc khởi động với `lock_timeout` 5s, chỉ sửa catalog) +
+  index `idx_audit_logs_org_created (organization_id, created_at DESC)` tạo bằng `CREATE INDEX CONCURRENTLY` ngoài giao dịch
+  (index INVALID còn sót từ lần tạo bị ngắt thì drop concurrently rồi tạo lại). Chạy lại không lỗi. Dòng cũ **không** được điền
+  lại: chúng là `NULL` và không hiện trong nhật ký tổ chức.
 - **Dòng nào có `organization_id`**: chỉ hành động tổ chức mà server biết chắc tổ chức (URL đã được phân quyền, hoặc tổ chức của
   chính đối tượng sau khi service đã kiểm tổ chức). **Không** suy ra từ `active_org_id` của token: hành động cá nhân/hệ thống
   làm lúc đang chọn một tổ chức vẫn ghi `NULL`. Hiện ghi kèm tổ chức:
@@ -298,6 +299,10 @@ Mỗi tổ chức có 6 vai mặc định: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEM
   `target_id`, `from`, `to`; `{data: {items, total, page, page_size}}`), nhưng **luôn** chỉ trả dòng của tổ chức trên URL: không
   có tham số nào ghi đè tổ chức (gửi `organization_id` trong query bị bỏ qua). `action` phải thuộc danh sách của `/actions`,
   khác: `400 INVALID_FILTER`.
+  **Che người ngoài tổ chức** (người chưa từng có bản gán vai trò trong tổ chức, mọi trạng thái, và chưa từng là đối tượng của dòng
+  `user.org_role_assign` của tổ chức): người thực hiện ngoài tổ chức
+  (vd quản trị hệ thống) hiện `actor: {id, name: "Quản trị hệ thống", email: ""}` và `ip: null`; đối tượng là người dùng ngoài
+  tổ chức thì `metadata.target_user_name` (và `metadata.target_name` khi `target_type = "user"`) bị bỏ. Nhật ký admin không che.
 - **`GET /api/organizations/:organization_id/audit-logs/actions`**: cùng quyền, trả các mã ở bảng trên (`organization.update`,
   `org_role.create`, `org_role.update`, `org_role.delete`, `org_role.restore`, `org_role.permissions_change`,
   `user.org_role_assign`, `user.org_role_revoke`). Các PR sau thêm mã khi bắt đầu ghi kèm tổ chức.

@@ -224,6 +224,13 @@ func (h *UserOrganizationRoleHandler) RevokeOrgRoleFromUser(c *fiber.Ctx) error 
 	}
 	isAdmin := isAdminActor(c, h.permChecker, revokerID)
 
+	// GD0 B0c: tổ chức của dòng nhật ký lấy từ chính bản gán (tra trước khi thu hồi), không phụ thuộc metadata tên.
+	// Chỉ được ghi khi thu hồi thành công, tức service đã kiểm người gọi được thao tác trong tổ chức đó.
+	if orgID, lookupErr := h.service.AssignmentOrganizationID(c.Context(), orgRoleID); lookupErr != nil {
+		log.Printf("[Audit] KHÔNG tra được tổ chức của bản gán %s: %v", orgRoleID, lookupErr)
+	} else if orgID != nil {
+		middleware.SetAuditOrganization(c, *orgID)
+	}
 	err = h.service.RevokeOrgRoleFromUser(c.Context(), userID, orgRoleID, revokerID, activeOrgID, isAdmin)
 	if handled, sendErr := respondIfKnownError(c, err); handled { // USE_OWNERSHIP_TRANSFER, LAST_ORG_OWNER
 		return sendErr
@@ -266,13 +273,6 @@ func (h *UserOrganizationRoleHandler) setOrgMemberAuditMeta(c *fiber.Ctx, read f
 		return
 	}
 	middleware.SetAuditMeta(c, meta)
-	// GD0 B0c: thu hồi theo id dòng gán, tổ chức chỉ biết từ dòng gán (metadata). Gán thì handler đã đặt từ body; ghi lại
-	// cùng giá trị không đổi gì.
-	if raw, _ := meta["organization_id"].(string); raw != "" {
-		if orgID, err := uuid.Parse(raw); err == nil {
-			middleware.SetAuditOrganization(c, orgID)
-		}
-	}
 }
 
 // GetUsersWithOrgRoleSimple lay users theo organization role

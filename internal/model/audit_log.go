@@ -144,11 +144,13 @@ var OrgAuditActions = []string{
 //
 // OrganizationID (GD0 B0c): tổ chức mà hành động thuộc về, NULL = hành động hệ thống/cá nhân. Chỉ được gắn từ tổ chức
 // đã được phân quyền trên URL (middleware.AuditOrg) hoặc do handler biết từ chính đối tượng (SetAuditOrganization), KHÔNG
-// BAO GIỜ suy ra từ active_org_id của token. Dòng cũ không được điền lại (không backfill).
+// BAO GIỜ suy ra từ active_org_id của token. Dòng cũ không được điền lại (không backfill). Cột thêm và index
+// idx_audit_logs_org_created (organization_id, created_at DESC) tạo bằng SQL riêng (database/audit_log_org_migration.go):
+// bảng nhật ký lớn, index phải CONCURRENTLY nên không khai báo bằng tag GORM.
 type AuditLog struct {
 	ID             uuid.UUID      `gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
-	CreatedAt      time.Time      `gorm:"not null;index:idx_audit_logs_created_at,sort:desc;index:idx_audit_logs_actor_created,priority:2,sort:desc;index:idx_audit_logs_org_created,priority:2,sort:desc"`
-	OrganizationID *uuid.UUID     `gorm:"type:uuid;index:idx_audit_logs_org_created,priority:1"`
+	CreatedAt      time.Time      `gorm:"not null;index:idx_audit_logs_created_at,sort:desc;index:idx_audit_logs_actor_created,priority:2,sort:desc"`
+	OrganizationID *uuid.UUID     `gorm:"type:uuid"`
 	ActorID        uuid.UUID      `gorm:"type:uuid;not null;index:idx_audit_logs_actor_created,priority:1"`
 	Action         string         `gorm:"type:varchar(60);not null;index"`
 	TargetType     string         `gorm:"type:varchar(40);not null;default:'';index:idx_audit_logs_target,priority:1"`

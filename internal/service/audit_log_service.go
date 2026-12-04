@@ -134,7 +134,81 @@ func (s *AuditLogService) ListForOrganization(ctx context.Context, orgID uuid.UU
 		return dto.AuditLogListDTO{}, err
 	}
 	f.OrganizationID = &orgID
-	return s.list(ctx, f)
+	out, err := s.list(ctx, f)
+	if err != nil {
+		return out, err
+	}
+	if err := s.maskOutsiders(ctx, orgID, out.Items); err != nil {
+		return dto.AuditLogListDTO{}, err
+	}
+	return out, nil
+}
+
+// auditOutsiderActorName: tên hiển thị thay cho người thực hiện không thuộc tổ chức (thường là quản trị hệ thống).
+const auditOutsiderActorName = "Quản trị hệ thống"
+
+// maskOutsiders (GD0 B0c): nhật ký tổ chức không lộ thông tin cá nhân của người NGOÀI tổ chức (chưa từng có bản gán vai trò
+// trong tổ chức). Người thực hiện ngoài tổ chức (vd quản trị hệ thống): tên thành "Quản trị hệ thống", email và IP bỏ trống.
+// Đối tượng là người dùng ngoài tổ chức: bỏ target_user_name (và target_name khi target_type = "user").
+func (s *AuditLogService) maskOutsiders(ctx context.Context, orgID uuid.UUID, items []dto.AuditLogItemDTO) error {
+	seen := map[uuid.UUID]bool{}
+	var ids []uuid.UUID
+	add := func(id uuid.UUID) {
+		if id != uuid.Nil && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for _, it := range items {
+		if it.Actor != nil {
+			add(it.Actor.ID)
+		}
+		if id, ok := auditTargetUserID(it); ok {
+			add(id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	memberIDs, err := s.repo.OrgMemberIDs(ctx, orgID, ids)
+	if err != nil {
+		return err
+	}
+	member := make(map[uuid.UUID]bool, len(memberIDs))
+	for _, id := range memberIDs {
+		member[id] = true
+	}
+	for i := range items {
+		it := &items[i]
+		if it.Actor != nil && !member[it.Actor.ID] {
+			it.Actor = &dto.AuditActorDTO{ID: it.Actor.ID, Name: auditOutsiderActorName}
+			it.IP = nil
+		}
+		if it.Metadata == nil {
+			continue
+		}
+		id, ok := auditTargetUserID(*it)
+		if _, hasName := it.Metadata["target_user_name"]; hasName && (!ok || !member[id]) {
+			delete(it.Metadata, "target_user_name")
+		}
+		if it.TargetType == "user" && (!ok || !member[id]) {
+			delete(it.Metadata, "target_name")
+		}
+	}
+	return nil
+}
+
+// auditTargetUserID: người dùng là đối tượng của dòng nhật ký (metadata target_user_id, hoặc target_id khi target_type = "user").
+func auditTargetUserID(it dto.AuditLogItemDTO) (uuid.UUID, bool) {
+	if raw, _ := it.Metadata["target_user_id"].(string); raw != "" {
+		id, err := uuid.Parse(raw)
+		return id, err == nil
+	}
+	if it.TargetType == "user" && it.TargetID != nil {
+		id, err := uuid.Parse(*it.TargetID)
+		return id, err == nil
+	}
+	return uuid.Nil, false
 }
 
 func (s *AuditLogService) list(ctx context.Context, f repository.AuditLogFilter) (dto.AuditLogListDTO, error) {
