@@ -37,10 +37,21 @@ func (f *fakeParticipantRepoHostFields) Update(ctx context.Context, p *model.Par
 // cho tới khi ctx hết hạn, hoặc trả lỗi.
 type fakeLivekitHostFields struct {
 	LivekitServiceInterface
-	block   bool
-	failErr error
-	room    *livekit.Room
-	parts   []*livekit.ParticipantInfo
+	block      bool // cả hai lời gọi treo tới khi ctx hết hạn
+	blockParts bool // chỉ ListParticipants treo
+	failErr    error
+	room       *livekit.Room
+	parts      []*livekit.ParticipantInfo
+	// ctxErrs nhận ctx.Err() mà lời gọi bị treo thấy khi được giải phóng (buffer đủ cho 2 lời gọi).
+	ctxErrs chan error
+}
+
+func (f *fakeLivekitHostFields) waitCtx(ctx context.Context) error {
+	<-ctx.Done()
+	if f.ctxErrs != nil {
+		f.ctxErrs <- ctx.Err()
+	}
+	return ctx.Err()
 }
 
 func (f *fakeLivekitHostFields) CreateJoinToken(ctx context.Context, roomName string, req dto.JoinTokenDTO) (string, error) {
@@ -49,8 +60,7 @@ func (f *fakeLivekitHostFields) CreateJoinToken(ctx context.Context, roomName st
 
 func (f *fakeLivekitHostFields) GetRoom(ctx context.Context, roomName string) (*livekit.Room, error) {
 	if f.block {
-		<-ctx.Done()
-		return nil, ctx.Err()
+		return nil, f.waitCtx(ctx)
 	}
 	if f.failErr != nil {
 		return nil, f.failErr
@@ -59,9 +69,8 @@ func (f *fakeLivekitHostFields) GetRoom(ctx context.Context, roomName string) (*
 }
 
 func (f *fakeLivekitHostFields) ListParticipants(ctx context.Context, roomName string) ([]*livekit.ParticipantInfo, error) {
-	if f.block {
-		<-ctx.Done()
-		return nil, ctx.Err()
+	if f.block || f.blockParts {
+		return nil, f.waitCtx(ctx)
 	}
 	if f.failErr != nil {
 		return nil, f.failErr
@@ -240,5 +249,91 @@ func TestGetByID_LivekitBinhThuong_DienSoLieuRealtime(t *testing.T) {
 	}
 	if len(detail.Participants) != 2 {
 		t.Errorf("so participant = %d, mong doi 2", len(detail.Participants))
+	}
+}
+
+// Nhánh existing (đã từng vào): admin giám sát và học sinh đều không phải host, host_id vẫn là chủ phòng.
+func TestJoin_VaoLai_AdminVaHocSinh_IsHostFalse(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		isAdmin bool
+		member  bool
+	}{{"admin giam sat", true, false}, {"hoc sinh", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := &model.Participant{BaseModel: model.BaseModel{ID: uuid.New()}, Role: model.ParticipantRoleStudent, IsActive: true}
+			f := newHostFieldsFixture(t, existing, &fakeLivekitHostFields{})
+			f.svc.classRepo = &fakeClassRepoJoin{class: &model.Class{BaseModel: model.BaseModel{ID: f.session.ClassID}}, isStudent: tc.member}
+
+			res, err := f.svc.Join(context.Background(), f.session.ID, f.studentID, tc.isAdmin, dto.JoinLivestreamDTO{})
+			if err != nil {
+				t.Fatalf("khong mong doi loi: %v", err)
+			}
+			if res.ID != existing.ID {
+				t.Fatalf("ID = %s, mong doi nhanh existing %s", res.ID, existing.ID)
+			}
+			if res.IsHost || res.HostID != f.hostID {
+				t.Errorf("IsHost=%v HostID=%s, mong doi false/%s", res.IsHost, res.HostID, f.hostID)
+			}
+		})
+	}
+}
+
+// GetRoom trả về nhưng ListParticipants treo: vẫn có số liệu phòng, danh sách người tham gia rỗng, trả đúng hạn.
+func TestGetByID_ListParticipantsTreo_VanCoSoLieuPhong(t *testing.T) {
+	old := livekitDetailTimeout
+	livekitDetailTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { livekitDetailTimeout = old })
+
+	lk := &fakeLivekitHostFields{
+		blockParts: true,
+		room:       &livekit.Room{NumParticipants: 4, NumPublishers: 2},
+	}
+	f := newHostFieldsFixture(t, nil, lk)
+
+	start := time.Now()
+	detail, err := f.svc.GetByID(context.Background(), f.hostID, false, f.session.ID)
+	if err != nil {
+		t.Fatalf("khong mong doi loi: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Errorf("GetByID mat %v, mong doi bi chan boi timeout (~50ms)", elapsed)
+	}
+	if detail.ActiveParticipants != 4 || detail.NumPublishers != 2 {
+		t.Errorf("so lieu phong = %d/%d, mong doi 4/2", detail.ActiveParticipants, detail.NumPublishers)
+	}
+	if len(detail.Participants) != 0 {
+		t.Errorf("participants = %d, mong doi rong khi ListParticipants treo", len(detail.Participants))
+	}
+}
+
+// Client huỷ request (ctx của caller bị cancel): lời gọi LiveKit nhận đúng context.Canceled và GetByID trả ngay, không
+// chờ hết livekitDetailTimeout.
+func TestGetByID_CallerHuyCtx_LanTruyenXuongLivekit(t *testing.T) {
+	old := livekitDetailTimeout
+	livekitDetailTimeout = 5 * time.Second
+	t.Cleanup(func() { livekitDetailTimeout = old })
+
+	lk := &fakeLivekitHostFields{block: true, ctxErrs: make(chan error, 2)}
+	f := newHostFieldsFixture(t, nil, lk)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(30*time.Millisecond, cancel)
+
+	start := time.Now()
+	if _, err := f.svc.GetByID(ctx, f.hostID, false, f.session.ID); err != nil {
+		t.Fatalf("khong mong doi loi: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("GetByID mat %v sau khi caller huy, mong doi tra ngay", elapsed)
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case got := <-lk.ctxErrs:
+			if !errors.Is(got, context.Canceled) {
+				t.Errorf("ctx.Err() cua loi goi LiveKit = %v, mong doi context.Canceled", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("loi goi LiveKit khong duoc giai phong khi caller huy ctx")
+		}
 	}
 }
