@@ -62,6 +62,10 @@ var (
 	ErrOwnershipTransferPasswordRequired = apperr.BadRequestCode("ERR_PASSWORD_REQUIRED",
 		"Vui lòng nhập mật khẩu của bạn để xác nhận chuyển quyền sở hữu.")
 	ErrOwnershipTransferInvalidPassword = apperr.BadRequestCode("ERR_INVALID_PASSWORD", "Mật khẩu không đúng.")
+	// ErrOwnershipTransferInitiatorOTPSent (review verify): tài khoản người chuyển chưa có mật khẩu và chưa gửi
+	// initiator_otp -> đã gửi mã tới email người chuyển; không phải lỗi (202), web hiện ô nhập mã rồi gửi lại cùng body.
+	ErrOwnershipTransferInitiatorOTPSent = &apperr.KnownError{Status: 202, Code: "INITIATOR_OTP_SENT",
+		Message: "Đã gửi mã xác nhận tới email của bạn. Nhập mã để gửi yêu cầu chuyển quyền sở hữu."}
 )
 
 // OrgFeeLockChecker: phần của PlatformFeeLock mà chuyển quyền cần (tổ chức đang hết hạn phí sàn).
@@ -112,7 +116,17 @@ type OrgOwnershipTransferService struct {
 	// sendOTP gửi mã tới người nhận, sendNotice báo cho các chủ tổ chức (đều chạy trong SafeGo). Test thay để bắt.
 	sendOTP    func(orgID uuid.UUID, to, orgName, fromName, otp string) error
 	sendNotice func(n OwnershipTransferNotice) error
-	now        func() time.Time
+	// sendInitiatorOTP gửi mã xác nhận cho người chuyển chưa có mật khẩu (SafeGo).
+	sendInitiatorOTP func(to, orgName, toName, otp string) error
+	now              func() time.Time
+}
+
+// initiatorOTP: OTP xác nhận người chuyển (tài khoản chưa có mật khẩu), gắn với đúng người nhận + keep_as đã yêu cầu.
+type initiatorOTP struct {
+	OTPHash string    `json:"otp_hash"`
+	Email   string    `json:"email"`
+	Target  uuid.UUID `json:"target"`
+	KeepAs  string    `json:"keep_as"`
 }
 
 func NewOrgOwnershipTransferService(store OrgOwnershipStore, orgs orgReader, users userReader, rdb *redis.Client,
@@ -130,6 +144,9 @@ func NewOrgOwnershipTransferService(store OrgOwnershipStore, orgs orgReader, use
 		sendNotice: func(n OwnershipTransferNotice) error {
 			return utils.SendOrgOwnerTransferNotice(cfg, n.To, n.OrgName, n.FromName, n.ToName, n.Accepted)
 		},
+		sendInitiatorOTP: func(to, orgName, toName, otp string) error {
+			return utils.SendOrgOwnerTransferInitiatorOTP(cfg, to, orgName, toName, otp, int(orgOwnerTransferTTL/time.Minute))
+		},
 		now: time.Now,
 	}
 }
@@ -137,6 +154,11 @@ func NewOrgOwnershipTransferService(store OrgOwnershipStore, orgs orgReader, use
 // SetOTPSender thay hàm gửi mã (test).
 func (s *OrgOwnershipTransferService) SetOTPSender(f func(orgID uuid.UUID, to, orgName, fromName, otp string) error) {
 	s.sendOTP = f
+}
+
+// SetInitiatorOTPSender thay hàm gửi mã cho người chuyển chưa có mật khẩu (test).
+func (s *OrgOwnershipTransferService) SetInitiatorOTPSender(f func(to, orgName, toName, otp string) error) {
+	s.sendInitiatorOTP = f
 }
 
 // SetNoticeSender thay hàm gửi email báo cho chủ tổ chức (test).
@@ -204,12 +226,9 @@ func (s *OrgOwnershipTransferService) requireOwner(ctx context.Context, orgID, u
 	return nil
 }
 
-// verifyInitiatorPassword (review M2): phiên của chủ tổ chức bị lấy cắp không đủ để chuyển quyền. Tài khoản có mật khẩu phải
-// nhập đúng mật khẩu; tài khoản chỉ đăng nhập bằng Google/Facebook (chưa có mật khẩu) bỏ qua bước này.
+// verifyInitiatorPassword (review M2): phiên của chủ tổ chức bị lấy cắp không đủ để chuyển quyền. Chỉ gọi cho tài khoản có
+// mật khẩu; tài khoản chưa có mật khẩu xác nhận bằng OTP gửi tới email (verifyInitiatorOTP).
 func verifyInitiatorPassword(u *model.User, password string) error {
-	if !userHasPassword(u.PasswordHash) {
-		return nil
-	}
 	if password == "" {
 		return ErrOwnershipTransferPasswordRequired
 	}
@@ -219,10 +238,104 @@ func verifyInitiatorPassword(u *model.User, password string) error {
 	return nil
 }
 
+func initiatorOTPKeys(orgID, userID uuid.UUID) []string {
+	return []string{constants.KeyOrgOwnerTransferInitiatorOTP(orgID.String(), userID.String()),
+		constants.KeyOrgOwnerTransferInitiatorOTPFails(orgID.String(), userID.String())}
+}
+
+// verifyInitiatorOTP (review verify, như verifyAccountDeleteOTP của xoá tài khoản): mỗi lần thử (đúng hay sai) giữ một lượt
+// (INCR + hạn nguyên tử) TRƯỚC khi so mã, tối đa 5 lượt mỗi mã; lượt cuối sai thì huỷ mã. Mã gắn với người nhận + keep_as
+// đã yêu cầu: đổi người nhận/keep_as thì mã cũ không dùng được (hết hạn, lấy mã mới). Trả giá trị đã đọc để dùng mã một lần
+// (claimInitiatorOTP) sau khi qua mọi điều kiện. Không log mã.
+func (s *OrgOwnershipTransferService) verifyInitiatorOTP(ctx context.Context, orgID uuid.UUID, u *model.User, targetID uuid.UUID, keepAs, otp string) (string, error) {
+	if s.redis == nil {
+		return "", ErrDeleteOTPUnavailable
+	}
+	keys := initiatorOTPKeys(orgID, u.ID)
+	raw, err := s.redis.Get(ctx, keys[0]).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", ErrDeleteOTPExpired
+	}
+	if err != nil {
+		return "", ErrDeleteOTPUnavailable
+	}
+	var data initiatorOTP
+	if json.Unmarshal([]byte(raw), &data) != nil || data.Email != utils.NormalizeEmail(u.Email) || data.Target != targetID || data.KeepAs != keepAs {
+		if _, err := s.deleteInitiatorOTPIfSame(ctx, orgID, u.ID, raw); err != nil {
+			return "", err
+		}
+		return "", ErrDeleteOTPExpired
+	}
+	tries, err := transferIncrAttempts.Run(ctx, s.redis, []string{keys[1]}, orgOwnerTransferTTL.Milliseconds()).Int64()
+	if err != nil {
+		return "", ErrDeleteOTPUnavailable
+	}
+	if tries > orgOwnerTransferMaxAttempts {
+		if _, err := s.deleteInitiatorOTPIfSame(ctx, orgID, u.ID, raw); err != nil {
+			return "", err
+		}
+		return "", ErrDeleteOTPTooManyTries
+	}
+	if !utils.VerifyOTP(otp, data.OTPHash, data.Email) {
+		if tries >= orgOwnerTransferMaxAttempts {
+			if _, err := s.deleteInitiatorOTPIfSame(ctx, orgID, u.ID, raw); err != nil {
+				return "", err
+			}
+			return "", ErrDeleteOTPTooManyTries
+		}
+		return "", ErrDeleteOTPInvalid
+	}
+	return raw, nil
+}
+
+func (s *OrgOwnershipTransferService) deleteInitiatorOTPIfSame(ctx context.Context, orgID, userID uuid.UUID, raw string) (bool, error) {
+	n, err := transferDeleteIfSame.Run(ctx, s.redis, initiatorOTPKeys(orgID, userID), raw).Int64()
+	if err != nil {
+		return false, ErrDeleteOTPUnavailable
+	}
+	return n == 1, nil
+}
+
+// sendInitiatorOTPCode tạo mã mới (ghi đè mã cũ, xoá bộ đếm) và gửi tới email người chuyển.
+func (s *OrgOwnershipTransferService) sendInitiatorOTPCode(ctx context.Context, orgID uuid.UUID, u *model.User, targetID uuid.UUID, keepAs, orgName, toName string) error {
+	if s.redis == nil {
+		return ErrDeleteOTPUnavailable
+	}
+	otp, err := utils.GenerateOTP(6)
+	if err != nil {
+		return fmt.Errorf("generate otp: %w", err)
+	}
+	email := utils.NormalizeEmail(u.Email)
+	raw, err := json.Marshal(initiatorOTP{OTPHash: utils.HashOTP(otp, email), Email: email, Target: targetID, KeepAs: keepAs})
+	if err != nil {
+		return err
+	}
+	keys := initiatorOTPKeys(orgID, u.ID)
+	pipe := s.redis.TxPipeline()
+	pipe.Set(ctx, keys[0], raw, orgOwnerTransferTTL)
+	pipe.Del(ctx, keys[1])
+	if _, err := pipe.Exec(ctx); err != nil {
+		return ErrDeleteOTPUnavailable
+	}
+	utils.SafeGo(func() {
+		if s.sendInitiatorOTP == nil {
+			return
+		}
+		if err := s.sendInitiatorOTP(email, orgName, toName, otp); err != nil {
+			log.Printf("[WARN] Failed to send ownership transfer initiator OTP for organization %s: %v", orgID, err)
+		}
+	})
+	return nil
+}
+
 // Request: chủ tổ chức tạo (hoặc ghi đè) yêu cầu chuyển quyền cho targetID; OTP gửi tới email người nhận, email báo gửi tới
 // mọi chủ tổ chức đang hiệu lực. Thứ tự kiểm (review L4): chủ tổ chức trước (người khác luôn nhận 403, không dò được tình
 // trạng tổ chức), rồi mật khẩu, rồi tổ chức/phí sàn/người nhận/vai mặc định.
-func (s *OrgOwnershipTransferService) Request(ctx context.Context, orgID, initiatorID, targetID uuid.UUID, keepAs, password string) (*dto.OrgOwnershipTransferDTO, error) {
+//
+// Bước xác nhận người chuyển: tài khoản có mật khẩu nhập password; tài khoản chưa có mật khẩu (Google/Facebook) gửi lần đầu
+// không có initiatorOTP -> qua hết các kiểm tra rồi gửi mã tới email người chuyển và trả ErrOwnershipTransferInitiatorOTPSent
+// (202); gửi lại cùng body kèm initiatorOTP để tạo yêu cầu.
+func (s *OrgOwnershipTransferService) Request(ctx context.Context, orgID, initiatorID, targetID uuid.UUID, keepAs, password, initiatorOTPCode string) (*dto.OrgOwnershipTransferDTO, error) {
 	if keepAs != dto.OwnershipKeepAsAdmin && keepAs != dto.OwnershipKeepAsNone {
 		return nil, ErrOwnershipTransferInvalidKeepAs
 	}
@@ -236,8 +349,20 @@ func (s *OrgOwnershipTransferService) Request(ctx context.Context, orgID, initia
 	if from == nil {
 		return nil, ErrOwnershipTransferOwnerOnly
 	}
-	if err := verifyInitiatorPassword(from, password); err != nil {
-		return nil, err
+	needInitiatorOTP, initiatorOTPRaw := false, ""
+	switch {
+	case userHasPassword(from.PasswordHash):
+		if err := verifyInitiatorPassword(from, password); err != nil {
+			return nil, err
+		}
+	case initiatorOTPCode == "":
+		needInitiatorOTP = true
+	default:
+		raw, err := s.verifyInitiatorOTP(ctx, orgID, from, targetID, keepAs, initiatorOTPCode)
+		if err != nil {
+			return nil, err
+		}
+		initiatorOTPRaw = raw
 	}
 	org, err := s.liveActiveOrg(ctx, orgID)
 	if err != nil {
@@ -283,6 +408,22 @@ func (s *OrgOwnershipTransferService) Request(ctx context.Context, orgID, initia
 	}
 	if s.redis == nil {
 		return nil, ErrDeleteOTPUnavailable
+	}
+	if needInitiatorOTP {
+		if err := s.sendInitiatorOTPCode(ctx, orgID, from, targetID, keepAs, org.Name, displayName(to)); err != nil {
+			return nil, err
+		}
+		return nil, ErrOwnershipTransferInitiatorOTPSent
+	}
+	if initiatorOTPRaw != "" {
+		// Dùng mã một lần: request song song cùng mã chỉ một request qua.
+		ok, err := s.deleteInitiatorOTPIfSame(ctx, orgID, initiatorID, initiatorOTPRaw)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ErrDeleteOTPExpired
+		}
 	}
 	otp, err := utils.GenerateOTP(6)
 	if err != nil {

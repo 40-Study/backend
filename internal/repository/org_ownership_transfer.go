@@ -103,7 +103,7 @@ func (r *UserOrganizationRoleRepository) TransferOrgOwnership(ctx context.Contex
 		if err := tx.Raw(`SELECT id FROM users WHERE id IN ? ORDER BY id FOR SHARE`, []uuid.UUID{fromUserID, toUserID}).Scan(&lockedUsers).Error; err != nil {
 			return err
 		}
-		// Thứ tự khoá như xoá mềm tổ chức (dòng gán trước, dòng tổ chức sau) để hai bên không khoá chéo nhau.
+		// Thứ tự khoá như xoá mềm tổ chức (OrganizationRepository.Delete: dòng chủ tổ chức trước, dòng tổ chức sau) để hai bên không khoá chéo nhau.
 		if err := lockOrgOwnerRows(tx, []uuid.UUID{orgID}); err != nil {
 			return err
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -101,13 +102,13 @@ func (s *AuthService) resolveActiveRoleAfterRoleChange(ctx context.Context, clai
 		if holds(claims.ActiveRole) {
 			return claims.ActiveRole, claims.ActiveOrgID, nil
 		}
-		orgRoles, err := s.userOrgRoleRepo.FindByUserAndOrganization(ctx, claims.UserID, *claims.ActiveOrgID, model.UserOrgRoleStatusActive)
+		orgRoles, err := s.activeOrgRolesForRefresh(ctx, claims.UserID, *claims.ActiveOrgID)
 		if err != nil {
 			return "", nil, err
 		}
 		holdsOrg := func(name string) bool {
-			for _, uor := range orgRoles {
-				if uor.Role != nil && uor.Role.Status == model.RoleStatusActive && uor.Role.Name == name {
+			for _, r := range orgRoles {
+				if sameRoleName(r.Name, name) {
 					return true
 				}
 			}
@@ -116,7 +117,7 @@ func (s *AuthService) resolveActiveRoleAfterRoleChange(ctx context.Context, clai
 		if holdsOrg(claims.ActiveRole) {
 			return claims.ActiveRole, claims.ActiveOrgID, nil
 		}
-		if claims.ActiveRole == repository.OrgOwnerRoleName {
+		if sameRoleName(claims.ActiveRole, repository.OrgOwnerRoleName) {
 			if holdsOrg(repository.OrgAdminRoleName) {
 				return repository.OrgAdminRoleName, claims.ActiveOrgID, nil
 			}
@@ -131,6 +132,42 @@ func (s *AuthService) resolveActiveRoleAfterRoleChange(ctx context.Context, clai
 		return claims.ActiveRole, nil, nil
 	}
 	return entryRole()
+}
+
+func sameRoleName(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+// activeOrgRolesForRefresh: vai (đang active, chưa xoá) mà user giữ qua bản gán active trong orgID. Với repo thật, tổ chức
+// đã xoá mềm hoặc không còn hoạt động bị loại ngay trong câu truy vấn (FindActiveInActiveOrganization, như
+// PermissionChecker); repo giả trong test dùng truy vấn chung.
+func (s *AuthService) activeOrgRolesForRefresh(ctx context.Context, userID, orgID uuid.UUID) ([]model.Role, error) {
+	var uors []model.UserOrganizationRole
+	var err error
+	if r, ok := s.userOrgRoleRepo.(*repository.UserOrganizationRoleRepository); ok {
+		uors, err = r.FindActiveInActiveOrganization(ctx, userID, orgID)
+	} else {
+		uors, err = s.userOrgRoleRepo.FindByUserAndOrganization(ctx, userID, orgID, model.UserOrgRoleStatusActive)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var roles []model.Role
+	for _, uor := range uors {
+		if uor.Status != model.UserOrgRoleStatusActive {
+			continue
+		}
+		role := uor.Role
+		if role == nil && s.roleRepo != nil {
+			if role, err = s.roleRepo.GetRoleByID(ctx, uor.RoleID); err != nil {
+				return nil, err
+			}
+		}
+		if role != nil && role.Status == model.RoleStatusActive {
+			roles = append(roles, *role)
+		}
+	}
+	return roles, nil
 }
 
 // refreshTokensAfterRoleChange sinh cặp token mới (version hiện tại, active_role đã tính lại) —

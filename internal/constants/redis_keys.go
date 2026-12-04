@@ -134,3 +134,13 @@ func KeyOrgOwnerTransfer(orgID string) string {
 func KeyOrgOwnerTransferFails(orgID string) string {
 	return fmt.Sprintf("%s:%s:fails", PrefixOrgOwnerTransfer, orgID)
 }
+
+// KeyOrgOwnerTransferInitiatorOTP (GD0 B0d, review verify): OTP xác nhận NGƯỜI CHUYỂN khi tài khoản chưa có mật khẩu (chỉ
+// đăng nhập Google/Facebook). Giá trị JSON {otp_hash,email,target,keep_as}, chỉ lưu hash; key ...:fails đếm lần thử.
+func KeyOrgOwnerTransferInitiatorOTP(orgID, userID string) string {
+	return fmt.Sprintf("%s:%s:initiator:%s", PrefixOrgOwnerTransfer, orgID, userID)
+}
+
+func KeyOrgOwnerTransferInitiatorOTPFails(orgID, userID string) string {
+	return fmt.Sprintf("%s:%s:initiator:%s:fails", PrefixOrgOwnerTransfer, orgID, userID)
+}

@@ -15,6 +15,9 @@ type OrgOwnershipTransferRequestDTO struct {
 	// Password (review M2): mật khẩu của người chuyển; bắt buộc khi tài khoản có mật khẩu (tài khoản chỉ đăng nhập
 	// Google/Facebook bỏ trống). Không bao giờ ghi log/nhật ký.
 	Password string `json:"password" validate:"omitempty,max=128"`
+	// InitiatorOTP (review verify): mã 6 số gửi tới email người chuyển khi tài khoản chưa có mật khẩu (lần gửi đầu không có
+	// trường này trả 202 INITIATOR_OTP_SENT). Tài khoản có mật khẩu: bỏ qua. Không bao giờ ghi log/nhật ký.
+	InitiatorOTP string `json:"initiator_otp" validate:"omitempty,len=6,numeric"`
 }
 
 // OrgOwnershipTransferAcceptDTO: POST /organizations/:id/ownership-transfer/accept.

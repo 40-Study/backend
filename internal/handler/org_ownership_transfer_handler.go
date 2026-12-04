@@ -17,7 +17,7 @@ import (
 
 // OrgOwnershipTransferService: phần của service.OrgOwnershipTransferService mà handler cần.
 type OrgOwnershipTransferService interface {
-	Request(ctx context.Context, orgID, initiatorID, targetID uuid.UUID, keepAs, password string) (*dto.OrgOwnershipTransferDTO, error)
+	Request(ctx context.Context, orgID, initiatorID, targetID uuid.UUID, keepAs, password, initiatorOTP string) (*dto.OrgOwnershipTransferDTO, error)
 	Get(ctx context.Context, orgID, callerID uuid.UUID) (*dto.OrgOwnershipTransferDTO, error)
 	Cancel(ctx context.Context, orgID, callerID uuid.UUID) (out *dto.OrgOwnershipTransferDTO, declined bool, err error)
 	Accept(ctx context.Context, orgID, callerID uuid.UUID, otp string) (*dto.OrgOwnershipTransferDTO, error)
@@ -71,7 +71,7 @@ func auditTransfer(c *fiber.Ctx, orgID uuid.UUID, t *dto.OrgOwnershipTransferDTO
 	})
 }
 
-// Request: POST /organizations/:id/ownership-transfer {target_user_id, keep_as}.
+// Request: POST /organizations/:id/ownership-transfer {target_user_id, keep_as, password?, initiator_otp?}.
 func (h *OrgOwnershipTransferHandler) Request(c *fiber.Ctx) error {
 	userID, orgID, ok, err := transferContext(c)
 	if !ok {
@@ -86,7 +86,13 @@ func (h *OrgOwnershipTransferHandler) Request(c *fiber.Ctx) error {
 		return transferValidationFailed(c, errs)
 	}
 	targetID, _ := uuid.Parse(req.TargetUserID)
-	out, err := h.svc.Request(c.UserContext(), orgID, userID, targetID, req.KeepAs, req.Password)
+	out, err := h.svc.Request(c.UserContext(), orgID, userID, targetID, req.KeepAs, req.Password, req.InitiatorOTP)
+	if errors.Is(err, service.ErrOwnershipTransferInitiatorOTPSent) {
+		// Người chuyển chưa có mật khẩu: đã gửi mã tới email của họ (202, chưa tạo yêu cầu). Ghi nhật ký kèm kết quả.
+		middleware.SetAuditOrganization(c, orgID)
+		middleware.SetAuditMeta(c, map[string]any{"result": "initiator_otp_sent", "target_user_id": targetID, "keep_as": req.KeepAs})
+		return transferServiceError(c, err)
+	}
 	if err != nil {
 		return transferServiceError(c, err)
 	}

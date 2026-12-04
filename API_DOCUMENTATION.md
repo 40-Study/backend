@@ -393,23 +393,41 @@ một yêu cầu đang chờ (Redis, hết hạn sau **15 phút**); tạo yêu c
 lần sai).
 
 - **`POST /api/organizations/:id/ownership-transfer`** `{target_user_id: uuid, keep_as: "ORG_ADMIN" | "none", password?:
-  string}` → `201 {message, data: Transfer}`. `keep_as`: sau khi chuyển, người chuyển giữ vai `ORG_ADMIN` hay không giữ vai
-  quản trị nào. Các vai khác của hai người (vd `ORG_TEACHER`) giữ nguyên. `password` (review bảo mật, 05/12): mật khẩu của
-  **người chuyển**, bắt buộc khi tài khoản có mật khẩu (`has_password` của `GET /api/auth/me`); tài khoản chỉ đăng nhập
-  Google/Facebook (chưa đặt mật khẩu) bỏ trống. Thứ tự kiểm: người gọi là chủ → mật khẩu → tổ chức/phí sàn → người nhận → vai
-  mặc định, nên người không phải chủ luôn nhận `403` (kể cả khi tổ chức không tồn tại). **Giới hạn**: tối đa 3 request / 15
-  phút cho mỗi (người gọi, tổ chức), tính mọi request kể cả lỗi (sai mật khẩu...); vượt: `429 {code: "ERR_RATE_LIMITED",
-  message, retry_after}` (giây, kèm header `Retry-After`). Redis lỗi ở bộ đếm giới hạn: `503 ERR_SERVICE_UNAVAILABLE`. Khi tạo yêu cầu thành công,
+  string, initiator_otp?: "6 chữ số"}` → `201 {message, data: Transfer}`. `keep_as`: sau khi chuyển, người chuyển giữ vai
+  `ORG_ADMIN` hay không giữ vai quản trị nào. Các vai khác của hai người (vd `ORG_TEACHER`) giữ nguyên.
+  **Xác nhận người chuyển** (review bảo mật, 05/12), theo `has_password` của `GET /api/auth/me`:
+  - `has_password = true`: gửi `password` (mật khẩu của **người chuyển**); `initiator_otp` bị bỏ qua.
+  - `has_password = false` (chỉ đăng nhập Google/Facebook), giống xoá tài khoản bằng OTP:
+    1. Gửi body **không** có `initiator_otp` → nếu qua mọi kiểm tra (chủ, tổ chức, phí sàn, người nhận, vai mặc định), máy
+       chủ gửi mã 6 số tới **email người chuyển** và trả `202 {code: "INITIATOR_OTP_SENT", message}` (không có `data`, CHƯA
+       tạo yêu cầu, người nhận chưa nhận gì). Gửi lại bước 1 thì mã mới thay mã cũ.
+    2. Gửi lại **cùng** `target_user_id`, `keep_as` kèm `initiator_otp` → `201` như trên. Mã hiệu lực 15 phút, dùng một lần,
+       tối đa 5 lượt nhập mỗi mã (lượt thứ 5 sai thì huỷ mã), gắn với đúng người nhận + `keep_as` của bước 1 (đổi thì
+       `ERR_OTP_EXPIRED`, quay lại bước 1). Máy chủ chỉ lưu hash của mã, không ghi log/nhật ký mã. Lượt 202 có dòng nhật ký
+       `..._request` (status 202, `metadata.result = "initiator_otp_sent"`).
+  Thứ tự kiểm: người gọi là chủ → mật khẩu / mã người chuyển → tổ chức/phí sàn → người nhận → vai mặc định, nên người không
+  phải chủ luôn nhận `403` (kể cả khi tổ chức không tồn tại). `:id` được chuẩn hoá (mọi cách viết uuid hợp lệ là cùng một tổ
+  chức); `:id` sai định dạng hoặc toàn số 0: `400 INVALID_ORGANIZATION_ID` trước khi tính giới hạn.
+  **Giới hạn** (tính mọi request kể cả lỗi: sai mật khẩu, sai mã người chuyển, lượt 202 lấy mã): tối đa **3** request / 15
+  phút cho mỗi (người gọi, tổ chức) **và** tối đa **5** request / 15 phút cho mỗi người gọi cộng dồn mọi tổ chức; vượt một
+  trong hai: `429 {code: "ERR_RATE_LIMITED", message, retry_after}` (giây, kèm header `Retry-After`). Redis lỗi ở bộ đếm
+  giới hạn: `503 {code: "ERR_SERVICE_UNAVAILABLE"}`. Khi tạo yêu cầu thành công,
   người chuyển và mọi chủ tổ chức khác nhận **email báo** (không có mã); người nhận nhận email mã, kèm link
-  `<FRONTEND_URL>/ownership-transfer/accept?org=<orgID>` (web cần có route này; `FRONTEND_URL` rỗng thì email không có link). Lỗi:
+  `<FRONTEND_URL>/ownership-transfer/accept?org=<orgID>` (web cần có route này; `FRONTEND_URL` rỗng thì email không có link).
+  Kết quả / lỗi:
   | Status | code | Khi |
   |--------|------|-----|
+  | 202 | `INITIATOR_OTP_SENT` | `has_password = false`, chưa gửi `initiator_otp`: đã gửi mã tới email người chuyển (bước 1) |
   | 400 | `INVALID_ORGANIZATION_ID` | `:id` sai định dạng |
-  | 400 | `ERR_VALIDATION` | thiếu/sai `target_user_id`, `keep_as` |
+  | 400 | `ERR_VALIDATION` | thiếu/sai `target_user_id`, `keep_as`; `initiator_otp` không phải 6 chữ số |
   | 400 | `ERR_PASSWORD_REQUIRED` | tài khoản có mật khẩu mà không gửi `password` |
   | 400 | `ERR_INVALID_PASSWORD` | sai mật khẩu (cùng mã với xoá tài khoản; message tiếng Việt) |
+  | 400 | `ERR_INVALID_OTP` | sai `initiator_otp` (còn lượt) |
+  | 400 | `ERR_OTP_EXPIRED` | `initiator_otp` hết hạn, chưa lấy, đã dùng, hoặc khác người nhận/`keep_as` của bước 1 |
+  | 429 | `ERR_OTP_TOO_MANY_ATTEMPTS` | sai `initiator_otp` lượt thứ 5 (mã bị huỷ, quay lại bước 1) |
   | 409 | `ORG_DEFAULT_ROLE_MISSING` | tổ chức thiếu vai `ORG_OWNER` (hoặc `ORG_ADMIN` khi `keep_as = ORG_ADMIN`) |
-  | 429 | `ERR_RATE_LIMITED` | quá 3 lần / 15 phút |
+  | 429 | `ERR_RATE_LIMITED` | quá 3 lần / 15 phút cho tổ chức này, hoặc 5 lần / 15 phút của người gọi trên mọi tổ chức |
+  | 503 | `ERR_SERVICE_UNAVAILABLE` | Redis lỗi ở bộ đếm giới hạn |
   | 400 | `TRANSFER_TARGET_SELF` | chuyển cho chính mình |
   | 400 | `TRANSFER_TARGET_NOT_MEMBER` | người nhận không tồn tại, bị khoá/xoá, hoặc không có vai active trong tổ chức |
   | 400 | `TRANSFER_TARGET_UNVERIFIED` | người nhận chưa xác minh email |
@@ -418,7 +436,7 @@ lần sai).
   | 404 | `ORG_NOT_FOUND` | tổ chức đã xoá mềm mà người gọi vẫn còn bản gán chủ (hiếm) |
   | 409 | `ORG_NOT_ACTIVE` | tổ chức có `status` khác `active` |
   | 409 | `TRANSFER_TARGET_ALREADY_OWNER` | người nhận đã là chủ |
-  | 503 | `ERR_OTP_UNAVAILABLE` | Redis lỗi (đọc/ghi yêu cầu) |
+  | 503 | `ERR_OTP_UNAVAILABLE` | Redis lỗi (đọc/ghi yêu cầu hoặc mã người chuyển) |
   | 500 | `ERR_INTERNAL` | lỗi khác của máy chủ (vd CSDL) |
 - **`GET /api/organizations/:id/ownership-transfer`** → `200 {data: Transfer}` cho chủ tổ chức hoặc chính người nhận; người
   khác hoặc không có yêu cầu: `404 TRANSFER_NOT_FOUND`.
@@ -434,7 +452,8 @@ lần sai).
   ORG_ADMIN` thì người chuyển được gán (hoặc bật lại) `ORG_ADMIN`; tổ chức luôn còn ít nhất một chủ. Access token cũ của **cả
   hai** người trả `401 ROLE_CHANGED`; web làm mới token (refresh vẫn được chấp nhận, như sau khi duyệt giáo viên). Refresh của
   chủ cũ đang ở `active_role = ORG_OWNER` của tổ chức này trả `role_changed: true` và `active_role` mới: `ORG_ADMIN` (giữ
-  `active_org`) khi `keep_as = ORG_ADMIN`, ngược lại vai vào cửa (system role ưu tiên cao nhất, token không còn `active_org`);
+  `active_org`) khi `keep_as = ORG_ADMIN` (bản gán active, tổ chức còn hoạt động), ngược lại vai vào cửa (system role ưu
+  tiên cao nhất, token không còn `active_org`);
   không còn vai nào thì refresh lỗi như cũ (phải đăng nhập lại). Người
   chuyển và mọi chủ khác (trừ người nhận) nhận email báo đã chuyển. Xoá/khoá tài khoản của người chuyển hoặc người nhận chạy
   cùng lúc được xếp hàng (khoá dòng tài khoản): không bao giờ để tổ chức chỉ còn chủ là tài khoản đã khoá. Lỗi:

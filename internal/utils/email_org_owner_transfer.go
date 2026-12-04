@@ -73,3 +73,24 @@ func SendOrgOwnerTransferNotice(cfg *config.Config, to, orgName, fromName, toNam
 </body></html>`, title, line)
 	return SendEmail(cfg, []string{to}, subject, body)
 }
+
+// SendOrgOwnerTransferInitiatorOTP (GD0 B0d, review verify) gửi mã xác nhận cho NGƯỜI CHUYỂN có tài khoản chưa đặt mật khẩu
+// (thay cho bước nhập mật khẩu). Tên do người dùng đặt được escape. Không log mã.
+func SendOrgOwnerTransferInitiatorOTP(cfg *config.Config, to, orgName, toName, otp string, ttlMinutes int) error {
+	subject := "Mã xác nhận chuyển quyền sở hữu tổ chức trên forteX"
+	return SendEmail(cfg, []string{to}, subject, orgOwnerTransferInitiatorOTPBody(orgName, toName, otp, ttlMinutes))
+}
+
+func orgOwnerTransferInitiatorOTPBody(orgName, toName, otp string, ttlMinutes int) string {
+	return fmt.Sprintf(`<!DOCTYPE html>
+<html lang="vi"><head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:20px;background:#f8f9fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#202124;font-size:14px;line-height:1.5;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:3px;padding:20px;">
+    <h2 style="margin:0 0 20px;font-size:20px;">Xác nhận chuyển quyền sở hữu tổ chức</h2>
+    <p style="margin:0 0 20px;">Bạn đang chuyển quyền sở hữu tổ chức <strong>%s</strong> cho %s. Mã xác nhận của bạn là:</p>
+    <p style="margin:0 0 20px;font-size:28px;font-weight:bold;letter-spacing:6px;">%s</p>
+    <p style="margin:0 0 20px;">Mã có hiệu lực trong %d phút. Nhập mã ở màn hình chuyển quyền sở hữu để gửi yêu cầu tới người nhận.</p>
+    <p style="margin:0;color:#5f6368;">Nếu bạn không thực hiện thao tác này, đừng chia sẻ mã: hãy đăng xuất khỏi các thiết bị lạ và liên hệ quản trị hệ thống ngay.</p>
+  </div>
+</body></html>`, html.EscapeString(orgName), html.EscapeString(toName), otp, ttlMinutes)
+}
