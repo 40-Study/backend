@@ -387,3 +387,62 @@ func TestActiveRolePermission_OrgOwnerAndOrgTeacher(t *testing.T) {
 		}
 	}
 }
+
+// GD0: RequireOrgPermission không còn cho qua theo quyền tổ chức đến từ SYSTEM role. System role ORG_OWNER (data/roles.json
+// mang sẵn quyền tổ chức) không gắn với tổ chức nào nên không qua ở bất kỳ tổ chức nào nếu không có org role ở đó; chỉ
+// quản trị hệ thống (vai đang chọn mang SYSTEM_SETTINGS_MANAGE) được bỏ qua kiểm tổ chức.
+func TestRequireOrgPermission_SystemORG_OWNERKhongQuaMoiToChuc(t *testing.T) {
+	roles := loadSeedRoles(t)
+	if len(roles["ORG_OWNER"].perms) == 0 {
+		t.Fatal("data/roles.json: system role ORG_OWNER không còn quyền tổ chức, test không còn ý nghĩa")
+	}
+	users := &arUserRoles{held: map[uuid.UUID][]uuid.UUID{}}
+	orgA, orgB := uuid.New(), uuid.New()
+	orgRoles, userOrgRoles := &arOrgRoles{}, &arUserOrgRoles{}
+	pc := NewPermissionChecker(users, &arSystemRoles{byName: roles}, userOrgRoles, orgRoles)
+
+	sysOwner := uuid.New()
+	users.held[sysOwner] = []uuid.UUID{roles["ORG_OWNER"].id}
+	both := uuid.New() // system ORG_OWNER + org role ORG_OWNER ở orgA
+	users.held[both] = []uuid.UUID{roles["ORG_OWNER"].id}
+	userOrgRoles.grant(both, orgA, orgRoles.add("ORG_OWNER", "ORG_MEMBERS_MANAGE"))
+	admin := uuid.New()
+	users.held[admin] = []uuid.UUID{roles["SYSTEM_ADMIN"].id}
+
+	gate := pc.RequireOrgPermission("id", "ORG_MEMBERS_MANAGE")
+	mount := func(userID uuid.UUID, role string, active *uuid.UUID, target uuid.UUID) int {
+		app := fiber.New()
+		app.Get("/orgs/:id", func(c *fiber.Ctx) error {
+			c.Locals("user_id", userID)
+			c.Locals("active_role", role)
+			if active != nil {
+				c.Locals("active_org_id", *active)
+			}
+			return c.Next()
+		}, gate, func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+		resp, err := app.Test(httptest.NewRequest("GET", "/orgs/"+target.String(), nil), -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	cases := []struct {
+		name   string
+		user   uuid.UUID
+		role   string
+		active *uuid.UUID
+		target uuid.UUID
+		want   int
+	}{
+		{"SystemOwner_KhongActiveOrg", sysOwner, "ORG_OWNER", nil, orgB, fiber.StatusForbidden},
+		{"SystemOwner_ActiveDungToChuc", sysOwner, "ORG_OWNER", &orgB, orgB, fiber.StatusForbidden},
+		{"Both_ToChucCoOrgRole", both, "ORG_OWNER", &orgA, orgA, fiber.StatusOK},
+		{"Both_ToChucKhac", both, "ORG_OWNER", &orgB, orgB, fiber.StatusForbidden},
+		{"Admin", admin, "SYSTEM_ADMIN", nil, orgB, fiber.StatusOK},
+	}
+	for _, tc := range cases {
+		if got := mount(tc.user, tc.role, tc.active, tc.target); got != tc.want {
+			t.Errorf("%s: status = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
