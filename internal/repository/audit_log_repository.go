@@ -18,6 +18,9 @@ type AuditLogFilter struct {
 	TargetType     string
 	TargetID       string
 	From, To       *time.Time // khoảng đóng [From, To] trên created_at
+	// OrganizationID (GD0 B0c): chỉ dòng của tổ chức này. Do server ép theo URL đã phân quyền
+	// (GET /organizations/:organization_id/audit-logs), client không đặt được.
+	OrganizationID *uuid.UUID
 }
 
 // AuditLogRow = dòng nhật ký + tên/email người thực hiện JOIN từ users (nil khi không còn user).
@@ -88,6 +91,9 @@ func (r *AuditLogRepository) Create(ctx context.Context, log *model.AuditLog) er
 // trước, id DESC làm tie-break để phân trang ổn định khi nhiều dòng cùng created_at.
 func (r *AuditLogRepository) List(ctx context.Context, f AuditLogFilter) ([]AuditLogRow, int64, error) {
 	q := r.db.WithContext(ctx).Table("audit_logs AS a")
+	if f.OrganizationID != nil {
+		q = q.Where("a.organization_id = ?", *f.OrganizationID)
+	}
 	if f.Action != "" {
 		q = q.Where("a.action = ?", f.Action)
 	}

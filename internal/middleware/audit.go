@@ -37,6 +37,10 @@ type auditState struct {
 	recordOnFailure bool
 	// skip: handler xác định request này không phải hành động quản trị (xem SkipAudit).
 	skip bool
+	// orgID (GD0 B0c): tổ chức của dòng nhật ký; nil = hành động hệ thống/cá nhân. Chỉ AuditOrg (URL param đã được phân
+	// quyền) hoặc SetAuditOrganization (handler biết tổ chức từ chính đối tượng) đặt giá trị này — KHÔNG BAO GIỜ đọc
+	// active_org_id của token: hành động cá nhân lúc đang chọn một tổ chức phải để NULL.
+	orgID *uuid.UUID
 }
 
 // Audit ghi một dòng nhật ký quản trị khi handler phía sau THÀNH CÔNG (plan D5/D6, contract C2).
@@ -53,8 +57,25 @@ type auditState struct {
 // Ghi nhật ký lỗi (DB hỏng, entry sai, thậm chí panic của recorder) chỉ log lớn tiếng — hành
 // động quản trị đã commit rồi, không được biến thành lỗi cho người dùng (D5).
 func Audit(rec AuditRecorder, action, targetType, targetParam string) fiber.Handler {
+	return audit(rec, action, targetType, targetParam, "")
+}
+
+// AuditOrg như Audit nhưng gắn organization_id lấy từ URL param orgParam (GD0 B0c). Chỉ dùng khi orgParam ĐÃ được middleware
+// phân quyền trước đó kiểm tra (vd RequireOrgPermission(orgParam, ...)): giá trị trên URL khi đó chính là tổ chức mà người
+// gọi được phép hành động. Param không phải UUID thì dòng nhật ký không có tổ chức (handler sẽ trả 400 trước đó).
+// Handler vẫn có thể ghi đè bằng SetAuditOrganization.
+func AuditOrg(rec AuditRecorder, action, targetType, targetParam, orgParam string) fiber.Handler {
+	return audit(rec, action, targetType, targetParam, orgParam)
+}
+
+func audit(rec AuditRecorder, action, targetType, targetParam, orgParam string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		st := &auditState{action: action}
+		if orgParam != "" {
+			if id, err := uuid.Parse(c.Params(orgParam)); err == nil && id != uuid.Nil {
+				st.orgID = &id
+			}
+		}
 		c.Locals(auditLocalsKey{}, st)
 
 		// Tra tên TRƯỚC khi handler chạy: đối tượng bị xoá cứng bởi handler thì sau đó không tra được nữa.
@@ -102,13 +123,14 @@ func Audit(rec AuditRecorder, action, targetType, targetParam string) fiber.Hand
 			}
 		}
 		entry := model.AuditEntry{
-			ActorID:    actor,
-			Action:     st.action,
-			TargetType: targetType,
-			TargetID:   targetID,
-			StatusCode: status,
-			IP:         c.IP(),
-			Metadata:   meta,
+			ActorID:        actor,
+			OrganizationID: st.orgID,
+			Action:         st.action,
+			TargetType:     targetType,
+			TargetID:       targetID,
+			StatusCode:     status,
+			IP:             c.IP(),
+			Metadata:       meta,
 		}
 		recordAudit(c.UserContext(), rec, entry)
 		return nil
@@ -224,5 +246,18 @@ func SetAuditMeta(c *fiber.Ctx, meta map[string]any) {
 func SetAuditTarget(c *fiber.Ctx, id string) {
 	if st := auditStateOf(c); st != nil {
 		st.targetID = id
+	}
+}
+
+// SetAuditOrganization gắn tổ chức cho dòng nhật ký khi handler biết tổ chức từ chính đối tượng (vd role.OrganizationID,
+// organization_id trong body đã được service đối chiếu). Chỉ gọi SAU khi thao tác đã được phân quyền trong tổ chức đó.
+// uuid.Nil bị bỏ qua. No-op khi route không gắn middleware Audit/AuditOrg.
+func SetAuditOrganization(c *fiber.Ctx, orgID uuid.UUID) {
+	if orgID == uuid.Nil {
+		return
+	}
+	if st := auditStateOf(c); st != nil {
+		id := orgID
+		st.orgID = &id
 	}
 }

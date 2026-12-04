@@ -269,6 +269,39 @@ Mỗi tổ chức có 6 vai mặc định: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEM
 | DELETE | `/api/organizations/:id` | DeleteOrganization | Xóa organization |
 | GET | `/api/organizations/:organization_id/members` | GetOrganizationMembers | Lấy members |
 | GET | `/api/organizations/:organization_id/roles/:role_id/users` | GetUsersWithOrgRole | Lấy users với role |
+| GET | `/api/organizations/:organization_id/audit-logs` | AuditLogHandler.List | Nhật ký hoạt động của tổ chức (`ORG_AUDIT_VIEW`) |
+| GET | `/api/organizations/:organization_id/audit-logs/actions` | AuditLogHandler.Actions | Mã hành động lọc được của nhật ký tổ chức |
+
+#### 3a. Nhật ký hoạt động tổ chức (GD0 B0c, 04/12/2026)
+
+- **Cột mới** `audit_logs.organization_id` (uuid, **nullable**) + index `idx_audit_logs_org_created (organization_id,
+  created_at DESC)`, tạo bằng AutoMigrate (thêm cột, chạy lại không lỗi). Dòng cũ **không** được điền lại: chúng là `NULL` và
+  không hiện trong nhật ký tổ chức.
+- **Dòng nào có `organization_id`**: chỉ hành động tổ chức mà server biết chắc tổ chức (URL đã được phân quyền, hoặc tổ chức của
+  chính đối tượng sau khi service đã kiểm tổ chức). **Không** suy ra từ `active_org_id` của token: hành động cá nhân/hệ thống
+  làm lúc đang chọn một tổ chức vẫn ghi `NULL`. Hiện ghi kèm tổ chức:
+
+  | Route | action | Tổ chức lấy từ |
+  |-------|--------|----------------|
+  | `PUT /api/organizations/:id` | `organization.update` | `:id` |
+  | `POST /api/org-roles` | `org_role.create` | `organization_id` của vai vừa tạo |
+  | `PUT /api/org-roles/:id`, `DELETE /api/org-roles/:id`, `PATCH /api/org-roles/:id/restore` | `org_role.update` / `org_role.delete` / `org_role.restore` | tổ chức của vai (xoá cứng: tra trước khi xoá) |
+  | `POST\|PUT\|DELETE /api/org-roles/:id/permissions` | `org_role.permissions_change` | tổ chức của vai |
+  | `POST /api/users/:user_id/org-roles` | `user.org_role_assign` | `organization_id` trong body (đã đối chiếu tổ chức đang chọn) |
+  | `DELETE /api/users/:user_id/org-roles/:org_role_id` | `user.org_role_revoke` | tổ chức của bản gán |
+
+  Phân quyền các route trên **không đổi**. Quản trị hệ thống làm các thao tác này thì dòng cũng mang tổ chức tương ứng.
+- **`GET /api/organizations/:organization_id/audit-logs`**: quản trị hệ thống, hoặc org role có `ORG_AUDIT_VIEW` (mặc định
+  `ORG_OWNER`, `ORG_ADMIN`) trong **đúng tổ chức trên URL** và đang chọn tổ chức đó (`RequireOrgPermission`); khác: `403`
+  (vd chủ tổ chức A đọc tổ chức B, `ORG_ACADEMIC`). `:organization_id` sai định dạng: `400 INVALID_ORGANIZATION_ID`.
+  Query và response giống `GET /api/admin/audit-logs` (`page`, `page_size` ≤ 100, `actor_id`, `action`, `target_type`,
+  `target_id`, `from`, `to`; `{data: {items, total, page, page_size}}`), nhưng **luôn** chỉ trả dòng của tổ chức trên URL: không
+  có tham số nào ghi đè tổ chức (gửi `organization_id` trong query bị bỏ qua). `action` phải thuộc danh sách của `/actions`,
+  khác: `400 INVALID_FILTER`.
+- **`GET /api/organizations/:organization_id/audit-logs/actions`**: cùng quyền, trả các mã ở bảng trên (`organization.update`,
+  `org_role.create`, `org_role.update`, `org_role.delete`, `org_role.restore`, `org_role.permissions_change`,
+  `user.org_role_assign`, `user.org_role_revoke`). Các PR sau thêm mã khi bắt đầu ghi kèm tổ chức.
+- **`GET /api/admin/audit-logs`** (+ `/actions`): không đổi, vẫn trả mọi dòng (có hoặc không có tổ chức).
 
 ---
 

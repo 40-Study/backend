@@ -181,6 +181,8 @@ func (h *UserOrganizationRoleHandler) AssignOrgRolesToUser(c *fiber.Ctx) error {
 		})
 	}
 
+	// organization_id trong body đã được service đối chiếu với tổ chức đang chọn (hoặc người gọi là quản trị hệ thống).
+	middleware.SetAuditOrganization(c, req.OrganizationID)
 	h.setOrgMemberAuditMeta(c, func() (map[string]any, error) {
 		return h.service.OrgMemberAuditMeta(c.Context(), userID, req.OrganizationID, req.RoleIDs)
 	})
@@ -264,6 +266,13 @@ func (h *UserOrganizationRoleHandler) setOrgMemberAuditMeta(c *fiber.Ctx, read f
 		return
 	}
 	middleware.SetAuditMeta(c, meta)
+	// GD0 B0c: thu hồi theo id dòng gán, tổ chức chỉ biết từ dòng gán (metadata). Gán thì handler đã đặt từ body; ghi lại
+	// cùng giá trị không đổi gì.
+	if raw, _ := meta["organization_id"].(string); raw != "" {
+		if orgID, err := uuid.Parse(raw); err == nil {
+			middleware.SetAuditOrganization(c, orgID)
+		}
+	}
 }
 
 // GetUsersWithOrgRoleSimple lay users theo organization role

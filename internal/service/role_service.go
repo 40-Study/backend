@@ -81,6 +81,10 @@ type RoleServiceInterface interface {
 	RemovePermissionsFromRole(ctx context.Context, roleID uuid.UUID, activeOrgID *uuid.UUID, isAdmin bool, req dto.RemovePermissionsFromRoleDTO) error
 	SetRolePermissions(ctx context.Context, roleID uuid.UUID, activeOrgID *uuid.UUID, isAdmin bool, req dto.AddPermissionsToRoleDTO) error
 	GetRolePermissions(ctx context.Context, roleID uuid.UUID, activeOrgID *uuid.UUID, isAdmin bool) ([]dto.PermissionResponseDTO, error)
+
+	// RoleOrganizationID (GD0 B0c): tổ chức của role (kể cả đã xoá mềm), nil khi role không có tổ chức hoặc không tồn
+	// tại. CHỈ để gắn organization_id cho dòng nhật ký, không phải kiểm tra quyền.
+	RoleOrganizationID(ctx context.Context, roleID uuid.UUID) (*uuid.UUID, error)
 }
 
 type RoleService struct {
@@ -186,6 +190,14 @@ func requireRoleOrgMatch(role *model.Role, activeOrgID *uuid.UUID, isAdmin bool)
 		return ErrNotRoleOrgMember
 	}
 	return nil
+}
+
+func (s *RoleService) RoleOrganizationID(ctx context.Context, roleID uuid.UUID) (*uuid.UUID, error) {
+	role, err := s.repo.GetRoleByIDIncludingDeleted(ctx, roleID)
+	if err != nil || role == nil {
+		return nil, err
+	}
+	return role.OrganizationID, nil
 }
 
 // loadRoleForActor tải role rồi bắt buộc nó thuộc tổ chức của người gọi (S6): điểm vào chung của mọi

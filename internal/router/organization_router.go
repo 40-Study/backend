@@ -38,7 +38,8 @@ func SetupOrganizationRoutes(
 		organizations.Get("/:id", authMiddleware, organizationHandler.GetOrganization)
 		// Sửa hồ sơ tổ chức (GD0): quản trị hệ thống, hoặc org role có ORG_PROFILE_MANAGE trong ĐÚNG tổ chức đó và đang chọn
 		// tổ chức đó (RequireOrgPermission). Trước đây dùng ORG_ROLES_MANAGE.
-		organizations.Put("/:id", authMiddleware, permChecker.RequireOrgPermission("id", "ORG_PROFILE_MANAGE"), middleware.Audit(auditRec, model.AuditActionOrganizationUpdate, "organization", "id"), organizationHandler.UpdateOrganization)
+		// Nhật ký gắn organization_id = :id (đã được RequireOrgPermission phân quyền), hiện trong nhật ký của tổ chức (B0c).
+		organizations.Put("/:id", authMiddleware, permChecker.RequireOrgPermission("id", "ORG_PROFILE_MANAGE"), middleware.AuditOrg(auditRec, model.AuditActionOrganizationUpdate, "organization", "id", "id"), organizationHandler.UpdateOrganization)
 		// Xoá tổ chức (kể cả hard_delete): CHỈ quản trị hệ thống (chốt 04/12/2026: chủ tổ chức không tự xoá tổ chức). Trước
 		// đây ai có ORG_ROLES_MANAGE trong tổ chức (nay gồm cả ORG_ADMIN) xoá được, kể cả xoá cứng.
 		organizations.Delete("/:id", authMiddleware, permChecker.RequirePermissions("SYSTEM_SETTINGS_MANAGE"), middleware.Audit(auditRec, model.AuditActionOrganizationDelete, "organization", "id"), organizationHandler.DeleteOrganization)

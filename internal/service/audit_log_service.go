@@ -48,6 +48,11 @@ type AuditLogServiceInterface interface {
 	Record(ctx context.Context, entry model.AuditEntry) error
 	List(ctx context.Context, f dto.AuditLogFilterDTO) (dto.AuditLogListDTO, error)
 	Actions() []string
+	// ListForOrganization (GD0 B0c): như List nhưng ÉP chỉ dòng của orgID (client không ghi đè được) và mã hành động
+	// lọc phải thuộc model.OrgAuditActions.
+	ListForOrganization(ctx context.Context, orgID uuid.UUID, f dto.AuditLogFilterDTO) (dto.AuditLogListDTO, error)
+	// OrgActions: bản sao model.OrgAuditActions cho ô lọc của nhật ký tổ chức.
+	OrgActions() []string
 }
 
 type AuditLogService struct {
@@ -77,6 +82,11 @@ func (s *AuditLogService) Actions() []string {
 	return append([]string{}, model.AuditActions...)
 }
 
+// OrgActions trả bản sao model.OrgAuditActions.
+func (s *AuditLogService) OrgActions() []string {
+	return append([]string{}, model.OrgAuditActions...)
+}
+
 func (s *AuditLogService) Record(ctx context.Context, e model.AuditEntry) error {
 	if e.ActorID == uuid.Nil || strings.TrimSpace(e.Action) == "" {
 		return ErrAuditEntryInvalid
@@ -86,6 +96,10 @@ func (s *AuditLogService) Record(ctx context.Context, e model.AuditEntry) error 
 		Action:     e.Action,
 		TargetType: truncateRunes(e.TargetType, auditMaxTargetTypeLen),
 		StatusCode: e.StatusCode,
+	}
+	if e.OrganizationID != nil && *e.OrganizationID != uuid.Nil {
+		org := *e.OrganizationID
+		row.OrganizationID = &org
 	}
 	if e.TargetID != "" {
 		row.TargetID = strPtr(truncateRunes(e.TargetID, auditMaxTargetIDLen))
@@ -104,10 +118,26 @@ func (s *AuditLogService) Record(ctx context.Context, e model.AuditEntry) error 
 }
 
 func (s *AuditLogService) List(ctx context.Context, q dto.AuditLogFilterDTO) (dto.AuditLogListDTO, error) {
-	f, err := parseAuditFilter(q)
+	f, err := parseAuditFilter(q, model.AuditActions)
 	if err != nil {
 		return dto.AuditLogListDTO{}, err
 	}
+	return s.list(ctx, f)
+}
+
+func (s *AuditLogService) ListForOrganization(ctx context.Context, orgID uuid.UUID, q dto.AuditLogFilterDTO) (dto.AuditLogListDTO, error) {
+	if orgID == uuid.Nil {
+		return dto.AuditLogListDTO{}, &InvalidAuditFilterError{Field: "organization_id"}
+	}
+	f, err := parseAuditFilter(q, model.OrgAuditActions)
+	if err != nil {
+		return dto.AuditLogListDTO{}, err
+	}
+	f.OrganizationID = &orgID
+	return s.list(ctx, f)
+}
+
+func (s *AuditLogService) list(ctx context.Context, f repository.AuditLogFilter) (dto.AuditLogListDTO, error) {
 	rows, total, err := s.repo.List(ctx, f)
 	if err != nil {
 		return dto.AuditLogListDTO{}, err
@@ -123,7 +153,8 @@ func (s *AuditLogService) List(ctx context.Context, q dto.AuditLogFilterDTO) (dt
 	return dto.NewAuditLogListDTO(items, total, f.Page, f.PageSize), nil
 }
 
-func parseAuditFilter(q dto.AuditLogFilterDTO) (repository.AuditLogFilter, error) {
+// parseAuditFilter: validActions là tập mã hành động được nhận làm bộ lọc (model.AuditActions hoặc model.OrgAuditActions).
+func parseAuditFilter(q dto.AuditLogFilterDTO, validActions []string) (repository.AuditLogFilter, error) {
 	f := repository.AuditLogFilter{
 		Page:       q.Page,
 		PageSize:   q.PageSize,
@@ -145,7 +176,7 @@ func parseAuditFilter(q dto.AuditLogFilterDTO) (repository.AuditLogFilter, error
 	}
 	// ADM-L7: mã hành động lạ là 400 như from/to/actor_id, không phải 200 với danh sách rỗng (che mất lỗi gõ sai).
 	// Hợp lệ = SSOT model.AuditActions, cùng danh sách GET /audit-logs/actions đưa cho ô lọc.
-	if f.Action != "" && !slices.Contains(model.AuditActions, f.Action) {
+	if f.Action != "" && !slices.Contains(validActions, f.Action) {
 		return f, &InvalidAuditFilterError{Field: "action"}
 	}
 	if raw := strings.TrimSpace(q.ActorID); raw != "" {
