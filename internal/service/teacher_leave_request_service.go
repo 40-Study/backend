@@ -222,7 +222,8 @@ func containsString(list []string, v string) bool {
 func toTeacherLeaveRequestDTO(r *model.TeacherLeaveRequest) dto.TeacherLeaveRequestDTO {
 	out := dto.TeacherLeaveRequestDTO{
 		ID: r.ID, TeacherID: r.TeacherID, TeacherName: leaveTeacherName(r.Teacher), SessionID: r.SessionID, ClassID: r.Session.ClassID, ClassName: r.Session.Class.Name,
-		SessionNumber: r.Session.SessionNumber, SessionDate: r.Session.Date.Format("2006-01-02"),
+		OrganizationID: r.Session.Class.OrganizationID,
+		SessionNumber:  r.Session.SessionNumber, SessionDate: r.Session.Date.Format("2006-01-02"),
 		StartTime: string(r.Session.StartTime), EndTime: string(r.Session.EndTime), Reason: r.Reason, Status: r.Status,
 		SubstituteTeacherID: r.SubstituteTeacherID, ReviewNote: r.ReviewNote, ReviewedBy: r.ReviewedBy, ReviewedAt: r.ReviewedAt,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,

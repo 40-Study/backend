@@ -15,12 +15,14 @@ type CreateTeacherLeaveRequestDTO struct {
 
 // TeacherLeaveRequestDTO — một đơn xin nghỉ của giảng viên, kèm thông tin buổi học để hiển thị không phải gọi thêm.
 type TeacherLeaveRequestDTO struct {
-	ID                    uuid.UUID  `json:"id"`
-	TeacherID             uuid.UUID  `json:"teacher_id"`
-	TeacherName           string     `json:"teacher_name,omitempty"` // người xin nghỉ, để màn duyệt hiển thị không phải gọi thêm
-	SessionID             uuid.UUID  `json:"session_id"`
-	ClassID               uuid.UUID  `json:"class_id"`
-	ClassName             string     `json:"class_name"`
+	ID          uuid.UUID `json:"id"`
+	TeacherID   uuid.UUID `json:"teacher_id"`
+	TeacherName string    `json:"teacher_name,omitempty"` // người xin nghỉ, để màn duyệt hiển thị không phải gọi thêm
+	SessionID   uuid.UUID `json:"session_id"`
+	ClassID     uuid.UUID `json:"class_id"`
+	ClassName   string    `json:"class_name"`
+	// OrganizationID: tổ chức sở hữu lớp (nil = lớp cá nhân). Web khu tổ chức và nhật ký dùng để gắn đơn với tổ chức.
+	OrganizationID        *uuid.UUID `json:"organization_id,omitempty"`
 	SessionNumber         int        `json:"session_number"`
 	SessionDate           string     `json:"session_date"` // YYYY-MM-DD
 	StartTime             string     `json:"start_time"`   // HH:MM
@@ -34,6 +36,9 @@ type TeacherLeaveRequestDTO struct {
 	ReviewedAt            *time.Time `json:"reviewed_at,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
 	UpdatedAt             time.Time  `json:"updated_at"`
+	// FeeLocked: lớp của tổ chức đang quá hạn phí sàn — người duyệt theo vai tổ chức chỉ xem được, duyệt/từ chối bị 403
+	// PLATFORM_FEE_EXPIRED. Chỉ có ở luồng duyệt (/leave-requests), luôn false với admin hệ thống.
+	FeeLocked bool `json:"fee_locked,omitempty"`
 }
 
 // TeacherLeaveRequestListDTO — danh sách đơn có phân trang.
@@ -44,10 +49,35 @@ type TeacherLeaveRequestListDTO struct {
 	PageSize int                      `json:"page_size"`
 }
 
+// TeacherLeaveReviewQuery — bộ lọc GET /leave-requests (handler đã parse id; ngày dạng YYYY-MM-DD, service kiểm).
+//   - ClassID: chỉ đơn của lớp này.
+//   - OrganizationID: chỉ đơn của lớp thuộc tổ chức này; người gọi phải có ORG_LEAVE_APPROVE ở đó (hoặc là admin).
+//   - TeacherID: chỉ đơn của giảng viên này. From/To: ngày của BUỔI xin nghỉ, gồm cả hai đầu.
+type TeacherLeaveReviewQuery struct {
+	ClassID        *uuid.UUID
+	OrganizationID *uuid.UUID
+	TeacherID      *uuid.UUID
+	Status         string
+	From           string
+	To             string
+	Page           int
+	PageSize       int
+}
+
 // ReviewTeacherLeaveRequestDTO — POST /leave-requests/:requestId/approve | reject (người có quyền duyệt).
 // Approve: SubstituteTeacherID (tuỳ chọn) chọn/đổi người dạy thay; bỏ trống = giữ người giảng viên đã đề xuất (nếu có).
 // Reject: Note là lý do từ chối, bắt buộc (kiểm ở service để trả đúng mã lỗi); SubstituteTeacherID bị bỏ qua.
 type ReviewTeacherLeaveRequestDTO struct {
 	SubstituteTeacherID *string `json:"substitute_teacher_id" validate:"omitempty,uuid"`
 	Note                string  `json:"note" validate:"max=1000"`
+}
+
+// LeaveSubstituteCandidateDTO — một dòng của GET /leave-requests/:requestId/substitute-candidates. Busy = có buổi khác trùng giờ
+// với buổi trong đơn (chọn người này thì duyệt trả 409 ERR_SUBSTITUTE_BUSY).
+type LeaveSubstituteCandidateDTO struct {
+	ID        uuid.UUID `json:"id"`
+	UserName  string    `json:"user_name"`
+	FullName  *string   `json:"full_name,omitempty"`
+	AvatarURL *string   `json:"avatar_url,omitempty"`
+	Busy      bool      `json:"busy"`
 }

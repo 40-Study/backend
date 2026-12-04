@@ -30,14 +30,20 @@ func (r *TeacherLeaveRequestRepository) FindByID(ctx context.Context, id uuid.UU
 // TeacherLeaveReviewFilter — bộ lọc danh sách đơn người duyệt thấy.
 //   - ClassIDs != nil: chỉ đơn của các lớp này. Service truyền vào tập lớp đã lọc theo ĐÚNG luật quyền duyệt từng đơn
 //     (leaveDecider, gồm cả khoá phí sàn), nên danh sách không hiện đơn mà GET/duyệt sẽ trả 404/403.
-//   - AllClasses: admin hệ thống, mọi lớp chưa xoá.
+//   - AllClasses: mọi lớp chưa xoá (admin hệ thống, hoặc người có ORG_LEAVE_APPROVE khi lọc theo tổ chức).
+//   - OrganizationID: chỉ lớp thuộc tổ chức này (service đã kiểm người gọi có quyền ở đó).
+//   - TeacherID: chỉ đơn của giảng viên này. DateFrom/DateTo (YYYY-MM-DD, đã kiểm): ngày của buổi, gồm hai đầu.
 //
 // Đơn của chính người duyệt luôn bị loại: không ai tự duyệt đơn của mình.
 type TeacherLeaveReviewFilter struct {
-	ReviewerID uuid.UUID
-	ClassIDs   []uuid.UUID
-	AllClasses bool
-	Status     string
+	ReviewerID     uuid.UUID
+	ClassIDs       []uuid.UUID
+	AllClasses     bool
+	OrganizationID *uuid.UUID
+	TeacherID      *uuid.UUID
+	Status         string
+	DateFrom       string
+	DateTo         string
 }
 
 // leaveReviewBase: đơn (không phải của người duyệt) nối buổi và lớp chưa xoá, lọc theo trạng thái.
@@ -75,6 +81,18 @@ func (r *TeacherLeaveRequestRepository) ListForReview(ctx context.Context, f Tea
 			return []model.TeacherLeaveRequest{}, 0, nil
 		}
 		q = q.Where("cs.class_id IN ?", f.ClassIDs)
+	}
+	if f.OrganizationID != nil {
+		q = q.Where("c.organization_id = ?", *f.OrganizationID)
+	}
+	if f.TeacherID != nil {
+		q = q.Where("teacher_leave_requests.teacher_id = ?", *f.TeacherID)
+	}
+	if f.DateFrom != "" {
+		q = q.Where("cs.date >= ?::date", f.DateFrom)
+	}
+	if f.DateTo != "" {
+		q = q.Where("cs.date <= ?::date", f.DateTo)
 	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
