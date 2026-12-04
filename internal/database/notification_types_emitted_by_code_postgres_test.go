@@ -23,6 +23,7 @@ var notificationTypesEmittedByCode = map[string]string{
 	model.NotificationTypeAbsenceRequestCreated:    "absence_request_support.go",
 	model.NotificationTypeAbsenceRequestApproved:   "absence_request_support.go",
 	model.NotificationTypeAbsenceRequestRejected:   "absence_request_support.go",
+	model.NotificationTypeChildAbsenceRequested:    "absence_request_support.go",
 	model.NotificationTypeChildAbsent:              "parent_activity_notifier.go",
 	model.NotificationTypeChildLate:                "parent_activity_notifier.go",
 	model.NotificationTypeChildAchievement:         "parent_activity_notifier.go",
