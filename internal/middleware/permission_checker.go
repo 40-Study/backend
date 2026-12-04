@@ -280,6 +280,19 @@ func (pc *PermissionChecker) HasOrgRolePermission(ctx context.Context, userID, o
 	return hasAllPermissions(granted, []string{permission}), nil
 }
 
+// HasAnyOrgRolePermission: như HasOrgRolePermission nhưng any-of, đọc tập quyền tổ chức MỘT lần cho cả danh sách (tầng
+// service gọi qua service/org_access.go). Không truyền quyền nào: false.
+func (pc *PermissionChecker) HasAnyOrgRolePermission(ctx context.Context, userID, orgID uuid.UUID, permissions ...string) (bool, error) {
+	if len(permissions) == 0 {
+		return false, nil
+	}
+	granted, err := pc.resolveOrgRolePermissions(ctx, userID, orgID)
+	if err != nil {
+		return false, err
+	}
+	return hasAnyPermission(granted, permissions), nil
+}
+
 // IsSystemAdmin: user có quyền quản trị hệ thống (SYSTEM_SETTINGS_MANAGE, cùng permission isAdminActor ở
 // handler) qua system role. Org role không thể cộng quyền này (bộ lọc S6) nên bỏ qua active_org_id không
 // đổi kết quả.

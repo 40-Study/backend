@@ -64,9 +64,14 @@ var (
 	insightProfileClassStatuses = []string{"active", "archived"}
 )
 
-// managedClassIDs: lớp người gọi quản lý (luật ở chú thích kiểu), lọc theo trạng thái lớp, bỏ lớp của đối tác hết hạn.
+// managedClassIDs: lớp người gọi quản lý (luật ở chú thích kiểu), lọc theo trạng thái lớp. Lớp của đối tác hết hạn bị bỏ,
+// TRỪ lớp thuộc tổ chức mà người gọi có quyền tổ chức orgPerms: với vai tổ chức lớp khoá là chỉ đọc (quyết định 04/12).
 func (s *StudentInsightService) managedClassIDs(ctx context.Context, actorID uuid.UUID, statuses []string) ([]uuid.UUID, error) {
-	orgs, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID, nil, orgInsightReadPerms...)
+	return s.managedClassIDsOrg(ctx, actorID, statuses, orgInsightReadPerms)
+}
+
+func (s *StudentInsightService) managedClassIDsOrg(ctx context.Context, actorID uuid.UUID, statuses []string, orgPerms []string) ([]uuid.UUID, error) {
+	orgs, err := managedOrgIDsOf(ctx, s.classRepo, s.authz, actorID, nil, orgPerms...)
 	if err != nil {
 		return nil, fmt.Errorf("load managed organizations: %w", err)
 	}
@@ -78,25 +83,36 @@ func (s *StudentInsightService) managedClassIDs(ctx context.Context, actorID uui
 		cond += ` OR c.organization_id IN @orgs`
 		args["orgs"] = orgs
 	}
-	var ids []uuid.UUID
-	if err := s.db.WithContext(ctx).Raw(`SELECT c.id FROM classes c WHERE c.deleted_at IS NULL AND c.status IN @statuses AND (`+cond+`)
-  ORDER BY c.id`, args).Scan(&ids).Error; err != nil {
+	var rows []struct {
+		ID             uuid.UUID
+		OrganizationID *uuid.UUID
+	}
+	if err := s.db.WithContext(ctx).Raw(`SELECT c.id, c.organization_id FROM classes c WHERE c.deleted_at IS NULL AND c.status IN @statuses AND (`+cond+`)
+  ORDER BY c.id`, args).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("load managed classes: %w", err)
 	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	orgRead := make(map[uuid.UUID]bool, len(orgs))
+	for _, o := range orgs {
+		orgRead[o] = true
+	}
 	locked := classesPartnerLocked(ctx, ids) // một lượt cho cả danh sách (không N+1)
-	out := ids[:0]
-	for _, id := range ids {
-		if !locked[id] {
-			out = append(out, id)
+	out := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		if !locked[r.ID] || (r.OrganizationID != nil && orgRead[*r.OrganizationID]) {
+			out = append(out, r.ID)
 		}
 	}
 	return out, nil
 }
 
 // ensureManagesClass: người gọi quản lý lớp (cùng luật ghi lớp ensureClassManageWrite, không nâng quyền admin); nhánh tổ
-// chức theo orgPerms (đọc: orgInsightReadPerms, ghi cảnh báo / ngưỡng: orgAlertWritePerms). Kiểm
-// QUYỀN trước, khoá phí sàn sau: người ngoài phạm vi luôn 404 (không dò được lớp nào đang bị khoá), người quản lý lớp
-// của đối tác hết hạn nhận 403 PLATFORM_FEE_EXPIRED như mọi thao tác quản lý lớp.
+// chức theo orgPerms (ghi cảnh báo / ngưỡng: orgAlertWritePerms). Kiểm QUYỀN trước, khoá phí sàn sau: người ngoài phạm vi
+// luôn 404 (không dò được lớp nào đang bị khoá), người quản lý lớp của đối tác hết hạn nhận 403 PLATFORM_FEE_EXPIRED như
+// mọi thao tác quản lý lớp.
 func (s *StudentInsightService) ensureManagesClass(ctx context.Context, actorID, classID uuid.UUID, orgPerms []string) error {
 	err := ensureClassManageWriteOrg(WithPartnerGate(ctx, nil), s.classRepo, s.courseRepo, s.authz, actorID, classID, false, orgPerms)
 	switch {
@@ -108,8 +124,30 @@ func (s *StudentInsightService) ensureManagesClass(ctx context.Context, actorID,
 	return err
 }
 
-// ensureTeacherCapable: người gọi là giảng viên — giữ vai hệ thống TEACHER đang hoạt động, hoặc đang quản lý ít nhất một
-// lớp (giảng viên được phân công, người tạo lớp, chủ khoá, chủ/quản trị tổ chức). Không thì 403 NOT_TEACHER.
+// ensureReadsClass: quyền ĐỌC dữ liệu học viên / ngưỡng của lớp: như ensureManagesClass với orgInsightReadPerms, nhưng vai
+// tổ chức có quyền đọc vẫn đọc được lớp khoá phí sàn (chỉ đọc, quyết định 04/12). Giảng viên lớp khoá vẫn 403.
+func (s *StudentInsightService) ensureReadsClass(ctx context.Context, actorID, classID uuid.UUID) error {
+	err := s.ensureManagesClass(ctx, actorID, classID, orgInsightReadPerms)
+	if !errors.Is(err, ErrPartnerFeeExpiredManage) {
+		return err
+	}
+	class, cerr := s.classRepo.GetByID(ctx, classID)
+	if cerr != nil {
+		return fmt.Errorf("failed to load class: %w", cerr)
+	}
+	orgRead, oerr := orgReadsClass(ctx, s.classRepo, s.authz, actorID, class, orgInsightReadPerms...)
+	if oerr != nil {
+		return oerr
+	}
+	if orgRead {
+		return nil
+	}
+	return err
+}
+
+// ensureTeacherCapable: người gọi được lưu ngưỡng cảnh báo mặc định của mình — giữ vai hệ thống TEACHER đang hoạt động,
+// hoặc đang quản lý ít nhất một lớp (giảng viên được phân công, người tạo lớp, chủ khoá, hoặc lớp của tổ chức mà người gọi
+// có ORG_STUDENT_ALERTS_MANAGE). Chỉ có quyền xem học viên của tổ chức thì không. Không thì 403 NOT_TEACHER.
 func (s *StudentInsightService) ensureTeacherCapable(ctx context.Context, actorID uuid.UUID) error {
 	var hasRole bool
 	if err := s.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM user_system_roles usr JOIN system_roles sr ON sr.id = usr.system_role_id
@@ -119,7 +157,7 @@ func (s *StudentInsightService) ensureTeacherCapable(ctx context.Context, actorI
 	if hasRole {
 		return nil
 	}
-	managed, err := s.managedClassIDs(ctx, actorID, insightProfileClassStatuses)
+	managed, err := s.managedClassIDsOrg(ctx, actorID, insightProfileClassStatuses, orgAlertWritePerms)
 	if err != nil {
 		return err
 	}

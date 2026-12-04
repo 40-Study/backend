@@ -83,14 +83,10 @@ func (s *ClassService) ensureOwnerWritable(ctx context.Context, classID, actorUs
 	return ensureClassWritable(ctx, s.classRepo, classID)
 }
 
-// accessAsAdmin: isAdmin nâng lên cho người có quyền tổ chức orgPerms trên lớp, chỉ để kiểm quyền truy cập lớp.
-func (s *ClassService) accessAsAdmin(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, orgPerms []string) (bool, error) {
-	return classAccessAsAdmin(ctx, s.classRepo, s.authz, actorUserID, classID, isAdmin, orgPerms)
-}
-
-// ensureVisible / ensureOwner: ensureClassVisible / ensureClassOwner với quyền đã nâng cho chủ tổ chức của lớp.
+// ensureVisible / ensureOwner: ensureClassVisible / ensureClassOwner với quyền đã nâng cho người có quyền tổ chức trên lớp
+// (đọc: orgClassReadPerms, lớp khoá phí sàn vẫn xem được; ghi: orgClassWritePerms, lớp khoá thì không nâng quyền).
 func (s *ClassService) ensureVisible(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool) error {
-	elevated, err := s.accessAsAdmin(ctx, classID, actorUserID, isAdmin, orgClassReadPerms)
+	elevated, err := classReadAccessAsAdmin(ctx, s.classRepo, s.authz, actorUserID, classID, isAdmin, orgClassReadPerms)
 	if err != nil {
 		return err
 	}
@@ -98,7 +94,7 @@ func (s *ClassService) ensureVisible(ctx context.Context, classID, actorUserID u
 }
 
 func (s *ClassService) ensureOwner(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool) error {
-	elevated, err := s.accessAsAdmin(ctx, classID, actorUserID, isAdmin, orgClassWritePerms)
+	elevated, err := classAccessAsAdmin(ctx, s.classRepo, s.authz, actorUserID, classID, isAdmin, orgClassWritePerms)
 	if err != nil {
 		return err
 	}
@@ -241,8 +237,10 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 		}
 	}
 
-	// Lớp trong tổ chức: người tạo phải là thành viên active của tổ chức đó (admin hệ thống thì chỉ cần tổ chức
-	// tồn tại). Lớp cá nhân (không gửi organization_id) để NULL. Không suy luận tổ chức từ nơi nào khác.
+	// Lớp trong tổ chức (GD0 B0b): người tạo phải có ORG_CLASSES_MANAGE trong tổ chức đó, hoặc là giảng viên của tổ chức
+	// (vai ORG_TEACHER active) — luồng giảng viên tự mở lớp giữ nguyên. Chỉ là thành viên (kế toán, học viên, vai không quyền)
+	// thì không: người tạo lớp thành người quản lý lớp qua created_by. Admin hệ thống thì chỉ cần tổ chức tồn tại. Lớp cá nhân
+	// (không gửi organization_id) để NULL. Không suy luận tổ chức từ nơi nào khác.
 	if req.OrganizationID != nil {
 		if isAdmin {
 			exists, err := s.classRepo.OrganizationExists(ctx, *req.OrganizationID)
@@ -253,11 +251,11 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 				return nil, errors.New("organization not found")
 			}
 		} else {
-			member, err := s.classRepo.ActiveOrgMemberExists(ctx, actorUserID, *req.OrganizationID)
+			allowed, err := s.canCreateOrgClass(ctx, actorUserID, *req.OrganizationID)
 			if err != nil {
 				return nil, err
 			}
-			if !member {
+			if !allowed {
 				return nil, ErrNotOrgMember
 			}
 		}
@@ -351,6 +349,16 @@ func (s *ClassService) GetAllClasses(ctx context.Context, actorUserID uuid.UUID,
 		Page:     page,
 		PageSize: pageSize,
 	}, nil
+}
+
+// canCreateOrgClass: tạo lớp trong tổ chức orgID — ORG_CLASSES_MANAGE (orgAllows), hoặc vai ORG_TEACHER active trong tổ chức
+// chưa xoá và đang hoạt động.
+func (s *ClassService) canCreateOrgClass(ctx context.Context, actorUserID, orgID uuid.UUID) (bool, error) {
+	ok, err := orgAllows(ctx, s.classRepo, s.authz, actorUserID, &orgID, orgClassWritePerms...)
+	if err != nil || ok {
+		return ok, err
+	}
+	return s.classRepo.ActiveOrgRoleNamedExists(ctx, actorUserID, orgID, repository.OrgTeacherRoleName)
 }
 
 // managedOrgIDs: tổ chức mà actor XEM được lớp (orgClassReadPerms, cùng tập quyền với ensureVisible). authz nil = không ai.

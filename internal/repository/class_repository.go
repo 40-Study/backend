@@ -37,6 +37,10 @@ type ClassRepositoryInterface interface {
 	// ActiveOrgMemberExists / OrganizationExists: kiểm tra khi tạo lớp trong một tổ chức.
 	ActiveOrgMemberExists(ctx context.Context, userID, orgID uuid.UUID) (bool, error)
 	OrganizationExists(ctx context.Context, orgID uuid.UUID) (bool, error)
+	// OrganizationActive / ActiveOrgRoleNamedExists (GD0 B0b): tổ chức chưa xoá và đang hoạt động (service.orgAllows);
+	// user giữ vai tên roleName active trong tổ chức đó (tạo lớp: ORG_TEACHER).
+	OrganizationActive(ctx context.Context, orgID uuid.UUID) (bool, error)
+	ActiveOrgRoleNamedExists(ctx context.Context, userID, orgID uuid.UUID, roleName string) (bool, error)
 
 	// Teacher-Class
 	AssignTeacher(ctx context.Context, tc *model.TeacherClass) error
@@ -308,6 +312,28 @@ func (r *ClassRepository) OrganizationExists(ctx context.Context, orgID uuid.UUI
 	var n int64
 	err := r.db.WithContext(ctx).Model(&model.Organization{}).Where("id = ?", orgID).Count(&n).Error
 	return n > 0, err
+}
+
+// OrganizationActive: tổ chức chưa xoá mềm và status = active. Tổ chức bị đình chỉ không cấp quyền tổ chức nào.
+func (r *ClassRepository) OrganizationActive(ctx context.Context, orgID uuid.UUID) (bool, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&model.Organization{}).
+		Where("id = ? AND status = ?", orgID, model.OrganizationStatusActive).Count(&n).Error
+	return n > 0, err
+}
+
+// ActiveOrgRoleNamedExists: userID giữ vai TÊN roleName (role active, chưa xoá, thuộc chính tổ chức) qua bản gán active, trong
+// tổ chức orgID chưa xoá và đang hoạt động.
+func (r *ClassRepository) ActiveOrgRoleNamedExists(ctx context.Context, userID, orgID uuid.UUID, roleName string) (bool, error) {
+	var ok bool
+	err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (
+  SELECT 1 FROM user_organization_roles uor
+  JOIN roles r ON r.id = uor.role_id AND r.deleted_at IS NULL AND r.status = ? AND r.name = ?
+              AND r.organization_id = uor.organization_id
+  JOIN organizations o ON o.id = uor.organization_id AND o.deleted_at IS NULL AND o.status = ?
+  WHERE uor.user_id = ? AND uor.organization_id = ? AND uor.status = ? AND uor.deleted_at IS NULL)`,
+		model.RoleStatusActive, roleName, model.OrganizationStatusActive, userID, orgID, model.UserOrgRoleStatusActive).Scan(&ok).Error
+	return ok, err
 }
 
 // Teacher-Class

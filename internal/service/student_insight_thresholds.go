@@ -264,7 +264,7 @@ func (s *StudentInsightService) PutTeacherThresholds(ctx context.Context, actorI
 
 // GetClassThresholds: cấp lớp. Người quản lý lớp (đọc); người không thấy lớp 404.
 func (s *StudentInsightService) GetClassThresholds(ctx context.Context, actorID, classID uuid.UUID) (*dto.AlertThresholdsResponseDTO, error) {
-	if err := s.ensureManagesClass(ctx, actorID, classID, orgInsightReadPerms); err != nil {
+	if err := s.ensureReadsClass(ctx, actorID, classID); err != nil {
 		return nil, err
 	}
 	return s.classThresholdsResponse(ctx, classID)
@@ -309,7 +309,7 @@ func (s *StudentInsightService) DeleteClassThresholds(ctx context.Context, actor
 
 // GetStudentThresholds: cấp học viên trong một lớp. Học viên phải đang học lớp người gọi quản lý; không thì 404.
 func (s *StudentInsightService) GetStudentThresholds(ctx context.Context, actorID, classID, studentID uuid.UUID) (*dto.AlertThresholdsResponseDTO, error) {
-	if err := s.ensureManagesClass(ctx, actorID, classID, orgInsightReadPerms); err != nil {
+	if err := s.ensureReadsClass(ctx, actorID, classID); err != nil {
 		return nil, err
 	}
 	if err := s.ensureStudentInClass(ctx, classID, studentID); err != nil {

@@ -179,7 +179,7 @@ func (s *AbsenceRequestService) ListForTeacher(ctx context.Context, actorID uuid
 	page, pageSize = absencePaging(page, pageSize)
 	var classIDs []uuid.UUID
 	if classID != nil {
-		elevated, err := classAccessAsAdmin(ctx, s.classRepo, s.authz, actorID, *classID, isAdmin, orgScheduleReadPerms)
+		elevated, err := classReadAccessAsAdmin(ctx, s.classRepo, s.authz, actorID, *classID, isAdmin, orgScheduleReadPerms)
 		if err != nil {
 			return nil, classAccessErr(err)
 		}
@@ -215,7 +215,11 @@ func (s *AbsenceRequestService) GetForTeacher(ctx context.Context, actorID uuid.
 	if forReview {
 		err = ensureClassWriteOpenOrg(ctx, s.classRepo, s.courseRepo, s.authz, actorID, classID, isAdmin, orgScheduleWritePerms)
 	} else {
-		err = ensureClassManageOrNotFound(ctx, s.classRepo, s.courseRepo, actorID, classID, isAdmin)
+		// Cùng luật với ListForTeacher(classID): quyền đọc lịch của tổ chức (orgScheduleReadPerms) cũng xem được đơn.
+		var elevated bool
+		if elevated, err = classReadAccessAsAdmin(ctx, s.classRepo, s.authz, actorID, classID, isAdmin, orgScheduleReadPerms); err == nil {
+			err = ensureClassManageOrNotFound(ctx, s.classRepo, s.courseRepo, actorID, classID, elevated)
+		}
 	}
 	if err != nil {
 		if errors.Is(err, ErrClassNotFound) || errors.Is(err, ErrNotClassTeacher) {

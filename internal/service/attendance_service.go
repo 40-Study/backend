@@ -56,7 +56,7 @@ func (s *AttendanceService) manage(ctx context.Context, classID, actorUserID uui
 }
 
 func (s *AttendanceService) manageOrNotFound(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool) error {
-	elevated, err := classAccessAsAdmin(ctx, s.classRepo, s.authz, actorUserID, classID, isAdmin, orgScheduleReadPerms)
+	elevated, err := classReadAccessAsAdmin(ctx, s.classRepo, s.authz, actorUserID, classID, isAdmin, orgScheduleReadPerms)
 	if err != nil {
 		return err
 	}

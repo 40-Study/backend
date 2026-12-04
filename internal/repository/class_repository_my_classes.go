@@ -10,7 +10,7 @@ import (
 
 // ClassAccessFacts: mọi dữ kiện về quan hệ của MỘT người với một lớp mà cờ quyền của danh sách lớp cần, đọc một lần cho
 // cả danh sách (không N+1). Cùng nguồn với các hàm kiểm từng lớp: TeacherRole ~ TeacherClassExists/GetTeacherRole,
-// CourseInstructor ~ courseInstructorOf (khoá chưa xoá), OrgLive ~ OrganizationExists (tổ chức chưa xoá).
+// CourseInstructor ~ courseInstructorOf (khoá chưa xoá), OrgLive ~ OrganizationActive (tổ chức chưa xoá, đang hoạt động).
 type ClassAccessFacts struct {
 	ClassID          uuid.UUID
 	TeacherRole      *string // nil = không thuộc teacher_classes của lớp
@@ -35,7 +35,7 @@ SELECT c.id AS class_id,
 FROM classes c
 LEFT JOIN teacher_classes tc ON tc.class_id = c.id AND tc.teacher_id = ?
 LEFT JOIN courses co ON co.id = c.course_id AND co.deleted_at IS NULL
-LEFT JOIN organizations o ON o.id = c.organization_id AND o.deleted_at IS NULL
+LEFT JOIN organizations o ON o.id = c.organization_id AND o.deleted_at IS NULL AND o.status = 'active'
 WHERE c.id IN ? AND c.deleted_at IS NULL`, userID, userID, classIDs).Scan(&rows).Error
 	if err != nil {
 		return nil, err

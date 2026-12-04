@@ -151,14 +151,14 @@ func ensureClassManage(ctx context.Context, classRepo repository.ClassRepository
 }
 
 // classAccessAsAdmin (B-05/B-12): chủ/quản trị tổ chức của lớp được đối xử như admin TRÊN LỚP ĐÓ cho các hàm
-// ensureClass* (xem, điểm danh, buổi học, kích hoạt lớp, gán/gỡ giảng viên, ghi danh học viên). Trả
-// `isAdmin || orgManagesClass`, tức dùng lại đúng orgManagesClass (một luật duy nhất như chấm điểm), không
-// viết luật song song. Chỉ dùng kết quả này cho kiểm QUYỀN TRUY CẬP lớp; những chỗ "isAdmin" mang nghĩa admin hệ
-// thống thật sự (đổi khoá của lớp, tạo lớp vào khoá người khác) phải giữ nguyên cờ gốc, nếu không chủ tổ chức
-// sẽ kéo được lớp sang khoá bất kỳ. authz nil (test, môi trường không có PermissionChecker) = không nâng quyền.
+// ensureClass* (kích hoạt lớp, gán/gỡ giảng viên, ghi danh học viên, ...). Trả `isAdmin || orgManagesClass`, tức dùng lại
+// đúng orgManagesClass (một luật duy nhất như chấm điểm), không viết luật song song. Chỉ dùng kết quả này cho kiểm QUYỀN
+// TRUY CẬP lớp; những chỗ "isAdmin" mang nghĩa admin hệ thống thật sự (đổi khoá của lớp, tạo lớp vào khoá người khác) phải
+// giữ nguyên cờ gốc, nếu không chủ tổ chức sẽ kéo được lớp sang khoá bất kỳ. authz nil (test, môi trường không có
+// PermissionChecker) = không nâng quyền.
 //
-// GD0 B0b: orgPerms là tập quyền tổ chức (any-of) của thao tác: đọc lớp orgClassReadPerms, ghi lớp orgClassWritePerms.
-// Phí sàn: lớp khoá thì orgManagesClass không nâng quyền; caller rơi về ensureClass* và bị chặn ở đó.
+// GD0 B0b: orgPerms là tập quyền GHI (any-of) của thao tác (vd orgClassWritePerms). Lớp khoá phí sàn: không nâng quyền,
+// caller rơi về ensureClass* và bị chặn ở đó. Thao tác ĐỌC dùng classReadAccessAsAdmin.
 func classAccessAsAdmin(ctx context.Context, classRepo repository.ClassRepositoryInterface, authz ClassAuthorizer, userID, classID uuid.UUID, isAdmin bool, orgPerms []string) (bool, error) {
 	if isAdmin || authz == nil {
 		return isAdmin, nil
@@ -170,9 +170,28 @@ func classAccessAsAdmin(ctx context.Context, classRepo repository.ClassRepositor
 	return orgManagesClass(ctx, classRepo, authz, userID, class, orgPerms...)
 }
 
+// classReadAccessAsAdmin: như classAccessAsAdmin cho thao tác ĐỌC (orgPerms là tập quyền đọc, vd orgClassReadPerms). Khoá
+// phí sàn không chặn: với vai tổ chức lớp của đối tác hết hạn là chỉ đọc (quyết định 04/12). Chỉ dùng cho route đọc.
+func classReadAccessAsAdmin(ctx context.Context, classRepo repository.ClassRepositoryInterface, authz ClassAuthorizer, userID, classID uuid.UUID, isAdmin bool, orgPerms []string) (bool, error) {
+	if isAdmin || authz == nil {
+		return isAdmin, nil
+	}
+	class, err := classRepo.GetByID(ctx, classID)
+	if err != nil {
+		return false, fmt.Errorf("failed to load class: %w", err)
+	}
+	return orgReadsClass(ctx, classRepo, authz, userID, class, orgPerms...)
+}
+
 // ensureClassGrade: quyền CHẤM ĐIỂM / quản bảng điểm của lớp. Cờ admin hệ thống tự tra qua authz (service chấm
 // điểm không nhận cờ từ handler), rồi dùng đúng luật ghi vào lớp ensureClassManageWrite.
 func ensureClassGrade(ctx context.Context, classRepo repository.ClassRepositoryInterface, courseRepo repository.CourseRepositoryInterface, authz ClassAuthorizer, userID, classID uuid.UUID) error {
+	return ensureClassGradeOrg(ctx, classRepo, courseRepo, authz, userID, classID, orgClassWritePerms)
+}
+
+// ensureClassGradeOrg: ensureClassGrade với tập quyền tổ chức của thao tác (chốt điểm / điểm 0 của bài tập:
+// orgAssignmentGradePerms).
+func ensureClassGradeOrg(ctx context.Context, classRepo repository.ClassRepositoryInterface, courseRepo repository.CourseRepositoryInterface, authz ClassAuthorizer, userID, classID uuid.UUID, orgPerms []string) error {
 	isAdmin := false
 	if authz != nil {
 		var err error
@@ -180,7 +199,7 @@ func ensureClassGrade(ctx context.Context, classRepo repository.ClassRepositoryI
 			return fmt.Errorf("failed to verify system admin: %w", err)
 		}
 	}
-	return ensureClassManageWrite(ctx, classRepo, courseRepo, authz, userID, classID, isAdmin)
+	return ensureClassManageWriteOrg(ctx, classRepo, courseRepo, authz, userID, classID, isAdmin, orgPerms)
 }
 
 // ensureClassView = nguoi quan tri duoc lop (ensureClassManage) HOAC hoc sinh dang hoc trong lop.

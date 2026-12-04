@@ -243,17 +243,23 @@ Mỗi tổ chức có 6 vai mặc định: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEM
 lớp", riêng trang quản lý bài tập dùng tên vai `ORG_OWNER`. Nay mỗi luồng đi theo quyền riêng (any-of), xét bằng **org role
 active trong tổ chức sở hữu tài nguyên** (tổ chức của lớp, không theo `active_org_id` của token), tổ chức chưa xoá và
 `status = active`. System role (kể cả system role `ORG_OWNER`) không bao giờ được tính; lớp cá nhân (`organization_id` rỗng)
-không thuộc quyền tổ chức nào; lớp của tổ chức đang hết hạn phí sàn không nâng quyền (như trước). `ORG_MEMBERS_MANAGE` nay chỉ
-còn dùng cho quản lý thành viên.
+không thuộc quyền tổ chức nào. `ORG_MEMBERS_MANAGE` nay chỉ còn dùng cho quản lý thành viên.
+
+**Phí sàn (quyết định 04/12)**: lớp của tổ chức đang hết hạn phí sàn là **chỉ đọc** với vai tổ chức. Cột "Đọc" vẫn hoạt động
+(chi tiết/danh sách lớp, học viên, lịch, buổi, điểm danh (xem), đơn vắng (xem), bài tập/thống kê/danh sách học viên của bài,
+`scope=org` với `can_write: false`, danh sách học viên/cảnh báo/ngưỡng); cột "Ghi" trả `403 PLATFORM_FEE_EXPIRED` (kiểm quyền
+trước, người ngoài vẫn `404`). Giảng viên (system `TEACHER`, giảng viên lớp, trợ giảng, người dạy thay, người tạo lớp, chủ khoá)
+vẫn bị khoá toàn bộ như trước. Middleware `PlatformFeeLock` (theo tổ chức đang chọn trong token) không đổi.
 
 | Luồng | Đọc | Ghi |
 |-------|-----|-----|
-| Lớp: `GET /api/classes`, `/api/classes/:id`, học viên, giảng viên, `can_manage`/`can_assign_teachers`, sửa/kích hoạt/lưu trữ lớp, gán giảng viên, ghi danh, chấm điểm, nội dung lớp | `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` | `ORG_CLASSES_MANAGE` |
+| Lớp: `GET /api/classes`, `/api/classes/:id`, học viên, giảng viên, `can_manage`/`can_assign_teachers`, sửa/kích hoạt/lưu trữ lớp, gán giảng viên, ghi danh, chấm điểm, gán/gỡ nội dung bài học vào lớp (`/api/lesson-contents/:id/classes`) | `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` | `ORG_CLASSES_MANAGE` |
+| Tạo lớp trong tổ chức (`POST /api/classes` có `organization_id`) | - | `ORG_CLASSES_MANAGE`, **hoặc** vai `ORG_TEACHER` active trong tổ chức (giảng viên tự mở lớp). Chỉ là thành viên (kế toán, học viên, vai không có quyền) → `403` (trước: mọi thành viên active) |
 | `GET /api/organizations/:organization_id/classes` (`RequireOrgAnyPermission`, `active_org_id` phải khớp) | `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` | - |
 | Lịch, buổi học, điểm danh, đơn vắng của học viên (`/api/classes/:id/schedules`, `/sessions`, `/attendances`, absence requests) | `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` \| `ORG_SCHEDULE_MANAGE` | `ORG_CLASSES_MANAGE` \| `ORG_SCHEDULE_MANAGE` |
-| Bài tập: xem bài/đáp án/bài nộp để chấm, thống kê, danh sách học viên của bài, `scope=org` | `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` \| `ORG_ASSIGNMENTS_MANAGE` | `ORG_ASSIGNMENTS_MANAGE` (sửa/xoá/công bố, test case, nhắc, gia hạn, đóng, nhân bản, chốt điểm) |
+| Bài tập: xem bài/đáp án/bài nộp để chấm, thống kê, danh sách học viên của bài, `scope=org` | `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE` \| `ORG_ASSIGNMENTS_MANAGE` | `ORG_ASSIGNMENTS_MANAGE` (sửa/xoá/công bố, test case, nhắc, gia hạn, đóng, nhân bản, chốt điểm, cho/gỡ điểm 0: sổ điểm lớp nhận `ORG_CLASSES_MANAGE` \| `ORG_ASSIGNMENTS_MANAGE` cho riêng các thao tác này) |
 | Duyệt đơn nghỉ giảng viên (`/api/leave-requests...`) | `ORG_LEAVE_APPROVE` | `ORG_LEAVE_APPROVE` |
-| Học viên / cảnh báo (`/api/teachers/me/student-insights...`, `/api/teachers/me/student-alerts...`, ngưỡng cảnh báo) | `TRACKING_VIEW_ORG_STUDENTS` \| `ORG_STUDENTS_VIEW` \| `ORG_STUDENT_ALERTS_MANAGE` | `ORG_STUDENT_ALERTS_MANAGE` (bỏ qua cảnh báo, tính lại, sửa/xoá ngưỡng lớp và học viên) |
+| Học viên / cảnh báo (`/api/teachers/me/student-insights...`, `/api/teachers/me/student-alerts...`, ngưỡng cảnh báo) | `TRACKING_VIEW_ORG_STUDENTS` \| `ORG_STUDENTS_VIEW` \| `ORG_STUDENT_ALERTS_MANAGE` | `ORG_STUDENT_ALERTS_MANAGE` (bỏ qua cảnh báo, tính lại, sửa/xoá ngưỡng lớp và học viên; `PUT` ngưỡng mặc định của mình: vai `TEACHER`, quản lý lớp trực tiếp, hoặc `ORG_STUDENT_ALERTS_MANAGE`) |
 
 - Chủ tổ chức (`ORG_OWNER`, luôn đủ 30 quyền) và vai có sẵn từ trước mang `ORG_MEMBERS_MANAGE` (đã được cấp quyền tương thích
   khi khởi động) **giữ nguyên** hành vi. `ORG_ADMIN` và `ORG_ACADEMIC` (giáo vụ) nay quản lý được lớp, bài tập, lịch, đơn nghỉ,
@@ -267,6 +273,11 @@ còn dùng cho quản lý thành viên.
   phiên), khớp quyền ghi thật.
 - Người ngoài tổ chức (kể cả chủ của tổ chức khác) luôn nhận `404` trên lớp/bài/đơn/học viên/cảnh báo của tổ chức đó và không
   thấy chúng trong danh sách.
+- Xem lớp chỉ cần `ORG_CLASSES_VIEW` \| `ORG_CLASSES_MANAGE`: các quyền theo nghiệp vụ (`ORG_ASSIGNMENTS_MANAGE`,
+  `ORG_SCHEDULE_MANAGE`, `ORG_LEAVE_APPROVE`, `ORG_STUDENT_ALERTS_MANAGE`) **không** tự mở chi tiết/danh sách lớp; vai tuỳ chỉnh
+  cần xem lớp phải được cấp thêm `ORG_CLASSES_VIEW`.
+- Người có quyền ghi lịch (`ORG_SCHEDULE_MANAGE` / `ORG_CLASSES_MANAGE`) mà đồng thời là trợ giảng của lớp thì ghi được điểm
+  danh (`can_mark_attendance: true`).
 - Việc **chỉ chủ tổ chức** được làm (chuyển quyền sở hữu, sửa vai `ORG_OWNER`) vẫn kiểm theo tên vai `ORG_OWNER`, không theo quyền.
 
 #### 2.3 User-Role Mapping
@@ -1074,8 +1085,9 @@ path/body field nào — chỉ thêm kiểm quyền.
 (`AssignmentManageService.AuthorizeEdit`): chủ phiên live / giảng viên khoá / giảng viên lớp (`CanManage`), admin, hoặc người có
 **`ORG_ASSIGNMENTS_MANAGE`** ở tổ chức của lớp chứa bài (GD0 B0b, mục 2.2b; trước: chỉ vai `ORG_OWNER`). Vai tổ chức chỉ có quyền
 xem lớp: không sửa được. Không xem được bài (người ngoài, chủ tổ chức khác) → 404 `ERR_NOT_FOUND`; xem được mà không có quyền (học viên) → 403 `ERR_FORBIDDEN`; quyền đến từ vai chủ tổ chức mà lớp
-của đối tác đang hết hạn phí sàn → 403 `PLATFORM_FEE_EXPIRED`; người không có quyền trên bài ở lớp đang khoá phí sàn (học viên, người
-ngoài) → 404 như bài không xem được (không lộ bài tồn tại / đang khoá). Thân lỗi quyền (404/403) giờ là `{ code, message }` (trước là
+của đối tác đang hết hạn phí sàn → 403 `PLATFORM_FEE_EXPIRED` (vai tổ chức có quyền đọc bài tập vẫn **xem** được bài, chỉ đọc);
+người không có quyền trên bài ở lớp đang khoá phí sàn (học viên, người ngoài) → 404 như bài không xem được (không lộ bài tồn tại /
+đang khoá). Thân lỗi quyền (404/403) giờ là `{ code, message }` (trước là
 `{ error }`); 401 thiếu đăng nhập và 400 id sai định dạng vẫn là `{ error }` như cũ. `POST .../testcases` và `.../import` cũng chạy
 validator: `input`/`expected_output` bắt buộc, import ≥ 1 mục → 400 `ERR_VALIDATION` kèm `errors`.
 `GET .../testcases` vẫn theo quyền xem; `include_hidden=true` có hiệu lực với người sửa được bài (kể cả chủ tổ chức).
@@ -1639,9 +1651,11 @@ Code: `internal/service/assignment_manage_*.go`, `grade_assignment_finalize.go`,
   - **Đọc** (thống kê, danh sách học viên, lịch sử nhắc, danh sách gia hạn) = như ghi, hoặc người có `ORG_CLASSES_VIEW` /
     `ORG_CLASSES_MANAGE` / `ORG_ASSIGNMENTS_MANAGE` ở tổ chức của lớp.
   - Không có quyền mà xem được bài (vd học viên) → 403 `ERR_FORBIDDEN`; không xem được → 404 `ERR_NOT_FOUND` (không lộ bài lớp
-    khác). Chốt điểm / cho 0 điểm còn qua `GradeService.inGradeWriteTx` (quyền chấm lớp, lớp chưa lưu trữ, lớp chưa chốt tổng kết).
-  - **Phí sàn**: quyền đến từ vai tổ chức (khi ghi hoặc đọc) theo cùng luật `classAccessAsAdmin`:
-    kiểm quyền trước (404/403 như trên), rồi lớp của đối tác đang hết hạn phí sàn → 403 `PLATFORM_FEE_EXPIRED`. Giảng viên quản lý
+    khác). Chốt điểm / cho 0 điểm còn qua sổ điểm lớp (quyền chấm lớp: nhánh tổ chức nhận `ORG_CLASSES_MANAGE` hoặc
+    `ORG_ASSIGNMENTS_MANAGE`, nên `can_write: true` luôn chốt được; lớp chưa lưu trữ, lớp chưa chốt tổng kết).
+  - **Phí sàn** (quyết định 04/12, mục 2.2b): quyền GHI đến từ vai tổ chức theo cùng luật `classAccessAsAdmin`: kiểm quyền trước
+    (404/403 như trên), rồi lớp của đối tác đang hết hạn phí sàn → 403 `PLATFORM_FEE_EXPIRED`. Quyền ĐỌC đến từ vai tổ chức
+    (thống kê, danh sách học viên của bài, gia hạn chờ duyệt, ...) vẫn hoạt động trên lớp khoá (chỉ đọc). Giảng viên quản lý
     bài trực tiếp (`CanManage`) và admin không đi nhánh này (vai `TEACHER` hết hạn đã bị middleware `PlatformFeeLock` chặn).
 - Thời gian RFC3339, trả về UTC.
 
@@ -1659,8 +1673,8 @@ trong 30 ngày gần nhất, chưa có hạn, chưa công bố, hoặc còn bài
 `scope=org` (tuỳ chọn): mọi bài của lớp thuộc **tổ chức đang chọn** trong token (`active_org_id`). Server kiểm lại trong DB rằng
 người gọi có `ORG_CLASSES_VIEW` / `ORG_CLASSES_MANAGE` / `ORG_ASSIGNMENTS_MANAGE` qua org role của tổ chức đó (GD0 B0b; trước: chỉ
 chủ `ORG_OWNER`); không có tổ chức đang chọn / không có quyền → 403 `ERR_FORBIDDEN` (không tin claim vai, không đọc tổ chức từ
-query); có quyền nhưng tổ chức đang hết hạn phí sàn → 403
-`PLATFORM_FEE_EXPIRED` (cả danh sách/việc cần làm/badge scope=org, không liệt kê lớp bị khoá). Ở scope=org: `badge_count = 0`, tổng việc nằm ở
+query); tổ chức đang hết hạn phí sàn: vẫn liệt kê (chỉ đọc, quyết định 04/12) nhưng quyền ghi theo tổ chức tắt (`can_write` chỉ
+còn đúng với bài người gọi tự quản lý; ghi qua vai tổ chức → 403 `PLATFORM_FEE_EXPIRED`). Ở scope=org: `badge_count = 0`, tổng việc nằm ở
 `org_badge_count` — **không cộng vào badge cá nhân**. `scope` khác `me`/`org` → 400 `ERR_INVALID_FILTER`.
 
 ```json
@@ -1737,7 +1751,7 @@ số thập phân.
 `assignment.can_write` (2026-12-04): người gọi có quyền **ghi** trên bài (cùng luật `authorizeWrite`: `CanManage`, admin, hoặc
 chủ tổ chức của lớp khi lớp không khoá phí sàn) — client dùng để ẩn/hiện nút nhắc, gia hạn, đóng, chốt điểm, sửa bài. Thống kê chỉ
 cần quyền đọc nên quản trị tổ chức không phải chủ nhận `can_write: false` (không phải lỗi). Đường ghi của chủ tổ chức vướng khoá phí
-sàn → `can_write: false`; thực tế khi đó đường đọc qua vai tổ chức cũng bị khoá nên chủ tổ chức nhận 403 `PLATFORM_FEE_EXPIRED`. Lỗi
+sàn → `can_write: false`; đường đọc qua vai tổ chức vẫn mở (lớp khoá là chỉ đọc với vai tổ chức) nên thống kê vẫn trả. Lỗi
 hạ tầng khi kiểm quyền ghi (DB...) chỉ ghi log và trả `can_write: false`, không làm hỏng thống kê.
 
 Cảnh báo chất lượng (cần ≥ 5 bài đã chấm, bỏ qua bài tự luận): `LOW_ACCEPTED_RATE` (Accepted < 30%), `TEST_HOTSPOT` (một test
@@ -2049,7 +2063,8 @@ học (cửa hàng, học viên tự học) vẫn theo đăng ký của giảng 
   được): mọi thao tác quản lý lớp của đối tác hết hạn (sửa lớp, ghi danh, buổi học, điểm danh (xem, điểm, sửa, điểm
   hàng loạt, kể cả người dạy thay), bài tập, chấm điểm, nội dung lớp, điều hành phiên live, kể cả host) và mọi thao tác
   sửa / tạo khoá học của giảng viên hết hạn (kể cả sửa quiz / câu hỏi đã có) trả
-  `403 PLATFORM_FEE_EXPIRED`. Chủ trung tâm hết hạn mất quyền quản trị lớp của trung tâm. Admin hệ thống không bị chặn.
+  `403 PLATFORM_FEE_EXPIRED`. Chủ trung tâm hết hạn mất quyền quản trị (ghi) lớp của trung tâm; vai tổ chức có quyền đọc vẫn
+  xem được lớp (chỉ đọc, mục 2.2b). Admin hệ thống không bị chặn.
 - Học viên của đối tác bị khoá: xem bài học / nội dung bài / tài liệu đính kèm / `GET /courses/:id`, quiz (xem, bắt
   đầu, lưu đáp án, nộp), nộp và chạy bài tập lớp, lịch nội dung lớp, vào phòng live, xem phiên / bản ghi / chat / bảng
   trắng của phiên, tự điểm danh vào / ra trả `403 { code: "PARTNER_FEE_EXPIRED", message }`. Job tự mở phòng live
@@ -3106,8 +3121,9 @@ lỗi dạng `{ code, message }` (apperr).
 mình **quản lý**: giảng viên được phân công (`teacher_classes`, cả trợ giảng), người tạo lớp, giảng viên chủ khoá, người có
 `TRACKING_VIEW_ORG_STUDENTS` / `ORG_STUDENTS_VIEW` / `ORG_STUDENT_ALERTS_MANAGE` ở tổ chức sở hữu lớp (ghi ngưỡng, tính lại, bỏ
 qua cảnh báo: `ORG_STUDENT_ALERTS_MANAGE`; GD0 B0b, trước: `ORG_MEMBERS_MANAGE`). Admin hệ thống **không** được nâng quyền
-ở tính năng này. Lớp của đối tác hết hạn phí sàn bị loại khỏi danh sách; thao tác theo lớp kiểm QUYỀN trước, khoá phí sàn
-sau: người quản lý lớp nhận `403 PLATFORM_FEE_EXPIRED`, người ngoài vẫn `404`.
+ở tính năng này. Lớp của đối tác hết hạn phí sàn bị loại khỏi danh sách, trừ lớp mà người gọi thấy nhờ quyền tổ chức (chỉ đọc,
+mục 2.2b); thao tác theo lớp kiểm QUYỀN trước, khoá phí sàn sau: thao tác ghi (và đọc của giảng viên) nhận
+`403 PLATFORM_FEE_EXPIRED`, người ngoài vẫn `404`.
 Danh sách/cảnh báo/quét job chỉ lấy lớp `active`; hồ sơ học tập lấy thêm lớp `archived`. Ngoài phạm vi (lớp, học viên, cảnh
 báo của người khác, học viên không thuộc lớp, `class_id` lớp khác) luôn `404 ERR_NOT_FOUND` — không dò được id. Không route
 nào nhận `studentId` mà bỏ qua kiểm tra này.

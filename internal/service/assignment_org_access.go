@@ -14,8 +14,8 @@ import (
 // màn chấm là đọc bài tập (CanView) và liệt kê bài nộp (canManageAssignment) thì không, nên chủ tổ chức chấm
 // được qua API mà không mở nổi màn chấm. CHỈ cho đọc: sửa/publish/test case vẫn theo CanManage (giảng viên).
 //
-// GD0 B0b: OrgManagesClass / ClassAudience theo orgAssignmentReadPerms; OrgClassGrant / OrgAllows cho trang quản lý bài tập
-// (ghi: orgAssignmentWritePerms), đều qua org_access.go.
+// GD0 B0b: OrgManagesClass / ClassAudience theo orgAssignmentReadPerms (quyền ĐỌC: lớp khoá phí sàn vẫn đọc được, quyết định
+// 04/12); OrgClassGrant / OrgAllows cho trang quản lý bài tập (ghi: orgAssignmentWritePerms), đều qua org_access.go.
 type assignmentOrgAccess interface {
 	OrgManagesClass(ctx context.Context, classID, userID uuid.UUID) (bool, error)
 	ClassAudience(ctx context.Context, classID, userID uuid.UUID, isAdmin bool) (ClassAudience, error)
@@ -53,7 +53,7 @@ func (a *classOrgAccess) OrgManagesClass(ctx context.Context, classID, userID uu
 		// Lớp không đọc được thì không có căn cứ cấp quyền: từ chối (fail-closed), không báo lỗi hạ tầng giả.
 		return false, nil
 	}
-	return orgManagesClass(ctx, a.classRepo, a.authz, userID, class, orgAssignmentReadPerms...)
+	return orgReadsClass(ctx, a.classRepo, a.authz, userID, class, orgAssignmentReadPerms...)
 }
 
 // OrgClassGrant: orgClassGrant trên lớp classID (lớp không đọc được / không tồn tại: không có quyền).
@@ -95,7 +95,7 @@ func (a *classOrgAccess) ClassAudience(ctx context.Context, classID, userID uuid
 	if teacher {
 		return ClassAudienceManager, nil
 	}
-	org, err := orgManagesClass(ctx, a.classRepo, a.authz, userID, class, orgAssignmentReadPerms...)
+	org, err := orgReadsClass(ctx, a.classRepo, a.authz, userID, class, orgAssignmentReadPerms...)
 	if err != nil {
 		return ClassAudienceNone, err
 	}

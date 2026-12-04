@@ -166,27 +166,19 @@ func (s *AssignmentManageService) orgAccess() assignmentOrgAccess {
 	return s.assignments.orgAccess
 }
 
-// authorizeRead: CanManage / admin, hoặc quyền đọc bài tập của tổ chức sở hữu lớp (orgAssignmentReadPerms). Đọc qua vai tổ
-// chức theo cùng khoá phí sàn như authorizeWrite.
+// authorizeRead: CanManage / admin, hoặc quyền đọc bài tập của tổ chức sở hữu lớp (orgAssignmentReadPerms). Khoá phí sàn
+// không chặn quyền đọc đến từ vai tổ chức (lớp khoá là chỉ đọc với vai tổ chức, quyết định 04/12); ghi vẫn qua authorizeWrite.
 func (s *AssignmentManageService) authorizeRead(ctx context.Context, assignmentID, actorID uuid.UUID, isAdmin bool) (*model.Assignment, error) {
 	ok, err := s.assignments.CanManage(ctx, assignmentID, actorID, isAdmin)
 	if err != nil {
 		return nil, err
 	}
-	locked := false
 	if !ok {
-		if ok, locked, err = s.orgGrantOnAssignment(ctx, assignmentID, actorID, orgAssignmentReadPerms...); err != nil {
+		if ok, _, err = s.orgGrantOnAssignment(ctx, assignmentID, actorID, orgAssignmentReadPerms...); err != nil {
 			return nil, err
 		}
 	}
-	a, err := s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
-	if err != nil {
-		return nil, err
-	}
-	if locked {
-		return nil, ErrPartnerFeeExpiredManage
-	}
-	return a, nil
+	return s.loadAuthorized(ctx, assignmentID, actorID, isAdmin, ok)
 }
 
 // loadAuthorized: allowed=false -> xem được bài mà không có quyền: 403; không xem được (kể cả lớp đang khoá phí sàn): 404.
@@ -373,7 +365,8 @@ var errOrgScopeDenied = apperr.ForbiddenCode("ERR_FORBIDDEN", "scope=org chỉ d
 
 // ResolveOrgScope: scope=org hợp lệ khi token có tổ chức đang chọn và người gọi có quyền đọc bài tập của tổ chức đó
 // (orgAssignmentReadPerms qua org role, kiểm trong DB, không tin claim vai): active_org_id giả / không còn quyền -> 403.
-// CanWrite = có ORG_ASSIGNMENTS_MANAGE ở tổ chức đó (can_write của từng dòng, khớp authorizeWrite).
+// CanWrite = có ORG_ASSIGNMENTS_MANAGE ở tổ chức đó và tổ chức không khoá phí sàn (can_write của từng dòng, khớp
+// authorizeWrite).
 func (s *AssignmentManageService) ResolveOrgScope(ctx context.Context, actorID uuid.UUID, activeOrgID *uuid.UUID) (ManageScope, error) {
 	access := s.orgAccess()
 	if activeOrgID == nil || *activeOrgID == uuid.Nil || access == nil {
@@ -390,10 +383,10 @@ func (s *AssignmentManageService) ResolveOrgScope(ctx context.Context, actorID u
 	if err != nil {
 		return ManageScope{}, err
 	}
-	// Phí sàn: tổ chức hết hạn thì mọi lớp của tổ chức bị khoá với chủ tổ chức (như middleware PlatformFeeLock và
-	// classAccessAsAdmin), nên cả danh sách scope=org trả 403 PLATFORM_FEE_EXPIRED thay vì liệt kê lớp bị khoá.
-	if orgPartnerLocked(ctx, *activeOrgID) {
-		return ManageScope{}, ErrPartnerFeeExpiredManage
+	// Phí sàn: tổ chức hết hạn thì lớp của tổ chức CHỈ ĐỌC với vai tổ chức (quyết định 04/12): danh sách scope=org vẫn trả,
+	// nhưng can_write theo quyền tổ chức tắt (ghi trả 403 PLATFORM_FEE_EXPIRED ở authorizeWrite).
+	if canWrite && orgPartnerLocked(ctx, *activeOrgID) {
+		canWrite = false
 	}
 	org := *activeOrgID
 	return ManageScope{OrgID: &org, CanWrite: canWrite}, nil

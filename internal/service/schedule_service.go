@@ -234,7 +234,7 @@ func (s *ScheduleService) requireClassWrite(ctx context.Context, actorID uuid.UU
 
 // requireClassRead: thành viên lớp, người quản lý lớp, admin; người khác 404.
 func (s *ScheduleService) requireClassRead(ctx context.Context, actorID uuid.UUID, isAdmin bool, classID uuid.UUID) error {
-	elevated, err := classAccessAsAdmin(ctx, s.classRepo, s.authz, actorID, classID, isAdmin, orgScheduleReadPerms)
+	elevated, err := classReadAccessAsAdmin(ctx, s.classRepo, s.authz, actorID, classID, isAdmin, orgScheduleReadPerms)
 	if err != nil {
 		return err
 	}

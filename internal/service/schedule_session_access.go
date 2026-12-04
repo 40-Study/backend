@@ -40,6 +40,8 @@ type sessionActorAccess struct {
 	role     string
 	canRead  bool
 	canWrite bool
+	// feeLocked: lớp khoá phí sàn, người gọi chỉ đọc nhờ vai tổ chức; ghi trả 403 PLATFORM_FEE_EXPIRED.
+	feeLocked bool
 }
 
 func (a sessionActorAccess) viewer() *dto.SessionViewerDTO {
@@ -58,6 +60,9 @@ func (s *ScheduleService) sessionAccess(ctx context.Context, session *model.Clas
 
 // substituteAccess: người được chỉ định dạy thay đúng buổi này có đủ quyền đọc/ghi điểm danh buổi đó (trừ admin giữ vai admin).
 func substituteAccess(base sessionActorAccess, session *model.ClassSession, actorID uuid.UUID, now time.Time) sessionActorAccess {
+	if base.feeLocked { // lớp khoá phí sàn: người dạy thay không được mở khoá ghi
+		return base
+	}
 	if isActiveSubstitute(session, actorID, now) && base.role != sessionRoleAdmin {
 		return sessionActorAccess{role: sessionRoleSubstitute, canRead: true, canWrite: true}
 	}
@@ -69,9 +74,25 @@ func (s *ScheduleService) classTeachingAccess(ctx context.Context, classID, acto
 	if isAdmin {
 		return sessionActorAccess{role: sessionRoleAdmin, canRead: true, canWrite: true}, nil
 	}
-	// Phí sàn: lớp của đối tác hết hạn -> giảng viên, trợ giảng, người dạy thay và quản lý trung tâm đều không đọc / ghi
-	// điểm danh, bất kể vai đang chọn trong token.
+	class, err := s.classRepo.GetByID(ctx, classID)
+	if err != nil {
+		return sessionActorAccess{}, fmt.Errorf("failed to load class: %w", err)
+	}
+	if class == nil {
+		return sessionActorAccess{}, ErrClassNotFound
+	}
+	// GD0 B0b: quyền tổ chức trên lớp, đọc và ghi trong một lượt — quản lý lịch / lớp (orgScheduleWritePerms) đọc và ghi
+	// điểm danh; chỉ xem lớp (orgScheduleReadPerms) thì chỉ đọc.
+	orgRead, orgWrite, err := orgRights(ctx, s.classRepo, s.authz, actorID, class.OrganizationID, orgScheduleReadPerms, orgScheduleWritePerms)
+	if err != nil {
+		return sessionActorAccess{}, err
+	}
+	// Phí sàn: lớp của đối tác hết hạn -> giảng viên, trợ giảng, người dạy thay và người quản lý lớp không đọc / ghi điểm
+	// danh, bất kể vai đang chọn trong token. Vai tổ chức có quyền đọc thì CHỈ ĐỌC (quyết định 04/12), ghi 403.
 	if classPartnerLocked(ctx, classID) {
+		if orgRead {
+			return sessionActorAccess{role: sessionRoleManager, canRead: true, feeLocked: true}, nil
+		}
 		return sessionActorAccess{}, ErrPartnerFeeExpiredManage
 	}
 	role, err := s.repo.GetTeacherClassRole(ctx, classID, actorID)
@@ -81,30 +102,14 @@ func (s *ScheduleService) classTeachingAccess(ctx context.Context, classID, acto
 	if role == sessionRolePrimary {
 		return sessionActorAccess{role: sessionRolePrimary, canRead: true, canWrite: true}, nil
 	}
+	// Quyền ghi của tổ chức xét TRƯỚC vai trợ giảng: trợ giảng đồng thời quản lý lịch của tổ chức thì ghi được.
+	if orgWrite {
+		return sessionActorAccess{role: sessionRoleManager, canRead: true, canWrite: true}, nil
+	}
 	if role != "" {
 		return sessionActorAccess{role: sessionRoleAssistant, canRead: true}, nil
 	}
-	class, err := s.classRepo.GetByID(ctx, classID)
-	if err != nil {
-		return sessionActorAccess{}, fmt.Errorf("failed to load class: %w", err)
-	}
-	if class == nil {
-		return sessionActorAccess{}, ErrClassNotFound
-	}
-	// GD0 B0b: quyền tổ chức trên lớp — quản lý lịch / lớp (orgScheduleWritePerms) đọc và ghi điểm danh; chỉ xem lớp
-	// (orgScheduleReadPerms) thì chỉ đọc.
-	orgWrites, err := orgManagesClass(ctx, s.classRepo, s.authz, actorID, class, orgScheduleWritePerms...)
-	if err != nil {
-		return sessionActorAccess{}, err
-	}
-	if orgWrites {
-		return sessionActorAccess{role: sessionRoleManager, canRead: true, canWrite: true}, nil
-	}
-	orgReads, err := orgManagesClass(ctx, s.classRepo, s.authz, actorID, class, orgScheduleReadPerms...)
-	if err != nil {
-		return sessionActorAccess{}, err
-	}
-	if orgReads {
+	if orgRead {
 		return sessionActorAccess{role: sessionRoleManager, canRead: true}, nil
 	}
 	// Người tạo lớp hoặc chủ khoá chưa được phân công dạy: chỉ xem.
@@ -132,6 +137,9 @@ func (s *ScheduleService) requireAttendanceAccess(ctx context.Context, sessionID
 		return nil, ErrAttendanceReadForbidden
 	}
 	if write {
+		if access.feeLocked {
+			return nil, ErrPartnerFeeExpiredManage
+		}
 		if !access.canWrite {
 			return nil, ErrAttendanceWriteForbidden
 		}

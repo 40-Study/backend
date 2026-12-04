@@ -1,7 +1,8 @@
 package service
 
 // grade_assignment_finalize.go: chốt điểm tự động của một bài tập vào sổ điểm lớp (hàng loạt, có xem trước) và "cho 0 điểm"
-// học viên quá hạn chưa nộp. Chạy trong inGradeWriteTx như mọi thao tác ghi điểm: quyền chấm lớp, lớp chưa lưu trữ, khoá
+// học viên quá hạn chưa nộp. Chạy trong inGradeWriteTxOrg như mọi thao tác ghi điểm: quyền chấm lớp (nhánh tổ chức theo
+// orgAssignmentGradePerms: ORG_CLASSES_MANAGE hoặc ORG_ASSIGNMENTS_MANAGE), lớp chưa lưu trữ, khoá
 // dòng lớp, lớp chưa chốt điểm tổng kết (409 GRADES_FINALIZED). Không đụng final_grades: chỉnh sửa tay điểm chữ/GPA
 // (letter_grade_overridden / gpa_overridden) giữ nguyên, tổng kết tính lại khi giảng viên bấm tính như trước.
 
@@ -100,7 +101,7 @@ func hasFinalGrade(gs []model.Grade) bool {
 func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, actorID uuid.UUID, in AssignmentFinalizeInput) (*dto.AssignmentFinalizeResultDTO, error) {
 	res := &dto.AssignmentFinalizeResultDTO{DryRun: in.DryRun, Items: []dto.AssignmentFinalizeItemDTO{}, Skipped: []dto.AssignmentFinalizeSkipDTO{}}
 	errDryRun := errors.New("dry run")
-	err := s.inGradeWriteTx(ctx, classID, actorID, func(r repository.GradeRepositoryInterface) error {
+	err := s.inGradeWriteTxOrg(ctx, classID, actorID, orgAssignmentGradePerms, func(r repository.GradeRepositoryInterface) error {
 		members, err := activeStudentSet(ctx, r, classID)
 		if err != nil {
 			return err
@@ -186,7 +187,7 @@ func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, ac
 // lại: đã rời lớp (departed), đã có điểm của bài (has_grade), và in.ZeroBlocked (đã nộp / còn hạn riêng).
 func (s *GradeService) SetAssignmentZeroGrades(ctx context.Context, classID, actorID uuid.UUID, in AssignmentFinalizeInput) (*dto.ZeroGradesResultDTO, error) {
 	res := &dto.ZeroGradesResultDTO{Affected: []uuid.UUID{}, Skipped: []dto.AssignmentFinalizeSkipDTO{}}
-	err := s.inGradeWriteTx(ctx, classID, actorID, func(r repository.GradeRepositoryInterface) error {
+	err := s.inGradeWriteTxOrg(ctx, classID, actorID, orgAssignmentGradePerms, func(r repository.GradeRepositoryInterface) error {
 		guard, ok := r.(assignmentZeroGuard)
 		if !ok {
 			return errors.New("grade repository không hỗ trợ kiểm cho 0 điểm")
@@ -254,7 +255,7 @@ func (s *GradeService) SetAssignmentZeroGrades(ctx context.Context, classID, act
 // Điểm giảng viên nhập (kể cả 0) không bị đụng tới: no_auto_zero_grade. Điểm tự động đã chốt: grade_final.
 func (s *GradeService) ClearAssignmentZeroGrades(ctx context.Context, classID, actorID, assignmentID uuid.UUID, studentIDs []uuid.UUID) (*dto.ZeroGradesResultDTO, error) {
 	res := &dto.ZeroGradesResultDTO{Affected: []uuid.UUID{}, Skipped: []dto.AssignmentFinalizeSkipDTO{}}
-	err := s.inGradeWriteTx(ctx, classID, actorID, func(r repository.GradeRepositoryInterface) error {
+	err := s.inGradeWriteTxOrg(ctx, classID, actorID, orgAssignmentGradePerms, func(r repository.GradeRepositoryInterface) error {
 		existing, err := assignmentGradesByStudent(ctx, r, classID, assignmentID)
 		if err != nil {
 			return err

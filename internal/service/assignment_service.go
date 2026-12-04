@@ -365,8 +365,15 @@ func (s *AssignmentService) GetByClass(ctx context.Context, actorID uuid.UUID, i
 	if s.orgAccess == nil {
 		return nil, ErrClassNotFound
 	}
+	// Phí sàn: lớp của đối tác hết hạn khoá học viên và giảng viên; vai tổ chức có quyền đọc bài tập thì CHỈ ĐỌC.
 	if !isAdmin && classPartnerLocked(ctx, classID) {
-		return nil, ErrPartnerLocked
+		orgRead, err := s.orgAccess.OrgManagesClass(ctx, classID, actorID)
+		if err != nil {
+			return nil, err
+		}
+		if !orgRead {
+			return nil, ErrPartnerLocked
+		}
 	}
 	audience, err := s.orgAccess.ClassAudience(ctx, classID, actorID, isAdmin)
 	if err != nil {
@@ -823,8 +830,12 @@ func (s *AssignmentService) CanView(ctx context.Context, assignmentID, userID uu
 	if isAdmin {
 		return true, nil
 	}
-	// Phí sàn: bài tập của lớp / phiên thuộc đối tác hết hạn không xem / nộp được (kể cả người quản lý đã đổi vai).
+	// Phí sàn: bài tập của lớp / phiên thuộc đối tác hết hạn không xem / nộp được (kể cả người quản lý đã đổi vai). Vai tổ
+	// chức có quyền đọc bài tập của lớp thì CHỈ ĐỌC (quyết định 04/12): vẫn xem được đề.
 	if g := activePartnerGate(ctx); g != nil && g.AssignmentLocked(ctx, assignmentID) {
+		if org, err := orgManagesAssignmentClass(ctx, s.orgAccess, assignment, userID); err != nil || org {
+			return org, err
+		}
 		return false, ErrPartnerLocked
 	}
 	if manage, err := s.repo.CanManage(ctx, assignmentID, userID); err != nil || manage {

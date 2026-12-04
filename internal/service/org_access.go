@@ -9,15 +9,18 @@ package service
 //   - Chỉ tính ORG ROLE đang active, role còn active, trong ĐÚNG tổ chức sở hữu tài nguyên (không theo active_org_id của
 //     token: người dạy ở hai tổ chức được xét theo tổ chức của lớp). System role (kể cả system role tên ORG_OWNER) không
 //     bao giờ được tính.
-//   - Tổ chức đã xoá mềm hoặc không còn hoạt động (status khác active) không cấp quyền nào.
+//   - Tổ chức đã xoá mềm hoặc không còn hoạt động (status khác active) không cấp quyền nào (OrgLiveness.OrganizationActive
+//     kiểm tường minh, không dựa vào bộ lọc bên trong PermissionChecker).
 //   - authz nil, tài nguyên nil, organization_id NULL, không truyền quyền nào: false.
 //   - Lỗi đọc dữ liệu: trả lỗi, không bao giờ thành "cho phép".
 //   - Quyền là any-of: MANAGE ngụ ý VIEW nên tập đọc luôn gồm cả quyền ghi tương ứng.
-//   - Lớp của đối tác hết hạn phí sàn: không nâng quyền (orgManagesClass), caller kế thừa mà không phải tự kiểm.
+//   - Khoá phí sàn (quyết định 04/12): với vai tổ chức, lớp của đối tác hết hạn là CHỈ ĐỌC. Tập quyền ĐỌC (orgReadsClass,
+//     classReadAccessAsAdmin) vẫn cấp quyền trên lớp khoá; tập quyền GHI (orgManagesClass, classAccessAsAdmin) không nâng
+//     quyền, caller rơi về ensureClass* và nhận 403 PLATFORM_FEE_EXPIRED. Giảng viên (system TEACHER, teacher_classes,
+//     chủ khoá, người tạo lớp) vẫn bị khoá toàn bộ như B0e.
 //
-// Việc chỉ CHỦ tổ chức được làm (chuyển quyền sở hữu, xoá tổ chức, sửa vai ORG_OWNER) kiểm theo TÊN vai: isOrgOwner.
-//
-// Không gọi HasOrgRolePermission ở chỗ nào khác ngoài file này và middleware (test org_access_guard_test.go chặn).
+// Không gọi HasOrgRolePermission / HasAnyOrgRolePermission ở chỗ nào khác ngoài file này và middleware (test
+// org_access_guard_test.go chặn).
 
 import (
 	"context"
@@ -60,57 +63,65 @@ var (
 	orgInsightReadPerms = []string{permTrackingOrgStudents, permOrgStudentsView, permOrgStudentAlertsManage}
 	// orgAlertWritePerms: bỏ qua cảnh báo, tính lại, sửa ngưỡng cảnh báo của lớp tổ chức.
 	orgAlertWritePerms = []string{permOrgStudentAlertsManage}
+	// orgAssignmentGradePerms: chốt điểm / ghi điểm 0 của BÀI TẬP vào sổ điểm lớp (trang quản lý bài tập). Người có
+	// ORG_ASSIGNMENTS_MANAGE thấy can_write = true nên phải ghi được điểm của bài; chấm sổ điểm khác vẫn đòi ORG_CLASSES_MANAGE.
+	orgAssignmentGradePerms = []string{permOrgClassesManage, permOrgAssignmentsManage}
 )
 
 // ClassAuthorizer: phần PermissionChecker mà tầng service cần (interface ở đây để service không import middleware).
-// Nil = không ai được nâng quyền (fail-closed, như isAdminActor khi permChecker nil). HasOrgRolePermission chỉ tính org role
-// active của đúng tổ chức (PermissionChecker thật còn loại tổ chức đã xoá / không hoạt động ngay trong truy vấn).
+// Nil = không ai được nâng quyền (fail-closed, như isAdminActor khi permChecker nil). HasAnyOrgRolePermission chỉ tính org
+// role active của đúng tổ chức, đọc tập quyền MỘT lần cho cả danh sách any-of.
 type ClassAuthorizer interface {
 	IsSystemAdmin(ctx context.Context, userID uuid.UUID) (bool, error)
-	HasOrgRolePermission(ctx context.Context, userID, orgID uuid.UUID, permission string) (bool, error)
+	HasAnyOrgRolePermission(ctx context.Context, userID, orgID uuid.UUID, permissions ...string) (bool, error)
 }
 
-// OrgLiveness: tổ chức còn sống (chưa xoá mềm). ClassRepository có sẵn.
+// OrgLiveness: tổ chức chưa xoá mềm VÀ đang hoạt động (status = active). ClassRepository có sẵn.
 type OrgLiveness interface {
-	OrganizationExists(ctx context.Context, orgID uuid.UUID) (bool, error)
+	OrganizationActive(ctx context.Context, orgID uuid.UUID) (bool, error)
 }
 
-// knownOrgLive: OrgLiveness từ dữ kiện đã đọc theo lô (ClassAccessFacts.OrgLive), không truy vấn lại.
+// knownOrgLive: OrgLiveness từ dữ kiện đã đọc theo lô (ClassAccessFacts.OrgLive: chưa xoá và active), không truy vấn lại.
 type knownOrgLive bool
 
-func (k knownOrgLive) OrganizationExists(context.Context, uuid.UUID) (bool, error) {
+func (k knownOrgLive) OrganizationActive(context.Context, uuid.UUID) (bool, error) {
 	return bool(k), nil
 }
 
-// orgAllows: userID có ÍT NHẤT MỘT quyền trong perms qua org role active trong tổ chức orgID còn sống. Không bao giờ tính
-// system role. orgID nil / uuid.Nil, authz nil, orgs nil, perms rỗng: false.
+// orgAllows: userID có ÍT NHẤT MỘT quyền trong perms qua org role active trong tổ chức orgID chưa xoá và đang hoạt động.
+// Không bao giờ tính system role. orgID nil / uuid.Nil, authz nil, orgs nil, perms rỗng: false.
 func orgAllows(ctx context.Context, orgs OrgLiveness, authz ClassAuthorizer, userID uuid.UUID, orgID *uuid.UUID, perms ...string) (bool, error) {
 	if authz == nil || orgs == nil || orgID == nil || *orgID == uuid.Nil || userID == uuid.Nil || len(perms) == 0 {
 		return false, nil
 	}
-	live, err := orgs.OrganizationExists(ctx, *orgID)
+	live, err := orgs.OrganizationActive(ctx, *orgID)
 	if err != nil {
 		return false, fmt.Errorf("failed to verify organization: %w", err)
 	}
 	if !live {
 		return false, nil
 	}
-	for _, p := range perms {
-		ok, err := authz.HasOrgRolePermission(ctx, userID, *orgID, p)
-		if err != nil {
-			return false, fmt.Errorf("failed to verify organization role: %w", err)
-		}
-		if ok {
-			return true, nil
-		}
+	ok, err := authz.HasAnyOrgRolePermission(ctx, userID, *orgID, perms...)
+	if err != nil {
+		return false, fmt.Errorf("failed to verify organization role: %w", err)
 	}
-	return false, nil
+	return ok, nil
+}
+
+// orgRights: quyền đọc / ghi theo tổ chức trên một tổ chức trong một lượt. Ghi ngụ ý đọc (MANAGE ngụ ý VIEW), nên có ghi
+// thì không hỏi thêm quyền đọc.
+func orgRights(ctx context.Context, orgs OrgLiveness, authz ClassAuthorizer, userID uuid.UUID, orgID *uuid.UUID, readPerms, writePerms []string) (read, write bool, err error) {
+	if write, err = orgAllows(ctx, orgs, authz, userID, orgID, writePerms...); err != nil || write {
+		return write, write, err
+	}
+	read, err = orgAllows(ctx, orgs, authz, userID, orgID, readPerms...)
+	return read, false, err
 }
 
 // orgClassGrant: quyền theo tổ chức trên lớp, tách khỏi khoá phí sàn. granted = userID có một quyền trong perms ở tổ chức
 // sở hữu lớp (lớp cá nhân không bao giờ thuộc tổ chức nào: thêm giảng viên vào tổ chức không kéo lớp cá nhân của họ vào).
 // locked = lớp đang khoá phí sàn (chỉ tính khi granted). Dùng trực tiếp khi caller cần trả 403 PLATFORM_FEE_EXPIRED sau khi
-// đã xác nhận quyền (trang quản lý bài tập); còn lại dùng orgManagesClass.
+// đã xác nhận quyền ghi (trang quản lý bài tập); còn lại dùng orgManagesClass / orgReadsClass.
 func orgClassGrant(ctx context.Context, orgs OrgLiveness, authz ClassAuthorizer, userID uuid.UUID, class *model.Class, perms ...string) (granted, locked bool, err error) {
 	if class == nil {
 		return false, false, nil
@@ -122,15 +133,23 @@ func orgClassGrant(ctx context.Context, orgs OrgLiveness, authz ClassAuthorizer,
 	return true, classPartnerLocked(ctx, class.ID), nil
 }
 
-// orgManagesClass: lớp thuộc một tổ chức, userID có một quyền trong perms TRONG CHÍNH tổ chức đó, và lớp không đang khoá phí
-// sàn. Tổ chức đã xoá MỀM thì không còn ai quản lý lớp của nó (lớp vẫn giữ organization_id vì FK SET NULL chỉ chạy khi xoá
-// cứng, user_organization_roles không bị gỡ), nên orgAllows kiểm tường minh.
+// orgManagesClass: quyền GHI theo tổ chức trên lớp: lớp thuộc một tổ chức, userID có một quyền trong perms TRONG CHÍNH tổ
+// chức đó, và lớp không đang khoá phí sàn. Tổ chức đã xoá MỀM thì không còn ai quản lý lớp của nó (lớp vẫn giữ
+// organization_id vì FK SET NULL chỉ chạy khi xoá cứng, user_organization_roles không bị gỡ), nên orgAllows kiểm tường minh.
 func orgManagesClass(ctx context.Context, classRepo repository.ClassRepositoryInterface, authz ClassAuthorizer, userID uuid.UUID, class *model.Class, perms ...string) (bool, error) {
 	if classRepo == nil {
 		return false, nil
 	}
 	granted, locked, err := orgClassGrant(ctx, classRepo, authz, userID, class, perms...)
 	return granted && !locked, err
+}
+
+// orgReadsClass: quyền ĐỌC theo tổ chức trên lớp. Khoá phí sàn không chặn (với vai tổ chức lớp khoá là chỉ đọc).
+func orgReadsClass(ctx context.Context, classRepo repository.ClassRepositoryInterface, authz ClassAuthorizer, userID uuid.UUID, class *model.Class, perms ...string) (bool, error) {
+	if classRepo == nil || class == nil {
+		return false, nil
+	}
+	return orgAllows(ctx, classRepo, authz, userID, class.OrganizationID, perms...)
 }
 
 // orgMembershipReader: tổ chức còn sống mà user đang có bản gán org role active (ClassRepository có sẵn).
@@ -140,7 +159,7 @@ type orgMembershipReader interface {
 }
 
 // managedOrgIDsOf: tổ chức mà userID có một quyền trong perms (orgAllows từng tổ chức). onlyOrg khác nil: chỉ xét đúng tổ chức
-// đó (lọc theo tổ chức). authz nil = không tổ chức nào.
+// đó (lọc theo tổ chức). authz nil = không tổ chức nào. Không xét khoá phí sàn (caller lọc lớp khoá theo thao tác).
 func managedOrgIDsOf(ctx context.Context, repo orgMembershipReader, authz ClassAuthorizer, userID uuid.UUID, onlyOrg *uuid.UUID, perms ...string) ([]uuid.UUID, error) {
 	if authz == nil || repo == nil || len(perms) == 0 {
 		return nil, nil
@@ -166,22 +185,4 @@ func managedOrgIDsOf(ctx context.Context, repo orgMembershipReader, authz ClassA
 		}
 	}
 	return managed, nil
-}
-
-// OrgOwnerReader: userID đang giữ vai TÊN ORG_OWNER (active) trong tổ chức orgID còn sống và đang hoạt động.
-type OrgOwnerReader interface {
-	IsLiveOrgOwner(ctx context.Context, orgID, userID uuid.UUID) (bool, error)
-}
-
-// isOrgOwner: dành cho việc CHỈ chủ tổ chức được làm (chuyển quyền sở hữu, sửa vai ORG_OWNER): kiểm theo tên vai, không
-// theo quyền (ORG_ADMIN có đủ 30 quyền nhưng không phải chủ). Không bao giờ tính system role ORG_OWNER.
-func isOrgOwner(ctx context.Context, owners OrgOwnerReader, userID, orgID uuid.UUID) (bool, error) {
-	if owners == nil || userID == uuid.Nil || orgID == uuid.Nil {
-		return false, nil
-	}
-	ok, err := owners.IsLiveOrgOwner(ctx, orgID, userID)
-	if err != nil {
-		return false, fmt.Errorf("failed to verify organization owner: %w", err)
-	}
-	return ok, nil
 }
