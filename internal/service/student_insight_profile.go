@@ -66,11 +66,14 @@ func (s *StudentInsightService) GetStudentProfile(ctx context.Context, actorID, 
 			ClassStatus: r.ClassStatus, EnrolledAt: r.EnrolledAt, Metrics: metricsOf(r),
 			AlertLevel: alertLevelForCount(r.OpenAlerts), OpenAlerts: open})
 	}
-	streak, err := s.GetMyLearningStreak(ctx, studentID)
-	if err != nil {
-		return nil, err
+	// Chuỗi ngày học là hoạt động toàn nền tảng của học viên: không đưa vào màn của tổ chức (phạm vi tổ chức).
+	if _, scoped := insightOrgScopeOf(ctx); !scoped {
+		streak, err := s.GetMyLearningStreak(ctx, studentID)
+		if err != nil {
+			return nil, err
+		}
+		out.Streak = *streak
 	}
-	out.Streak = *streak
 	parents, err := s.parentsOf(ctx, []uuid.UUID{studentID})
 	if err != nil {
 		return nil, err
@@ -348,9 +351,15 @@ func (s *StudentInsightService) GetStudentEvaluations(ctx context.Context, actor
 		model.SessionEvaluation
 		Total int64
 	}
+	// Bài video theo khoá (class_id NULL) là việc học khoá của học viên, không gắn với tổ chức: phạm vi tổ chức chỉ lấy đánh giá
+	// buổi của lớp.
+	byCourse := ` OR (se.class_id IS NULL
+   AND se.course_id IN (SELECT c.course_id FROM classes c WHERE c.id IN @classes AND c.course_id IS NOT NULL))`
+	if _, scoped := insightOrgScopeOf(ctx); scoped {
+		byCourse = ""
+	}
 	if err := s.db.WithContext(ctx).Raw(`SELECT se.*, COUNT(*) OVER () AS total FROM session_evaluations se
- WHERE se.student_id = @student AND (se.class_id IN @classes OR (se.class_id IS NULL
-   AND se.course_id IN (SELECT c.course_id FROM classes c WHERE c.id IN @classes AND c.course_id IS NOT NULL)))
+ WHERE se.student_id = @student AND (se.class_id IN @classes`+byCourse+`)
  ORDER BY se.created_at DESC, se.id LIMIT @limit OFFSET @offset`,
 		map[string]interface{}{"student": studentID, "classes": classes, "limit": pageSize, "offset": (page - 1) * pageSize}).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("load evaluations: %w", err)

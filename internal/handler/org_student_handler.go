@@ -51,3 +51,17 @@ func (h *OrgStudentHandler) ListClasses(c *fiber.Ctx) error {
 	out, err := h.svc.ListClasses(c.Context(), userID, orgID)
 	return insightOK(c, out, err)
 }
+
+// GetProfile GET /organizations/:organization_id/students/:studentId — tổng quan hồ sơ học viên trong tổ chức.
+func (h *OrgStudentHandler) GetProfile(c *fiber.Ctx) error {
+	userID, orgID, ok, resp := orgStudentCaller(c)
+	if !ok {
+		return resp
+	}
+	studentID, ok, resp := pathUUID(c, "studentId", "ID học viên không hợp lệ.")
+	if !ok {
+		return resp
+	}
+	out, err := h.svc.GetProfile(c.Context(), userID, orgID, studentID)
+	return insightOK(c, out, err)
+}
