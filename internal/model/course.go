@@ -92,7 +92,13 @@ type Course struct {
 	// duoc them bang AutoMigrate.
 	MinVideoPct int `gorm:"default:90;column:min_video_pct" json:"min_video_pct"`
 
+	// OrganizationID: tổ chức sở hữu khoá. NULL = khoá cá nhân của giảng viên, giữ nguyên hành vi cũ. Chỉ được gắn
+	// lúc TẠO khoá (CourseService.CreateCourse kiểm quyền trong đúng tổ chức); người tạo vẫn là InstructorID (tác giả).
+	// Không bao giờ nhận từ client khi sửa khoá.
+	OrganizationID *uuid.UUID `gorm:"type:uuid;index;column:organization_id" json:"organization_id,omitempty"`
+
 	// Relationships
+	Organization *Organization `gorm:"foreignKey:OrganizationID;constraint:OnDelete:SET NULL" json:"-"`
 	Instructor  User         `gorm:"foreignKey:InstructorID" json:"-"`
 	Category    *Category    `gorm:"foreignKey:CategoryID" json:"-"`
 	Tags        []Tag        `gorm:"many2many:course_tags" json:"-"`

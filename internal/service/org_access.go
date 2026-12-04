@@ -41,6 +41,12 @@ const (
 	permOrgStudentsView        = "ORG_STUDENTS_VIEW"
 	permTrackingOrgStudents    = "TRACKING_VIEW_ORG_STUDENTS"
 	permOrgStudentAlertsManage = "ORG_STUDENT_ALERTS_MANAGE"
+	// Khoá học và danh mục của tổ chức.
+	permOrgCoursesView       = "ORG_COURSES_VIEW"
+	permOrgCoursesManage     = "ORG_COURSES_MANAGE"
+	permCoursesApproveOwnOrg = "COURSES_APPROVE_OWN_ORG"
+	permCoursesDeleteOrg     = "COURSES_DELETE_ORG"
+	permOrgCategoriesManage  = "ORG_CATEGORIES_MANAGE"
 )
 
 // Tập quyền (any-of) cho từng loại thao tác.
@@ -66,6 +72,14 @@ var (
 	// orgAssignmentGradePerms: chốt điểm / ghi điểm 0 của BÀI TẬP vào sổ điểm lớp (trang quản lý bài tập). Người có
 	// ORG_ASSIGNMENTS_MANAGE thấy can_write = true nên phải ghi được điểm của bài; chấm sổ điểm khác vẫn đòi ORG_CLASSES_MANAGE.
 	orgAssignmentGradePerms = []string{permOrgClassesManage, permOrgAssignmentsManage}
+	// orgCourseReadPerms: xem khoá của tổ chức (kể cả bản nháp, chờ duyệt). Người duyệt nội bộ cũng phải xem được thứ mình duyệt.
+	orgCourseReadPerms = []string{permOrgCoursesView, permOrgCoursesManage, permCoursesApproveOwnOrg}
+	// orgCourseWritePerms: sửa thông tin khoá, mở lại khoá lưu trữ, đổi giảng viên phụ trách, tạo khoá dưới danh nghĩa tổ chức.
+	orgCourseWritePerms = []string{permOrgCoursesManage}
+	// orgCourseDeletePerms: xoá hoặc lưu trữ (ẩn) khoá của tổ chức.
+	orgCourseDeletePerms = []string{permCoursesDeleteOrg}
+	// orgCourseApprovePerms: duyệt / từ chối nội bộ khoá của tổ chức trước khi lên hàng chờ admin hệ thống.
+	orgCourseApprovePerms = []string{permCoursesApproveOwnOrg}
 )
 
 // ClassAuthorizer: phần PermissionChecker mà tầng service cần (interface ở đây để service không import middleware).
@@ -185,4 +199,33 @@ func managedOrgIDsOf(ctx context.Context, repo orgMembershipReader, authz ClassA
 		}
 	}
 	return managed, nil
+}
+
+// orgCourseGrant: quyền theo tổ chức trên khoá, tách khỏi khoá phí sàn (như orgClassGrant). granted = userID có một quyền
+// trong perms ở tổ chức sở hữu khoá; khoá cá nhân (organization_id NULL) không bao giờ được nâng quyền. locked = tổ chức đang
+// hết hạn phí sàn (chỉ tính khi granted).
+func orgCourseGrant(ctx context.Context, orgs OrgLiveness, authz ClassAuthorizer, userID uuid.UUID, course *model.Course, perms ...string) (granted, locked bool, err error) {
+	if course == nil {
+		return false, false, nil
+	}
+	granted, err = orgAllows(ctx, orgs, authz, userID, course.OrganizationID, perms...)
+	if err != nil || !granted {
+		return false, false, err
+	}
+	return true, orgFeeLocked(ctx, *course.OrganizationID), nil
+}
+
+// orgManagesCourse: quyền GHI theo tổ chức trên khoá: khoá thuộc một tổ chức, userID có một quyền trong perms TRONG CHÍNH tổ
+// chức đó và tổ chức không đang khoá phí sàn (khoá hết hạn là chỉ đọc, như orgManagesClass).
+func orgManagesCourse(ctx context.Context, orgs OrgLiveness, authz ClassAuthorizer, userID uuid.UUID, course *model.Course, perms ...string) (bool, error) {
+	granted, locked, err := orgCourseGrant(ctx, orgs, authz, userID, course, perms...)
+	return granted && !locked, err
+}
+
+// orgReadsCourse: quyền ĐỌC theo tổ chức trên khoá (orgCourseReadPerms). Khoá phí sàn không chặn đọc.
+func orgReadsCourse(ctx context.Context, orgs OrgLiveness, authz ClassAuthorizer, userID uuid.UUID, course *model.Course) (bool, error) {
+	if course == nil {
+		return false, nil
+	}
+	return orgAllows(ctx, orgs, authz, userID, course.OrganizationID, orgCourseReadPerms...)
 }
