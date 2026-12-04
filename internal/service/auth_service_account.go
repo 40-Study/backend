@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/constants"
 	"study.com/v1/internal/dto"
@@ -191,6 +192,17 @@ func (s *AuthService) DeleteAccount(ctx context.Context, userID uuid.UUID, req d
 	if err := s.ensureNoTeacherMoney(userID); err != nil {
 		return err
 	}
+	// GD0: chủ tổ chức duy nhất của một tổ chức còn hoạt động không xoá được tài khoản (tổ chức sẽ không còn ai quản lý).
+	// Kiểm sớm (chỉ đọc) để không tiêu OTP khi chắc chắn bị chặn; kiểm lại có khoá cùng lúc khoá tài khoản ở bước 4.
+	if s.userOrgRoleRepo != nil {
+		owned, err := s.userOrgRoleRepo.SoleOwnedLiveOrganizations(ctx, userID)
+		if err != nil {
+			return fmt.Errorf("failed to check organization ownership: %w", err)
+		}
+		if len(owned) > 0 {
+			return ErrLastOrgOwner
+		}
+	}
 	if !userHasPassword(user.PasswordHash) {
 		if err := s.claimAccountDeleteOTP(ctx, userID); err != nil {
 			return err
@@ -201,7 +213,19 @@ func (s *AuthService) DeleteAccount(ctx context.Context, userID uuid.UUID, req d
 	now := time.Now()
 	user.IsActive = false
 	user.SelfDeletedAt = &now // Q9-PG-05: Login dựa vào dấu này để báo "đã bị xoá" thay vì "đã bị khoá"
-	if err := s.userRepo.UpdateUser(ctx, user); err != nil {
+	if s.userOrgRoleRepo != nil {
+		// Kiểm "không phải chủ duy nhất" và khoá tài khoản trong MỘT transaction giữ khoá dòng chủ tổ chức, để xoá tài khoản
+		// và gỡ vai chủ còn lại (hoặc hai chủ cùng xoá tài khoản) không làm tổ chức mất hết chủ.
+		err := s.userOrgRoleRepo.DeactivateUnlessSoleOwner(ctx, userID, func(tx *gorm.DB) error {
+			return tx.Save(user).Error
+		})
+		if errors.Is(err, repository.ErrLastOrgOwner) {
+			return ErrLastOrgOwner
+		}
+		if err != nil {
+			return fmt.Errorf("failed to deactivate account: %w", err)
+		}
+	} else if err := s.userRepo.UpdateUser(ctx, user); err != nil {
 		return fmt.Errorf("failed to deactivate account: %w", err)
 	}
 

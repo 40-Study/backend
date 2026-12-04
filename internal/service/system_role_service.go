@@ -53,7 +53,7 @@ func NewSystemRoleService(repo repository.SystemRoleRepositoryInterface, permiss
 }
 
 func (s *SystemRoleService) CreateSystemRole(ctx context.Context, req dto.CreateSystemRoleDTO) (*dto.SystemRoleResponseDTO, error) {
-	if model.OrgRoleNameReserved(req.Name) {
+	if model.OrgRoleNameReserved(req.Name) || model.IsDefaultOrgRoleName(req.Name) {
 		return nil, ErrSystemRoleNameExists
 	}
 	if err := s.ensureNameFree(ctx, req.Name, uuid.Nil); err != nil {
@@ -141,7 +141,7 @@ func (s *SystemRoleService) UpdateSystemRole(ctx context.Context, id uuid.UUID, 
 	if req.Name != nil {
 		// Giữ nguyên tên hiện tại là hợp lệ (kể cả vai dựng sẵn); đổi sang tên dành riêng thì bị chặn như lúc tạo.
 		if *req.Name != role.Name {
-			if model.OrgRoleNameReserved(*req.Name) {
+			if model.OrgRoleNameReserved(*req.Name) || model.IsDefaultOrgRoleName(*req.Name) {
 				return nil, ErrSystemRoleNameExists
 			}
 			if err := s.ensureNameFree(ctx, *req.Name, role.ID); err != nil {

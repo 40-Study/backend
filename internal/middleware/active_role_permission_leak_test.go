@@ -12,6 +12,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"study.com/v1/data"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
 )
@@ -385,5 +386,120 @@ func TestActiveRolePermission_OrgOwnerAndOrgTeacher(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// GD0: RequireOrgPermission không còn cho qua theo quyền tổ chức đến từ SYSTEM role. System role ORG_OWNER (data/roles.json
+// mang sẵn quyền tổ chức) không gắn với tổ chức nào nên không qua ở bất kỳ tổ chức nào nếu không có org role ở đó; chỉ
+// quản trị hệ thống (vai đang chọn mang SYSTEM_SETTINGS_MANAGE) được bỏ qua kiểm tổ chức.
+func TestRequireOrgPermission_SystemORG_OWNERKhongQuaMoiToChuc(t *testing.T) {
+	roles := loadSeedRoles(t)
+	if len(roles["ORG_OWNER"].perms) == 0 {
+		t.Fatal("data/roles.json: system role ORG_OWNER không còn quyền tổ chức, test không còn ý nghĩa")
+	}
+	users := &arUserRoles{held: map[uuid.UUID][]uuid.UUID{}}
+	orgA, orgB := uuid.New(), uuid.New()
+	orgRoles, userOrgRoles := &arOrgRoles{}, &arUserOrgRoles{}
+	pc := NewPermissionChecker(users, &arSystemRoles{byName: roles}, userOrgRoles, orgRoles)
+
+	sysOwner := uuid.New()
+	users.held[sysOwner] = []uuid.UUID{roles["ORG_OWNER"].id}
+	both := uuid.New() // system ORG_OWNER + org role ORG_OWNER ở orgA
+	users.held[both] = []uuid.UUID{roles["ORG_OWNER"].id}
+	userOrgRoles.grant(both, orgA, orgRoles.add("ORG_OWNER", "ORG_MEMBERS_MANAGE"))
+	admin := uuid.New()
+	users.held[admin] = []uuid.UUID{roles["SYSTEM_ADMIN"].id}
+
+	gate := pc.RequireOrgPermission("id", "ORG_MEMBERS_MANAGE")
+	mount := func(userID uuid.UUID, role string, active *uuid.UUID, target uuid.UUID) int {
+		app := fiber.New()
+		app.Get("/orgs/:id", func(c *fiber.Ctx) error {
+			c.Locals("user_id", userID)
+			c.Locals("active_role", role)
+			if active != nil {
+				c.Locals("active_org_id", *active)
+			}
+			return c.Next()
+		}, gate, func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+		resp, err := app.Test(httptest.NewRequest("GET", "/orgs/"+target.String(), nil), -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	cases := []struct {
+		name   string
+		user   uuid.UUID
+		role   string
+		active *uuid.UUID
+		target uuid.UUID
+		want   int
+	}{
+		{"SystemOwner_KhongActiveOrg", sysOwner, "ORG_OWNER", nil, orgB, fiber.StatusForbidden},
+		{"SystemOwner_ActiveDungToChuc", sysOwner, "ORG_OWNER", &orgB, orgB, fiber.StatusForbidden},
+		{"Both_ToChucCoOrgRole", both, "ORG_OWNER", &orgA, orgA, fiber.StatusOK},
+		{"Both_ToChucKhac", both, "ORG_OWNER", &orgB, orgB, fiber.StatusForbidden},
+		{"Admin", admin, "SYSTEM_ADMIN", nil, orgB, fiber.StatusOK},
+	}
+	for _, tc := range cases {
+		if got := mount(tc.user, tc.role, tc.active, tc.target); got != tc.want {
+			t.Errorf("%s: status = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// GD0 (review web): GET /auth/me/permissions không báo quyền ORG_* chỉ đến từ system role (system role ORG_OWNER không gắn tổ
+// chức nào) cho người không phải admin; quyền tổ chức chỉ đến từ org role của active_org_id. Admin giữ nguyên.
+func TestMyPermissions_KhongBaoQuyenToChucTuSystemRole(t *testing.T) {
+	roles := loadSeedRoles(t)
+	users := &arUserRoles{held: map[uuid.UUID][]uuid.UUID{}}
+	orgA := uuid.New()
+	orgRoles, userOrgRoles := &arOrgRoles{}, &arUserOrgRoles{}
+	pc := NewPermissionChecker(users, &arSystemRoles{byName: roles}, userOrgRoles, orgRoles)
+
+	sysOwner := uuid.New()
+	users.held[sysOwner] = []uuid.UUID{roles["ORG_OWNER"].id, roles["TEACHER"].id}
+	realOwner := uuid.New()
+	users.held[realOwner] = []uuid.UUID{roles["ORG_OWNER"].id}
+	userOrgRoles.grant(realOwner, orgA, orgRoles.add("ORG_OWNER", "ORG_MEMBERS_MANAGE"))
+
+	for _, tc := range []struct {
+		name    string
+		user    uuid.UUID
+		org     *uuid.UUID
+		wantOrg []string
+	}{
+		{"SystemOwner_KhongToChuc", sysOwner, nil, nil},
+		{"SystemOwner_ToChucKhongCoOrgRole", sysOwner, &orgA, nil},
+		{"OwnerThat_ToChucCoOrgRole", realOwner, &orgA, []string{"ORG_MEMBERS_MANAGE"}},
+	} {
+		got, err := pc.GrantedPermissions(context.Background(), tc.user, "ORG_OWNER", tc.org)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var org []string
+		for _, p := range got {
+			if data.IsOrgPermission(p) {
+				org = append(org, p)
+			}
+		}
+		if !reflect.DeepEqual(org, tc.wantOrg) {
+			t.Errorf("%s: quyền tổ chức %v, muốn %v", tc.name, org, tc.wantOrg)
+		}
+		if tc.user == sysOwner {
+			has := false
+			for _, p := range got {
+				has = has || p == "COURSES_CREATE"
+			}
+			if !has {
+				t.Errorf("%s: mất quyền giảng viên (system role) %v", tc.name, got)
+			}
+		}
+	}
+	// Admin: vẫn mọi quyền (wildcard).
+	admin := uuid.New()
+	users.held[admin] = []uuid.UUID{roles["SYSTEM_ADMIN"].id}
+	if ok, err := pc.HasPermission(context.Background(), admin, "SYSTEM_ADMIN", nil, "ORG_ROLES_MANAGE"); err != nil || !ok {
+		t.Errorf("admin mất ORG_ROLES_MANAGE: ok=%v err=%v", ok, err)
 	}
 }

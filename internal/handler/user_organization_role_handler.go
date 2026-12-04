@@ -153,6 +153,9 @@ func (h *UserOrganizationRoleHandler) AssignOrgRolesToUser(c *fiber.Ctx) error {
 	isAdmin := isAdminActor(c, h.permChecker, granterID)
 
 	result, err := h.service.AssignOrgRolesToUser(c.Context(), userID, req, granterID, activeOrgID, isAdmin)
+	if handled, sendErr := respondIfKnownError(c, err); handled { // USE_OWNERSHIP_TRANSFER...
+		return sendErr
+	}
 	if errors.Is(err, service.ErrOrgRoleAlreadyAssigned) {
 		// Mã ổn định để web dịch; message/error đã là tiếng Việt nên hiện đúng cả khi web chưa có bản dịch.
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
@@ -220,6 +223,9 @@ func (h *UserOrganizationRoleHandler) RevokeOrgRoleFromUser(c *fiber.Ctx) error 
 	isAdmin := isAdminActor(c, h.permChecker, revokerID)
 
 	err = h.service.RevokeOrgRoleFromUser(c.Context(), userID, orgRoleID, revokerID, activeOrgID, isAdmin)
+	if handled, sendErr := respondIfKnownError(c, err); handled { // USE_OWNERSHIP_TRANSFER, LAST_ORG_OWNER
+		return sendErr
+	}
 	if err != nil {
 		status := fiber.StatusInternalServerError
 		errMsg := err.Error()

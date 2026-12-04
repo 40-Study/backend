@@ -70,6 +70,10 @@ func (h *RoleHandler) roleActor(c *fiber.Ctx) (activeOrgID *uuid.UUID, isAdmin b
 
 // respondRoleError trả 403/404 cho lỗi phân quyền/không tìm thấy, còn lại dùng fallback (400/500 cũ).
 func respondRoleError(c *fiber.Ctx, err error, fallbackStatus int, message string) error {
+	// Lỗi nghiệp vụ có mã (vd ORG_OWNER_ROLE_LOCKED) trả đúng status/code của nó.
+	if handled, sendErr := respondIfKnownError(c, err); handled {
+		return sendErr
+	}
 	if status := roleErrorStatus(err); status != 0 {
 		body := fiber.Map{"message": err.Error()}
 		if errors.Is(err, service.ErrRoleInUse) {

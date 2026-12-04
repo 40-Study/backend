@@ -100,3 +100,19 @@ func IsBuiltInSystemRole(name string) bool {
 	}
 	return false
 }
+
+// DefaultOrgRoleNames: tên các vai mặc định mà mọi tổ chức có (repository.defaultOrgRoles tạo và backfill theo TÊN). Tên này
+// được giữ riêng: người trong tổ chức không tạo/đổi tên org role thành chúng (backfill sẽ coi vai đó là vai mặc định), và không
+// ai tạo system role trùng chúng (claim active_role chỉ mang tên, xem OrgRoleNameReserved).
+var DefaultOrgRoleNames = []string{"ORG_OWNER", "ORG_ADMIN", "ORG_ACADEMIC", "ORG_ACCOUNTANT", "ORG_TEACHER", "ORG_STUDENT"}
+
+// IsDefaultOrgRoleName báo name (sau trim + viết hoa) có phải tên vai mặc định của tổ chức không.
+func IsDefaultOrgRoleName(name string) bool {
+	n := strings.ToUpper(strings.TrimSpace(name))
+	for _, d := range DefaultOrgRoleNames {
+		if d == n {
+			return true
+		}
+	}
+	return false
+}

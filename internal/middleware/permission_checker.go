@@ -81,6 +81,7 @@ func (pc *PermissionChecker) resolvePermissions(ctx context.Context, userID uuid
 	if err != nil {
 		return nil, err
 	}
+	perms = stripOrgPermsUnlessAdmin(perms)
 
 	if activeOrgID != nil {
 		orgPerms, err := pc.resolveOrgRolePermissions(ctx, userID, *activeOrgID)
@@ -135,6 +136,23 @@ func (pc *PermissionChecker) resolveActiveSystemRolePermissions(ctx context.Cont
 		return pc.systemRolePermissionsIfHeld(ctx, userID, "TEACHER")
 	}
 	return pc.systemRolePermissionsIfHeld(ctx, userID, activeRole)
+}
+
+// stripOrgPermsUnlessAdmin (GD0): quyền phạm vi tổ chức (data.IsOrgPermission) đến từ SYSTEM role chỉ được giữ khi đó là quản
+// trị hệ thống (SYSTEM_SETTINGS_MANAGE hoặc "*"). System role ORG_OWNER (data/roles.json) mang sẵn quyền tổ chức nhưng không gắn
+// với tổ chức nào; người không phải admin chỉ có quyền tổ chức từ org role của tổ chức đang chọn (cùng luật RequireOrgPermission,
+// và GET /auth/me/permissions báo đúng tập này).
+func stripOrgPermsUnlessAdmin(perms []string) []string {
+	if hasAllPermissions(perms, []string{systemAdminPermission}) {
+		return perms
+	}
+	out := perms[:0:0]
+	for _, p := range perms {
+		if !data.IsOrgPermission(p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // heldSystemRoleID: id của system role tên name nếu user đang giữ nó ở trạng thái ACTIVE.
@@ -200,12 +218,25 @@ func (pc *PermissionChecker) holdsOrgRoleNamed(ctx context.Context, userID, orgI
 	return false, nil
 }
 
+// activeOrgRoles: bản gán org role active của user trong orgID. Với repo thật, tổ chức đã xoá mềm hoặc không còn hoạt động
+// (status khác active) được loại ngay trong câu truy vấn (GD0 L1: tổ chức không hoạt động không cấp quyền tổ chức); repo
+// giả trong test dùng truy vấn chung.
+func (pc *PermissionChecker) activeOrgRoles(ctx context.Context, userID, orgID uuid.UUID) ([]model.UserOrganizationRole, error) {
+	if r, ok := pc.userOrgRoleRepo.(*repository.UserOrganizationRoleRepository); ok {
+		return r.FindActiveInActiveOrganization(ctx, userID, orgID)
+	}
+	return pc.userOrgRoleRepo.FindByUserAndOrganization(ctx, userID, orgID, model.UserOrgRoleStatusActive)
+}
+
 // resolveOrgRolePermissions: quyền user có TRONG MỘT tổ chức, chỉ từ org role đang active. Tách khỏi
 // resolvePermissions để HasOrgRolePermission (không cần JWT active_org_id) dùng đúng bộ lọc S6 này,
 // không chép lại.
 func (pc *PermissionChecker) resolveOrgRolePermissions(ctx context.Context, userID, orgID uuid.UUID) ([]string, error) {
 	var perms []string
-	orgRoles, err := pc.userOrgRoleRepo.FindByUserAndOrganization(ctx, userID, orgID, model.UserOrgRoleStatusActive)
+	if pc.userOrgRoleRepo == nil || pc.roleRepo == nil { // không cấu hình repo org role: không có quyền tổ chức
+		return nil, nil
+	}
+	orgRoles, err := pc.activeOrgRoles(ctx, userID, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +292,7 @@ func (pc *PermissionChecker) IsSystemAdmin(ctx context.Context, userID uuid.UUID
 	if err != nil {
 		return false, err
 	}
-	return hasAllPermissions(granted, []string{"SYSTEM_SETTINGS_MANAGE"}), nil
+	return hasAllPermissions(granted, []string{systemAdminPermission}), nil
 }
 
 // resolveSystemOnlyPermissions gộp permission của MỌI system role ACTIVE (không theo active_role, bỏ qua org
@@ -381,12 +412,19 @@ func (pc *PermissionChecker) gate(satisfied func(granted []string) (string, bool
 	}
 }
 
-// RequireOrgPermission gate các route sửa/xóa tài nguyên thuộc một tổ chức cụ thể (param
-// trên URL, ví dụ ":id" hoặc ":organization_id"). Cho qua khi:
-//  1. User có permission wildcard "*" (SYSTEM_ADMIN), HOẶC
-//  2. User có `orgPermission` VÀ active_org_id trong JWT khớp với org trên URL — tức user
-//     đang "đứng vai" đúng tổ chức đang thao tác, không phải mượn quyền ORG_OWNER của tổ chức A
-//     để sửa tổ chức B.
+// systemAdminPermission: quyền nhận diện quản trị hệ thống (cùng quyền isAdminActor ở handler, IsSystemAdmin ở đây).
+const systemAdminPermission = "SYSTEM_SETTINGS_MANAGE"
+
+// RequireOrgPermission gate các route thao tác tài nguyên thuộc một tổ chức cụ thể (param trên URL, ví dụ ":id" hoặc
+// ":organization_id"). Cho qua khi:
+//  1. Vai đang chọn (active_role) là quản trị hệ thống: system role đang chọn mang SYSTEM_SETTINGS_MANAGE (hoặc "*")
+//     VÀ orgPermission. Admin làm việc trên mọi tổ chức. HOẶC
+//  2. User có orgPermission qua ORG ROLE đang active trong ĐÚNG tổ chức trên URL, VÀ active_org_id trong JWT khớp tổ
+//     chức đó (đang "đứng vai" đúng tổ chức, không mượn quyền của tổ chức A để thao tác tổ chức B).
+//
+// GD0 (04/12/2026): trước đây mọi orgPermission đến từ SYSTEM role được cho qua không cần khớp tổ chức. System role
+// ORG_OWNER (data/roles.json) mang sẵn các quyền tổ chức nên ai giữ nó qua cổng này ở MỌI tổ chức. Nay system role chỉ
+// được tính khi là quản trị hệ thống; quyền tổ chức chỉ tính từ org role của chính tổ chức được thao tác.
 func (pc *PermissionChecker) RequireOrgPermission(paramName, orgPermission string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		userID, ok := localsUUID(c, "user_id")
@@ -398,43 +436,22 @@ func (pc *PermissionChecker) RequireOrgPermission(paramName, orgPermission strin
 		}
 
 		activeRole, activeOrgID := ActorScope(c)
-
-		granted, err := pc.resolvePermissions(c.Context(), userID, activeRole, activeOrgID)
-		if err != nil {
+		resolveFailed := func() error {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 				"success": false,
 				"message": "failed to resolve permissions",
 			})
 		}
 
-		if hasWildcard(granted) {
-			return c.Next()
-		}
-
-		if !hasAllPermissions(granted, []string{orgPermission}) {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-				"success": false,
-				"message": "forbidden: missing permission " + orgPermission,
-			})
-		}
-
-		// User được cấp orgPermission qua SYSTEM role (vd SYSTEM_ADMIN, vốn nắm mọi permission
-		// kể cả permission gốc org qua "*" được seeder mở rộng) -> không cần khớp active_org_id,
-		// vì họ không "mượn" quyền của 1 tổ chức cụ thể nào, họ có quyền trên MỌI tổ chức.
-		// Chỉ tính system role ĐANG CHỌN (active_role), cùng luật với resolvePermissions.
+		// 1. Quản trị hệ thống theo vai đang chọn (admin đang ở vai STUDENT thì không).
 		systemPerms, err := pc.resolveActiveSystemRolePermissions(c.Context(), userID, activeRole, activeOrgID)
 		if err != nil {
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-				"success": false,
-				"message": "failed to resolve permissions",
-			})
+			return resolveFailed()
 		}
-		if hasAllPermissions(systemPerms, []string{orgPermission}) {
+		if hasAllPermissions(systemPerms, []string{systemAdminPermission, orgPermission}) {
 			return c.Next()
 		}
 
-		// Còn lại: orgPermission chỉ đến từ org role -> bắt buộc active_org_id (JWT) khớp
-		// đúng tổ chức trên URL, tránh ORG_OWNER của tổ chức A dùng quyền của mình sửa tổ chức B.
 		targetOrgID, err := uuid.Parse(c.Params(paramName))
 		if err != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -443,6 +460,17 @@ func (pc *PermissionChecker) RequireOrgPermission(paramName, orgPermission strin
 			})
 		}
 
+		// 2. Quyền tổ chức: chỉ org role trong đúng tổ chức trên URL, và đó phải là tổ chức đang chọn.
+		orgPerms, err := pc.resolveOrgRolePermissions(c.Context(), userID, targetOrgID)
+		if err != nil {
+			return resolveFailed()
+		}
+		if !hasAllPermissions(orgPerms, []string{orgPermission}) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"success": false,
+				"message": "forbidden: missing permission " + orgPermission,
+			})
+		}
 		if activeOrgID == nil || *activeOrgID != targetOrgID {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 				"success": false,

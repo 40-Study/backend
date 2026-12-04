@@ -89,8 +89,8 @@ func (s *OrganizationService) CreateOrganization(ctx context.Context, creatorUse
 			return err
 		}
 
-		// QA-C-01: tạo đủ bộ vai mặc định (ORG_OWNER kèm quyền chủ tổ chức, ORG_TEACHER, ORG_STUDENT) — trước đây chỉ có
-		// ORG_OWNER nên không thêm được giảng viên/học viên vào tổ chức. Xem repository/default_org_roles.go.
+		// QA-C-01 + GD0: tạo đủ bộ vai mặc định (ORG_OWNER đủ quyền tổ chức, ORG_ADMIN, ORG_ACADEMIC, ORG_ACCOUNTANT,
+		// ORG_TEACHER, ORG_STUDENT) bằng cùng đường code với backfill lúc khởi động. Xem repository/default_org_roles.go.
 		if _, err := repository.EnsureDefaultOrgRoles(tx, org.ID); err != nil {
 			return err
 		}

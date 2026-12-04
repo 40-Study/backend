@@ -100,10 +100,10 @@ func TestQAC01_BackfillVaiMacDinh_Idempotent_Postgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backfill: %v", err)
 	}
-	if n != 5 { // orgA: 3 vai, orgB: ORG_OWNER + ORG_STUDENT
-		t.Errorf("backfill tạo %d vai, muốn 5", n)
+	if n != 11 { // orgA: 6 vai mặc định, orgB: tất cả trừ ORG_TEACHER đã xoá mềm
+		t.Errorf("backfill tạo %d vai, muốn 11", n)
 	}
-	if a := orgRolePerms(t, e, e.orgA.ID); len(a) != 3 || len(a["ORG_OWNER"]) != 3 {
+	if a := orgRolePerms(t, e, e.orgA.ID); len(a) != 6 || len(a["ORG_OWNER"]) != 3 {
 		t.Errorf("orgA sau backfill: %v", a)
 	}
 	b := orgRolePerms(t, e, e.orgB.ID)
