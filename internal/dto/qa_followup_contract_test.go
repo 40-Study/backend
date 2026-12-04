@@ -55,7 +55,7 @@ func TestQAFollowupContract_AuditLogItem_FullAndNulls(t *testing.T) {
 	target, ip := "u-1", "10.0.0.1"
 	full := AuditLogItemDTO{
 		ID: id, CreatedAt: time.Date(2026, 10, 8, 1, 2, 3, 0, time.UTC),
-		Actor:  &AuditActorDTO{ID: actorID, Name: "Admin", Email: "a@x.vn"},
+		Actor:  &AuditActorDTO{ID: &actorID, Name: "Admin", Email: "a@x.vn"},
 		Action: "user.lock", TargetType: "user", TargetID: &target, StatusCode: 200, IP: &ip,
 		Metadata: map[string]any{"reason": "spam"},
 	}

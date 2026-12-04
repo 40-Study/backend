@@ -2,6 +2,9 @@ package main
 
 import (
 	"log"
+	// GD0 B0d (review L9): nhúng CSDL múi giờ IANA để time.LoadLocation (kiểm múi giờ tổ chức) chạy cả trên image không có
+	// /usr/share/zoneinfo.
+	_ "time/tzdata"
 
 	"github.com/shopspring/decimal"
 	"study.com/v1/internal/app"
