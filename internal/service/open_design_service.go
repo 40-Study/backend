@@ -114,6 +114,9 @@ func (s *OpenDesignService) Generate(ctx context.Context, user string, input Des
 	if err := validateDesignInput(input); err != nil {
 		return nil, err
 	}
+	if designAutoOutput(input.Output) {
+		return nil, ErrDesignAutoNeedsAgent
+	}
 	if !designCountedOutput(input.Output) {
 		return nil, ErrDesignNeedsAgent
 	}
@@ -193,7 +196,15 @@ func validateDesignInput(input DesignRequest) error {
 	if _, err := designContextLessonIDs(input); err != nil {
 		return err
 	}
-	if !boundedText(input.Prompt, 1, 6000) || !designOutputKinds[input.Output] || input.Count < 1 || input.Count > 30 || (input.Output == "slides" && input.Count > 20) || len(input.Documents) > 3 {
+	if !boundedText(input.Prompt, 1, 6000) || len(input.Documents) > 3 {
+		return ErrDesignInput
+	}
+	if designAutoOutput(input.Output) {
+		// Không gắn skill: số lượng có thể vắng (harness lấy từ câu chữ hoặc mặc định).
+		if input.Count < 0 || input.Count > 30 {
+			return ErrDesignInput
+		}
+	} else if !designOutputKinds[input.Output] || input.Count < 1 || input.Count > 30 || (input.Output == "slides" && input.Count > 20) {
 		return ErrDesignInput
 	}
 	if len(input.Skills) > 3 || len(input.History) > 10 {
