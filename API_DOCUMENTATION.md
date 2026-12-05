@@ -544,6 +544,7 @@ PLATFORM_FEE_EXPIRED`, đọc vẫn được. Id chi nhánh/phòng của tổ ch
   lần xác nhận, `409 ERR_ROOM_BUSY` kèm chỉ số buổi như lỗi trùng giờ. Buổi bù khi huỷ: khung có phòng của lớp bận bị coi như
   không trống (tìm khung kế tiếp). Lịch tổng vẫn gắn cờ mọi trùng phòng còn sót (ví dụ buổi tạo trước khi gắn phòng).
 - Mở lại lớp đã lưu trữ mà phòng mặc định đã xoá / ngưng hoạt động (hoặc chi nhánh ngưng): phòng của lớp tự gỡ (`room_id` null).
+- Ai ghi được lớp/buổi (kể cả giảng viên lớp tổ chức `ORG_TEACHER`, không có quyền xem danh sách phòng) đặt được `room_id` qua route lớp/buổi khi biết id phòng; `ERR_ROOM_BUSY` trả `conflict_session_id` là id buổi của lớp khác cùng tổ chức (chỉ id, không kèm chi tiết) — chủ ý giữ nguyên.
 
 **Lịch tổng** `GET /api/organizations/:organization_id/schedule`:
 
