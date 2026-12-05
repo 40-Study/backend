@@ -1172,12 +1172,19 @@ Khi `MINIO_PUBLIC_ENDPOINT` được cấu hình, host trong `url` là endpoint 
 | POST | `/api/livestream/:id/join` | Join | Tham gia livestream |
 | POST | `/api/livestream/:id/leave` | Leave | Rời livestream |
 | GET | `/api/livestream/:id/participants` | GetParticipants | Lấy participants |
-| POST | `/api/livestream/:id/mute` | MuteParticipant | Mute participant |
+| POST | `/api/livestream/:id/mute` | MuteParticipant | Tắt microphone hoặc camera đang phát của học sinh; giữ quyền tự bật lại |
 | POST | `/api/livestream/:id/kick` | KickParticipant | Kick participant |
 | POST | `/api/livestream/:id/lock-whiteboard` | LockWhiteboard | Lock whiteboard |
 | POST | `/api/livestream/:id/unlock-whiteboard` | UnlockWhiteboard | Unlock whiteboard |
 | POST | `/api/livestream/:id/screenshare/start` | StartScreenShare | Bắt đầu share màn hình |
 | POST | `/api/livestream/:id/screenshare/stop` | StopScreenShare | Dừng share màn hình |
+
+**Camera/microphone:** Học sinh mặc định được phát `camera` và `microphone`; thiết bị vẫn tắt khi mới vào phòng.
+Giáo viên/người quản trị phiên có thể gọi `POST /api/livestream/:id/mute` với
+`{"user_id":"<student UUID>","action":"mute","source":"camera"}` để tắt camera hoặc `source:"microphone"`
+để tắt mic. Bỏ `source` giữ tương thích với client cũ: tắt mic. API chỉ tắt track được chọn, không thu quyền
+phát, không bật thiết bị từ xa, không đổi quyền bảng trắng hoặc chia sẻ màn hình. Học sinh có thể tự bật lại.
+Quyền màn hình vẫn cấp riêng qua `/screenshare/start`; `/screenshare/stop` giữ nguyên quyền camera/microphone.
 
 **Schedule fields:**
 - `scheduled_at` - Giờ dự kiến bắt đầu
