@@ -13,8 +13,8 @@ import (
 	"study.com/v1/internal/model"
 )
 
-// OrgTimesheetSessionRow: một buổi học đã dạy của lớp tổ chức, kèm người dạy THẬT (người dạy thay nếu có, không thì giảng
-// viên chính của lớp). TeacherID nil = buổi không có ai dạy (lớp chưa gán giảng viên chính): không tính cho ai.
+// OrgTimesheetSessionRow: một buổi học đã dạy của lớp tổ chức, kèm người dạy THẬT (người đã được ghi lúc dạy, buổi cũ thì người
+// dạy thay hoặc giảng viên chính của lớp). TeacherID nil = buổi không có ai dạy (lớp chưa gán giảng viên chính): không tính cho ai.
 type OrgTimesheetSessionRow struct {
 	SessionID          uuid.UUID
 	ClassID            uuid.UUID
@@ -41,6 +41,11 @@ type OrgTimesheetItem struct {
 	TeacherName string
 }
 
+// orgTimesheetTeacherSQL: người được tính công của buổi. Ưu tiên người đã được ghi lúc dạy (class_sessions.taught_by, còn tài khoản),
+// buổi cũ chưa ghi thì người dạy thay, rồi giảng viên chính HIỆN TẠI của lớp. Nhờ cột taught_by, đổi giảng viên chính giữa tháng
+// không chuyển công của buổi đã dạy sang người chính mới.
+const orgTimesheetTeacherSQL = `COALESCE(tb.id, cs.substitute_teacher_id, pt.teacher_id)`
+
 // Hai truy vấn dưới có đúng một chỗ %s cho điều kiện lọc giảng viên (chuỗi cố định trong mã, tham số truyền qua ?).
 //
 // Buổi đã dạy = chưa huỷ và (đã hoàn tất, hoặc đã qua giờ kết thúc theo giờ Việt Nam). Cột status của buổi chỉ đổi khi ai đó
@@ -49,11 +54,13 @@ const orgTimesheetSessionsSQL = `
 SELECT cs.id AS session_id, cs.class_id AS class_id, c.name AS class_name, cs.date AS date,
        to_char(cs.start_time, 'HH24:MI') AS start_time, to_char(cs.end_time, 'HH24:MI') AS end_time,
        GREATEST(0, (EXTRACT(EPOCH FROM (cs.end_time - cs.start_time)) / 60)::int) AS minutes,
-       COALESCE(cs.substitute_teacher_id, pt.teacher_id) AS teacher_id,
-       (cs.substitute_teacher_id IS NOT NULL AND cs.substitute_teacher_id IS DISTINCT FROM pt.teacher_id) AS is_substitute,
+       ` + orgTimesheetTeacherSQL + ` AS teacher_id,
+       (cs.substitute_teacher_id IS NOT NULL AND cs.substitute_teacher_id = ` + orgTimesheetTeacherSQL + `
+         AND cs.substitute_teacher_id IS DISTINCT FROM pt.teacher_id) AS is_substitute,
        EXISTS (SELECT 1 FROM session_attendances sa WHERE sa.session_id = cs.id) AS attendance_recorded
 FROM class_sessions cs
 JOIN classes c ON c.id = cs.class_id AND c.organization_id = ? AND c.deleted_at IS NULL
+LEFT JOIN users tb ON tb.id = cs.taught_by
 LEFT JOIN LATERAL (
     SELECT tc.teacher_id FROM teacher_classes tc
     WHERE tc.class_id = cs.class_id AND tc.role = 'primary' ORDER BY tc.assigned_at, tc.id LIMIT 1
@@ -105,7 +112,7 @@ func (r *OrgTimesheetRepository) InMonthLock(ctx context.Context, orgID uuid.UUI
 func (r *OrgTimesheetRepository) Sessions(ctx context.Context, orgID uuid.UUID, from, to, now time.Time, teacher *uuid.UUID) ([]OrgTimesheetSessionRow, error) {
 	filter, args := "", []any{orgID, from, to, now}
 	if teacher != nil {
-		filter, args = "AND COALESCE(cs.substitute_teacher_id, pt.teacher_id) = ?", append(args, *teacher)
+		filter, args = "AND "+orgTimesheetTeacherSQL+" = ?", append(args, *teacher)
 	}
 	var rows []OrgTimesheetSessionRow
 	err := r.db.WithContext(ctx).Raw(fmt.Sprintf(orgTimesheetSessionsSQL, filter), args...).Scan(&rows).Error

@@ -2248,8 +2248,15 @@ approved_by, ...`; unique `(organization_id, teacher_id, month)`) và `org_times
 Số liệu được **sinh** từ dữ liệu có sẵn, không nhập tay, chỉ cho lớp thuộc tổ chức:
 - Buổi tính công (`class_sessions`): chưa huỷ và (đã `completed` hoặc đã quá giờ kết thúc theo Asia/Ho_Chi_Minh; cột `status`
   không tự cập nhật nên không dựa riêng vào nó). Tháng lấy theo ngày buổi học.
-- Người được tính công là người dạy thật: `COALESCE(substitute_teacher_id, giảng viên chính của lớp)`. Buổi dạy thay tính cho
-  người dạy thay, **không** tính cho giảng viên gốc; `substitute_sessions` đếm các buổi như vậy (đã nằm trong `sessions_count`).
+- Người được tính công là người dạy thật, lấy theo thứ tự: `class_sessions.taught_by` (người đã được ghi lúc dạy, còn tài khoản) ->
+  `substitute_teacher_id` -> giảng viên chính HIỆN TẠI của lớp (cho buổi cũ chưa ghi). Buổi dạy thay tính cho người dạy thay,
+  **không** tính cho giảng viên gốc; `substitute_sessions` đếm các buổi mà người dạy là người dạy thay của buổi và khác giảng viên
+  chính (đã nằm trong `sessions_count`).
+- `class_sessions.taught_by` (cột mới, nullable, không FK, không index; không có trong JSON trả về): ghi MỘT lần cho buổi chưa
+  huỷ khi buổi được chốt `completed` (phiên live kết thúc theo giờ hoặc giảng viên kết thúc tay, hoặc `PUT /api/sessions/:id` đặt
+  `completed`/`in_progress`) và khi đổi giảng viên chính của lớp (ghi cho mọi buổi đã dạy chưa ghi, nên công của buổi đã dạy ở lại
+  người chính cũ). Giá trị: người dạy thay của buổi, không có thì host phòng live gắn buổi, không có thì giảng viên chính lúc ghi.
+  Đã ghi thì không bao giờ đổi.
 - `taught_minutes`: tổng phút theo giờ buổi học. `attendance_sessions`: số buổi đã có điểm danh (`session_attendances`).
 - `live_sessions` / `live_minutes`: livestream (`livestream_sessions`) đã kết thúc do người đó host, tháng theo `started_at`.
 
@@ -2259,7 +2266,7 @@ Số liệu được **sinh** từ dữ liệu có sẵn, không nhập tay, ch�
 | GET | `/timesheets/:month/teachers/:teacherId/sessions` | như trên | Các buổi cấu thành bảng công của một giảng viên (đối chiếu số liệu) |
 | POST | `/timesheets/:month/generate` | `ORG_TIMESHEETS_APPROVE` | Sinh / sinh lại cả tháng. Idempotent: dữ liệu không đổi thì không ghi gì; dữ liệu đổi thì số liệu cập nhật và dòng về `draft`. Không sinh tháng chưa tới (`400 TIMESHEET_FUTURE_MONTH`) |
 | POST | `/timesheets/:month/teachers/:teacherId/approve` | `ORG_TIMESHEETS_APPROVE` | Duyệt dòng đã xác nhận. Tính lại ngay trước khi duyệt: số liệu đã đổi so với lúc giảng viên xác nhận thì dòng về `draft` và `409 TIMESHEET_CHANGED`. Chưa xác nhận: `409 TIMESHEET_NOT_CONFIRMED` |
-| POST | `/timesheets/:month/lock` | `ORG_TIMESHEETS_APPROVE` | Khoá tháng đã kết thúc (`409 TIMESHEET_MONTH_NOT_ENDED` nếu chưa hết tháng): sinh lại lần cuối, duyệt nốt các dòng còn lại, ghi khoá. Khoá lại tháng đã khoá không đổi gì |
+| POST | `/timesheets/:month/lock` | `ORG_TIMESHEETS_APPROVE` | Khoá tháng đã kết thúc (`409 TIMESHEET_MONTH_NOT_ENDED` nếu chưa hết tháng): sinh lại lần cuối các dòng CHƯA duyệt, duyệt nốt chúng, ghi khoá; dòng đã duyệt giữ nguyên số liệu và người duyệt (không bị sinh lại kéo về nháp rồi duyệt đè). Khoá lại tháng đã khoá không đổi gì |
 | GET | `/timesheets/me/:month` | chỉ cần đăng nhập | `{month, locked, timesheet, sessions[]}` của CHÍNH người gọi (tính tại chỗ nếu chưa sinh, `persisted=false`) |
 | POST | `/timesheets/me/:month/confirm` | chỉ cần đăng nhập | Giảng viên xác nhận bảng công của chính mình (`draft -> confirmed`). Đã duyệt: `409 TIMESHEET_APPROVED` |
 

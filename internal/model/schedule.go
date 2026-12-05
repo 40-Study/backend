@@ -68,6 +68,11 @@ type ClassSession struct {
 	// SubstituteTeacherID: giảng viên dạy thay riêng buổi này (không thuộc teacher_classes của lớp). NULL = giảng viên
 	// của lớp tự dạy. Người dạy thay đọc/ghi điểm danh đúng buổi này, không có quyền gì khác trên lớp.
 	SubstituteTeacherID *uuid.UUID `gorm:"type:uuid;index" json:"substitute_teacher_id,omitempty"`
+	// TaughtBy: người thực sự dạy buổi này, ghi khi buổi được chốt/bắt đầu (người dạy thay, không thì host phòng live, không thì
+	// giảng viên chính lúc đó) để đổi giảng viên chính của lớp sau này không đổi người được tính công của buổi đã dạy. NULL = chưa
+	// ghi (buổi cũ hoặc chưa dạy): bảng công lấy người dạy thay, rồi giảng viên chính hiện tại. Không FK, không index: cột mới
+	// nullable nên thêm vào bảng đang chạy không khoá và không quét bảng.
+	TaughtBy *uuid.UUID `gorm:"type:uuid" json:"-"`
 	// LessonID / SectionID: bài của khoá mà buổi này dạy (buổi N học bài N theo DisplayOrder, xem schedule_proposal.go). NULL = buổi
 	// không gắn bài (buổi tạo tay, buổi cũ). Huỷ buổi có bài thì bài dồn sang buổi sau và thêm buổi bù cuối lịch.
 	LessonID  *uuid.UUID `gorm:"type:uuid;index" json:"lesson_id,omitempty"`

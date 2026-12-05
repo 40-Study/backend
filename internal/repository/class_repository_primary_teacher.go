@@ -79,6 +79,10 @@ func (r *ClassRepository) SwapPrimaryTeacher(ctx context.Context, classID, teach
 		if !found {
 			return ErrTeacherNotInClass
 		}
+		// Buổi đã dạy ghi nhận người chính cũ trước khi hạ vai, để bảng công không chuyển công sang người chính mới.
+		if err := stampPastSessionsTaughtBy(tx, classID); err != nil {
+			return err
+		}
 		if err := tx.Model(&model.TeacherClass{}).
 			Where("class_id = ? AND role = ? AND teacher_id <> ?", classID, TeacherRolePrimary, teacherID).
 			Update("role", TeacherRoleAssistant).Error; err != nil {

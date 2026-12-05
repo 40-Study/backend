@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/repository"
 )
 
 const (
@@ -86,9 +87,15 @@ func (s *ClassSessionLiveRoomService) CompleteEndedEarly(ctx context.Context, li
 }
 
 func (s *ClassSessionLiveRoomService) completeForLive(ctx context.Context, liveID uuid.UUID, set map[string]interface{}) error {
-	return s.db.WithContext(ctx).Model(&model.ClassSession{}).
-		Where("livestream_session_id = ? AND status IN ?", liveID, []model.ClassSessionStatus{model.SessionScheduled, model.SessionInProgress}).
-		Updates(set).Error
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Ghi người dạy thật (người dạy thay / host phòng) trước khi chốt, để đổi giảng viên chính về sau không đổi công.
+		if err := repository.StampSessionTaughtByLive(tx, liveID); err != nil {
+			return err
+		}
+		return tx.Model(&model.ClassSession{}).
+			Where("livestream_session_id = ? AND status IN ?", liveID, []model.ClassSessionStatus{model.SessionScheduled, model.SessionInProgress}).
+			Updates(set).Error
+	})
 }
 
 // deferClose: true khi chưa đóng phòng ở lượt này. Trước hết tôn trọng hạn hoãn đã ghi (Redis); hết hạn thì hỏi LiveKit
