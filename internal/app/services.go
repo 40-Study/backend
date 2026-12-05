@@ -13,6 +13,7 @@ import (
 	"study.com/v1/internal/repository"
 	"study.com/v1/internal/service"
 	"study.com/v1/internal/socket"
+	"study.com/v1/internal/storage"
 	"study.com/v1/internal/thirdparty/oauth"
 )
 
@@ -257,6 +258,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		resources.Redis,
 		livestreamSvc,
 	)
+	// Ảnh trong snapshot bảng trắng chỉ được trỏ tới file đã upload lên MinIO của hệ thống.
+	whiteboardSvc.SetFilesURLPrefix(storage.PublicURLPrefix(resources.Config))
 	// Admin hệ thống (cùng quyền isAdminActor của handler livestream) giám sát được bảng trắng, kể cả khi bảng khoá.
 	// Callback này không có token (active_role) trong tay nên dùng IsSystemAdmin (mọi system role đang giữ) —
 	// giữ nguyên hành vi trước khi HasPermission bắt buộc active_role.

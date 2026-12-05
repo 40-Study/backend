@@ -78,6 +78,11 @@ func (h *WhiteboardHandler) SaveSnapshot(c *fiber.Ctx) error {
 		if status := whiteboardErrorStatus(err); status != 0 {
 			return c.Status(status).JSON(fiber.Map{"message": service.ForbiddenCode(err), "error": err.Error()})
 		}
+		// Lỗi đầu vào đã biết (ảnh không hợp lệ/quá nhiều): 400 kèm mã ổn định để web hiển thị đúng thông báo.
+		// Đặt sau nhánh 403 để body của WHITEBOARD_LOCKED giữ nguyên dạng cũ.
+		if handled, sendErr := respondIfKnownError(c, err); handled {
+			return sendErr
+		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 

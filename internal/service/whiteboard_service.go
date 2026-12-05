@@ -30,6 +30,8 @@ type WhiteboardService struct {
 	livestreamSvc LivestreamServiceInterface
 	// isAdmin: xem SetAdminCheck.
 	isAdmin func(ctx context.Context, userID uuid.UUID) bool
+	// filesURLPrefix: xem SetFilesURLPrefix.
+	filesURLPrefix string
 }
 
 func NewWhiteboardService(
@@ -60,6 +62,7 @@ func (s *WhiteboardService) GetSnapshot(ctx context.Context, userID, sessionID u
 			SessionID:  sessionID,
 			Elements:   []any{},
 			AppState:   map[string]any{},
+			Files:      map[string]any{},
 			Version:    0,
 			SavedAt:    time.Now().Format(time.RFC3339),
 		}, nil
@@ -70,11 +73,18 @@ func (s *WhiteboardService) GetSnapshot(ctx context.Context, userID, sessionID u
 		data = map[string]any{}
 	}
 
+	// Snapshot cũ (lưu trước khi có ảnh) không có "files": trả map rỗng để client không phải xử lý null.
+	files := data["files"]
+	if files == nil {
+		files = map[string]any{}
+	}
+
 	return &dto.WhiteboardSnapshotResponseDTO{
 		ID:        snapshot.ID,
 		SessionID: snapshot.SessionID,
 		Elements:  data["elements"],
 		AppState:  data["app_state"],
+		Files:     files,
 		Version:   snapshot.Version,
 		SavedAt:   snapshot.SavedAt.Format(time.RFC3339),
 	}, nil
@@ -108,10 +118,15 @@ func (s *WhiteboardService) SaveSnapshot(ctx context.Context, userID uuid.UUID, 
 		}
 	}
 
+	if err := s.validateSnapshotFiles(req.Files); err != nil {
+		return err
+	}
+
 	// Serialize elements + appState to JSON string for storage
 	data := map[string]any{
 		"elements":  req.Elements,
 		"app_state": req.AppState,
+		"files":     req.Files,
 	}
 	jsonData, err := json.Marshal(data)
 	if err != nil {
