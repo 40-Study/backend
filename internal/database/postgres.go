@@ -305,6 +305,9 @@ func Migrate(db *gorm.DB) error {
 		// ===== 33. Chi nhánh / phòng của tổ chức (GD1 B1d, không FK) =====
 		&model.OrgBranch{},
 		&model.OrgRoom{},
+		// Ví doanh thu của tổ chức: sổ cái chỉ ghi thêm (ORG-3.1, không FK).
+		&model.OrgWallet{},
+		&model.OrgWalletTransaction{},
 
 		// ===== 34. Study assist analytics: attention bins, intervention quizzes, transcript/chapter archive =====
 		&model.SessionAttentionBin{},

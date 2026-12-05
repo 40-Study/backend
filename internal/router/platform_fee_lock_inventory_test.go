@@ -56,6 +56,7 @@ var platformFeeExtraSetups = map[string]any{
 	"SetupOrgStudentRoutes":               SetupOrgStudentRoutes,
 	"SetupOrgTimesheetRoutes":             SetupOrgTimesheetRoutes,
 	"SetupOrgBranchRoutes":                SetupOrgBranchRoutes,
+	"SetupOrgWalletRoutes":                SetupOrgWalletRoutes,
 	"SetupOpenDesignRoutes":               SetupOpenDesignRoutes,
 	"SetupParentLinkRoutes":               SetupParentLinkRoutes,
 	"SetupParentTuitionRoutes":            SetupParentTuitionRoutes,

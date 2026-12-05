@@ -194,6 +194,9 @@ func (h *OrganizationHandler) DeleteOrganization(c *fiber.Ctx) error {
 	hardDelete := c.QueryBool("hard_delete", false)
 
 	if err := h.service.DeleteOrganization(c.Context(), id, hardDelete); err != nil {
+		if handled, sendErr := respondIfKnownError(c, err); handled {
+			return sendErr
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to delete organization",
 			"error":   err.Error(),

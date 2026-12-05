@@ -327,6 +327,7 @@ vẫn bị khoá toàn bộ như trước. Middleware `PlatformFeeLock` (theo t�
 | GET/POST | `/api/organizations/:organization_id/rooms` | OrgBranchHandler | Phòng học của tổ chức (§3d) |
 | GET/PUT/DELETE | `/api/organizations/:organization_id/rooms/:room_id` | OrgBranchHandler | Một phòng (§3d) |
 | GET | `/api/organizations/:organization_id/schedule` | OrgBranchHandler.Schedule | Lịch tổng + cờ trùng giảng viên/phòng (§3d) |
+| GET | `/api/organizations/:organization_id/wallet`, `/wallet/transactions` | OrgWalletHandler | Ví doanh thu tổ chức: số dư, sổ cái (§3e, `ORG_FINANCE_VIEW`) |
 
 #### 3a. Nhật ký hoạt động tổ chức (GD0 B0c, 04/12/2026)
 
@@ -563,6 +564,52 @@ PLATFORM_FEE_EXPIRED`, đọc vẫn được. Id chi nhánh/phòng của tổ ch
   viên của buổi, buổi chưa huỷ khác giao giờ có chung giảng viên đó, xét **mọi tổ chức và lớp cá nhân**: `session_ids` là buổi của
   chính tổ chức; `other_org_session_ids` chỉ là id buổi ở nơi khác (không lộ lớp, tổ chức, giờ). Danh sách xung đột không bị bộ
   lọc thu hẹp.
+
+#### 3e. Ví doanh thu của tổ chức (ORG-3.1, ORG-3.2, 05/12/2026)
+
+Doanh thu bán khoá học **của tổ chức** (`courses.organization_id` khác NULL) vào **ví tổ chức**, không vào thu nhập giảng viên.
+Khoá cá nhân (`organization_id` NULL) giữ nguyên: thu nhập giảng viên tính trực tiếp từ đơn như trước.
+
+**Bảng mới** (AutoMigrate, chạy lại không lỗi, không FK): `org_wallets (id, organization_id UNIQUE, currency, created_at)` (tạo khi có
+bút toán đầu tiên của tổ chức) và `org_wallet_transactions (id, wallet_id, organization_id, order_id, order_item_id, course_id,
+type, gross_amount, platform_fee, amount, currency, occurred_at, created_at)`. Sổ cái **chỉ ghi thêm**: không có đường sửa/xoá
+dòng; số dư KHÔNG lưu, luôn là `SUM(amount)`. Ràng buộc duy nhất `(order_item_id, type)`, nên webhook / đối soát lặp lại
+không ghi có hai lần. `type` ∈ `sale` | `refund`.
+
+- **Ghi có** (`type = sale`): trong cùng transaction hoàn tất đơn (`PaymentService`, sau khi chốt `orders.platform_fee_amount`),
+  mỗi `order_item` của khoá thuộc tổ chức có `final_price > 0` ghi một dòng: `gross_amount = final_price`,
+  `platform_fee` = phần phí đã chốt của đơn chia cho item (cùng phép chia, cùng cách dồn phần dư làm tròn với thu nhập giảng
+  viên), `amount = gross_amount - platform_fee`. Lỗi ghi sổ làm cả đơn rollback. Đơn lẫn khoá cá nhân và khoá tổ chức: mỗi bên
+  nhận phần của mình.
+- **Hoàn tiền** (`POST /api/orders/admin/:id/refund`): cùng transaction ghi dòng `refund` đối ứng cho từng dòng `sale` của đơn
+  (`gross_amount`, `platform_fee`, `amount` đều đảo dấu, đúng số đã ghi có). Hoàn lần hai vẫn `409 ErrOrderAlreadyRefunded`.
+- **Thu nhập giảng viên** (`GET /api/wallet/teacher/me`, `/transactions`, thu nhập từng khoá, tổng quan, rút tiền, trang admin
+  rút tiền) **không còn tính** item của tổ chức, kể cả khi người tạo khoá là giảng viên đó. Item thuộc tổ chức khi khoá còn
+  `organization_id` **hoặc** item đã có dòng `sale` trong sổ (điều kiện sau là gốc: xoá cứng tổ chức làm `organization_id` về
+  NULL, doanh thu đã ghi vào ví tổ chức không quay lại giảng viên).
+- **Xoá cứng tổ chức** (`DELETE /api/organizations/:id?hard_delete=true`) khi tổ chức đã có bút toán ví: `409 ERR_ORG_HAS_WALLET`
+  (xoá mềm vẫn được). Tổ chức chưa có bút toán xoá cứng như cũ.
+- **Ràng buộc DB**: `chk_org_wallet_tx_type` (`sale` | `refund`) và `chk_org_wallet_tx_amount_sign` (`sale` có `amount >= 0`,
+  `refund` có `amount <= 0`).
+- **Ghi bù lúc khởi động** (`repository.BackfillOrgWalletLedger`, idempotent theo `(order_item_id, type)`): đơn `completed` / `refunded`
+  của khoá tổ chức bán trước khi có ví được ghi `sale` (và `refund` cho đơn đã hoàn) bằng cùng phép chia phí, `occurred_at` =
+  `paid_at` / `refunded_at`. Trước khi ghi, log `[ORG-WALLET]` cảnh báo từng giảng viên có tổng yêu cầu rút (đã chuyển + đang giữ
+  chỗ) lớn hơn thu nhập còn lại; yêu cầu rút KHÔNG bị đụng. Log tổng kết: số đơn, số dòng sale/refund, số giảng viên bị ảnh hưởng.
+- **Báo cáo doanh thu admin** (`GET /api/admin/reports/revenue`): thêm `org_share_amount` = tổng phần sau phí của các item khoá
+  thuộc tổ chức trong đơn `completed` tạo trong kỳ; `teacher_share_amount = net_revenue - platform_fee_amount - org_share_amount`.
+  Khoá cá nhân và đơn không có khoá tổ chức: `org_share_amount = 0`, số cũ không đổi.
+
+| Method | Path | Quyền | Mô tả |
+|--------|------|-------|-------|
+| GET | `/api/organizations/:organization_id/wallet` | `ORG_FINANCE_VIEW` | `{data: {organization_id, balance, total_sales, total_refunded, entry_count, currency}}`; `balance = total_sales - total_refunded`; tổ chức chưa có bút toán: toàn số `0` |
+| GET | `/api/organizations/:organization_id/wallet/transactions?page=1&limit=20` | `ORG_FINANCE_VIEW` | `{data: {transactions, total_count, page, limit, total_pages}}`, mới nhất trước; `limit` kẹp 1..100 |
+
+- Cổng: `RequireOrgAnyPermission("organization_id", "ORG_FINANCE_VIEW")` (org role active trong đúng tổ chức trên URL **và**
+  `active_org_id` khớp; quản trị hệ thống theo vai đang chọn). Vai mặc định `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACCOUNTANT` đọc được;
+  `ORG_ACADEMIC`, `ORG_TEACHER`, `ORG_STUDENT`, người ngoài tổ chức: `403`. Chỉ đọc; không có rút tiền hay chia doanh thu.
+- Số tiền là decimal dạng chuỗi JSON (`"449100"`). Một bút toán: `{id, entry_type, order_id, order_item_id, order_number,
+  course_id, course_name, gross_amount, platform_fee, amount, currency, occurred_at}`; `refund` có ba số tiền âm.
+
 
 ---
 
@@ -1483,7 +1530,7 @@ test case"); đổi `is_hidden` (ẩn ↔ hiện) cũng chấm lại để `test
 |--------|------|---------|-------|
 | GET | `/api/wallet/me` | GetWallet | Lấy ví student |
 | GET | `/api/wallet/transactions` | GetTransactions | Lịch sử giao dịch |
-| GET | `/api/wallet/teacher/me` | GetTeacherWallet | Lấy ví teacher |
+| GET | `/api/wallet/teacher/me` | GetTeacherWallet | Lấy ví teacher (không tính khoá của tổ chức, xem §3e) |
 | GET | `/api/wallet/teacher/transactions` | GetTeacherTransactions | Giao dịch teacher |
 | PUT | `/api/wallet/teacher/bank-info` | UpdateBankInfo | Cập nhật bank info |
 

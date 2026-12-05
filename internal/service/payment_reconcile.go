@@ -353,6 +353,12 @@ func (s *PaymentService) completePaidOrder(ctx context.Context, order *model.Ord
 			return err
 		}
 
+		// Doanh thu khoá của tổ chức ghi vào ví tổ chức (cùng transaction với phí đã chốt ở trên); lỗi thì cả đơn rollback
+		// để tiền không rơi khỏi cả hai ví. Idempotent theo (order_item_id, type).
+		if _, err := repository.NewOrgWalletRepository(txDB).CreditOrderSales(ctx, orderID); err != nil {
+			return fmt.Errorf("credit org wallet: %w", err)
+		}
+
 		items, err := repository.NewOrderItemRepository(txDB).GetByOrderID(orderID)
 		if err != nil {
 			return err

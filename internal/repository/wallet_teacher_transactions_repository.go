@@ -58,7 +58,7 @@ const teacherTransactionItemsSQL = `WITH items AS (
 		orders.currency, orders.created_at, orders.paid_at, orders.refunded_at
 	FROM order_items
 	JOIN orders ON orders.id = order_items.order_id
-	JOIN courses ON courses.id = order_items.course_id
+	JOIN courses ON courses.id = order_items.course_id` + teacherPersonalItemSQL + `
 	JOIN users ON users.id = orders.user_id
 	LEFT JOIN ` + teacherItemFeeShareSQL + ` ON item_fee.id = order_items.id
 	WHERE courses.instructor_id = ? AND orders.status IN ?

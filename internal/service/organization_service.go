@@ -241,10 +241,17 @@ func (s *OrganizationService) DeleteOrganization(ctx context.Context, id uuid.UU
 	// (xoá cứng) trong cùng transaction, nên token còn mang active_org_id của tổ chức đã xoá không được quyền tổ chức
 	// nào nữa. Claim active_role chỉ dùng cho giao diện/giới hạn theo vai, không cấp quyền tổ chức.
 	if err := s.repo.DeleteOrganization(ctx, id, hardDelete); err != nil {
+		if errors.Is(err, repository.ErrOrgWalletHasLedger) {
+			return ErrOrgHardDeleteHasWallet
+		}
 		return err
 	}
 	return nil
 }
+
+// ErrOrgHardDeleteHasWallet: xoá cứng bị từ chối vì tổ chức đã có bút toán ví doanh thu (xoá mềm vẫn được).
+var ErrOrgHardDeleteHasWallet = apperr.ConflictCode("ERR_ORG_HAS_WALLET",
+	"Tổ chức đã có giao dịch trong ví doanh thu nên không xoá cứng được. Hãy xoá mềm tổ chức.")
 
 func (s *OrganizationService) GetOrganizationProfile(ctx context.Context, id uuid.UUID) (*dto.OrganizationProfileDTO, error) {
 	org, err := s.repo.GetOrganizationByID(ctx, id)

@@ -320,7 +320,8 @@ type LateRefundResponse struct {
 // Ngữ nghĩa: mọi số liệu tính trên các đơn TẠO trong kỳ (lọc theo orders.created_at). GrossRevenue =
 // mọi đơn tạo trong kỳ đã thu tiền (completed + refunded); RefundAmount = phần refunded;
 // NetRevenue = Gross − Refund (= phần completed, trước phí nền tảng); PlatformFeeAmount tính trên đơn
-// completed; TeacherShareAmount = Net − PlatformFeeAmount. Đơn hoàn tiền SAU kỳ tạo đơn làm báo cáo
+// completed; OrgShareAmount = phần sau phí của các item khoá thuộc tổ chức trong đơn completed (vào ví tổ chức);
+// TeacherShareAmount = Net − PlatformFeeAmount − OrgShareAmount. Đơn hoàn tiền SAU kỳ tạo đơn làm báo cáo
 // của kỳ tạo đơn được tính lại (refund tăng, net giảm); kỳ hoàn tiền không ghi nhận refund đó.
 type RevenueReportResponse struct {
 	GrossRevenue       decimal.Decimal  `json:"gross_revenue"`
@@ -328,6 +329,7 @@ type RevenueReportResponse struct {
 	NetRevenue         decimal.Decimal  `json:"net_revenue"`
 	PlatformFeeAmount  decimal.Decimal  `json:"platform_fee_amount"`
 	TeacherShareAmount decimal.Decimal  `json:"teacher_share_amount"`
+	OrgShareAmount     decimal.Decimal  `json:"org_share_amount"`
 	TransactionCount   int64            `json:"transaction_count"`
 	CompletedCount     int64            `json:"completed_count"`
 	RefundedCount      int64            `json:"refunded_count"`

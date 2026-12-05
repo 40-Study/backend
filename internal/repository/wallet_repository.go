@@ -87,14 +87,14 @@ type TeacherEarningsRow struct {
 // platform_fee_amount = 0 nên phần GV = final_price như trước. TỔNG thu nhập chỉ cộng đơn `completed`
 // (lọc ở câu ngoài GetTeacherEarnings*): đơn `refunded` rơi khỏi tổng (cách "trừ doanh thu giảng viên
 // khi hoàn tiền" của Phase 2).
-// teacherItemFeeShareSQL chia platform_fee_amount ĐÃ CHỐT của đơn cho từng order_item theo tỉ lệ
+// itemFeeShareHeadSQL (nền của teacherItemFeeShareSQL và orgItemFeeShareSQL) chia platform_fee_amount ĐÃ CHỐT của đơn cho từng order_item theo tỉ lệ
 // final_price (dòng cuối nhận phần lẻ làm tròn, nên tổng các phần = đúng phí của đơn). Tính cho đơn
 // completed và refunded: phân vùng theo từng đơn nên phần của đơn completed không đổi khi thêm đơn
 // refunded; lịch sử ví cần phí của đơn đã hoàn để hiện bút toán hoàn đúng số đã ghi có trước đó.
 // Tham số `?` là danh sách giảng viên: chỉ chia phí cho các đơn có ít nhất một khoá của họ (Postgres
 // không đẩy được bộ lọc item vào subquery có window, nếu thiếu sẽ quét mọi đơn đã thanh toán). Phân
 // vùng vẫn theo cả đơn (mọi item của đơn đó, kể cả khoá giảng viên khác) nên số liệu không đổi.
-const teacherItemFeeShareSQL = `(
+const itemFeeShareHeadSQL = `(
 		SELECT r.id,
 			CASE WHEN r.items_total <= 0 THEN 0
 				WHEN r.rn = 1 THEN r.fee - (SUM(r.rounded) OVER (PARTITION BY r.order_id) - r.rounded)
@@ -107,14 +107,32 @@ const teacherItemFeeShareSQL = `(
 					THEN ROUND(o.platform_fee_amount * oi.final_price / SUM(oi.final_price) OVER (PARTITION BY oi.order_id), 2)
 					ELSE 0 END AS rounded
 			FROM order_items oi JOIN orders o ON o.id = oi.order_id
-			WHERE o.status IN ('completed', 'refunded')
-				AND oi.order_id IN (SELECT oi2.order_id FROM order_items oi2
-					JOIN courses c2 ON c2.id = oi2.course_id WHERE c2.instructor_id IN ?)
+			WHERE o.status IN ('completed', 'refunded')`
+
+const itemFeeShareTailSQL = `
 		) AS r
 	) AS item_fee`
 
+const teacherItemFeeShareSQL = itemFeeShareHeadSQL + `
+				AND oi.order_id IN (SELECT oi2.order_id FROM order_items oi2
+					JOIN courses c2 ON c2.id = oi2.course_id WHERE c2.instructor_id IN ?)` + itemFeeShareTailSQL
+
+// orgItemFeeShareSQL: cùng phép chia phí cho các item của MỘT đơn (tham số `?` là id đơn), dùng để ghi sổ ví tổ chức
+// (OrgWalletRepository) với đúng phần phí mà giảng viên cá nhân sẽ bị trừ.
+const orgItemFeeShareSQL = itemFeeShareHeadSQL + `
+				AND oi.order_id = ?` + itemFeeShareTailSQL
+
+// Khoá học của tổ chức KHÔNG tính vào thu nhập giảng viên: doanh thu của chúng ghi vào ví tổ chức
+// (org_wallet_transactions). Mọi truy vấn doanh thu giảng viên đi qua teacherEarningsJoins hoặc teacherTransactionItemsSQL
+// và nối thêm teacherPersonalItemSQL, nên loại chúng ở đúng một chỗ.
+//
+// Hai điều kiện, cả hai phải đúng: khoá không còn thuộc tổ chức (courses.organization_id IS NULL) VÀ item chưa có dòng sale
+// trong sổ ví tổ chức. Điều kiện sau là gốc: xoá cứng tổ chức làm courses.organization_id về NULL (FK SET NULL), nếu chỉ dựa
+// vào cột đó thì doanh thu đã ghi vào sổ tổ chức lại quay về giảng viên (trả hai lần).
+const teacherPersonalItemSQL = ` AND courses.organization_id IS NULL
+	AND NOT EXISTS (SELECT 1 FROM org_wallet_transactions owt WHERE owt.order_item_id = order_items.id AND owt.type = 'sale')`
 const teacherEarningsJoins = `JOIN orders ON orders.id = order_items.order_id
-	JOIN courses ON courses.id = order_items.course_id
+	JOIN courses ON courses.id = order_items.course_id` + teacherPersonalItemSQL + `
 	JOIN ` + teacherItemFeeShareSQL + ` ON item_fee.id = order_items.id`
 
 const teacherShareExpr = `order_items.final_price - item_fee.fee_share`
