@@ -5,6 +5,7 @@ package handler
 // validateCreateClass thì test ĐỎ.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -13,8 +14,34 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"study.com/v1/internal/repository"
 	"study.com/v1/internal/service"
 )
+
+type b1cMissingCourseRepo struct {
+	repository.CourseRepositoryInterface
+}
+
+func (b1cMissingCourseRepo) Exists(context.Context, uuid.UUID) (bool, error) { return false, nil }
+
+// Khoá không tồn tại: 400 như trước, thêm mã COURSE_NOT_FOUND (lỗi lấy từ service thật).
+func TestB1c_CreateClass_KhoaKhongTonTai(t *testing.T) {
+	svc := service.NewClassService(nil, b1cMissingCourseRepo{}, nil, nil, nil)
+	app := fiber.New()
+	app.Use(func(c *fiber.Ctx) error { c.Locals("user_id", uuid.New()); return c.Next() })
+	app.Post("/courses/:course_id/classes", NewClassHandler(svc, nil).CreateClassForCourse)
+	req := httptest.NewRequest("POST", "/courses/"+uuid.NewString()+"/classes", strings.NewReader(`{"name":"Lớp 10A"}`))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	_ = json.NewDecoder(res.Body).Decode(&body)
+	if res.StatusCode != fiber.StatusBadRequest || body["code"] != "COURSE_NOT_FOUND" || body["error"] != "course not found" {
+		t.Fatalf("status=%d body=%v, muốn 400 COURSE_NOT_FOUND", res.StatusCode, body)
+	}
+}
 
 func postCreateClass(t *testing.T, svc *s4ClassSvc, path, body string) (int, map[string]any) {
 	t.Helper()
