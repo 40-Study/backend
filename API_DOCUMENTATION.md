@@ -1294,6 +1294,11 @@ phiên và cũng không phải GV của lớp/instructor của khoá chứa lớ
 | POST | `/api/whiteboard/:sessionId/snapshot` | SaveSnapshot | Lưu snapshot |
 | POST | `/api/whiteboard/:sessionId/event` | BroadcastEvent | Broadcast event |
 
+**Ảnh trong snapshot (`files`):** `POST .../snapshot` nhận thêm `files`: map `fileId -> {id, mimeType, created, dataURL}`;
+`GET` trả lại `files` (snapshot cũ chưa có ảnh trả `{}`). `dataURL` là URL ảnh đã upload qua `POST /api/upload`, không nhúng base64.
+Server từ chối **400** (`code` ổn định, `message` tiếng Việt) khi: quá 200 ảnh (`WHITEBOARD_TOO_MANY_FILES`), hoặc có ảnh
+`mimeType` không phải `image/*` / `dataURL` không nằm dưới `MINIO_PUBLIC_ENDPOINT` (`WHITEBOARD_INVALID_FILE`). Server không bao giờ tải các URL này.
+
 **Bảo mật (issue #58, vá 2026-09-15):** cả 3 endpoint giờ đòi hỏi người gọi là **thành viên của
 phiên** (host/GV lớp/instructor khoá/học sinh đã enroll) — trả **403** nếu không. Trước đây bất
 kỳ user đăng nhập nào cũng đọc/ghi/phát được bảng trắng của bất kỳ phiên nào. Không đổi

@@ -30,6 +30,8 @@ type WhiteboardService struct {
 	livestreamSvc LivestreamServiceInterface
 	// isAdmin: xem SetAdminCheck.
 	isAdmin func(ctx context.Context, userID uuid.UUID) bool
+	// filesURLPrefix: xem SetFilesURLPrefix.
+	filesURLPrefix string
 }
 
 func NewWhiteboardService(
@@ -114,6 +116,10 @@ func (s *WhiteboardService) SaveSnapshot(ctx context.Context, userID uuid.UUID, 
 		if !allowed {
 			return ErrWhiteboardLocked
 		}
+	}
+
+	if err := s.validateSnapshotFiles(req.Files); err != nil {
+		return err
 	}
 
 	// Serialize elements + appState to JSON string for storage

@@ -62,3 +62,12 @@ func InternalizeURL(cfg *config.Config, rawURL string) string {
 func PublicObjectURL(cfg *config.Config, bucket, objectKey string) string {
 	return PublicizeURL(cfg, InternalObjectURL(cfg, bucket, objectKey))
 }
+
+// PublicURLPrefix: tiền tố của mọi URL file công khai do upload trả về (MINIO_PUBLIC_ENDPOINT, hoặc endpoint nội bộ khi
+// chưa cấu hình public endpoint), không có dấu "/" cuối. Dùng để kiểm một URL client gửi lên có phải file của hệ thống.
+func PublicURLPrefix(cfg *config.Config) string {
+	if public := publicBaseURL(cfg); public != "" {
+		return public
+	}
+	return internalBaseURL(cfg)
+}
