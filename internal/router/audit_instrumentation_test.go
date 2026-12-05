@@ -127,6 +127,9 @@ var auditRoutes = []auditRoute{
 	{"PUT", "/api/tags/:id", model.AuditActionTagUpdate, "tag", "id"},
 	{"DELETE", "/api/tags/:id", model.AuditActionTagDelete, "tag", "id"},
 	{"DELETE", "/api/courses/:id", model.AuditActionCourseDelete, "course", "id"},
+	// GD2 B2b: duyệt / từ chối đơn xin nghỉ của giảng viên. Tổ chức của dòng do handler gắn từ lớp của đơn (route test phủ).
+	{"POST", "/api/leave-requests/:requestId/approve", model.AuditActionLeaveApprove, "teacher_leave_request", "requestId"},
+	{"POST", "/api/leave-requests/:requestId/reject", model.AuditActionLeaveReject, "teacher_leave_request", "requestId"},
 }
 
 // auditRoutesNotInTable: action do HANDLER đặt (SetAuditAction), cùng route với một dòng bảng.
@@ -188,6 +191,7 @@ func newAuditEnv(t *testing.T) *auditEnv {
 	SetupReportModerationRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupPlatformFeeRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupOrgOwnershipRoutes(app.Group("/api"), cfg, nil, rdb, rec)
+	SetupTeacherLeaveReviewRoutes(app.Group("/api"), cfg, nil, rdb, rec)
 
 	stub := func(c *fiber.Ctx) error {
 		status, err := strconv.Atoi(c.Get(stubStatusHeader))
