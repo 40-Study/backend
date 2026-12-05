@@ -153,7 +153,12 @@ func TestL7_ClassFollowups_Postgres(t *testing.T) {
 		mustCreate(t, e.db, &model.StudentClass{StudentID: child.ID, ClassID: class.ID, Status: "active"})
 		in := e.gradeDTO()
 		in.StudentID = child.ID.String()
-		if _, err := e.svc.CreateGrade(ctx, class.ID, e.ownerA.ID, in); err != nil {
+		created, err := e.svc.CreateGrade(ctx, class.ID, e.ownerA.ID, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		final := true // phụ huynh chỉ thấy điểm đã chốt
+		if _, err := e.svc.UpdateGrade(ctx, created.ID, e.ownerA.ID, dto.UpdateGradeDTO{IsFinal: &final}); err != nil {
 			t.Fatal(err)
 		}
 		dash := NewParentDashboardService(repository.NewParentStudentRepository(e.db), repository.NewUserRepository(e.db),

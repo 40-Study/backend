@@ -182,7 +182,7 @@ func TestSeedDemoClasses_Postgres_IdempotentVaHienDungNguoi(t *testing.T) {
 	}
 
 	// Phụ huynh + /me/grades: điểm có tên lớp và nhận xét.
-	grades, err := repository.NewGradeRepository(db).GetGradesByStudentID(ctx, student1.ID)
+	grades, err := repository.NewGradeRepository(db).GetFinalGradesByStudentID(ctx, student1.ID)
 	if err != nil || len(grades) == 0 {
 		t.Fatalf("student1 không có điểm (err %v)", err)
 	}

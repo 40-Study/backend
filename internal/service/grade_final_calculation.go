@@ -243,8 +243,10 @@ func (s *GradeService) CalculateFinalGrades(ctx context.Context, classID, actorU
 }
 
 // FinalizeFinalGrades tính lại rồi chốt trong cùng transaction khoá lớp. Lớp chưa học viên nào có điểm tính được thì
-// từ chối (409 NO_GRADES_TO_FINALIZE). Không có đường mở khoá.
+// từ chối (409 NO_GRADES_TO_FINALIZE). Không có đường mở khoá. Đóng sổ cũng chốt (is_final) mọi điểm còn nháp của học viên
+// đang học lớp, rồi báo học viên/phụ huynh đúng một lần cho mỗi điểm vừa chốt.
 func (s *GradeService) FinalizeFinalGrades(ctx context.Context, classID, userID uuid.UUID) error {
+	var published []model.Grade
 	err := s.inGradeWriteTx(ctx, classID, userID, func(r repository.GradeRepositoryInterface) error {
 		_, graded, err := s.recalculateFinalGrades(ctx, r, classID)
 		if err != nil {
@@ -253,11 +255,16 @@ func (s *GradeService) FinalizeFinalGrades(ctx context.Context, classID, userID 
 		if graded == 0 {
 			return ErrNoGradesToFinalize
 		}
-		return r.FinalizeFinalGrades(ctx, classID, userID)
+		if err := r.FinalizeFinalGrades(ctx, classID, userID); err != nil {
+			return err
+		}
+		published, err = r.FinalizeClassGrades(ctx, classID)
+		return err
 	})
 	if err != nil {
 		return err
 	}
 	s.invalidateGradeCache(ctx, classID)
+	s.notifyGradesPublished(ctx, published)
 	return nil
 }

@@ -190,7 +190,7 @@ func (r *SubmissionRepository) ListMySubmissionSummaries(ctx context.Context, us
 		FROM submissions s
 		LEFT JOIN LATERAL (
 			SELECT score, max_score FROM grades
-			WHERE student_id = s.user_id AND assignment_id = s.assignment_id AND deleted_at IS NULL
+			WHERE student_id = s.user_id AND assignment_id = s.assignment_id AND is_final = TRUE AND deleted_at IS NULL
 			ORDER BY graded_at DESC, created_at DESC LIMIT 1
 		) g ON TRUE
 		WHERE s.user_id = ? AND s.assignment_id IN ? AND s.deleted_at IS NULL AND s.verdict IS DISTINCT FROM 'system_error'
