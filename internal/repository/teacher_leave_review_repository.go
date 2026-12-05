@@ -233,8 +233,14 @@ func (r *TeacherLeaveRequestRepository) PersonalSubstituteCandidates(ctx context
 // SetSessionSubstitute ghi người dạy thay của buổi (nil = xoá). Quyền truy cập lớp/điểm danh/phòng live của người dạy thay
 // đều suy ra từ cột này (substitute_access_window.go), nên không cần ghi thêm chỗ nào khác.
 func (r *TeacherLeaveRequestRepository) SetSessionSubstitute(ctx context.Context, sessionID uuid.UUID, teacherID *uuid.UUID, at time.Time) error {
-	return r.db.WithContext(ctx).Model(&model.ClassSession{}).Where("id = ?", sessionID).
-		Updates(map[string]interface{}{"substitute_teacher_id": teacherID, "updated_at": at}).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.ClassSession{}).Where("id = ?", sessionID).
+			Updates(map[string]interface{}{"substitute_teacher_id": teacherID, "updated_at": at}).Error; err != nil {
+			return err
+		}
+		// Buổi chưa dạy xong mà đã có người dạy được ghi thì bỏ ghi, để người dạy thay mới (hoặc người chính khi xoá dạy thay) được tính.
+		return clearUnendedSessionTaughtBy(tx, sessionID)
+	})
 }
 
 // ReviewPending đổi đơn ĐANG pending sang approved/rejected (điều kiện trên status nằm trong câu UPDATE, nên hai người duyệt

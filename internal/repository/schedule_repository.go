@@ -285,10 +285,16 @@ func (r *ScheduleRepository) UpdateSession(ctx context.Context, session *model.C
 	if err := r.conn(ctx).Model(session).Select(cols).Omit(clause.Associations).Updates(session).Error; err != nil {
 		return err
 	}
-	// Buổi bắt đầu / hoàn tất bằng tay: ghi người dạy thật để bảng công không đổi khi đổi giảng viên chính về sau.
+	// Chốt completed bằng tay: ghi người dạy thật khi buổi đã qua giờ kết thúc; đưa về scheduled thì xoá để ghi lại sau.
 	for _, c := range columns {
-		if c == "status" && (session.Status == model.SessionInProgress || session.Status == model.SessionCompleted) {
-			return StampSessionTaughtBy(r.conn(ctx), session.ID)
+		if c != "status" {
+			continue
+		}
+		switch session.Status {
+		case model.SessionCompleted:
+			return StampEndedSessionTaughtBy(r.conn(ctx), session.ID)
+		case model.SessionScheduled:
+			return ClearSessionTaughtBy(r.conn(ctx), session.ID)
 		}
 	}
 	return nil

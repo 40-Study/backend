@@ -21,9 +21,24 @@ func stampSessionsTaughtBy(tx *gorm.DB, where string, args ...any) error {
 WHERE cs.taught_by IS NULL AND cs.deleted_at IS NULL AND cs.status <> 'cancelled' AND (`+where+`)`, args...).Error
 }
 
-// StampSessionTaughtBy ghi người dạy cho một buổi (chốt hoàn tất / bắt đầu bằng tay).
-func StampSessionTaughtBy(tx *gorm.DB, sessionID uuid.UUID) error {
-	return stampSessionsTaughtBy(tx, "cs.id = ?", sessionID)
+const sessionEndedSQL = `((cs.date + cs.end_time) AT TIME ZONE 'Asia/Ho_Chi_Minh') <= now()`
+
+// StampEndedSessionTaughtBy ghi người dạy cho một buổi chốt completed bằng tay, chỉ khi buổi đã qua giờ kết thúc (giờ Việt Nam):
+// chốt sớm hoặc đặt trạng thái cho buổi tương lai thì chưa ai dạy, nên chưa ghi (người dạy thay duyệt sau đó vẫn được tính).
+func StampEndedSessionTaughtBy(tx *gorm.DB, sessionID uuid.UUID) error {
+	return stampSessionsTaughtBy(tx, "cs.id = ? AND "+sessionEndedSQL, sessionID)
+}
+
+// ClearSessionTaughtBy xoá người dạy đã ghi của buổi (buổi bị đưa về scheduled / mở lại).
+func ClearSessionTaughtBy(tx *gorm.DB, sessionID uuid.UUID) error {
+	return tx.Exec(`UPDATE class_sessions SET taught_by = NULL WHERE id = ? AND taught_by IS NOT NULL`, sessionID).Error
+}
+
+// clearUnendedSessionTaughtBy xoá người dạy đã ghi của buổi CHƯA qua giờ kết thúc, gọi khi đổi người dạy thay: người dạy thay mới
+// phải được tính công, không bị người đã ghi trước đó chặn.
+func clearUnendedSessionTaughtBy(tx *gorm.DB, sessionID uuid.UUID) error {
+	return tx.Exec(`UPDATE class_sessions cs SET taught_by = NULL WHERE cs.id = ? AND cs.taught_by IS NOT NULL
+  AND NOT `+sessionEndedSQL, sessionID).Error
 }
 
 // StampSessionTaughtByLive ghi người dạy cho buổi còn mở gắn với phiên live liveID, gọi ngay trước khi chốt buổi completed.
@@ -35,5 +50,5 @@ func StampSessionTaughtByLive(tx *gorm.DB, liveID uuid.UUID) error {
 // trước khi đổi giảng viên chính để buổi đã dạy không chuyển sang người chính mới.
 func stampPastSessionsTaughtBy(tx *gorm.DB, classID uuid.UUID) error {
 	return stampSessionsTaughtBy(tx, `cs.class_id = ? AND (cs.status = 'completed'
-  OR ((cs.date + cs.end_time) AT TIME ZONE 'Asia/Ho_Chi_Minh') <= now())`, classID)
+  OR `+sessionEndedSQL+`)`, classID)
 }

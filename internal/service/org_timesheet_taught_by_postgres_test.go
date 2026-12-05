@@ -12,6 +12,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/model"
@@ -52,6 +53,7 @@ func TestOrgTimesheet_DoiGiangVienChinhGiuaThangKhongDoiCong(t *testing.T) {
 	e.session(c, "2026-11-03", "08:00", "09:30", done, nil)
 	e.session(c, "2026-11-10", "08:00", "09:30", done, nil)
 	e.session(c, "2026-11-17", "08:00", "09:30", done, nil)
+	e.session(c, "2026-11-19", "08:00", "09:30", model.SessionScheduled, nil) // quá giờ nhưng status còn scheduled: nhánh theo giờ
 
 	if err := e.classRepo.SwapPrimaryTeacher(ctx, c.ID, t2.ID); err != nil {
 		t.Fatalf("đổi giảng viên chính: %v", err)
@@ -62,16 +64,16 @@ func TestOrgTimesheet_DoiGiangVienChinhGiuaThangKhongDoiCong(t *testing.T) {
 	m, err := svc.Generate(ctx, e.actor(e.a["owner"]), e.orgA.ID, orgTsMonth)
 	orgNoErr(t, "Generate", err)
 	by := tsByTeacher(m)
-	if got := by[t1.ID]; got.SessionsCount != 3 || got.TaughtMinutes != 270 || got.SubstituteSessions != 0 {
-		t.Errorf("người chính cũ phải giữ 3 buổi đã dạy, không bị tính là dạy thay: %+v", got)
+	if got := by[t1.ID]; got.SessionsCount != 4 || got.TaughtMinutes != 360 || got.SubstituteSessions != 0 {
+		t.Errorf("người chính cũ phải giữ 4 buổi đã dạy (kể cả buổi quá giờ còn scheduled), không bị tính là dạy thay: %+v", got)
 	}
 	if got := by[t2.ID]; got.SessionsCount != 1 || got.TaughtMinutes != 90 {
 		t.Errorf("người chính mới chỉ có buổi sau khi đổi: %+v", got)
 	}
 	items, err := svc.Sessions(ctx, e.actor(e.a["owner"]), e.orgA.ID, t1.ID, orgTsMonth)
 	orgNoErr(t, "Sessions người chính cũ", err)
-	if len(items) != 3 {
-		t.Errorf("danh sách đối chiếu của người chính cũ: %d buổi, muốn 3", len(items))
+	if len(items) != 4 {
+		t.Errorf("danh sách đối chiếu của người chính cũ: %d buổi, muốn 4", len(items))
 	}
 }
 
@@ -105,7 +107,7 @@ func TestOrgTimesheet_GhiNguoiDayKhiChotBuoi(t *testing.T) {
 	}
 	wantTaughtBy(t, "buổi có host", e.taughtBy(hostOnly), &host)
 	wantTaughtBy(t, "buổi có người dạy thay và host", e.taughtBy(subAndHost), &sub)
-	if err := repository.StampSessionTaughtBy(e.db, cancelledSession.ID); err != nil {
+	if err := repository.StampEndedSessionTaughtBy(e.db, cancelledSession.ID); err != nil {
 		t.Fatal(err)
 	}
 	wantTaughtBy(t, "buổi đã huỷ", e.taughtBy(cancelledSession), nil)
@@ -131,7 +133,7 @@ func TestOrgTimesheet_GhiNguoiDayKhiChotBuoi(t *testing.T) {
 	if err := e.classRepo.SwapPrimaryTeacher(ctx, c.ID, sub.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.StampSessionTaughtBy(e.db, manual.ID); err != nil {
+	if err := repository.StampEndedSessionTaughtBy(e.db, manual.ID); err != nil {
 		t.Fatal(err)
 	}
 	wantTaughtBy(t, "ghi lại sau khi đổi người chính", e.taughtBy(manual), &primary)
@@ -199,4 +201,93 @@ func TestOrgTimesheet_KhoaThangGiuDongDaDuyet(t *testing.T) {
 	if t2.Status != model.OrgTimesheetApproved {
 		t.Errorf("khoá tháng duyệt nốt dòng chưa duyệt: %+v", t2)
 	}
+}
+
+// Gỡ giảng viên chính duy nhất rồi gán người khác làm chính: buổi đã dạy chưa ghi (kể cả quá giờ mà status còn scheduled) vẫn
+// tính cho người bị gỡ. Bỏ bước ghi trong RemoveTeacher thì ca này ĐỎ (người cũ về 0, người mới nhận hết).
+func TestOrgTimesheet_GoGiangVienChinhDuyNhatKhongMatCong(t *testing.T) {
+	e := newOrgTimesheetEnv(t)
+	ctx := context.Background()
+	a, b := e.member(e.orgA), e.member(e.orgA)
+	c := e.classWith(&e.orgA, a)
+	e.session(c, "2026-11-03", "08:00", "09:30", model.SessionScheduled, nil)
+	e.session(c, "2026-11-10", "08:00", "09:30", model.SessionScheduled, nil)
+	if err := e.classRepo.RemoveTeacher(ctx, c.ID, a.ID); err != nil {
+		t.Fatalf("gỡ giảng viên chính: %v", err)
+	}
+	mustCreate(t, e.db, &model.TeacherClass{TeacherID: b.ID, ClassID: c.ID, Role: "primary"})
+	e.session(c, "2026-11-24", "08:00", "09:30", model.SessionScheduled, nil)
+
+	m, err := e.timesheetSvc(orgTsNow).Generate(ctx, e.actor(e.a["owner"]), e.orgA.ID, orgTsMonth)
+	orgNoErr(t, "Generate", err)
+	by := tsByTeacher(m)
+	if by[a.ID].SessionsCount != 2 || by[b.ID].SessionsCount != 1 {
+		t.Errorf("người bị gỡ giữ 2 buổi đã dạy, người chính mới chỉ có buổi sau: %+v", m.Items)
+	}
+	// Gỡ trợ giảng không ghi gì.
+	c2 := e.classWith(&e.orgA, a)
+	e.addAssistant(c2, b)
+	s2 := e.session(c2, "2026-11-03", "08:00", "09:00", model.SessionScheduled, nil)
+	if err := e.classRepo.RemoveTeacher(ctx, c2.ID, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	wantTaughtBy(t, "gỡ trợ giảng không ghi người dạy", e.taughtBy(s2), nil)
+}
+
+// Chốt tay chỉ ghi khi buổi đã qua giờ kết thúc, đưa về scheduled thì xoá, và người dạy thay duyệt sau khi PUT in_progress vẫn
+// nhận công (không bị người chính được ghi từ trước chặn).
+func TestOrgTimesheet_ChotTayVaDayThayDuyetSau(t *testing.T) {
+	e := newOrgTimesheetEnv(t)
+	ctx := context.Background()
+	primary, sub := e.member(e.orgA), e.member(e.orgA)
+	c := e.classWith(&e.orgA, primary)
+	scheduleRepo := repository.NewScheduleRepository(e.db)
+	leaveRepo := repository.NewTeacherLeaveRequestRepository(e.db)
+	setStatus := func(s *model.ClassSession, st model.ClassSessionStatus) {
+		t.Helper()
+		s.Status = st
+		if err := scheduleRepo.UpdateSession(ctx, s, "status"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	future := e.session(c, "2099-01-05", "08:00", "09:00", model.SessionScheduled, nil)
+	setStatus(&future, model.SessionInProgress)
+	wantTaughtBy(t, "PUT in_progress buổi tương lai", e.taughtBy(future), nil)
+	setStatus(&future, model.SessionCompleted)
+	wantTaughtBy(t, "chốt completed buổi chưa qua giờ", e.taughtBy(future), nil)
+	// Có người đã được ghi rồi mới đưa về scheduled: phải xoá.
+	if err := e.db.Model(&model.ClassSession{}).Where("id = ?", future.ID).Update("taught_by", primary.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	setStatus(&future, model.SessionScheduled)
+	wantTaughtBy(t, "đưa về scheduled", e.taughtBy(future), nil)
+
+	// Người dạy thay duyệt sau PUT in_progress: được tính khi buổi qua giờ và chốt.
+	sess := e.session(c, "2026-11-12", "08:00", "09:00", model.SessionScheduled, nil)
+	// Ghi sẵn người chính rồi duyệt dạy thay khi buổi chưa qua giờ: SetSessionSubstitute phải xoá ghi cũ.
+	if err := e.db.Model(&model.ClassSession{}).Where("id = ?", future.ID).Update("taught_by", primary.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := leaveRepo.SetSessionSubstitute(ctx, future.ID, &sub.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	wantTaughtBy(t, "duyệt dạy thay khi buổi chưa qua giờ xoá ghi cũ", e.taughtBy(future), nil)
+	// Buổi đã qua giờ thì giữ người đã được ghi.
+	if err := e.db.Model(&model.ClassSession{}).Where("id = ?", sess.ID).Update("taught_by", primary.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := leaveRepo.SetSessionSubstitute(ctx, sess.ID, &sub.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	wantTaughtBy(t, "buổi đã qua giờ giữ người đã dạy", e.taughtBy(sess), &primary)
+
+	// Đường đi đầy đủ: PUT in_progress, rồi duyệt dạy thay, rồi buổi qua giờ và chốt -> người dạy thay nhận công.
+	later := e.session(c, "2026-11-14", "08:00", "09:00", model.SessionScheduled, nil)
+	setStatus(&later, model.SessionInProgress)
+	if err := leaveRepo.SetSessionSubstitute(ctx, later.ID, &sub.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	setStatus(&later, model.SessionCompleted)
+	wantTaughtBy(t, "người dạy thay duyệt sau PUT in_progress", e.taughtBy(later), &sub)
 }

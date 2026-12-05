@@ -2252,11 +2252,12 @@ Số liệu được **sinh** từ dữ liệu có sẵn, không nhập tay, ch�
   `substitute_teacher_id` -> giảng viên chính HIỆN TẠI của lớp (cho buổi cũ chưa ghi). Buổi dạy thay tính cho người dạy thay,
   **không** tính cho giảng viên gốc; `substitute_sessions` đếm các buổi mà người dạy là người dạy thay của buổi và khác giảng viên
   chính (đã nằm trong `sessions_count`).
-- `class_sessions.taught_by` (cột mới, nullable, không FK, không index; không có trong JSON trả về): ghi MỘT lần cho buổi chưa
-  huỷ khi buổi được chốt `completed` (phiên live kết thúc theo giờ hoặc giảng viên kết thúc tay, hoặc `PUT /api/sessions/:id` đặt
-  `completed`/`in_progress`) và khi đổi giảng viên chính của lớp (ghi cho mọi buổi đã dạy chưa ghi, nên công của buổi đã dạy ở lại
-  người chính cũ). Giá trị: người dạy thay của buổi, không có thì host phòng live gắn buổi, không có thì giảng viên chính lúc ghi.
-  Đã ghi thì không bao giờ đổi.
+- `class_sessions.taught_by` (cột mới, nullable, không FK, không index; không có trong JSON trả về): ghi cho buổi chưa huỷ khi buổi
+  được chốt `completed` bởi phiên live (kết thúc theo giờ hoặc giảng viên kết thúc tay), khi `PUT /api/sessions/:id` đặt
+  `completed` cho buổi ĐÃ qua giờ kết thúc, và khi đổi hoặc gỡ giảng viên chính của lớp (ghi cho mọi buổi đã dạy chưa ghi, nên công
+  của buổi đã dạy ở lại người chính cũ). Giá trị: người dạy thay của buổi, không có thì host phòng live gắn buổi, không có thì
+  giảng viên chính lúc ghi. Đã ghi thì không đổi, trừ hai trường hợp xoá: đưa buổi về `scheduled`, và đổi người dạy thay khi buổi
+  chưa qua giờ kết thúc (để người dạy thay mới được tính).
 - `taught_minutes`: tổng phút theo giờ buổi học. `attendance_sessions`: số buổi đã có điểm danh (`session_attendances`).
 - `live_sessions` / `live_minutes`: livestream (`livestream_sessions`) đã kết thúc do người đó host, tháng theo `started_at`.
 
