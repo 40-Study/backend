@@ -41,8 +41,8 @@ type PlatformFeeTierResponse struct {
 	YearlyPrice    decimal.Decimal           `json:"yearly_price"`
 	IsActive       bool                      `json:"is_active"`
 	Options        []PlatformFeePeriodOption `json:"options"`
-	// SubscriptionCount: số đối tác đang được gán mức này (chỉ có ở danh sách admin).
-	SubscriptionCount int64     `json:"subscription_count"`
+	// SubscriptionCount: số đối tác đang được gán mức này. Chỉ danh sách admin điền (con trỏ + omitempty: phản hồi cho đối tác không có trường này).
+	SubscriptionCount *int64    `json:"subscription_count,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }

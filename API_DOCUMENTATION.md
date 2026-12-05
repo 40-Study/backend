@@ -1408,6 +1408,7 @@ test case"); đổi `is_hidden` (ẩn ↔ hiện) cũng chấm lại để `test
 | GET | `/api/analytics/livestream/:sessionId` | GetLivestreamAnalytics | Analytics livestream |
 | GET | `/api/analytics/assignment/:assignmentId` | GetAssignmentAnalytics | Analytics assignment |
 | GET | `/api/analytics/participants/:sessionId` | GetParticipantAnalytics | Analytics participants |
+| GET | `/api/teacher/analytics/overview?months=6` | TeacherAnalyticsOverviewHandler.Overview | Tổng quan của CHÍNH giảng viên đăng nhập (vai TEACHER đang hoạt động, vai khác `403 NOT_TEACHER`). `months` 1..12 (mặc định 6, tháng hiện tại là tháng cuối, cắt tháng theo giờ Việt Nam). Trả `{ months, from, to, summary, enrollment_trend[], attendance_by_class[], assignment_submissions[], quiz_scores, revenue_by_month[], top_lessons[] }`. Mọi mục theo cùng khoảng `months` (bài tập tạo trong khoảng, lượt quiz chính thức nộp trong khoảng, bài học truy cập trong khoảng). Phạm vi: lớp được gán (`teacher_classes`) hoặc lớp của khoá mình là chủ; khoá/quiz của mình. Tỉ lệ 0..1, `null` khi chưa có mẫu. `enrollment_trend` và `revenue_by_month` đủ mọi tháng (tháng trống = 0); doanh thu là đơn `completed` sau phí nền tảng đã chốt, khớp ví giảng viên |
 
 ---
 
@@ -2375,6 +2376,7 @@ Envelope `{ "data": ... }`.
 | Method | Path | Mô tả |
 |---|---|---|
 | GET | `/api/platform-fee/me` | `{ owner_type, owner_id, owner_name, enforced, subscription }`. `subscription` (null khi chưa gán): `id, owner_type, owner_id, owner_name, tier, period, status (ACTIVE/LOCKED), locked, paid_until, days_left, locked_at, pending_invoices, created_at, updated_at`. `tier`: `id, target, name, scale, description, monthly_price, quarterly_price, yearly_price, is_active, options[] { period, months, amount, monthly_equivalent, saving }` |
+| GET | `/api/platform-fee/tiers` | Các mức phí ĐANG MỞ cho loại đối tác của người gọi (giảng viên thấy mức của giảng viên), mỗi mức kèm `options[]` giá từng kỳ; để xem trước khi được gán. Không có trường `subscription_count` (số liệu của admin). Cùng quyền xem với `/platform-fee/me` |
 | GET | `/api/platform-fee/invoices?status=&page=&page_size=` | `{ items[], total, page, page_size }` (mới nhất trước). `review_pending: true` trên hoá đơn còn khoản chuyển chờ admin đối soát |
 | POST | `/api/platform-fee/invoices` `{ "period": "MONTHLY"\|"QUARTERLY"\|"YEARLY" }` | Tạo hoá đơn theo giá hiện tại của mức (đã có hoá đơn chờ cùng kỳ thì trả lại hoá đơn đó). `201`. Chưa gán mức: `404 PLATFORM_FEE_NOT_ENFORCED` |
 | GET | `/api/platform-fee/invoices/:id` | Hoá đơn (của chủ khác: 404) |
