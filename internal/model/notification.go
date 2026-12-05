@@ -100,6 +100,7 @@ var NotificationTypes = []string{
 	NotificationTypeAssignmentExtensionDecided, NotificationTypeAssignmentDeadlineChanged,
 	NotificationTypeGradePublished, NotificationTypeChildGradePublished,
 	NotificationTypeAssignmentPublished,
+	NotificationTypeAssignmentExtensionRequested,
 }
 
 type Notification struct {
@@ -108,7 +109,7 @@ type Notification struct {
 	UserID           uuid.UUID  `gorm:"type:uuid;not null;index" json:"user_id"`
 	Title            string     `gorm:"type:varchar(255);not null" json:"title"`
 	Content          string     `gorm:"type:text;not null" json:"content"`
-	NotificationType string     `gorm:"type:varchar(30);not null;check:notification_type IN ('course_update', 'new_lesson', 'quiz_reminder', 'certificate_earned', 'payment_success', 'payment_failed', 'promotion', 'system', 'achievement', 'streak', 'point_earned', 'friend_request', 'friend_accepted', 'group_added', 'lesson_reminder', 'event_reminder', 'parent_invitation_sent', 'parent_invitation_accepted', 'parent_invitation_rejected', 'absence_request_created', 'absence_request_approved', 'absence_request_rejected', 'child_absent', 'child_late', 'child_achievement', 'live_room_opened', 'child_session_evaluated', 'session_evaluated', 'new_message', 'teacher_leave_approved', 'teacher_leave_rejected', 'substitute_assigned', 'child_absence_requested', 'child_inactive', 'assignment_reminder', 'child_assignment_overdue', 'assignment_extension_decided', 'assignment_deadline_changed', 'grade_published', 'child_grade_published', 'assignment_published')" json:"notification_type"`
+	NotificationType string     `gorm:"type:varchar(30);not null;check:notification_type IN ('course_update', 'new_lesson', 'quiz_reminder', 'certificate_earned', 'payment_success', 'payment_failed', 'promotion', 'system', 'achievement', 'streak', 'point_earned', 'friend_request', 'friend_accepted', 'group_added', 'lesson_reminder', 'event_reminder', 'parent_invitation_sent', 'parent_invitation_accepted', 'parent_invitation_rejected', 'absence_request_created', 'absence_request_approved', 'absence_request_rejected', 'child_absent', 'child_late', 'child_achievement', 'live_room_opened', 'child_session_evaluated', 'session_evaluated', 'new_message', 'teacher_leave_approved', 'teacher_leave_rejected', 'substitute_assigned', 'child_absence_requested', 'child_inactive', 'assignment_reminder', 'child_assignment_overdue', 'assignment_extension_decided', 'assignment_deadline_changed', 'grade_published', 'child_grade_published', 'assignment_published', 'assignment_extension_requested')" json:"notification_type"`
 	ReferenceType    *string    `gorm:"type:varchar(30)" json:"reference_type,omitempty"`
 	ReferenceID      *uuid.UUID `gorm:"type:uuid;index" json:"reference_id,omitempty"`
 	IsRead           bool       `gorm:"default:false;index" json:"is_read"`

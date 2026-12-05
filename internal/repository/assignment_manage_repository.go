@@ -653,6 +653,13 @@ func (r *AssignmentManageRepository) ActiveMemberIDs(ctx context.Context, classI
 	return out, err
 }
 
+// ClassTeacherIDs: giảng viên được phân công vào lớp (teacher_classes) — người nhận thông báo yêu cầu gia hạn mới.
+func (r *AssignmentManageRepository) ClassTeacherIDs(ctx context.Context, classID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := r.db.WithContext(ctx).Model(&model.TeacherClass{}).Where("class_id = ?", classID).Distinct().Pluck("teacher_id", &ids).Error
+	return ids, err
+}
+
 // ============================================================================
 // Gia hạn từng học viên (extension_requests)
 // ============================================================================
