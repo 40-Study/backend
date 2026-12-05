@@ -30,7 +30,7 @@ type StudySegment struct {
 	Start float64 `json:"start"`
 	End   float64 `json:"end"`
 	Text  string  `json:"text"`
-	// Thông tin người nói là tùy chọn: payload cũ (không có các trường này) vẫn hợp lệ.
+	// Thông tin người nói là tuỳ chọn: payload cũ (không có các trường này) vẫn hợp lệ.
 	SpeakerID   string `json:"speaker_id,omitempty"`
 	SpeakerName string `json:"speaker_name,omitempty"`
 	SpeakerRole string `json:"speaker_role,omitempty"` // teacher | student
@@ -332,7 +332,7 @@ type StudyObservation struct {
 	ID       string  `json:"id"`
 	Position float64 `json:"position"`
 	StudyObservationBin
-	studyAttentionExt // trường bin chú ý mở rộng, tùy chọn (xem study_attention_bin.go)
+	studyAttentionExt // trường bin chú ý mở rộng, tuỳ chọn (xem study_attention_bin.go)
 }
 
 func studyReportKey(key string) string {

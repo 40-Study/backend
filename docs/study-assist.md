@@ -38,7 +38,7 @@ Tất cả là POST `/api/study-assist/*`, có auth, same-origin, rate limit the
 - Token LiveKit do backend cấp mang thuộc tính participant `role` = `teacher` (host, GV lớp, GV dạy thay, admin giám sát) hoặc `student`; note-taker đọc `participant.attributes["role"]`.
 - Ghi chú AI cả phòng: `GET|POST /api/study-assist/rooms/:roomName/ai-notes`, POST body `{enabled: bool}`, cả hai trả `{enabled}`. Chỉ người điều hành phòng (host, GV lớp/instructor khoá, GV dạy thay, admin) gọi được. Công tắc là khoá `ai_notes` (`"on"`/`"off"`) trong metadata phòng LiveKit; backend đọc metadata hiện tại, gộp khoá này rồi ghi lại nên các khoá khác (cài đặt phòng) không mất, và khoá/mở bảng trắng cũng gộp theo cách đó. Phòng chưa mở: GET trả `enabled=false`, POST trả 409.
 - `ask/stream` gửi root_edu 4 lớp: mọi chương từ 00:00 đến hiện tại (`bundle.chapters`), 4 phút lời giảng nguyên văn gần nhất, tối đa 8 đoạn khớp từ khóa câu hỏi kèm tên và vai trò người nói, và học liệu.
-- `observe` nhận thêm các trường bin chú ý tùy chọn (`bin_start_sec`, `gaze_aligned_seconds`, `taking_notes_seconds`, `look_away_seconds`, `face_absent_seconds`, `drowsy_seconds`, `interaction_count`, `focus_score`, `state`, `camera_mode`, `calibration_quality`). Có `AttentionBinRecorder` được gắn thì bin được chuyển cho recorder; không thì bị bỏ qua và hành vi cũ không đổi.
+- `observe` nhận thêm các trường bin chú ý tuỳ chọn (`bin_start_sec`, `gaze_aligned_seconds`, `taking_notes_seconds`, `look_away_seconds`, `face_absent_seconds`, `drowsy_seconds`, `interaction_count`, `focus_score`, `state`, `camera_mode`, `calibration_quality`). Có `AttentionBinRecorder` được gắn thì bin được chuyển cho recorder; không thì bị bỏ qua và hành vi cũ không đổi.
 
 ## Thời hạn và tính điểm
 
