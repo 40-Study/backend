@@ -68,7 +68,7 @@ func buildAskLayers(lec *StudyLectureContext, question string) studyAskLayers {
 	}
 	layers.Recent = segs[recentFrom:]
 
-	// Lớp 3: top-K theo số từ khoá trùng với câu hỏi trong phần còn lại; hòa điểm thì đoạn mới hơn trước.
+	// Lớp 3: top-K theo số từ khoá trùng với câu hỏi trong phần còn lại; hoà điểm thì đoạn mới hơn trước.
 	qTokens := tokenizeVietnamese(question)
 	type scored struct{ idx, score int }
 	var cands []scored

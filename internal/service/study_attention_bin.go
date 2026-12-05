@@ -1,6 +1,6 @@
 package service
 
-// Bin chú ý mở rộng của Observe. Trường tùy chọn: client cũ không gửi vẫn chạy như trước. Việc lưu bin do
+// Bin chú ý mở rộng của Observe. Trường tuỳ chọn: client cũ không gửi vẫn chạy như trước. Việc lưu bin do
 // AttentionBinRecorder đảm nhiệm (bảng/phân tích nằm ở service khác); service này chỉ kiểm giá trị rồi gọi recorder.
 
 import (
