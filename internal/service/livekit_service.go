@@ -16,6 +16,10 @@ import (
 	"study.com/v1/internal/dto"
 )
 
+// LivekitManagerAttribute: khoá thuộc tính người tham gia (nằm trong token do server ký, client không tự sửa được) đánh dấu
+// người điều hành phòng (host, đồng giảng viên...), để mọi người trong phòng nhận ra ai có quyền duyệt yêu cầu.
+const LivekitManagerAttribute = "manager"
+
 type LivekitServiceInterface interface {
 	CreateRoom(ctx context.Context, req dto.CreateRoomDTO) (*livekit.Room, error)
 	ListRooms(ctx context.Context) ([]*livekit.Room, error)
@@ -215,6 +219,9 @@ func (s *LivekitService) CreateJoinToken(ctx context.Context, roomName string, r
 	}
 	at.SetValidFor(validFor)
 	at.SetVideoGrant(grant)
+	if req.IsHost {
+		at.SetAttributes(map[string]string{LivekitManagerAttribute: "true"})
+	}
 	return at.ToJWT()
 }
 

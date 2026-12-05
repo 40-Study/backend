@@ -136,6 +136,10 @@ type ParticipantResponseDTO struct {
 	// Chỉ dùng cho hiển thị — mọi thao tác host vẫn do server kiểm quyền.
 	HostID uuid.UUID `json:"host_id"`
 	IsHost bool      `json:"is_host"`
+	// CanManage: người gọi điều hành được phòng (host, giảng viên / đồng giảng viên của lớp, giảng viên khoá, người dạy thay
+	// trong cửa sổ truy cập, admin). Web dùng để hiện công cụ quản lý (khoá bảng, tắt mic học sinh, duyệt chia sẻ màn hình)
+	// cho cả họ, không chỉ host. Chỉ để hiển thị; mọi thao tác vẫn do server kiểm quyền.
+	CanManage bool `json:"can_manage"`
 }
 
 // ScreenShareDTO — KHONG con user_id (finding review V3-6, issue #58): nguoi bat/tat chia se man

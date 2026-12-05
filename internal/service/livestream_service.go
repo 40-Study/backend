@@ -1242,6 +1242,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		res.UserName = displayName
 		res.HostID = session.HostID
 		res.IsHost = userID == session.HostID
+		res.CanManage = roomAdmin
 		// V3-6 (issue #58): Identity PHAI la userID that (da xac thuc tu access token). Truoc day
 		// lay req.UserID tu body nen token mang danh tinh cua nguoi khac neu client khai vay.
 		token, err := s.livekitSvc.CreateJoinToken(ctx, session.RoomName, dto.JoinTokenDTO{
@@ -1281,6 +1282,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 	res.UserName = displayName
 	res.HostID = session.HostID
 	res.IsHost = userID == session.HostID
+	res.CanManage = roomAdmin
 	token, err := s.livekitSvc.CreateJoinToken(ctx, session.RoomName, dto.JoinTokenDTO{
 		Identity:          userID.String(),
 		Name:              displayName,
