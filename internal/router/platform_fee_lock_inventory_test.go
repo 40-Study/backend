@@ -51,6 +51,7 @@ var platformFeeExtraSetups = map[string]any{
 	"SetupLiveGameRoutes":             SetupLiveGameRoutes,
 	"SetupMessageAttachmentRoutes":    SetupMessageAttachmentRoutes,
 	"SetupOpenClassesRoutes":          SetupOpenClassesRoutes,
+	"SetupOrgOwnershipRoutes":         SetupOrgOwnershipRoutes,
 	"SetupOpenDesignRoutes":           SetupOpenDesignRoutes,
 	"SetupOrgStudentAlertRoutes":      SetupOrgStudentAlertRoutes,
 	"SetupOrgStudentRoutes":           SetupOrgStudentRoutes,

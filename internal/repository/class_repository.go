@@ -33,6 +33,8 @@ type ClassRepositoryInterface interface {
 	// Class relationship checks
 	TeacherClassExists(ctx context.Context, classID, teacherID uuid.UUID) (bool, error)
 	StudentClassExists(ctx context.Context, classID, studentID uuid.UUID) (bool, error)
+	// StudentPaidForCourse: học viên có đơn đã thanh toán (completed, giá cuối > 0) cho khoá này — chặn gỡ khỏi lớp.
+	StudentPaidForCourse(ctx context.Context, studentID, courseID uuid.UUID) (bool, error)
 	IsUserRelatedToClass(ctx context.Context, classID, userID uuid.UUID) (bool, error)
 	// ActiveOrgMemberExists / OrganizationExists: kiểm tra khi tạo lớp trong một tổ chức.
 	ActiveOrgMemberExists(ctx context.Context, userID, orgID uuid.UUID) (bool, error)
@@ -268,6 +270,18 @@ func (r *ClassRepository) StudentClassExists(ctx context.Context, classID, stude
 	var count int64
 	tx := buildStudentClassExistsQuery(r.db.WithContext(ctx), classID, studentID, &count)
 	return count > 0, tx.Error
+}
+
+// StudentPaidForCourse: có đơn completed của chính học viên (orders.user_id luôn là người được ghi danh, kể cả khi phụ huynh
+// mua hộ) với một dòng của khoá này có giá cuối > 0. Đơn miễn phí (0 đồng) không tính là đã trả tiền.
+func (r *ClassRepository) StudentPaidForCourse(ctx context.Context, studentID, courseID uuid.UUID) (bool, error) {
+	var paid bool
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT EXISTS (
+			SELECT 1 FROM orders o JOIN order_items oi ON oi.order_id = o.id
+			WHERE o.user_id = ? AND o.status = 'completed' AND oi.course_id = ? AND oi.final_price > 0
+		)`, studentID, courseID).Scan(&paid).Error
+	return paid, err
 }
 
 // buildIsUserRelatedToClassQuery (D6/R2-7, cùng lý do với buildStudentClassExistsQuery ở trên).

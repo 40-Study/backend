@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -38,7 +39,16 @@ type AssignmentHandler struct {
 	livekitSvc  service.LivekitServiceInterface
 	permChecker *middleware.PermissionChecker
 	editAuth    assignmentEditAuthorizer
+	extensions  assignmentExtensionReader
 }
+
+// assignmentExtensionReader: hạn riêng muộn nhất đã duyệt của học viên ở bài (AssignmentManageService.ApprovedExtensionUntil).
+type assignmentExtensionReader interface {
+	ApprovedExtensionUntil(ctx context.Context, assignmentID, studentID uuid.UUID) (*time.Time, error)
+}
+
+// SetExtensionReader nối gia hạn riêng vào GET /assignments/:id (nil = chi tiết bài không có hạn riêng).
+func (h *AssignmentHandler) SetExtensionReader(r assignmentExtensionReader) { h.extensions = r }
 
 // assignmentEditAuthorizer: quyền sửa bài (AssignmentManageService.AuthorizeEdit: CanManage, admin, hoặc chủ tổ chức của
 // lớp + khoá phí sàn trên đường chủ tổ chức). Lỗi là apperr.KnownError (404 / 403 ERR_FORBIDDEN / 403 PLATFORM_FEE_EXPIRED).
@@ -239,13 +249,27 @@ func (h *AssignmentHandler) GetByID(c *fiber.Ctx) error {
 		assignment.StarterCode = service.RedactAnswerKey(assignment.StarterCode)
 	}
 
-	return c.JSON(fiber.Map{"data": assignmentDetailResponse{Assignment: assignment, CanWrite: canWrite}})
+	detail := assignmentDetailResponse{Assignment: assignment, CanWrite: canWrite, EffectiveEndTime: assignment.EndTime}
+	if h.extensions != nil {
+		until, err := h.extensions.ApprovedExtensionUntil(c.Context(), id, userID)
+		if err != nil {
+			return RespondServiceError(c, err, internalErrorMessage)
+		}
+		if ext := service.PersonalExtension(assignment.EndTime, until); ext != nil {
+			detail.EffectiveEndTime, detail.ExtensionUntil, detail.HasExtension = ext, ext, true
+		}
+	}
+	return c.JSON(fiber.Map{"data": detail})
 }
 
-// assignmentDetailResponse: GET /assignments/:id = các trường của bài + can_write.
+// assignmentDetailResponse: GET /assignments/:id = các trường của bài + can_write + hạn nộp của người gọi
+// (effective_end_time = extension_until khi được duyệt gia hạn riêng muộn hơn end_time, không thì = end_time).
 type assignmentDetailResponse struct {
 	*model.Assignment
-	CanWrite bool `json:"can_write"`
+	CanWrite         bool       `json:"can_write"`
+	EffectiveEndTime *time.Time `json:"effective_end_time,omitempty"`
+	ExtensionUntil   *time.Time `json:"extension_until,omitempty"`
+	HasExtension     bool       `json:"has_extension"`
 }
 
 func (h *AssignmentHandler) GetBySession(c *fiber.Ctx) error {

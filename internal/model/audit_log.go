@@ -79,6 +79,8 @@ const (
 	AuditActionOrganizationOwnershipTransferRequest = "organization.ownership_transfer_request"
 	AuditActionOrganizationOwnershipTransferAccept  = "organization.ownership_transfer_accept"
 	AuditActionOrganizationOwnershipTransferCancel  = "organization.ownership_transfer_cancel"
+	// GD0 B0d (review L8): người nhận từ chối yêu cầu chuyển quyền (DELETE bởi người nhận).
+	AuditActionOrganizationOwnershipTransferDecline = "organization.ownership_transfer_decline"
 	AuditActionOrgMemberAssign                      = "org_member.assign"
 	AuditActionOrgMemberRevoke                      = "org_member.revoke"
 	AuditActionOrgInvitationCreate                  = "org_invitation.create"
@@ -127,6 +129,11 @@ var AuditActions = []string{
 	AuditActionContestPrizesUpdate, AuditActionContestFinalize,
 	AuditActionTagCreate, AuditActionTagUpdate, AuditActionTagDelete, AuditActionCourseDelete,
 	AuditActionPlatformFeeAssign, AuditActionPlatformFeeUnassign, AuditActionPlatformFeeReviewResolve,
+	// GD0 B0d
+	AuditActionOrganizationOwnershipTransferRequest, AuditActionOrganizationOwnershipTransferAccept,
+	AuditActionOrganizationOwnershipTransferCancel, AuditActionOrganizationOwnershipTransferDecline,
+	// GD2 B2b
+	AuditActionLeaveApprove, AuditActionLeaveReject,
 }
 
 // OrgAuditActions: mã hành động mà nhật ký TỔ CHỨC (GET /organizations/:organization_id/audit-logs) liệt kê và nhận làm
@@ -136,6 +143,10 @@ var OrgAuditActions = []string{
 	AuditActionOrgRoleCreate, AuditActionOrgRoleUpdate, AuditActionOrgRoleDelete, AuditActionOrgRoleRestore,
 	AuditActionOrgRolePermissions,
 	AuditActionUserOrgRoleAssign, AuditActionUserOrgRoleRevoke,
+	AuditActionOrganizationOwnershipTransferRequest, AuditActionOrganizationOwnershipTransferAccept,
+	AuditActionOrganizationOwnershipTransferCancel, AuditActionOrganizationOwnershipTransferDecline,
+	// GD2 B2b
+	AuditActionLeaveApprove, AuditActionLeaveReject,
 }
 
 // AuditLog là một dòng nhật ký hoạt động quản trị. Chỉ-thêm (append-only): không có đường update
