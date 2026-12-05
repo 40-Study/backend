@@ -122,11 +122,17 @@ const teacherItemFeeShareSQL = itemFeeShareHeadSQL + `
 const orgItemFeeShareSQL = itemFeeShareHeadSQL + `
 				AND oi.order_id = ?` + itemFeeShareTailSQL
 
-// Khoá học của tổ chức (courses.organization_id) KHÔNG tính vào thu nhập giảng viên: doanh thu của chúng ghi vào ví tổ
-// chức (org_wallet_transactions). Mọi truy vấn doanh thu giảng viên đi qua teacherEarningsJoins hoặc có điều kiện tương
-// đương nên loại chúng ở đúng một chỗ.
+// Khoá học của tổ chức KHÔNG tính vào thu nhập giảng viên: doanh thu của chúng ghi vào ví tổ chức
+// (org_wallet_transactions). Mọi truy vấn doanh thu giảng viên đi qua teacherEarningsJoins hoặc teacherTransactionItemsSQL
+// và nối thêm teacherPersonalItemSQL, nên loại chúng ở đúng một chỗ.
+//
+// Hai điều kiện, cả hai phải đúng: khoá không còn thuộc tổ chức (courses.organization_id IS NULL) VÀ item chưa có dòng sale
+// trong sổ ví tổ chức. Điều kiện sau là gốc: xoá cứng tổ chức làm courses.organization_id về NULL (FK SET NULL), nếu chỉ dựa
+// vào cột đó thì doanh thu đã ghi vào sổ tổ chức lại quay về giảng viên (trả hai lần).
+const teacherPersonalItemSQL = ` AND courses.organization_id IS NULL
+	AND NOT EXISTS (SELECT 1 FROM org_wallet_transactions owt WHERE owt.order_item_id = order_items.id AND owt.type = 'sale')`
 const teacherEarningsJoins = `JOIN orders ON orders.id = order_items.order_id
-	JOIN courses ON courses.id = order_items.course_id AND courses.organization_id IS NULL
+	JOIN courses ON courses.id = order_items.course_id` + teacherPersonalItemSQL + `
 	JOIN ` + teacherItemFeeShareSQL + ` ON item_fee.id = order_items.id`
 
 const teacherShareExpr = `order_items.final_price - item_fee.fee_share`

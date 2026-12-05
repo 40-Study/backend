@@ -85,6 +85,18 @@ func New() (*App, error) {
 			rep.OrgsProcessed, rep.RolesCreated, rep.DefaultGrants, rep.CompatGrants, rep.Skipped, time.Since(backfillStart))
 	}
 
+	// Ví doanh thu tổ chức: ghi bù sổ cho đơn khoá tổ chức đã thanh toán trước khi có ví (đã bị loại khỏi thu nhập giảng viên).
+	// Idempotent theo (order_item_id, type); lỗi chỉ cảnh báo, không chặn khởi động.
+	walletBackfillStart := time.Now()
+	walletRep, walletErr := repository.BackfillOrgWalletLedger(context.Background(), resources.DB)
+	if walletErr != nil {
+		log.Printf("Warning: backfill org wallet ledger failed after %s: %v", time.Since(walletBackfillStart), walletErr)
+	}
+	if walletRep.SaleEntries > 0 || walletRep.RefundEntries > 0 || walletErr != nil {
+		log.Printf("Org wallet backfill: %d orders, %d sale entries, %d refund entries, %d teachers affected (%d overdrawn, see [ORG-WALLET] warnings) (%s)",
+			walletRep.Orders, walletRep.SaleEntries, walletRep.RefundEntries, walletRep.AffectedTeachers, walletRep.OverdrawnTeacher, time.Since(walletBackfillStart))
+	}
+
 	services := InitServices(resources, repos, notifier, permChecker)
 	// "Đang gõ" trong DM bị chặn không được phát cho phía bên kia (cùng quy tắc với khoá gửi tin).
 	wireDirectBlockRealtime(services, wsAuthorizer)

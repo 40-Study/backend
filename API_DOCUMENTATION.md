@@ -584,11 +584,20 @@ không ghi có hai lần. `type` ∈ `sale` | `refund`.
 - **Hoàn tiền** (`POST /api/orders/admin/:id/refund`): cùng transaction ghi dòng `refund` đối ứng cho từng dòng `sale` của đơn
   (`gross_amount`, `platform_fee`, `amount` đều đảo dấu, đúng số đã ghi có). Hoàn lần hai vẫn `409 ErrOrderAlreadyRefunded`.
 - **Thu nhập giảng viên** (`GET /api/wallet/teacher/me`, `/transactions`, thu nhập từng khoá, tổng quan, rút tiền, trang admin
-  rút tiền) **không còn tính** khoá của tổ chức, kể cả khi người tạo khoá là giảng viên đó. Báo cáo doanh thu admin
-  (`GET /api/admin/reports/revenue`) tính theo tổng đơn nên vẫn gồm cả đơn khoá tổ chức; `teacher_share_amount` ở đó là phần
-  sau phí của mọi đơn, chưa tách phần của tổ chức.
-- Đơn hoàn tất **trước** khi có ví tổ chức không được ghi bù: khoá tổ chức bán trước đó không còn trong thu nhập giảng viên
-  và không có trong ví tổ chức.
+  rút tiền) **không còn tính** item của tổ chức, kể cả khi người tạo khoá là giảng viên đó. Item thuộc tổ chức khi khoá còn
+  `organization_id` **hoặc** item đã có dòng `sale` trong sổ (điều kiện sau là gốc: xoá cứng tổ chức làm `organization_id` về
+  NULL, doanh thu đã ghi vào ví tổ chức không quay lại giảng viên).
+- **Xoá cứng tổ chức** (`DELETE /api/organizations/:id?hard_delete=true`) khi tổ chức đã có bút toán ví: `409 ERR_ORG_HAS_WALLET`
+  (xoá mềm vẫn được). Tổ chức chưa có bút toán xoá cứng như cũ.
+- **Ràng buộc DB**: `chk_org_wallet_tx_type` (`sale` | `refund`) và `chk_org_wallet_tx_amount_sign` (`sale` có `amount >= 0`,
+  `refund` có `amount <= 0`).
+- **Ghi bù lúc khởi động** (`repository.BackfillOrgWalletLedger`, idempotent theo `(order_item_id, type)`): đơn `completed` / `refunded`
+  của khoá tổ chức bán trước khi có ví được ghi `sale` (và `refund` cho đơn đã hoàn) bằng cùng phép chia phí, `occurred_at` =
+  `paid_at` / `refunded_at`. Trước khi ghi, log `[ORG-WALLET]` cảnh báo từng giảng viên có tổng yêu cầu rút (đã chuyển + đang giữ
+  chỗ) lớn hơn thu nhập còn lại; yêu cầu rút KHÔNG bị đụng. Log tổng kết: số đơn, số dòng sale/refund, số giảng viên bị ảnh hưởng.
+- **Báo cáo doanh thu admin** (`GET /api/admin/reports/revenue`): thêm `org_share_amount` = tổng phần sau phí của các item khoá
+  thuộc tổ chức trong đơn `completed` tạo trong kỳ; `teacher_share_amount = net_revenue - platform_fee_amount - org_share_amount`.
+  Khoá cá nhân và đơn không có khoá tổ chức: `org_share_amount = 0`, số cũ không đổi.
 
 | Method | Path | Quyền | Mô tả |
 |--------|------|-------|-------|

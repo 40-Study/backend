@@ -43,7 +43,7 @@ type OrgWalletTransaction struct {
 	Type           string          `gorm:"type:varchar(10);not null;uniqueIndex:uq_org_wallet_tx_item_type,priority:2;check:chk_org_wallet_tx_type,type IN ('sale','refund')" json:"type"`
 	GrossAmount    decimal.Decimal `gorm:"type:decimal(14,2);not null" json:"gross_amount"`
 	PlatformFee    decimal.Decimal `gorm:"type:decimal(14,2);not null;default:0" json:"platform_fee"`
-	Amount         decimal.Decimal `gorm:"type:decimal(14,2);not null" json:"amount"`
+	Amount         decimal.Decimal `gorm:"type:decimal(14,2);not null;check:chk_org_wallet_tx_amount_sign,(type = 'sale' AND amount >= 0) OR (type = 'refund' AND amount <= 0)" json:"amount"`
 	Currency       string          `gorm:"type:varchar(3);not null;default:'VND'" json:"currency"`
 	OccurredAt     time.Time       `gorm:"not null;index:idx_org_wallet_tx_org_time,priority:2,sort:desc" json:"occurred_at"`
 	CreatedAt      time.Time       `gorm:"autoCreateTime" json:"created_at"`

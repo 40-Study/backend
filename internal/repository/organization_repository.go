@@ -109,6 +109,13 @@ func (r *OrganizationRepository) UpdateOrganization(ctx context.Context, org *mo
 func (r *OrganizationRepository) DeleteOrganization(ctx context.Context, id uuid.UUID, hardDelete bool) error {
 	if hardDelete {
 		return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// Tổ chức đã có bút toán ví: không xoá cứng. Xoá cứng làm courses.organization_id về NULL, doanh thu đã ghi vào sổ
+			// ví tổ chức sẽ mất chủ; xoá mềm vẫn được.
+			if has, err := NewOrgWalletRepository(tx).HasLedger(ctx, id); err != nil {
+				return err
+			} else if has {
+				return ErrOrgWalletHasLedger
+			}
 			// Lấy danh sách role thuộc organization
 			var roleIDs []uuid.UUID
 			if err := tx.Model(&model.Role{}).Where("organization_id = ?", id).Pluck("id", &roleIDs).Error; err != nil {

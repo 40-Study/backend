@@ -437,16 +437,22 @@ func (s *AdminOrderService) GetRevenueReport(ctx context.Context, from, to time.
 	// đơn đã hoàn đổi status sang 'refunded' nên không còn là 'completed'); refund = phần refunded;
 	// net = gross − refund (= đúng phần completed, không bao giờ âm). Phí nền tảng chỉ tính trên
 	// đơn completed (đơn hoàn trả đủ tiền cho học viên nên phí được hoàn theo, khớp
-	// teacherEarningsJoins chỉ cộng đơn completed), nên phần giảng viên = net − phí.
+	// teacherEarningsJoins chỉ cộng đơn completed), nên phần giảng viên = net − phí − phần của tổ chức (item khoá tổ chức, sau phí).
 	// Lưu ý: đơn tạo ở kỳ A rồi hoàn ở kỳ B vẫn thuộc kỳ A (kỳ B không có refund của đơn đó) — một lần
 	// hoàn tiền sau này làm báo cáo của kỳ tạo đơn được tính lại (restate): refund tăng, net giảm.
 	netRevenue := agg.GrossRevenue.Sub(agg.RefundAmount)
+	// Phần của tổ chức (item khoá thuộc tổ chức, sau phí) vào ví tổ chức nên không thuộc phần giảng viên.
+	orgShare, err := repository.OrgShareBetween(ctx, db, from, to)
+	if err != nil {
+		return nil, err
+	}
 	report := &dto.RevenueReportResponse{
 		GrossRevenue:       agg.GrossRevenue,
 		RefundAmount:       agg.RefundAmount,
 		NetRevenue:         netRevenue,
 		PlatformFeeAmount:  agg.PlatformFeeAmount,
-		TeacherShareAmount: netRevenue.Sub(agg.PlatformFeeAmount),
+		TeacherShareAmount: netRevenue.Sub(agg.PlatformFeeAmount).Sub(orgShare),
+		OrgShareAmount:     orgShare,
 		TransactionCount:   agg.TransactionCount,
 		CompletedCount:     agg.CompletedCount,
 		RefundedCount:      agg.RefundedCount,
