@@ -3712,6 +3712,45 @@ dòng `child_inactive` đã có làm VALIDATE thất bại nên constraint giữ
 `child_inactive` mới bị DB từ chối (job ghi log, transaction ghi sổ rollback nên lượt sau gửi lại) cho tới khi bản mới khởi
 động lại.
 
+### Học viên của tổ chức (ORG-2.x, 05/12/2026)
+
+Màn học viên cho chủ / quản trị / giáo vụ của tổ chức, nằm dưới `/organizations/:organization_id/...`. Mọi response thành công
+dạng `{ "message": "success", "data": ... }`; lỗi `{ code, message }`.
+
+**Cổng quyền (mọi route dưới đây).** `RequireOrgAnyPermission` với `TRACKING_VIEW_ORG_STUDENTS` | `ORG_STUDENTS_VIEW` |
+`ORG_STUDENT_ALERTS_MANAGE`: người gọi phải có org role active trong ĐÚNG tổ chức trên URL và tổ chức đó là `active_org_id` của
+token (khác -> `403`). Service kiểm lại bằng `orgAllows` (tổ chức đã xoá mềm / không `active` không cấp quyền; admin hệ thống không
+được nâng quyền, như tính năng giảng viên). ORG_OWNER, ORG_ADMIN, ORG_ACADEMIC được phép; ORG_ACCOUNTANT, ORG_TEACHER, ORG_STUDENT,
+người ngoài, chủ tổ chức khác: `403`. Tổ chức khoá phí sàn: các route đọc vẫn mở (chỉ đọc), route ghi bị lớp khoá phí sàn chặn
+`403 PLATFORM_FEE_EXPIRED`. Không trả email / số điện thoại học viên ở bất kỳ route nào.
+
+**Phạm vi dữ liệu.** Chỉ dữ liệu phát sinh trong tổ chức: lớp có `classes.organization_id` = tổ chức (kể cả lớp lưu trữ khi
+đọc lịch sử), khoá có `courses.organization_id` = tổ chức (cột của ORG-1.1; chưa có cột thì bỏ nhánh khoá). Lớp cá nhân của
+giảng viên đồng thời là nhân sự tổ chức và lớp của tổ chức khác **không** bao giờ lọt vào; `class_id` ngoài tổ chức -> `404`.
+
+#### `GET /organizations/:organization_id/students` — danh bạ học viên (ORG-2.1)
+
+Học viên = người giữ vai `ORG_STUDENT` active của tổ chức, HOẶC đang học (`student_classes` active) một lớp của tổ chức, HOẶC đã
+ghi danh (`enrollments`) một khoá của tổ chức. Mỗi người một dòng.
+
+Query: `q` (tên / tên đăng nhập, không phân biệt hoa thường và dấu, `%`/`_` khớp literal), `class_id`, `alert_level`
+(`high` | `medium` | `none` | `any`; mức theo lớp nặng nhất), `sort` (`name` mặc định | `alerts` | `joined_at`), `order`
+(`asc` | `desc`; `alerts` mặc định giảm dần), `page`, `page_size`. Giá trị sai -> `400 INVALID_INSIGHT_FILTER`.
+
+```json
+{ "items": [ { "student": { "id": "…", "name": "Trần Hải Long", "user_name": "hailong", "avatar_url": null },
+    "is_member": false, "class_count": 2, "active_class_count": 1, "course_count": 0,
+    "open_alerts": 2, "alert_level": "high", "joined_at": "2026-11-05T09:00:00+07:00" } ],
+  "total": 4, "page": 1, "page_size": 20 }
+```
+
+`open_alerts` / `alert_level` chỉ tính cảnh báo đang mở ở lớp của tổ chức. `joined_at` = sớm nhất của lúc được cấp vai, vào lớp,
+ghi danh khoá.
+
+#### `GET /organizations/:organization_id/students/classes` — lớp của tổ chức để lọc
+
+`data`: `[ { "id", "name" } ]` (lớp `active` và `archived` của tổ chức).
+
 ---
 
 ## Phân tích tính năng còn thiếu

@@ -33,6 +33,9 @@ func registerStudentInsightRoutes(fiberApp *fiber.App, res *Resources, repos *Re
 		svc.SetSweepLocker(service.NewRedisSweepLocker(res.Redis))
 	}
 	router.SetupStudentInsightRoutes(fiberApp.Group("/api"), res.Config, handler.NewStudentInsightHandler(svc), res.Redis)
+	// Học viên của tổ chức (danh bạ, hồ sơ, cảnh báo): dùng lại svc với phạm vi tổ chức - xem service/org_student_*.go.
+	orgSvc := service.NewOrgStudentService(svc)
+	router.SetupOrgStudentRoutes(fiberApp.Group("/api"), res.Config, handler.NewOrgStudentHandler(orgSvc), res.Redis, permChecker)
 	if res.Queue == nil {
 		return
 	}

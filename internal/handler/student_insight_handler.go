@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
@@ -16,6 +18,17 @@ type StudentInsightHandler struct {
 
 func NewStudentInsightHandler(svc *service.StudentInsightService) *StudentInsightHandler {
 	return &StudentInsightHandler{svc: svc}
+}
+
+// ctx: ngữ cảnh gọi service. Route /organizations/:organization_id/... (cùng handler với /teachers/me/...) gắn phạm vi tổ
+// chức: service chỉ xét lớp của đúng tổ chức đó qua quyền tổ chức (service.WithInsightOrgScope).
+func (h *StudentInsightHandler) ctx(c *fiber.Ctx) context.Context {
+	if raw := c.Params("organization_id"); raw != "" {
+		if orgID, err := uuid.Parse(raw); err == nil {
+			return service.WithInsightOrgScope(c.Context(), orgID)
+		}
+	}
+	return c.Context()
 }
 
 func insightUnauthorized(c *fiber.Ctx) error {
@@ -68,7 +81,7 @@ func (h *StudentInsightHandler) ListAlerts(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.ListAlerts(c.Context(), userID, service.StudentAlertFilter{ClassID: classID, CourseID: courseID, StudentID: studentID,
+	out, err := h.svc.ListAlerts(h.ctx(c), userID, service.StudentAlertFilter{ClassID: classID, CourseID: courseID, StudentID: studentID,
 		Signal: c.Query("signal"), Level: c.Query("level"), Status: c.Query("status"),
 		Page: c.QueryInt("page", 1), PageSize: c.QueryInt("page_size", 20)})
 	return insightOK(c, out, err)
@@ -93,7 +106,7 @@ func (h *StudentInsightHandler) DismissAlert(c *fiber.Ctx) error {
 	if errs := utils.ValidateStruct(req); len(errs) > 0 {
 		return absenceValidationFailed(c, errs)
 	}
-	out, err := h.svc.DismissAlert(c.Context(), userID, alertID, req.Note)
+	out, err := h.svc.DismissAlert(h.ctx(c), userID, alertID, req.Note)
 	return insightOK(c, out, err)
 }
 
@@ -110,7 +123,7 @@ func (h *StudentInsightHandler) RecomputeAlerts(c *fiber.Ctx) error {
 	if classID == nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"code": "ERR_VALIDATION", "message": "Thiếu class_id."})
 	}
-	out, err := h.svc.RecomputeClassAlerts(c.Context(), userID, *classID)
+	out, err := h.svc.RecomputeClassAlerts(h.ctx(c), userID, *classID)
 	return insightOK(c, out, err)
 }
 
@@ -128,7 +141,7 @@ func (h *StudentInsightHandler) ListStudents(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.ListStudents(c.Context(), userID, service.StudentInsightFilter{ClassID: classID, CourseID: courseID,
+	out, err := h.svc.ListStudents(h.ctx(c), userID, service.StudentInsightFilter{ClassID: classID, CourseID: courseID,
 		AlertLevel: c.Query("alert_level"), Signal: c.Query("signal"), Query: c.Query("q"), Sort: c.Query("sort"), Order: c.Query("order"),
 		Page: c.QueryInt("page", 1), PageSize: c.QueryInt("page_size", 20)})
 	return insightOK(c, out, err)
@@ -153,7 +166,7 @@ func (h *StudentInsightHandler) GetProfile(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.GetStudentProfile(c.Context(), userID, studentID, classID)
+	out, err := h.svc.GetStudentProfile(h.ctx(c), userID, studentID, classID)
 	return insightOK(c, out, err)
 }
 
@@ -163,7 +176,7 @@ func (h *StudentInsightHandler) GetAssignments(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.GetStudentAssignments(c.Context(), userID, studentID, classID, c.QueryInt("page", 1), c.QueryInt("page_size", 20))
+	out, err := h.svc.GetStudentAssignments(h.ctx(c), userID, studentID, classID, c.QueryInt("page", 1), c.QueryInt("page_size", 20))
 	return insightOK(c, out, err)
 }
 
@@ -173,7 +186,7 @@ func (h *StudentInsightHandler) GetAttendance(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.GetStudentAttendance(c.Context(), userID, studentID, classID, c.QueryInt("page", 1), c.QueryInt("page_size", 20))
+	out, err := h.svc.GetStudentAttendance(h.ctx(c), userID, studentID, classID, c.QueryInt("page", 1), c.QueryInt("page_size", 20))
 	return insightOK(c, out, err)
 }
 
@@ -183,7 +196,7 @@ func (h *StudentInsightHandler) GetGrades(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.GetStudentGrades(c.Context(), userID, studentID, classID)
+	out, err := h.svc.GetStudentGrades(h.ctx(c), userID, studentID, classID)
 	return insightOK(c, out, err)
 }
 
@@ -193,7 +206,7 @@ func (h *StudentInsightHandler) GetProgress(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.GetStudentProgress(c.Context(), userID, studentID, classID)
+	out, err := h.svc.GetStudentProgress(h.ctx(c), userID, studentID, classID)
 	return insightOK(c, out, err)
 }
 
@@ -203,7 +216,7 @@ func (h *StudentInsightHandler) GetEvaluations(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.GetStudentEvaluations(c.Context(), userID, studentID, classID, c.QueryInt("page", 1), c.QueryInt("page_size", 20))
+	out, err := h.svc.GetStudentEvaluations(h.ctx(c), userID, studentID, classID, c.QueryInt("page", 1), c.QueryInt("page_size", 20))
 	return insightOK(c, out, err)
 }
 
@@ -228,7 +241,7 @@ func (h *StudentInsightHandler) GetMyThresholds(c *fiber.Ctx) error {
 	if !ok {
 		return insightUnauthorized(c)
 	}
-	out, err := h.svc.GetTeacherThresholds(c.Context(), userID)
+	out, err := h.svc.GetTeacherThresholds(h.ctx(c), userID)
 	return insightOK(c, out, err)
 }
 
@@ -242,7 +255,7 @@ func (h *StudentInsightHandler) PutMyThresholds(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.PutTeacherThresholds(c.Context(), userID, req)
+	out, err := h.svc.PutTeacherThresholds(h.ctx(c), userID, req)
 	return insightOK(c, out, err)
 }
 
@@ -261,7 +274,7 @@ func (h *StudentInsightHandler) GetClassThresholds(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.GetClassThresholds(c.Context(), userID, classID)
+	out, err := h.svc.GetClassThresholds(h.ctx(c), userID, classID)
 	return insightOK(c, out, err)
 }
 
@@ -274,7 +287,7 @@ func (h *StudentInsightHandler) PutClassThresholds(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.PutClassThresholds(c.Context(), userID, classID, req)
+	out, err := h.svc.PutClassThresholds(h.ctx(c), userID, classID, req)
 	return insightOK(c, out, err)
 }
 
@@ -283,7 +296,7 @@ func (h *StudentInsightHandler) DeleteClassThresholds(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.DeleteClassThresholds(c.Context(), userID, classID)
+	out, err := h.svc.DeleteClassThresholds(h.ctx(c), userID, classID)
 	return insightOK(c, out, err)
 }
 
@@ -302,7 +315,7 @@ func (h *StudentInsightHandler) GetStudentThresholds(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.GetStudentThresholds(c.Context(), userID, classID, studentID)
+	out, err := h.svc.GetStudentThresholds(h.ctx(c), userID, classID, studentID)
 	return insightOK(c, out, err)
 }
 
@@ -315,7 +328,7 @@ func (h *StudentInsightHandler) PutStudentThresholds(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.PutStudentThresholds(c.Context(), userID, classID, studentID, req)
+	out, err := h.svc.PutStudentThresholds(h.ctx(c), userID, classID, studentID, req)
 	return insightOK(c, out, err)
 }
 
@@ -324,7 +337,7 @@ func (h *StudentInsightHandler) DeleteStudentThresholds(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
-	out, err := h.svc.DeleteStudentThresholds(c.Context(), userID, classID, studentID)
+	out, err := h.svc.DeleteStudentThresholds(h.ctx(c), userID, classID, studentID)
 	return insightOK(c, out, err)
 }
 
@@ -334,6 +347,6 @@ func (h *StudentInsightHandler) GetMyLearningStreak(c *fiber.Ctx) error {
 	if !ok {
 		return insightUnauthorized(c)
 	}
-	out, err := h.svc.GetMyLearningStreak(c.Context(), userID)
+	out, err := h.svc.GetMyLearningStreak(h.ctx(c), userID)
 	return insightOK(c, out, err)
 }
