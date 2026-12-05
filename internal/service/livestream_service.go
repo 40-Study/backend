@@ -1254,7 +1254,7 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 			CanSubscribe:      ptrBool(canSubscribe),
 			CanPublishData:    ptrBool(canPublishData),
 			ValidFor:          tokenTTL,
-		Attributes:        participantAttributes(role),
+			Attributes:        participantAttributes(role),
 		})
 		if err != nil {
 			return nil, err
