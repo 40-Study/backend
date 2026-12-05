@@ -376,6 +376,8 @@ func New() (*App, error) {
 	registerPortfolioRoutes(fiberApp, resources)
 	// Plan 261130 phase 01: danh bạ giáo viên nhắn được (GET /teachers/me/contacts) - xem teacher_contacts_routes.go.
 	registerTeacherContactRoutes(fiberApp, resources, repos, notifier)
+	// Thống kê tổng quan của giảng viên: GET /teacher/analytics/overview - xem teacher_analytics_overview_routes.go.
+	registerTeacherAnalyticsOverviewRoutes(fiberApp, resources)
 	// Quản lý học viên của giảng viên: cảnh báo, chỉ số, hồ sơ học tập, ngưỡng; chuỗi ngày học + nhắc học (3 job nền).
 	registerStudentInsightRoutes(fiberApp, resources, repos, notifier, permChecker)
 	registerClassStartNowRoutes(fiberApp, resources, startNow, permChecker)
