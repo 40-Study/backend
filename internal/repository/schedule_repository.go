@@ -113,10 +113,10 @@ type ScheduleRepositoryInterface interface {
 	FilterClassIDsByOrganization(ctx context.Context, classIDs []uuid.UUID, filter dto.TimetableOrgFilter) ([]uuid.UUID, error)
 	GetClassOrganizations(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassOrganization, error)
 	GetClassMainTeacherNames(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]string, error)
-	// GetUserDisplayNames: tên hiển thị (full_name, không có thì user_name) của các tài khoản chưa xoá mềm; id không có thì vắng trong map.
-	GetUserDisplayNames(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]string, error)
 	GetClassNames(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassNames, error)
 	GetCalendarLivestreamsByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.LivestreamSession, error)
+	// GetUserDisplayNames: tên hiển thị (full_name, không có thì user_name) của các tài khoản chưa xoá mềm; id không có thì vắng trong map.
+	GetUserDisplayNames(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]string, error)
 }
 
 type ScheduleRepository struct {
@@ -711,6 +711,26 @@ func (r *ScheduleRepository) GetClassMainTeacherNames(ctx context.Context, class
 	return out, nil
 }
 
+func (r *ScheduleRepository) GetSchedulesByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.ClassSchedule, error) {
+	var schedules []model.ClassSchedule
+	err := r.db.WithContext(ctx).
+		Preload("Class").
+		Where("class_id IN ? AND is_active = true", classIDs).
+		Order("day_of_week ASC, start_time ASC").
+		Find(&schedules).Error
+	return schedules, err
+}
+
+// Parent calendar reads schedule fields only; no room token or meeting permissions are issued.
+func (r *ScheduleRepository) GetCalendarLivestreamsByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.LivestreamSession, error) {
+	var sessions []model.LivestreamSession
+	err := r.db.WithContext(ctx).Model(&model.LivestreamSession{}).Preload("Class").
+		Where("class_id IN ? AND scheduled_at IS NOT NULL AND status != ?", classIDs, "cancelled").
+		Where("EXISTS (SELECT 1 FROM classes c WHERE c.id = livestream_sessions.class_id AND c.deleted_at IS NULL AND c.status = 'active')").
+		Order("scheduled_at").Find(&sessions).Error
+	return sessions, err
+}
+
 func (r *ScheduleRepository) GetUserDisplayNames(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]string, error) {
 	out := make(map[uuid.UUID]string, len(userIDs))
 	if len(userIDs) == 0 {
@@ -733,24 +753,4 @@ func (r *ScheduleRepository) GetUserDisplayNames(ctx context.Context, userIDs []
 		out[row.ID] = name
 	}
 	return out, nil
-}
-
-func (r *ScheduleRepository) GetSchedulesByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.ClassSchedule, error) {
-	var schedules []model.ClassSchedule
-	err := r.db.WithContext(ctx).
-		Preload("Class").
-		Where("class_id IN ? AND is_active = true", classIDs).
-		Order("day_of_week ASC, start_time ASC").
-		Find(&schedules).Error
-	return schedules, err
-}
-
-// Parent calendar reads schedule fields only; no room token or meeting permissions are issued.
-func (r *ScheduleRepository) GetCalendarLivestreamsByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.LivestreamSession, error) {
-	var sessions []model.LivestreamSession
-	err := r.db.WithContext(ctx).Model(&model.LivestreamSession{}).Preload("Class").
-		Where("class_id IN ? AND scheduled_at IS NOT NULL AND status != ?", classIDs, "cancelled").
-		Where("EXISTS (SELECT 1 FROM classes c WHERE c.id = livestream_sessions.class_id AND c.deleted_at IS NULL AND c.status = 'active')").
-		Order("scheduled_at").Find(&sessions).Error
-	return sessions, err
 }
