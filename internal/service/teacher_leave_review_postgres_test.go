@@ -240,8 +240,9 @@ func TestTeacherLeaveReview_DuyetGanNguoiDayThayChoBuoiVaThongBao(t *testing.T) 
 	if n, ok := byType[model.NotificationTypeSubstituteAssigned]; !ok || len(n.UserIDs) != 1 || n.UserIDs[0] != e.substitute.ID {
 		t.Errorf("thông báo dạy thay = %+v (có=%v)", n, ok)
 	}
-	if len(e.notifier.sent) != 2 {
-		t.Errorf("gửi %d thông báo, muốn 2", len(e.notifier.sent))
+	// Thêm một thông báo "đổi người dạy" cho học viên của lớp (fixture có sẵn một học viên; chưa có phụ huynh liên kết).
+	if len(e.notifier.sent) != 3 || byType[model.NotificationTypeSessionSubstituteChanged].UserIDs[0] != e.student.ID {
+		t.Errorf("gửi %d thông báo, muốn 3 (kết quả, giao dạy thay, báo học viên)", len(e.notifier.sent))
 	}
 
 	// Đơn đã duyệt: duyệt lại / từ chối / rút đều 409, buổi giữ nguyên người dạy thay.
