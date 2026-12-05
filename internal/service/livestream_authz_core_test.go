@@ -465,7 +465,7 @@ func TestParticipantGrant_BangTheoVaiTroVaKhoaBang(t *testing.T) {
 		{"teacher_bang_mo", model.ParticipantRoleTeacher, false, true, true, true},
 		{"teacher_bang_khoa", model.ParticipantRoleTeacher, true, true, true, true},
 		{"student_bang_mo", model.ParticipantRoleStudent, false, false, true, true},
-		{"student_bang_khoa", model.ParticipantRoleStudent, true, false, true, false},
+		{"student_bang_khoa", model.ParticipantRoleStudent, true, false, true, true}, // khoa bang khong tat kenh du lieu (gio tay, chat, xin chia se)
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
