@@ -245,11 +245,16 @@ type uuidScanRow struct {
 	ID *uuid.UUID `gorm:"column:id"`
 }
 
-// CourseInstructor: instructor_id của khoá (nil khi không có khoá).
-func (r *PlatformFeeRepository) CourseInstructor(ctx context.Context, courseID uuid.UUID) (*uuid.UUID, error) {
-	var row uuidScanRow
-	err := r.db.WithContext(ctx).Raw("SELECT instructor_id AS id FROM courses WHERE id = ?", courseID).Scan(&row).Error
-	return row.ID, err
+// CourseOwner: chủ sở hữu tính phí của khoá. Khoá thuộc tổ chức -> tổ chức; khoá cá nhân -> giảng viên chủ khoá.
+type CourseOwner struct {
+	OrganizationID *uuid.UUID
+	InstructorID   *uuid.UUID
+}
+
+func (r *PlatformFeeRepository) CourseOwner(ctx context.Context, courseID uuid.UUID) (*CourseOwner, error) {
+	var row CourseOwner
+	err := r.db.WithContext(ctx).Raw("SELECT organization_id, instructor_id FROM courses WHERE id = ?", courseID).Scan(&row).Error
+	return &row, err
 }
 
 // ClassOwner: chủ sở hữu tính phí của lớp. Lớp thuộc tổ chức -> tổ chức; lớp cá nhân -> giảng viên chính

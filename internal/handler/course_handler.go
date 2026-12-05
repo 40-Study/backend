@@ -61,12 +61,15 @@ func (h *CourseHandler) CreateCourse(c *fiber.Ctx) error {
 			"message": "Failed to resolve permissions",
 		})
 	}
-	if !allowed {
+	// Khoá của tổ chức: người không có COURSES_CREATE (giáo vụ, quản trị tổ chức) vẫn qua được nếu có ORG_COURSES_MANAGE
+	// trong đúng tổ chức; service kiểm quyền đó, ở đây chỉ không chặn sớm.
+	if !allowed && req.OrganizationID == nil {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 			"success": false,
 			"message": "forbidden: missing permission COURSES_CREATE",
 		})
 	}
+	req.CreatorHasCoursesCreate = allowed
 
 	if errors := utils.ValidateStruct(req); len(errors) > 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
