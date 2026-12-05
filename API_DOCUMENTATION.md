@@ -2781,6 +2781,11 @@ Thay đổi đều là bổ sung, các trường cũ giữ nguyên.
   có ở cả lần vào đầu lẫn vào lại. Client dùng để hiện ngay giao diện host, không phải chờ `GET /api/livestream/:id`.
   Chỉ dùng cho hiển thị: mọi thao tác quản trị phiên vẫn do server kiểm quyền. Lưu ý `role: "teacher"` không đồng
   nghĩa là host (GV lớp, instructor khoá, admin giám sát cũng là `teacher`).
+- Response thêm `data.can_manage` (`true` khi người gọi điều hành được phòng: host, giảng viên / đồng giảng viên của lớp,
+  instructor khoá, người dạy thay trong cửa sổ truy cập, admin). Cùng điều kiện cấp quyền quản trị phòng LiveKit; token của
+  họ còn mang thuộc tính người tham gia `manager: "true"` (server ký, client không tự sửa được) để mọi người trong phòng
+  nhận ra ai được khoá/mở bảng, tắt mic học sinh, duyệt chia sẻ màn hình. Chỉ dùng cho hiển thị: mọi thao tác vẫn do server
+  kiểm quyền.
 
 **`GET /api/livestream/:id`**: số liệu realtime LiveKit (`active_participants`, `num_publishers`, `participants`, ...)
 lấy song song với trần 3 giây. LiveKit chậm hoặc không tới được thì vẫn trả chi tiết phiên ngay, chỉ thiếu số liệu
