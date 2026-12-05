@@ -62,6 +62,8 @@ var auditTargetNameSQL = map[string]string{
 	// GD1 B1d: chi nhánh / phòng của tổ chức.
 	"org_branch": "SELECT name FROM org_branches WHERE id = ?",
 	"org_room":   "SELECT name FROM org_rooms WHERE id = ?",
+	// GD2 B2b: đơn xin nghỉ của giảng viên, gọi bằng tên giảng viên xin nghỉ.
+	"teacher_leave_request": "SELECT 'Đơn xin nghỉ của ' || COALESCE(NULLIF(u.full_name, ''), u.user_name) FROM teacher_leave_requests l JOIN users u ON u.id = l.teacher_id WHERE l.id = ?",
 }
 
 func (r *AuditLogRepository) TargetName(ctx context.Context, targetType string, id uuid.UUID) (string, error) {

@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"study.com/v1/internal/model"
+	"study.com/v1/internal/utils"
 )
 
 // Phía NGƯỜI DUYỆT đơn xin nghỉ của giảng viên (chủ lớp, giảng viên chính, quản trị tổ chức, admin). Tách khỏi các hàm
@@ -30,14 +31,20 @@ func (r *TeacherLeaveRequestRepository) FindByID(ctx context.Context, id uuid.UU
 // TeacherLeaveReviewFilter — bộ lọc danh sách đơn người duyệt thấy.
 //   - ClassIDs != nil: chỉ đơn của các lớp này. Service truyền vào tập lớp đã lọc theo ĐÚNG luật quyền duyệt từng đơn
 //     (leaveDecider, gồm cả khoá phí sàn), nên danh sách không hiện đơn mà GET/duyệt sẽ trả 404/403.
-//   - AllClasses: admin hệ thống, mọi lớp chưa xoá.
+//   - AllClasses: mọi lớp chưa xoá (admin hệ thống, hoặc người có ORG_LEAVE_APPROVE khi lọc theo tổ chức).
+//   - OrganizationID: chỉ lớp thuộc tổ chức này (service đã kiểm người gọi có quyền ở đó).
+//   - TeacherID: chỉ đơn của giảng viên này. DateFrom/DateTo (YYYY-MM-DD, đã kiểm): ngày của buổi, gồm hai đầu.
 //
 // Đơn của chính người duyệt luôn bị loại: không ai tự duyệt đơn của mình.
 type TeacherLeaveReviewFilter struct {
-	ReviewerID uuid.UUID
-	ClassIDs   []uuid.UUID
-	AllClasses bool
-	Status     string
+	ReviewerID     uuid.UUID
+	ClassIDs       []uuid.UUID
+	AllClasses     bool
+	OrganizationID *uuid.UUID
+	TeacherID      *uuid.UUID
+	Status         string
+	DateFrom       string
+	DateTo         string
 }
 
 // leaveReviewBase: đơn (không phải của người duyệt) nối buổi và lớp chưa xoá, lọc theo trạng thái.
@@ -75,6 +82,18 @@ func (r *TeacherLeaveRequestRepository) ListForReview(ctx context.Context, f Tea
 			return []model.TeacherLeaveRequest{}, 0, nil
 		}
 		q = q.Where("cs.class_id IN ?", f.ClassIDs)
+	}
+	if f.OrganizationID != nil {
+		q = q.Where("c.organization_id = ?", *f.OrganizationID)
+	}
+	if f.TeacherID != nil {
+		q = q.Where("teacher_leave_requests.teacher_id = ?", *f.TeacherID)
+	}
+	if f.DateFrom != "" {
+		q = q.Where("cs.date >= ?::date", f.DateFrom)
+	}
+	if f.DateTo != "" {
+		q = q.Where("cs.date <= ?::date", f.DateTo)
 	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -158,18 +177,57 @@ func (r *TeacherLeaveRequestRepository) SubstituteEligibleForShare(ctx context.C
 // dạy: buổi họ được giao dạy thay, hoặc buổi của lớp họ được phân công mà không có người khác dạy thay và họ không có
 // đơn xin nghỉ đã duyệt cho buổi đó. excludeSessionID = chính buổi đang duyệt (người dạy thay có thể là trợ giảng của lớp).
 func (r *TeacherLeaveRequestRepository) SubstituteBusy(ctx context.Context, teacherID, excludeSessionID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error) {
-	var count int64
-	err := r.db.WithContext(ctx).
-		Table("class_sessions AS cs").
-		Where("cs.deleted_at IS NULL AND EXISTS (SELECT 1 FROM classes c WHERE c.id = cs.class_id AND c.deleted_at IS NULL)").
-		Where("cs.id <> ? AND cs.date = ?::date AND cs.status <> ?", excludeSessionID, date.Format("2006-01-02"), model.SessionCancelled).
-		Where("cs.start_time < ?::time AND cs.end_time > ?::time", string(end), string(start)).
-		Where(`(cs.substitute_teacher_id = ? OR (cs.substitute_teacher_id IS NULL
-			AND cs.class_id IN (SELECT tc.class_id FROM teacher_classes tc WHERE tc.teacher_id = ?)
-			AND NOT EXISTS (SELECT 1 FROM teacher_leave_requests l WHERE l.session_id = cs.id AND l.teacher_id = ? AND l.status = ?)))`,
-			teacherID, teacherID, teacherID, model.TeacherLeaveApproved).
-		Count(&count).Error
-	return count > 0, err
+	busy, err := r.SubstituteBusyMany(ctx, []uuid.UUID{teacherID}, excludeSessionID, date, start, end)
+	return busy[teacherID], err
+}
+
+// SubstituteBusyMany: SubstituteBusy cho nhiều người trong MỘT truy vấn (ô chọn người dạy thay). Trả tập người bận.
+func (r *TeacherLeaveRequestRepository) SubstituteBusyMany(ctx context.Context, teacherIDs []uuid.UUID, excludeSessionID uuid.UUID, date time.Time, start, end model.TimeOfDay) (map[uuid.UUID]bool, error) {
+	out := make(map[uuid.UUID]bool, len(teacherIDs))
+	if len(teacherIDs) == 0 {
+		return out, nil
+	}
+	// Buổi khác cùng ngày, giao giờ, chưa huỷ, của lớp chưa xoá.
+	const overlap = `cs.deleted_at IS NULL AND EXISTS (SELECT 1 FROM classes c WHERE c.id = cs.class_id AND c.deleted_at IS NULL)
+		AND cs.id <> @exclude AND cs.date = CAST(@day AS date) AND cs.status <> @cancelled
+		AND cs.start_time < CAST(@end AS time) AND cs.end_time > CAST(@start AS time)`
+	var busy []uuid.UUID
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT cs.substitute_teacher_id FROM class_sessions cs
+		WHERE `+overlap+` AND cs.substitute_teacher_id IN @ids
+		UNION
+		SELECT tc.teacher_id FROM class_sessions cs JOIN teacher_classes tc ON tc.class_id = cs.class_id
+		WHERE `+overlap+` AND cs.substitute_teacher_id IS NULL AND tc.teacher_id IN @ids
+			AND NOT EXISTS (SELECT 1 FROM teacher_leave_requests l WHERE l.session_id = cs.id AND l.teacher_id = tc.teacher_id AND l.status = @approved)`,
+		map[string]interface{}{
+			"exclude": excludeSessionID, "day": date.Format("2006-01-02"), "cancelled": model.SessionCancelled,
+			"start": string(start), "end": string(end), "ids": teacherIDs, "approved": model.TeacherLeaveApproved,
+		}).Scan(&busy).Error
+	for _, id := range busy {
+		out[id] = true
+	}
+	return out, err
+}
+
+// PersonalSubstituteCandidates: ô chọn người dạy thay cho lớp CÁ NHÂN. Không mở ra mọi giảng viên trên nền tảng: chỉ giảng viên
+// (system role TEACHER active, tài khoản đang hoạt động) đã gắn với lớp (teacher_classes), giảng viên chủ khoá của lớp, hoặc
+// đang là thành viên active của một tổ chức (còn sống) mà actorID cũng là thành viên active. Sắp theo tên, tối đa limit.
+func (r *TeacherLeaveRequestRepository) PersonalSubstituteCandidates(ctx context.Context, classID, actorID uuid.UUID, keyword string, limit int) ([]model.User, error) {
+	q := r.db.WithContext(ctx).Model(&model.User{}).
+		Where("users.is_active = ? AND users.deleted_at IS NULL", true).
+		Where(`EXISTS (SELECT 1 FROM user_system_roles usr JOIN system_roles sr ON sr.id = usr.system_role_id
+			WHERE usr.user_id = users.id AND sr.name = 'TEACHER' AND usr.status = ?)`, model.UserSystemRoleStatusActive).
+		Where(`users.id IN (SELECT tc.teacher_id FROM teacher_classes tc WHERE tc.class_id = ?)
+			OR users.id IN (SELECT co.instructor_id FROM classes c JOIN courses co ON co.id = c.course_id WHERE c.id = ?)
+			OR users.id IN (SELECT mine.user_id FROM user_organization_roles mine
+				JOIN user_organization_roles me ON me.organization_id = mine.organization_id AND me.user_id = ? AND me.status = ?
+				JOIN organizations o ON o.id = mine.organization_id AND o.deleted_at IS NULL
+				WHERE mine.status = ?)`,
+			classID, classID, actorID, model.UserOrgRoleStatusActive, model.UserOrgRoleStatusActive)
+	q = utils.ApplyKeywordSearch(q, keyword, "users.user_name", "users.full_name")
+	var users []model.User
+	err := q.Order("users.full_name ASC, users.user_name ASC").Limit(limit).Find(&users).Error
+	return users, err
 }
 
 // SetSessionSubstitute ghi người dạy thay của buổi (nil = xoá). Quyền truy cập lớp/điểm danh/phòng live của người dạy thay

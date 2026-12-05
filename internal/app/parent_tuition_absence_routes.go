@@ -28,5 +28,5 @@ func registerParentTuitionAbsenceRoutes(fiberApp *fiber.App, res *Resources, rep
 	router.SetupTeacherLeaveRequestRoutes(fiberApp.Group("/api"), res.Config, handler.NewTeacherLeaveRequestHandler(leave), res.Redis)
 	// Duyệt/từ chối đơn xin nghỉ (GET /leave-requests, POST /leave-requests/:requestId/approve|reject).
 	leaveReview := service.NewTeacherLeaveReviewService(leaveRepo, repos.Class, repos.Course, repos.Teacher, permChecker, services.Notification)
-	router.SetupTeacherLeaveReviewRoutes(fiberApp.Group("/api"), res.Config, handler.NewTeacherLeaveReviewHandler(leaveReview, permChecker), res.Redis)
+	router.SetupTeacherLeaveReviewRoutes(fiberApp.Group("/api"), res.Config, handler.NewTeacherLeaveReviewHandler(leaveReview, permChecker), res.Redis, services.AuditLog)
 }

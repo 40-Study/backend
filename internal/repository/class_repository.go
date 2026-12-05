@@ -33,6 +33,8 @@ type ClassRepositoryInterface interface {
 	// Class relationship checks
 	TeacherClassExists(ctx context.Context, classID, teacherID uuid.UUID) (bool, error)
 	StudentClassExists(ctx context.Context, classID, studentID uuid.UUID) (bool, error)
+	// StudentPaidForCourse: học viên có đơn đã thanh toán (completed, giá cuối > 0) cho khoá này — chặn gỡ khỏi lớp.
+	StudentPaidForCourse(ctx context.Context, studentID, courseID uuid.UUID) (bool, error)
 	IsUserRelatedToClass(ctx context.Context, classID, userID uuid.UUID) (bool, error)
 	// ActiveOrgMemberExists / OrganizationExists: kiểm tra khi tạo lớp trong một tổ chức.
 	ActiveOrgMemberExists(ctx context.Context, userID, orgID uuid.UUID) (bool, error)
@@ -41,6 +43,9 @@ type ClassRepositoryInterface interface {
 	// user giữ vai tên roleName active trong tổ chức đó (tạo lớp: ORG_TEACHER).
 	OrganizationActive(ctx context.Context, orgID uuid.UUID) (bool, error)
 	ActiveOrgRoleNamedExists(ctx context.Context, userID, orgID uuid.UUID, roleName string) (bool, error)
+	// ActiveOrgMemberStrictExists (GD1 B1c): như ActiveOrgMemberExists nhưng chặt hơn — user còn hoạt động, bản gán và vai
+	// active chưa xoá, tổ chức chưa xoá và đang hoạt động. Dùng cho giảng viên chính khi tạo lớp và chủ lớp theo created_by.
+	ActiveOrgMemberStrictExists(ctx context.Context, userID, orgID uuid.UUID) (bool, error)
 
 	// Teacher-Class
 	AssignTeacher(ctx context.Context, tc *model.TeacherClass) error
@@ -270,6 +275,18 @@ func (r *ClassRepository) StudentClassExists(ctx context.Context, classID, stude
 	return count > 0, tx.Error
 }
 
+// StudentPaidForCourse: có đơn completed của chính học viên (orders.user_id luôn là người được ghi danh, kể cả khi phụ huynh
+// mua hộ) với một dòng của khoá này có giá cuối > 0. Đơn miễn phí (0 đồng) không tính là đã trả tiền.
+func (r *ClassRepository) StudentPaidForCourse(ctx context.Context, studentID, courseID uuid.UUID) (bool, error) {
+	var paid bool
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT EXISTS (
+			SELECT 1 FROM orders o JOIN order_items oi ON oi.order_id = o.id
+			WHERE o.user_id = ? AND o.status = 'completed' AND oi.course_id = ? AND oi.final_price > 0
+		)`, studentID, courseID).Scan(&paid).Error
+	return paid, err
+}
+
 // buildIsUserRelatedToClassQuery (D6/R2-7, cùng lý do với buildStudentClassExistsQuery ở trên).
 func buildIsUserRelatedToClassQuery(db *gorm.DB, classID, userID uuid.UUID, exists *bool) *gorm.DB {
 	return db.Raw(`
@@ -333,6 +350,19 @@ func (r *ClassRepository) ActiveOrgRoleNamedExists(ctx context.Context, userID, 
   JOIN organizations o ON o.id = uor.organization_id AND o.deleted_at IS NULL AND o.status = ?
   WHERE uor.user_id = ? AND uor.organization_id = ? AND uor.status = ? AND uor.deleted_at IS NULL)`,
 		model.RoleStatusActive, roleName, model.OrganizationStatusActive, userID, orgID, model.UserOrgRoleStatusActive).Scan(&ok).Error
+	return ok, err
+}
+
+// ActiveOrgMemberStrictExists: xem ClassRepositoryInterface.
+func (r *ClassRepository) ActiveOrgMemberStrictExists(ctx context.Context, userID, orgID uuid.UUID) (bool, error) {
+	var ok bool
+	err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (
+  SELECT 1 FROM user_organization_roles uor
+  JOIN users u ON u.id = uor.user_id AND u.deleted_at IS NULL AND u.is_active
+  JOIN roles r ON r.id = uor.role_id AND r.deleted_at IS NULL AND r.status = ? AND r.organization_id = uor.organization_id
+  JOIN organizations o ON o.id = uor.organization_id AND o.deleted_at IS NULL AND o.status = ?
+  WHERE uor.user_id = ? AND uor.organization_id = ? AND uor.status = ? AND uor.deleted_at IS NULL)`,
+		model.RoleStatusActive, model.OrganizationStatusActive, userID, orgID, model.UserOrgRoleStatusActive).Scan(&ok).Error
 	return ok, err
 }
 

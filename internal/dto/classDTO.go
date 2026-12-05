@@ -20,6 +20,10 @@ type CreateClassDTO struct {
 	EndDate        *string    `json:"end_date"`
 	// RoomID (GD1 B1d): phòng mặc định, chỉ lớp có organization_id; phòng phải thuộc đúng tổ chức đó và đang hoạt động.
 	RoomID *uuid.UUID `json:"room_id"`
+
+	// PrimaryTeacherID (GD1 B1c): giảng viên chính của lớp tổ chức, chỉ người có ORG_CLASSES_MANAGE (hoặc admin) gửi được.
+	// Phải là giảng viên có vai active trong tổ chức đó. Bỏ trống = người tạo (nếu là giảng viên), không thì lớp chưa có.
+	PrimaryTeacherID *uuid.UUID `json:"primary_teacher_id"`
 }
 
 type UpdateClassDTO struct {

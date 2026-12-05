@@ -84,8 +84,18 @@ func (l *PlatformFeeLock) Invalidate(ownerType string, ownerID uuid.UUID) {
 // OwnerLocked: chủ sở hữu có đăng ký và đã quá hạn. paidUntil nil khi chưa được gán mức. Lỗi DB thì không khoá
 // (fail-open, có log): sự cố DB không được biến thành khoá toàn bộ đối tác.
 func (l *PlatformFeeLock) OwnerLocked(ctx context.Context, ownerType string, ownerID uuid.UUID) (bool, *time.Time) {
-	if l == nil || ownerID == uuid.Nil {
+	locked, paidUntil, err := l.ownerLocked(ctx, ownerType, ownerID)
+	if err != nil {
+		log.Printf("[PLATFORM-FEE] tra khoá %s lỗi (cho qua): %v", lockCacheKey(ownerType, ownerID), err)
 		return false, nil
+	}
+	return locked, paidUntil
+}
+
+// ownerLocked: như OwnerLocked nhưng trả lỗi DB cho caller tự quyết (fail-open hay fail-closed).
+func (l *PlatformFeeLock) ownerLocked(ctx context.Context, ownerType string, ownerID uuid.UUID) (bool, *time.Time, error) {
+	if l == nil || ownerID == uuid.Nil {
+		return false, nil, nil
 	}
 	key := lockCacheKey(ownerType, ownerID)
 	now := l.now()
@@ -95,8 +105,7 @@ func (l *PlatformFeeLock) OwnerLocked(ctx context.Context, ownerType string, own
 	if !ok || now.Sub(entry.fetched) > platformFeeLockCacheTTL {
 		sub, err := l.repo.GetSubscriptionByOwner(ctx, ownerType, ownerID)
 		if err != nil {
-			log.Printf("[PLATFORM-FEE] tra khoá %s lỗi (cho qua): %v", key, err)
-			return false, nil
+			return false, nil, err
 		}
 		entry = lockCacheEntry{fetched: now}
 		if sub != nil {
@@ -116,9 +125,9 @@ func (l *PlatformFeeLock) OwnerLocked(ctx context.Context, ownerType string, own
 		l.mu.Unlock()
 	}
 	if entry.paidUntil == nil {
-		return false, nil
+		return false, nil, nil
 	}
-	return !now.Before(*entry.paidUntil), entry.paidUntil
+	return !now.Before(*entry.paidUntil), entry.paidUntil, nil
 }
 
 func (l *PlatformFeeLock) teacherLocked(ctx context.Context, id *uuid.UUID) bool {
@@ -157,6 +166,27 @@ func (l *PlatformFeeLock) ClassLocked(ctx context.Context, classID uuid.UUID) bo
 		return locked
 	}
 	return l.teacherLocked(ctx, owner.TeacherID)
+}
+
+// ClassLockedStrict: như ClassLocked nhưng lỗi DB trả lỗi thay vì "chưa khoá" (fail-closed). Dùng cho thao tác GHI cần chắc
+// chắn lớp không khoá (vd duyệt đơn nghỉ của giảng viên); các đường khác giữ ClassLocked fail-open.
+func (l *PlatformFeeLock) ClassLockedStrict(ctx context.Context, classID uuid.UUID) (bool, error) {
+	if l == nil {
+		return false, nil
+	}
+	owner, err := l.repo.ClassOwner(ctx, classID)
+	if err != nil {
+		return false, err
+	}
+	if owner.OrganizationID != nil {
+		locked, _, err := l.ownerLocked(ctx, model.PlatformFeeTargetOrg, *owner.OrganizationID)
+		return locked, err
+	}
+	if owner.TeacherID == nil {
+		return false, nil
+	}
+	locked, _, err := l.ownerLocked(ctx, model.PlatformFeeTargetTeacher, *owner.TeacherID)
+	return locked, err
 }
 
 // OrgClassLocked: lớp thuộc tổ chức và tổ chức đó đang hết hạn phí sàn (lớp cá nhân luôn false). Dùng cho đường đọc của

@@ -86,6 +86,9 @@ func (s *ClassService) ChangeTeacherRole(ctx context.Context, classID, teacherID
 	if err := s.ensureOwnerWritable(ctx, classID, actorUserID, isAdmin); err != nil {
 		return nil, err
 	}
+	if err := s.ensureOrgClassStaffing(ctx, classID, actorUserID, isAdmin, role == repository.TeacherRolePrimary); err != nil {
+		return nil, err
+	}
 	if role != repository.TeacherRolePrimary && role != repository.TeacherRoleAssistant {
 		return nil, apperr.BadRequest("role must be primary or assistant")
 	}

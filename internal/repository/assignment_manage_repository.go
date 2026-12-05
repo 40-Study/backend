@@ -738,6 +738,29 @@ func (r *AssignmentManageRepository) ApprovedExtensionUntil(ctx context.Context,
 	return &until[0], nil
 }
 
+// ApprovedExtensionUntilByAssignment: hạn riêng muộn nhất đã duyệt của học viên theo từng bài (bài không có gia hạn thì
+// vắng khoá). Một truy vấn cho cả trang danh sách bài tập.
+func (r *AssignmentManageRepository) ApprovedExtensionUntilByAssignment(ctx context.Context, studentID uuid.UUID, assignmentIDs []uuid.UUID) (map[uuid.UUID]time.Time, error) {
+	out := make(map[uuid.UUID]time.Time, len(assignmentIDs))
+	if len(assignmentIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		AssignmentID uuid.UUID
+		Until        time.Time
+	}
+	err := r.db.WithContext(ctx).Raw(`SELECT assignment_id, max(approved_until) AS until FROM extension_requests
+		WHERE student_id = ? AND assignment_id IN ? AND status = 'approved' AND deleted_at IS NULL AND approved_until IS NOT NULL
+		GROUP BY assignment_id`, studentID, assignmentIDs).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.AssignmentID] = row.Until
+	}
+	return out, nil
+}
+
 // ============================================================================
 // Báo phụ huynh khi quá hạn chưa nộp
 // ============================================================================
