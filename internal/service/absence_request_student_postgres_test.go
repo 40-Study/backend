@@ -369,7 +369,7 @@ func TestStudentAbsence_StatsOnlyOnPendingItems(t *testing.T) {
 	if err != nil || approved.AbsenceStats != nil {
 		t.Fatalf("đơn vừa duyệt không kèm thống kê: %+v, %v", approved, err)
 	}
-	if _, err := f.svc.Review(f.ctx, f.teacher.ID, false, ids[1], false, ""); err != nil {
+	if _, err := f.svc.Review(f.ctx, f.teacher.ID, false, ids[1], false, "Không hợp lệ"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.CancelForStudent(f.ctx, f.child.ID, ids[2]); err != nil {

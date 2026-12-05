@@ -35,8 +35,9 @@ func annotateTimetableOrganizations(ctx context.Context, repo repository.Schedul
 	return nil
 }
 
-// annotateTimetableTeachers (QA5 R3) gắn tên giảng viên chính của lớp vào từng mục thời khoá biểu, một truy vấn
-// cho cả danh sách lớp. Chạy sau khi đọc cache như annotateTimetableOrganizations.
+// annotateTimetableTeachers (QA5 R3) gắn tên giảng viên của từng mục thời khoá biểu: giảng viên chính của lớp, trừ buổi cụ thể
+// có người dạy thay (substitute_teacher_id) thì là tên người dạy thay, để học viên/phụ huynh thấy đúng người sẽ đứng lớp.
+// Hai truy vấn cho cả danh sách. Chạy sau khi đọc cache như annotateTimetableOrganizations.
 func annotateTimetableTeachers(ctx context.Context, repo repository.ScheduleRepositoryInterface, entries []dto.TimetableEntryDTO) error {
 	if len(entries) == 0 {
 		return nil
@@ -53,8 +54,28 @@ func annotateTimetableTeachers(ctx context.Context, repo repository.ScheduleRepo
 	if err != nil {
 		return err
 	}
+	var subIDs []uuid.UUID
+	seenSub := make(map[uuid.UUID]struct{})
+	for _, e := range entries {
+		if e.SubstituteTeacherID == nil {
+			continue
+		}
+		if _, ok := seenSub[*e.SubstituteTeacherID]; !ok {
+			seenSub[*e.SubstituteTeacherID] = struct{}{}
+			subIDs = append(subIDs, *e.SubstituteTeacherID)
+		}
+	}
+	subNames, err := repo.GetUserDisplayNames(ctx, subIDs)
+	if err != nil {
+		return err
+	}
 	for i := range entries {
 		entries[i].TeacherName = names[entries[i].ClassID]
+		if e := entries[i]; e.SubstituteTeacherID != nil {
+			if name, ok := subNames[*e.SubstituteTeacherID]; ok {
+				entries[i].TeacherName = name
+			}
+		}
 	}
 	return nil
 }

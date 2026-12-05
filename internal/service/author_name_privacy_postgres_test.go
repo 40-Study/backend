@@ -137,8 +137,7 @@ func TestAuthorNamePrivacy_DienDan(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkAuthorSeen(t, "GetPostBySlug/"+v.name, byPost[hostID], authorSeen{detail.AuthorID, detail.AuthorName, detail.AvatarURL}, v.admin)
-		// Chi tiết bài hiện chỉ trả bình luận trực tiếp (GetCommentsByPostID lọc parent_id = bài); trả lời lồng nếu có
-		// mặt cũng phải theo luật, nên vẫn kiểm.
+		// Chi tiết bài trả cả trả lời lồng (GetCommentsByPostID lấy mọi độ sâu); tên ở mọi cấp đều phải theo luật.
 		count := 0
 		for _, c := range detail.Comments {
 			checkAuthorSeen(t, "bình luận/"+v.name, byComment[c.ID], authorSeen{c.AuthorID, c.AuthorName, c.AvatarURL}, v.admin)

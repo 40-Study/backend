@@ -20,9 +20,16 @@ const (
 	// NotificationTypeAssignmentExtensionDecided: học viên nhận kết quả xin gia hạn. reference_type = extension_request,
 	// data = { request_id, assignment_id, status, approved_until? }.
 	NotificationTypeAssignmentExtensionDecided = "assignment_extension_decided"
+	// NotificationTypeAssignmentExtensionRequested: giảng viên của lớp nhận khi học viên xin gia hạn bài. reference_type =
+	// extension_request, reference_id = id yêu cầu (màn duyệt), data = { request_id, assignment_id, class_id, student_id,
+	// student_name, requested_until }.
+	NotificationTypeAssignmentExtensionRequested = "assignment_extension_requested"
 	// NotificationTypeAssignmentDeadlineChanged: học viên lớp nhận khi giảng viên gia hạn cả lớp hoặc đóng bài sớm.
 	// reference_type = assignment, data = { assignment_id, class_id, action: extended|closed, end_time?, closed_at? }.
 	NotificationTypeAssignmentDeadlineChanged = "assignment_deadline_changed"
+	// NotificationTypeAssignmentPublished: học viên lớp nhận khi giảng viên công bố bài tập của lớp. reference_type = assignment,
+	// reference_id = id bài, data = { assignment_id, class_id, start_time?, end_time? }.
+	NotificationTypeAssignmentPublished = "assignment_published"
 )
 
 // AssignmentReminder: lịch sử nhắc nộp bài. Mỗi (bài, học viên) chỉ được nhắc lại sau AssignmentReminderCooldown (kiểm trong

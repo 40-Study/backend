@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
@@ -32,7 +33,7 @@ type ClassSelectionNotifier interface {
 
 // ClassPickResolver: kiểm tra một lựa chọn lớp cho một khoá; trả lớp khi hợp lệ, nil khi khoá không có lớp (khoá tự học).
 type ClassPickResolver interface {
-	ResolveClassPick(ctx context.Context, courseID, classID uuid.UUID) (*model.Class, error)
+	ResolveClassPickFor(ctx context.Context, userID, courseID, classID uuid.UUID) (*model.Class, error)
 }
 
 type ClassSelectionService struct {
@@ -43,6 +44,14 @@ type ClassSelectionService struct {
 	// recoverGrace: thời gian chừa sau lúc đơn hoàn tất trước khi RecoverPending chạy lại bước xếp lớp (lượt ngay sau commit có
 	// thể còn đang chạy). Test đặt 0.
 	recoverGrace time.Duration
+	// timetableCache: xoá cache GET /me/timetable của học viên vừa được xếp vào lớp (nil = không cache). Xem WithTimetableCache.
+	timetableCache *redis.Client
+}
+
+// WithTimetableCache nối Redis để học viên được xếp lớp thấy lịch lớp ngay thay vì sau khi cache thời khoá biểu hết hạn.
+func (s *ClassSelectionService) WithTimetableCache(rdb *redis.Client) *ClassSelectionService {
+	s.timetableCache = rdb
+	return s
 }
 
 func NewClassSelectionService(repo *repository.ClassSelectionRepository, classRepo repository.ClassRepositoryInterface) *ClassSelectionService {
@@ -205,6 +214,29 @@ func (s *ClassSelectionService) ResolveClassPick(ctx context.Context, courseID, 
 		if seatsLeft(*class.MaxStudents, counts[classID]) == 0 {
 			return nil, apperr.ConflictCode(ClassFullCode, "Lớp "+class.Name+" của khoá "+course.Title+" vừa hết chỗ, vui lòng chọn lớp khác").WithFields(fields)
 		}
+	}
+	return class, nil
+}
+
+// ResolveClassPickFor: ResolveClassPick cho một người học cụ thể (học viên, hoặc con khi phụ huynh mua). Thêm luật một học viên một
+// lớp mỗi khoá: đã học một lớp KHÁC của khoá thì 409 ERR_ALREADY_IN_COURSE_CLASS nêu lớp đang học. Chọn đúng lớp đang học thì không
+// phải xung đột (bước xếp lớp coi là đã là thành viên).
+func (s *ClassSelectionService) ResolveClassPickFor(ctx context.Context, userID, courseID, classID uuid.UUID) (*model.Class, error) {
+	class, err := s.ResolveClassPick(ctx, courseID, classID)
+	if err != nil || class == nil {
+		return class, err
+	}
+	member, err := s.repo.MemberClassesInCourse(ctx, userID, courseID)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range member {
+		if m.ID == classID {
+			return class, nil
+		}
+	}
+	if len(member) > 0 {
+		return nil, alreadyInCourseClassErr(courseID, member[0].ID, member[0].Name, nil)
 	}
 	return class, nil
 }

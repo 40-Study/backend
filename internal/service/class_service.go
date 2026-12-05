@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
@@ -162,6 +164,19 @@ func (s *ClassService) requireOrgMemberTeacher(ctx context.Context, classID, tea
 	return nil
 }
 
+// WithTimetableCache nối Redis để xoá cache thời khoá biểu của người vào/ra lớp (setter như WithAuthorizer).
+func (s *ClassService) WithTimetableCache(rdb *redis.Client) *ClassService {
+	s.timetableCache = rdb
+	return s
+}
+
+// invalidateTimetables xoá cache thời khoá biểu của userIDs cho một lớp (org của lớp quyết định khoá bộ lọc cần xoá).
+func (s *ClassService) invalidateTimetables(ctx context.Context, class *model.Class, userIDs ...uuid.UUID) {
+	if class != nil {
+		invalidateUserTimetables(ctx, s.timetableCache, class.OrganizationID, userIDs...)
+	}
+}
+
 // WithAuthorizer gắn PermissionChecker để chủ/quản trị tổ chức quản lý được lớp của tổ chức mình (B-05/B-12).
 // Không gắn thì không ai được nâng quyền (fail-closed).
 func (s *ClassService) WithAuthorizer(authz ClassAuthorizer) *ClassService {
@@ -207,6 +222,8 @@ type ClassService struct {
 	authz             ClassAuthorizer
 	// joinNotifier: báo học viên khi được thêm tay vào lớp (nil = không báo). Xem WithJoinNotifier.
 	joinNotifier ClassJoinNotifier
+	// timetableCache: xoá cache GET /me/timetable khi tập lớp của một người đổi (nil = không cache). Xem WithTimetableCache.
+	timetableCache *redis.Client
 	// openNotifier: báo người chờ khai giảng khi khoá có lớp mở còn chỗ (nil = không báo). Xem WithOpenNotifier.
 	openNotifier ClassOpenedNotifier
 	// rooms: phòng học của tổ chức (GD1 B1d, org_room_assign.go). Nil = không gắn được phòng.
@@ -642,7 +659,37 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 				return nil, err
 			}
 		}
+		// Đổi khoá không được tạo ra học viên học hai lớp của khoá đích.
+		if class.CourseID == nil || *class.CourseID != *req.CourseID {
+			conflict, err := s.classRepo.FindCourseClassConflict(ctx, id, *req.CourseID)
+			if err != nil {
+				return nil, err
+			}
+			if conflict != nil {
+				return nil, alreadyInCourseClassErr(*req.CourseID, conflict.ClassID, conflict.ClassName, map[string]any{"student_id": conflict.StudentID})
+			}
+		}
 		class.CourseID = req.CourseID
+	}
+
+	// Chốt 05/12/2026 (class_close_rules.go): lớp còn học viên không đóng được (trừ lưu trữ lớp đã kết thúc) và không đặt được
+	// ngày kết thúc về quá khứ. Xét trên trạng thái/ngày ĐÃ LƯU, trước khi áp request.
+	now := time.Now()
+	if req.Status != nil && isClosingTransition(class.Status, *req.Status) {
+		archiveEnded := *req.Status == classStatusArchived && req.EndDate == nil && classEndedBeforeUpdate(*class, now)
+		if err := s.guardClassWithStudents(ctx, id, isAdmin, archiveEnded); err != nil {
+			return nil, err
+		}
+	}
+	if req.EndDate != nil && *req.EndDate < now.In(vnZone).Format("2006-01-02") &&
+		(class.EndDate == nil || class.EndDate.Format("2006-01-02") != *req.EndDate) {
+		active, _, err := s.classRepo.ActiveStudentSummary(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if active > 0 {
+			return nil, ErrClassEndDatePastWithStudents
+		}
 	}
 
 	if req.Name != nil {
@@ -726,6 +773,11 @@ func (s *ClassService) DeleteClass(ctx context.Context, id, actorUserID uuid.UUI
 	if class == nil {
 		return errors.New("class not found")
 	}
+	// Chốt 05/12/2026 (class_close_rules.go): lớp còn học viên không xoá được (mềm hay cứng), admin chỉ bị chặn khi có học viên đã
+	// thanh toán.
+	if err := s.guardClassWithStudents(ctx, id, isAdmin, false); err != nil {
+		return err
+	}
 	return s.classRepo.Delete(ctx, id, hardDelete)
 }
 
@@ -784,6 +836,7 @@ func (s *ClassService) AssignTeacherToClass(ctx context.Context, classID, actorU
 	if err := s.classRepo.AssignTeacher(ctx, tc); err != nil {
 		return nil, mapPrimaryUniqueViolation(err)
 	}
+	s.invalidateClassTimetablesByID(ctx, classID, tc.TeacherID)
 
 	return &dto.TeacherClassResponseDTO{
 		ID:         tc.ID,
@@ -851,6 +904,11 @@ func (s *ClassService) AssignTeachersToClass(ctx context.Context, classID, actor
 	if err := s.classRepo.AssignTeachers(ctx, tcs); err != nil {
 		return nil, mapPrimaryUniqueViolation(err)
 	}
+	teacherIDs := make([]uuid.UUID, len(tcs))
+	for i, tc := range tcs {
+		teacherIDs[i] = tc.TeacherID
+	}
+	s.invalidateClassTimetablesByID(ctx, classID, teacherIDs...)
 
 	result := make([]dto.TeacherClassResponseDTO, len(tcs))
 	for i, tc := range tcs {
@@ -889,7 +947,24 @@ func (s *ClassService) RemoveTeacherFromClass(ctx context.Context, classID, teac
 		return err
 	}
 
-	return s.classRepo.RemoveTeacher(ctx, classID, teacherID)
+	if err := s.classRepo.RemoveTeacher(ctx, classID, teacherID); err != nil {
+		return err
+	}
+	s.invalidateClassTimetablesByID(ctx, classID, teacherID)
+	return nil
+}
+
+// invalidateClassTimetablesByID như invalidateTimetables khi chỉ có id lớp (đọc lớp để biết tổ chức). Lỗi đọc chỉ ghi log.
+func (s *ClassService) invalidateClassTimetablesByID(ctx context.Context, classID uuid.UUID, userIDs ...uuid.UUID) {
+	if s.timetableCache == nil {
+		return
+	}
+	class, err := s.classRepo.GetByID(ctx, classID)
+	if err != nil {
+		log.Printf("[TimetableCache] đọc lớp %s để xoá cache lịch: %v", classID, err)
+		return
+	}
+	s.invalidateTimetables(ctx, class, userIDs...)
 }
 
 // ErrPersonalClassSelfRemoval (Discord #5): mã theo contract mobile (không tiền tố ERR_).
@@ -1014,8 +1089,9 @@ func (s *ClassService) EnrollStudentToClass(ctx context.Context, classID, actorU
 
 	// Use EnrollStudentWithLock to prevent race condition when checking MaxStudents
 	if err := s.classRepo.EnrollStudentWithLock(ctx, sc, class.MaxStudents); err != nil {
-		return nil, err
+		return nil, mapCourseClassConflict(err)
 	}
+	s.invalidateTimetables(ctx, class, req.StudentID)
 	if s.joinNotifier != nil {
 		s.joinNotifier.NotifyStudentJoinedClass(ctx, req.StudentID, class)
 	}
@@ -1070,6 +1146,7 @@ func (s *ClassService) RemoveStudentFromClass(ctx context.Context, classID, stud
 	if err := s.classRepo.RemoveStudent(ctx, classID, studentID); err != nil {
 		return err
 	}
+	s.invalidateTimetables(ctx, class, studentID)
 	// Gỡ học viên nhả một chỗ: lớp đang đầy có thể còn chỗ trở lại.
 	s.notifyIntakeIfCourseOpen(ctx, class)
 	return nil

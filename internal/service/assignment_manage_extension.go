@@ -117,7 +117,30 @@ func (s *AssignmentManageService) CreateExtensionRequest(ctx context.Context, as
 		return nil, err
 	}
 	out := toExtensionDTO(*er, s.displayName(ctx, studentID))
+	s.notifyExtensionRequested(ctx, a, *classID, er, out.StudentName)
 	return &out, nil
+}
+
+// notifyExtensionRequested báo giảng viên của lớp có yêu cầu gia hạn mới; bấm vào mở màn duyệt (reference = extension_request).
+// Lỗi chỉ ghi log: yêu cầu đã được tạo.
+func (s *AssignmentManageService) notifyExtensionRequested(ctx context.Context, a *model.Assignment, classID uuid.UUID, er *model.ExtensionRequest, studentName string) {
+	teachers, err := s.repo.ClassTeacherIDs(ctx, classID)
+	if err != nil {
+		log.Printf("[assignment-manage] giảng viên lớp %s: %v", classID, err)
+		return
+	}
+	if studentName == "" {
+		studentName = "Một học viên"
+	}
+	content := fmt.Sprintf("%s xin gia hạn bài \"%s\"", studentName, a.Title)
+	if er.RequestedUntil != nil {
+		content += " tới " + vnTime(*er.RequestedUntil)
+	}
+	content += "."
+	s.notify(dto.CreateNotificationDTO{Title: "Yêu cầu gia hạn mới", Content: content, NotificationType: model.NotificationTypeAssignmentExtensionRequested,
+		ReferenceType: extensionRefType(), ReferenceID: &er.ID, UserIDs: teachers,
+		Data: mustJSON(map[string]any{"request_id": er.ID, "assignment_id": a.ID, "class_id": classID, "student_id": er.StudentID,
+			"student_name": studentName, "requested_until": utcPtr(er.RequestedUntil)})})
 }
 
 // displayName: tên hiển thị của một người (lỗi đọc -> "").

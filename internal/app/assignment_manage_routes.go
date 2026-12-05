@@ -31,6 +31,7 @@ func registerAssignmentManageRoutes(fiberApp *fiber.App, res *Resources, service
 	svc.SetCache(res.Redis)
 	services.Assignment.SetTestCasesChangedHook(svc.OnTestCasesChanged)
 	services.Assignment.SetExtensionLookup(svc) // hạn riêng đã duyệt trong danh sách bài của học viên
+	services.Assignment.SetPublishedHook(svc.OnAssignmentPublished)
 	// Nhóm sửa bài /assignments/:id theo cùng luật ghi (chủ tổ chức sửa được, quyết định PO 04/12).
 	if assignmentHandler != nil {
 		assignmentHandler.SetEditAuthorizer(svc)

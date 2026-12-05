@@ -9,12 +9,12 @@ import "github.com/google/uuid"
 // cua ho. hostID gio la tham so rieng cua LivestreamServiceInterface.Create, lay tu
 // c.Locals("user_id") o handler — xem LivestreamHandler.Create.
 type CreateLivestreamDTO struct {
-	Title           string `json:"title" validate:"required,min=3,max=255"`
-	Description     string `json:"description"`
-	ClassID         string `json:"class_id" validate:"required,uuid"`
+	Title       string `json:"title" validate:"required,min=3,max=255"`
+	Description string `json:"description"`
+	ClassID     string `json:"class_id" validate:"required,uuid"`
 	// ClassSessionID: buổi học của lớp mà buổi live này là phòng của nó (một buổi, một phòng). Vắng mà giờ live trùng một
 	// buổi sắp/đang diễn ra của lớp thì cũng gắn vào buổi đó.
-	ClassSessionID string `json:"class_session_id" validate:"omitempty,uuid"`
+	ClassSessionID  string `json:"class_session_id" validate:"omitempty,uuid"`
 	CourseID        string `json:"course_id" validate:"omitempty,uuid"`
 	LessonContentID string `json:"lesson_content_id" validate:"omitempty,uuid"`
 	MaxViewers      int64  `json:"max_viewers"`
@@ -136,6 +136,10 @@ type ParticipantResponseDTO struct {
 	// Chỉ dùng cho hiển thị — mọi thao tác host vẫn do server kiểm quyền.
 	HostID uuid.UUID `json:"host_id"`
 	IsHost bool      `json:"is_host"`
+	// CanManage: người gọi điều hành được phòng (host, giảng viên / đồng giảng viên của lớp, giảng viên khoá, người dạy thay
+	// trong cửa sổ truy cập, admin). Web dùng để hiện công cụ quản lý (khoá bảng, tắt mic học sinh, duyệt chia sẻ màn hình)
+	// cho cả họ, không chỉ host. Chỉ để hiển thị; mọi thao tác vẫn do server kiểm quyền.
+	CanManage bool `json:"can_manage"`
 }
 
 // ScreenShareDTO — KHONG con user_id (finding review V3-6, issue #58): nguoi bat/tat chia se man
@@ -155,6 +159,7 @@ type ScreenShareDTO struct {
 // tinh nguoi goi; nguoi goi lay tu access token (finding review V3-6, issue #58). Vi vay field nay
 // duoc giu nguyen, chi khac truoc la no khong con bi hieu nham thanh nguoi thuc hien.
 type ModerationActionDTO struct {
+	Source   string `json:"source,omitempty" validate:"omitempty,oneof=microphone camera"`
 	UserID   string `json:"user_id" validate:"required,uuid"`
 	Action   string `json:"action" validate:"required,oneof=mute kick"`
 	Reason   string `json:"reason"`

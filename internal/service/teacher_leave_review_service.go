@@ -351,6 +351,7 @@ func (s *TeacherLeaveReviewService) Approve(ctx context.Context, actorID uuid.UU
 	}
 	notePtr := trimmedNote(req.Note)
 	now := s.now()
+	substituteChanged := false
 	err = s.repo.Transaction(ctx, func(tx *repository.TeacherLeaveRequestRepository) error {
 		if chosen != nil {
 			if err := tx.LockSubstitute(ctx, *chosen); err != nil {
@@ -412,6 +413,7 @@ func (s *TeacherLeaveReviewService) Approve(ctx context.Context, actorID uuid.UU
 				if err := tx.SetSessionSubstitute(ctx, sess.ID, chosen, now); err != nil {
 					return err
 				}
+				substituteChanged = true
 			}
 		case currentIsRequester:
 			// Người xin nghỉ chính là người dạy thay của buổi và không ai thay họ: gỡ họ khỏi buổi, buổi về giảng viên của lớp.
@@ -436,6 +438,9 @@ func (s *TeacherLeaveReviewService) Approve(ctx context.Context, actorID uuid.UU
 		return nil, err
 	}
 	s.notifyDecision(out, true)
+	if substituteChanged {
+		s.notifyClassOfSubstitute(ctx, out)
+	}
 	return out, nil
 }
 

@@ -47,6 +47,9 @@ func NewLivestreamHandler(svc service.LivestreamServiceInterface, permChecker *m
 // livestreamUnavailableMessage: câu tiếng Việt hiển thị thẳng cho người dùng khi dịch vụ học trực tuyến chưa sẵn sàng.
 const livestreamRoomFailedMessage = "Không tạo được phòng học trực tuyến. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
 
+// livestreamActionFailedMessage: LiveKit từ chối một lệnh quản trị trong phòng đang mở (không phải lúc tạo phòng).
+const livestreamActionFailedMessage = "Máy chủ học trực tuyến không thực hiện được thao tác này. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
+
 const livestreamUnavailableMessage = "Dịch vụ học trực tuyến hiện chưa sẵn sàng. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
 
 // Lý do của 503 ERR_LIVE_UNAVAILABLE (trường "reason"): thiếu biến môi trường LiveKit, hoặc đã cấu hình nhưng không gọi được.
@@ -78,7 +81,11 @@ func respondForbiddenOrError(c *fiber.Ctx, err error) error {
 	case errors.Is(err, service.ErrLivestreamInvalidInput):
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": "Validation failed", "error": err.Error()})
 	case errors.Is(err, service.ErrLivestreamStateConflict):
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"message": "LIVESTREAM_STATE_CONFLICT", "error": err.Error()})
+		body := fiber.Map{"message": "LIVESTREAM_STATE_CONFLICT", "error": err.Error()}
+		if code := service.LivestreamConflictCode(err); code != "" {
+			body["code"] = code
+		}
+		return c.Status(fiber.StatusConflict).JSON(body)
 	case errors.Is(err, service.ErrLivekitNotConfigured):
 		// Q3-13: LiveKit chưa cấu hình là lỗi môi trường, không phải lỗi của người dùng hay của request: 503 có mã ổn định.
 		// reason tách với LIVEKIT_UNREACHABLE để web nói đúng việc quản trị viên cần làm (đặt biến môi trường).
@@ -93,8 +100,15 @@ func respondForbiddenOrError(c *fiber.Ctx, err error) error {
 		})
 	case errors.Is(err, service.ErrLivekitRequestFailed):
 		// LiveKit trả lời nhưng từ chối/lỗi (sai khoá, request không hợp lệ, bị huỷ): lỗi phía upstream, không phải "không gọi được".
+		// reason LIVEKIT_AUTH_FAILED khi LiveKit từ chối khoá/secret. Lệnh quản trị trong phòng (tắt mic, chia sẻ màn hình,
+		// khoá bảng, ...) dùng câu chung, không nói "không tạo được phòng".
+		msg := livestreamRoomFailedMessage
+		var callErr *service.LivekitCallError
+		if errors.As(err, &callErr) {
+			msg = livestreamActionFailedMessage
+		}
 		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-			"code": "ERR_LIVE_ROOM_FAILED", "reason": "LIVEKIT_REQUEST_FAILED", "message": livestreamRoomFailedMessage,
+			"code": "ERR_LIVE_ROOM_FAILED", "reason": service.LivekitFailureReason(err), "message": msg,
 		})
 	case errors.Is(err, service.ErrSessionNotFound):
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"code": apperr.NotFoundCode, "message": "Không tìm thấy buổi học.", "error": err.Error()})
@@ -318,7 +332,12 @@ func (h *LivestreamHandler) End(c *fiber.Ctx) error {
 		return respondForbiddenOrError(c, err)
 	}
 
-	return c.JSON(fiber.Map{"message": "Session ended", "data": session})
+	resp := fiber.Map{"message": "Session ended", "data": session}
+	if session != nil && session.RoomCloseFailed {
+		// Đã chốt ended nhưng LiveKit chưa xoá được phòng: người trong phòng có thể chưa bị ngắt ngay.
+		resp["warning"] = "LIVEKIT_ROOM_NOT_CLOSED"
+	}
+	return c.JSON(resp)
 }
 
 func (h *LivestreamHandler) Join(c *fiber.Ctx) error {
@@ -435,12 +454,12 @@ func (h *LivestreamHandler) MuteParticipant(c *fiber.Ctx) error {
 	}
 	isAdmin := isAdminActor(c, h.permChecker, actorID)
 
-	targetID, _, err := moderationTarget(c)
+	targetID, req, err := moderationTarget(c)
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user_id"})
 	}
 
-	if err := h.svc.MuteParticipant(c.Context(), actorID, isAdmin, id, targetID); err != nil {
+	if err := h.svc.MuteParticipant(c.Context(), actorID, isAdmin, id, targetID, req.Source); err != nil {
 		return respondForbiddenOrError(c, err)
 	}
 

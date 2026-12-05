@@ -74,7 +74,7 @@ func (s *CartService) AddToCart(ctx context.Context, userID uuid.UUID, req dto.A
 	// Lớp chọn kèm theo (tuỳ chọn): sai/đầy thì từ chối TRƯỚC khi vào giỏ.
 	var pickedClass *model.Class
 	if req.ClassID != nil && s.classPicks != nil {
-		if pickedClass, err = s.classPicks.ResolveClassPick(ctx, req.CourseID, *req.ClassID); err != nil {
+		if pickedClass, err = s.classPicks.ResolveClassPickFor(ctx, userID, req.CourseID, *req.ClassID); err != nil {
 			return nil, err
 		}
 	}
@@ -163,7 +163,7 @@ func (s *CartService) SetCartClass(ctx context.Context, userID, courseID uuid.UU
 		return nil, apperr.NotFound("course not in cart")
 	}
 	if classID != nil {
-		picked, err := s.classPicks.ResolveClassPick(ctx, courseID, *classID)
+		picked, err := s.classPicks.ResolveClassPickFor(ctx, userID, courseID, *classID)
 		if err != nil {
 			return nil, err
 		}

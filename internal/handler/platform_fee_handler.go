@@ -83,6 +83,19 @@ func (h *PlatformFeeHandler) My(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"data": out})
 }
 
+// GET /platform-fee/tiers — các mức phí đang mở cho loại đối tác của người gọi (xem trước khi được gán).
+func (h *PlatformFeeHandler) MyTiers(c *fiber.Ctx) error {
+	owner, _, err := h.owner(c)
+	if err != nil {
+		return h.fail(c, err)
+	}
+	out, err := h.svc.AvailableTiers(c.Context(), owner)
+	if err != nil {
+		return h.fail(c, err)
+	}
+	return c.JSON(fiber.Map{"data": out})
+}
+
 // GET /platform-fee/invoices?status=&page=&page_size=
 func (h *PlatformFeeHandler) MyInvoices(c *fiber.Ctx) error {
 	owner, _, err := h.owner(c)

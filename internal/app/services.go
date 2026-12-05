@@ -13,6 +13,7 @@ import (
 	"study.com/v1/internal/repository"
 	"study.com/v1/internal/service"
 	"study.com/v1/internal/socket"
+	"study.com/v1/internal/storage"
 	"study.com/v1/internal/thirdparty/oauth"
 )
 
@@ -257,6 +258,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		resources.Redis,
 		livestreamSvc,
 	)
+	// Ảnh trong snapshot bảng trắng chỉ được trỏ tới file đã upload lên MinIO của hệ thống.
+	whiteboardSvc.SetFilesURLPrefix(storage.PublicURLPrefix(resources.Config))
 	// Admin hệ thống (cùng quyền isAdminActor của handler livestream) giám sát được bảng trắng, kể cả khi bảng khoá.
 	// Callback này không có token (active_role) trong tay nên dùng IsSystemAdmin (mọi system role đang giữ) —
 	// giữ nguyên hành vi trước khi HasPermission bắt buộc active_role.
@@ -354,7 +357,7 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	// couponRepo/enrollmentRepo/orderHistoryRepo (Order) hay courseRepo/orderItemRepo/couponRepo
 	// (Payment) — cả 2 hàm dựng bản tx-bound của các repo này tại chỗ (từ txRepo.TxDB()) mỗi khi
 	// cần. paymentEventRepo (Minor, review vòng 4b/5): xóa hẳn khỏi tham số NewPaymentService.
-	classSelectionSvc := service.NewClassSelectionService(repos.ClassSelection, repos.Class)
+	classSelectionSvc := service.NewClassSelectionService(repos.ClassSelection, repos.Class).WithTimetableCache(resources.Redis)
 	courseIntakeSvc := service.NewCourseIntakeService(repos.CourseIntake, classSelectionSvc)
 	orderSvc := service.NewOrderService(
 		repos.Order,
@@ -442,7 +445,7 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		),
 
 		// ===== Class =====
-		Class: service.NewClassService(repos.Class, repos.Course, repos.Teacher, repos.Student, repos.ParentStudent).WithAuthorizer(permChecker),
+		Class: service.NewClassService(repos.Class, repos.Course, repos.Teacher, repos.Student, repos.ParentStudent).WithAuthorizer(permChecker).WithTimetableCache(resources.Redis),
 		// V3-7 (issue #58): repos.Course duoc chen vao de kiem instructor cua khoa chua lop
 		// (class_access.go) — xem NewClassLessonContentService.
 		ClassLessonContent: service.NewClassLessonContentService(repos.ClassLessonContent, repos.Class, repos.Course, repos.Lesson, repos.Enrollment, livestreamSvc).WithAuthorizer(permChecker),

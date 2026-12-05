@@ -253,6 +253,11 @@ func (s *AbsenceRequestService) Review(ctx context.Context, actorID uuid.UUID, i
 	if n := strings.TrimSpace(note); n != "" {
 		notePtr = &n
 	}
+	// Từ chối bắt buộc có lý do (học viên/phụ huynh cần biết vì sao); duyệt thì ghi chú vẫn tuỳ chọn. Kiểm SAU quyền để
+	// người không có quyền vẫn nhận 403/404 như trước.
+	if !approve && notePtr == nil {
+		return nil, apperr.BadRequestCode("ERR_VALIDATION", "Vui lòng nhập lý do từ chối.")
+	}
 	status := model.AbsenceRequestRejected
 	if approve {
 		status = model.AbsenceRequestApproved

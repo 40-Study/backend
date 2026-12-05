@@ -37,6 +37,7 @@ func (f *fakeParticipantRepoHostFields) Update(ctx context.Context, p *model.Par
 // cho tới khi ctx hết hạn, hoặc trả lỗi.
 type fakeLivekitHostFields struct {
 	LivekitServiceInterface
+	joinReq    dto.JoinTokenDTO
 	block      bool // cả hai lời gọi treo tới khi ctx hết hạn
 	blockParts bool // chỉ ListParticipants treo
 	failErr    error
@@ -55,6 +56,7 @@ func (f *fakeLivekitHostFields) waitCtx(ctx context.Context) error {
 }
 
 func (f *fakeLivekitHostFields) CreateJoinToken(ctx context.Context, roomName string, req dto.JoinTokenDTO) (string, error) {
+	f.joinReq = req
 	return "token-" + req.Identity, nil
 }
 

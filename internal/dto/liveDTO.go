@@ -12,12 +12,13 @@ type CreateRoomDTO struct {
 
 // JoinTokenDTO - payload to generate a participant join token
 type JoinTokenDTO struct {
-	Identity       string `json:"identity" validate:"required"` // unique participant ID
-	Name           string `json:"name"`                         // display name
-	CanPublish     *bool  `json:"can_publish"`
-	CanSubscribe   *bool  `json:"can_subscribe"`
-	CanPublishData *bool  `json:"can_publish_data"`
-	IsHost         bool   `json:"is_host"` // grants room admin permissions
+	Identity          string   `json:"identity" validate:"required"` // unique participant ID
+	Name              string   `json:"name"`                         // display name
+	CanPublish        *bool    `json:"can_publish"`
+	CanPublishSources []string `json:"can_publish_sources,omitempty"`
+	CanSubscribe      *bool    `json:"can_subscribe"`
+	CanPublishData    *bool    `json:"can_publish_data"`
+	IsHost            bool     `json:"is_host"` // grants room admin permissions
 	// ValidFor: thời hạn token; 0 = mặc định 4 giờ. Buổi có lịch truyền thời gian còn tới mốc đóng phòng để token cũ
 	// không dùng được (không tạo lại được phòng) sau khi buổi đã đóng.
 	ValidFor time.Duration `json:"-"`
@@ -33,11 +34,8 @@ type UpdateParticipantDTO struct {
 	// bảng trắng chỉ chặn được ở tầng lưu trữ (SaveSnapshot), không chặn được học sinh publish
 	// thẳng lên topic "whiteboard" qua LiveKit. nil = giữ nguyên true (tương thích ngược).
 	CanPublishData *bool `json:"can_publish_data"`
-	// CanPublishSources (D5, issue #58 review vòng 3): giới hạn NGUỒN được phép publish khi
-	// CanPublish=true — dùng cho duyệt chia sẻ màn hình ("screen_share", "screen_share_audio")
-	// để KHÔNG mở kèm camera/microphone. Rỗng = không giới hạn nguồn (giữ hành vi cũ). Giá trị
-	// hợp lệ: "camera", "microphone", "screen_share", "screen_share_audio" — xem
-	// LivekitService.trackSourcesFromStrings.
+	// CanPublishSources giới hạn nguồn: học sinh mặc định có camera/microphone;
+	// duyệt màn hình thêm screen_share/screen_share_audio. Rỗng = không giới hạn nguồn.
 	CanPublishSources []string `json:"can_publish_sources,omitempty"`
 }
 

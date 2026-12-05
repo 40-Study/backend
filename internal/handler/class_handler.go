@@ -66,7 +66,9 @@ func classErrorStatus(err error) int {
 		// ErrOrgNotFound / khoá không tồn tại giữ 400 như trước (client cũ), chỉ thêm mã ORG_NOT_FOUND / COURSE_NOT_FOUND.
 		// 400 kèm mã ổn định (classErrorBody): lỗi dữ liệu đầu vào của người gọi, không phải vi phạm luật nghiệp vụ của lớp.
 		return fiber.StatusBadRequest
-	case errors.Is(err, service.ErrClassArchived), errors.Is(err, service.ErrClassStudentPaid):
+	case errors.Is(err, service.ErrClassArchived), errors.Is(err, service.ErrClassStudentPaid),
+		errors.Is(err, service.ErrClassHasStudents), errors.Is(err, service.ErrClassHasPaidStudents),
+		errors.Is(err, service.ErrClassEndDatePastWithStudents):
 		// W3-BE: ghi vào lớp đã lưu trữ. Học viên đã thanh toán khoá thì không gỡ khỏi lớp được.
 		return fiber.StatusConflict
 	case errors.Is(err, service.ErrCourseNotCohort), errors.Is(err, service.ErrClassCapacityBelowEnrolled),
@@ -148,6 +150,12 @@ func classErrorBody(err error) fiber.Map {
 		body["code"] = service.ClassStudentRemoveForbiddenCode
 	case errors.Is(err, service.ErrClassStudentPaid):
 		body["code"] = service.ClassStudentPaidCode
+	case errors.Is(err, service.ErrClassHasStudents):
+		body["code"] = service.ClassHasStudentsCode
+	case errors.Is(err, service.ErrClassHasPaidStudents):
+		body["code"] = service.ClassHasPaidStudentsCode
+	case errors.Is(err, service.ErrClassEndDatePastWithStudents):
+		body["code"] = service.ClassEndDatePastWithStudentsCode
 	}
 	return body
 }
@@ -464,6 +472,10 @@ func (h *ClassHandler) UpdateClass(c *fiber.Ctx) error {
 		if status := classErrorStatus(err); status != 0 {
 			return c.Status(status).JSON(classErrorBody(err))
 		}
+		var known *apperr.KnownError
+		if errors.As(err, &known) {
+			return RespondServiceError(c, err, "Failed to update class")
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to update class",
 			"error":   err.Error(),
@@ -662,6 +674,10 @@ func (h *ClassHandler) EnrollStudentToClass(c *fiber.Ctx) error {
 	if err != nil {
 		if status := classErrorStatus(err); status != 0 {
 			return c.Status(status).JSON(classErrorBody(err))
+		}
+		var known *apperr.KnownError
+		if errors.As(err, &known) {
+			return RespondServiceError(c, err, "Failed to enroll student")
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to enroll student",

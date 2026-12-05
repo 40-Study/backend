@@ -113,8 +113,13 @@ type ScheduleRepositoryInterface interface {
 	FilterClassIDsByOrganization(ctx context.Context, classIDs []uuid.UUID, filter dto.TimetableOrgFilter) ([]uuid.UUID, error)
 	GetClassOrganizations(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassOrganization, error)
 	GetClassMainTeacherNames(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]string, error)
+	// GetClassTimetableAudience: id mọi giảng viên và học viên gắn với lớp (mọi trạng thái, để người vừa rời lớp cũng được tính) và
+	// tổ chức của lớp (nil = lớp cá nhân). Dùng để xoá cache thời khoá biểu khi lịch của lớp đổi.
+	GetClassTimetableAudience(ctx context.Context, classID uuid.UUID) (userIDs []uuid.UUID, orgID *uuid.UUID, err error)
 	GetClassNames(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassNames, error)
 	GetCalendarLivestreamsByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.LivestreamSession, error)
+	// GetUserDisplayNames: tên hiển thị (full_name, không có thì user_name) của các tài khoản chưa xoá mềm; id không có thì vắng trong map.
+	GetUserDisplayNames(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]string, error)
 }
 
 type ScheduleRepository struct {
@@ -709,6 +714,18 @@ func (r *ScheduleRepository) GetClassMainTeacherNames(ctx context.Context, class
 	return out, nil
 }
 
+func (r *ScheduleRepository) GetClassTimetableAudience(ctx context.Context, classID uuid.UUID) ([]uuid.UUID, *uuid.UUID, error) {
+	var class struct{ OrganizationID *uuid.UUID }
+	if err := r.db.WithContext(ctx).Unscoped().Table("classes").Select("organization_id").Where("id = ?", classID).Scan(&class).Error; err != nil {
+		return nil, nil, err
+	}
+	orgID := class.OrganizationID
+	var ids []uuid.UUID
+	err := r.db.WithContext(ctx).Raw(`SELECT teacher_id FROM teacher_classes WHERE class_id = @c
+		UNION SELECT student_id FROM student_classes WHERE class_id = @c`, map[string]interface{}{"c": classID}).Scan(&ids).Error
+	return ids, orgID, err
+}
+
 func (r *ScheduleRepository) GetSchedulesByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.ClassSchedule, error) {
 	var schedules []model.ClassSchedule
 	err := r.db.WithContext(ctx).
@@ -727,4 +744,28 @@ func (r *ScheduleRepository) GetCalendarLivestreamsByClassIDs(ctx context.Contex
 		Where("EXISTS (SELECT 1 FROM classes c WHERE c.id = livestream_sessions.class_id AND c.deleted_at IS NULL AND c.status = 'active')").
 		Order("scheduled_at").Find(&sessions).Error
 	return sessions, err
+}
+
+func (r *ScheduleRepository) GetUserDisplayNames(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := make(map[uuid.UUID]string, len(userIDs))
+	if len(userIDs) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		ID       uuid.UUID
+		FullName *string
+		UserName string
+	}
+	if err := r.db.WithContext(ctx).Table("users").Select("id, full_name, user_name").
+		Where("id IN ? AND deleted_at IS NULL", userIDs).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		name := row.UserName
+		if row.FullName != nil && strings.TrimSpace(*row.FullName) != "" {
+			name = *row.FullName
+		}
+		out[row.ID] = name
+	}
+	return out, nil
 }

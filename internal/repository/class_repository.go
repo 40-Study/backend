@@ -33,8 +33,13 @@ type ClassRepositoryInterface interface {
 	// Class relationship checks
 	TeacherClassExists(ctx context.Context, classID, teacherID uuid.UUID) (bool, error)
 	StudentClassExists(ctx context.Context, classID, studentID uuid.UUID) (bool, error)
+	// ActiveStudentSummary: số học viên đang học (status active) của lớp và bao nhiêu người trong đó đã thanh toán khoá của lớp.
+	ActiveStudentSummary(ctx context.Context, classID uuid.UUID) (active, paid int64, err error)
 	// StudentPaidForCourse: học viên có đơn đã thanh toán (completed, giá cuối > 0) cho khoá này — chặn gỡ khỏi lớp.
 	StudentPaidForCourse(ctx context.Context, studentID, courseID uuid.UUID) (bool, error)
+	// FindCourseClassConflict: học viên đang học lớp classID mà cũng đang học một lớp KHÁC của khoá courseID (luật một học viên
+	// một lớp mỗi khoá). nil = không có. Dùng khi đổi khoá của lớp.
+	FindCourseClassConflict(ctx context.Context, classID, courseID uuid.UUID) (*CourseClassConflict, error)
 	IsUserRelatedToClass(ctx context.Context, classID, userID uuid.UUID) (bool, error)
 	// ActiveOrgMemberExists / OrganizationExists: kiểm tra khi tạo lớp trong một tổ chức.
 	ActiveOrgMemberExists(ctx context.Context, userID, orgID uuid.UUID) (bool, error)
@@ -287,6 +292,21 @@ func (r *ClassRepository) StudentPaidForCourse(ctx context.Context, studentID, c
 	return paid, err
 }
 
+// ActiveStudentSummary: đếm học viên active của lớp; "đã thanh toán" cùng luật StudentPaidForCourse (đơn completed của chính học
+// viên, dòng của khoá của lớp có giá cuối > 0). Lớp không gắn khoá thì không ai tính là đã thanh toán.
+func (r *ClassRepository) ActiveStudentSummary(ctx context.Context, classID uuid.UUID) (active, paid int64, err error) {
+	var row struct{ Active, Paid int64 }
+	err = r.db.WithContext(ctx).Raw(`
+		SELECT count(*) AS active,
+		       count(*) FILTER (WHERE EXISTS (
+		           SELECT 1 FROM orders o JOIN order_items oi ON oi.order_id = o.id
+		           WHERE o.user_id = sc.student_id AND o.status = 'completed' AND oi.course_id = c.course_id AND oi.final_price > 0
+		       )) AS paid
+		FROM student_classes sc JOIN classes c ON c.id = sc.class_id
+		WHERE sc.class_id = ? AND sc.status = 'active'`, classID).Scan(&row).Error
+	return row.Active, row.Paid, err
+}
+
 // buildIsUserRelatedToClassQuery (D6/R2-7, cùng lý do với buildStudentClassExistsQuery ở trên).
 func buildIsUserRelatedToClassQuery(db *gorm.DB, classID, userID uuid.UUID, exists *bool) *gorm.DB {
 	return db.Raw(`
@@ -414,6 +434,54 @@ func (r *ClassRepository) GetTeacherCount(ctx context.Context, classID uuid.UUID
 
 // Student-Class
 
+// ErrStudentInOtherCourseClass: học viên đã học một lớp khác của cùng khoá (một học viên một lớp mỗi khoá). Mang lớp hiện tại để
+// báo cho người thêm.
+type ErrStudentInOtherCourseClass struct {
+	CourseID  uuid.UUID
+	ClassID   uuid.UUID
+	ClassName string
+}
+
+func (e *ErrStudentInOtherCourseClass) Error() string {
+	return "student already belongs to another class of this course: " + e.ClassName
+}
+
+// CourseClassConflict: một học viên của lớp đang bị đổi khoá và lớp khác của khoá đích mà họ đang học.
+type CourseClassConflict struct {
+	StudentID uuid.UUID
+	ClassID   uuid.UUID
+	ClassName string
+}
+
+// memberClassesInCourse: SSOT của "các lớp của khoá courseID mà userID đang học" (đọc qua db, có thể là transaction).
+func memberClassesInCourse(db *gorm.DB, userID, courseID uuid.UUID) ([]model.Class, error) {
+	var out []model.Class
+	err := db.Table("classes AS c").
+		Select("c.*").
+		Joins("JOIN student_classes sc ON sc.class_id = c.id").
+		Where("c.deleted_at IS NULL AND c.course_id = ? AND sc.student_id = ? AND "+
+			"(sc.status = 'active' OR sc.status = '' OR sc.status IS NULL)", courseID, userID).
+		Order("sc.enrolled_at DESC, sc.created_at DESC, c.id ASC").
+		Scan(&out).Error
+	return out, err
+}
+
+func (r *ClassRepository) FindCourseClassConflict(ctx context.Context, classID, courseID uuid.UUID) (*CourseClassConflict, error) {
+	var rows []CourseClassConflict
+	err := r.db.WithContext(ctx).Raw(`SELECT mine.student_id AS student_id, c.id AS class_id, c.name AS class_name
+		FROM student_classes mine
+		JOIN student_classes other ON other.student_id = mine.student_id AND other.class_id <> mine.class_id
+		JOIN classes c ON c.id = other.class_id AND c.deleted_at IS NULL AND c.course_id = ?
+		WHERE mine.class_id = ?
+		  AND (mine.status = 'active' OR mine.status = '' OR mine.status IS NULL)
+		  AND (other.status = 'active' OR other.status = '' OR other.status IS NULL)
+		ORDER BY mine.student_id, c.id LIMIT 1`, courseID, classID).Scan(&rows).Error
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
+}
+
 func (r *ClassRepository) EnrollStudent(ctx context.Context, sc *model.StudentClass) error {
 	return r.db.WithContext(ctx).Create(sc).Error
 }
@@ -427,6 +495,23 @@ func (r *ClassRepository) EnrollStudentWithLock(ctx context.Context, sc *model.S
 		var class model.Class
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", sc.ClassID).First(&class).Error; err != nil {
 			return err
+		}
+
+		// Một học viên một lớp mỗi khoá: kiểm dưới khoá lớp và khoá tư vấn theo (học viên, khoá), nên hai lượt thêm đồng thời vào
+		// hai lớp của cùng khoá không cùng qua được. Lớp không gắn khoá không bị ràng buộc.
+		if class.CourseID != nil {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "student-course-class:"+sc.StudentID.String()+":"+class.CourseID.String()).Error; err != nil {
+				return err
+			}
+			member, err := memberClassesInCourse(tx, sc.StudentID, *class.CourseID)
+			if err != nil {
+				return err
+			}
+			for _, m := range member {
+				if m.ID != sc.ClassID {
+					return &ErrStudentInOtherCourseClass{CourseID: *class.CourseID, ClassID: m.ID, ClassName: m.Name}
+				}
+			}
 		}
 
 		// Check current student count

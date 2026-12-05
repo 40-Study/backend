@@ -281,8 +281,20 @@ const (
 func (s *ScheduleService) invalidateScheduleCache(ctx context.Context, classID uuid.UUID) {
 	if s.redis != nil {
 		s.redis.Del(ctx, schedulesCachePrefix+classID.String())
-		// Also invalidate timetable caches (they'll be rebuilt on next access)
+		// Lịch lặp của lớp nằm trong cache thời khoá biểu của từng giảng viên/học viên của lớp: xoá để họ thấy thay đổi ngay.
+		s.invalidateClassTimetables(ctx, classID)
 	}
+}
+
+// invalidateClassTimetables xoá cache thời khoá biểu (GET /me/timetable) của mọi người gắn với lớp. Lỗi đọc chỉ ghi log, cache
+// tự hết hạn sau scheduleCacheTTL.
+func (s *ScheduleService) invalidateClassTimetables(ctx context.Context, classID uuid.UUID) {
+	userIDs, orgID, err := s.repo.GetClassTimetableAudience(ctx, classID)
+	if err != nil {
+		log.Printf("[TimetableCache] đọc người dùng của lớp %s để xoá cache lịch: %v", classID, err)
+		return
+	}
+	invalidateUserTimetables(ctx, s.redis, orgID, userIDs...)
 }
 
 func (s *ScheduleService) invalidateSessionCache(ctx context.Context, classID uuid.UUID) {

@@ -205,18 +205,23 @@ func (s *ClassSelectionService) tryPlace(ctx context.Context, userID, courseID, 
 	if reactivated, err := s.repo.ReactivateStudentClass(ctx, classID, userID); err != nil {
 		return class, placeFailed, err
 	} else if reactivated {
+		invalidateUserTimetables(ctx, s.timetableCache, class.OrganizationID, userID)
 		return class, placedNow, nil
 	}
 	sc := &model.StudentClass{ID: uuid.New(), StudentID: userID, ClassID: classID, Status: "active"}
 	switch err := s.classRepo.EnrollStudentWithLock(ctx, sc, class.MaxStudents); {
 	case err == nil:
+		invalidateUserTimetables(ctx, s.timetableCache, class.OrganizationID, userID)
 		return class, placedNow, nil
 	case errors.Is(err, repository.ErrClassFull):
 		return class, classFull, err
+	case isStudentInOtherCourseClass(err): // đua với một lượt xếp khác vào lớp thứ hai của khoá
+		return class, alreadyInOtherClass, nil
 	case errors.Is(err, gorm.ErrDuplicatedKey): // đua với một lượt xếp khác: dòng vừa được tạo (active) hoặc cần bật lại
 		if reactivated, rerr := s.repo.ReactivateStudentClass(ctx, classID, userID); rerr != nil {
 			return class, placeFailed, rerr
 		} else if reactivated {
+			invalidateUserTimetables(ctx, s.timetableCache, class.OrganizationID, userID)
 			return class, placedNow, nil
 		}
 		return class, alreadyMember, nil
@@ -345,4 +350,9 @@ func (s *ClassSelectionService) send(ctx context.Context, orderID uuid.UUID, kin
 	if err != nil {
 		log.Printf("[CLASS-SELECTION-WARN] order=%s course=%s gửi thông báo %q lỗi: %v", orderID, courseID, kind, err)
 	}
+}
+
+func isStudentInOtherCourseClass(err error) bool {
+	var conflict *repository.ErrStudentInOtherCourseClass
+	return errors.As(err, &conflict)
 }
