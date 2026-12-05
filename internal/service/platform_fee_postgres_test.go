@@ -6,7 +6,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -590,7 +592,11 @@ func TestPlatformFee_AvailableTiersShowOnlyActiveOwnTarget(t *testing.T) {
 	if len(got) != 1 || got[0].ID != teacherTier.ID || got[0].Target != model.PlatformFeeTargetTeacher {
 		t.Fatalf("chỉ mức đang mở của giảng viên: %+v", got)
 	}
-	if len(got[0].Options) != 3 || got[0].SubscriptionCount != 0 {
-		t.Fatalf("phải có 3 kỳ và không lộ số đối tác đang dùng: options=%d count=%d", len(got[0].Options), got[0].SubscriptionCount)
+	raw, _ := json.Marshal(got[0])
+	if strings.Contains(string(raw), "subscription_count") {
+		t.Fatalf("phản hồi cho đối tác không được có subscription_count: %s", raw)
+	}
+	if len(got[0].Options) != 3 || got[0].SubscriptionCount != nil {
+		t.Fatalf("phải có 3 kỳ và không lộ số đối tác đang dùng: options=%d count=%v", len(got[0].Options), got[0].SubscriptionCount)
 	}
 }

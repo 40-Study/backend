@@ -99,7 +99,8 @@ func (s *PlatformFeeService) ListTiers(ctx context.Context, target string, activ
 	out := make([]dto.PlatformFeeTierResponse, 0, len(tiers))
 	for i := range tiers {
 		r := platformFeeTierResponse(&tiers[i])
-		r.SubscriptionCount = counts[tiers[i].ID]
+		n := counts[tiers[i].ID]
+		r.SubscriptionCount = &n
 		out = append(out, *r)
 	}
 	return out, nil

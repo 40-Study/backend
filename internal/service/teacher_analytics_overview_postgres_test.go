@@ -83,14 +83,11 @@ func (w *overviewWorld) submit(assignment, student uuid.UUID, late bool, at time
 	w.create(&s)
 }
 
-func (w *overviewWorld) attempt(quiz, student uuid.UUID, pct int64, passed bool, mode string, completed bool) {
+func (w *overviewWorld) attempt(quiz, student uuid.UUID, pct int64, passed bool, mode string, completedAt *time.Time) {
 	w.t.Helper()
 	p := decimal.NewFromInt(pct)
 	a := model.QuizAttempt{UserID: student, QuizID: quiz, Mode: mode, Percentage: &p, IsPassed: &passed}
-	if completed {
-		now := time.Now()
-		a.CompletedAt = &now
-	}
+	a.CompletedAt = completedAt
 	w.create(&a)
 }
 
@@ -189,20 +186,25 @@ func TestTeacherOverviewCountsOnlyOwnData(t *testing.T) {
 	w.submit(a1.ID, s1, true, overviewDay("2026-11-05"))
 	w.submit(a1.ID, s2, true, overviewDay("2026-11-03"))
 	w.submit(a1.ID, s4, false, overviewDay("2026-11-02")) // đã nghỉ lớp: không tính
+	oldAsg := w.assignment(k.ID, "Bài cũ trước khoảng", true)
+	w.db.Model(&model.Assignment{}).Where("id = ?", oldAsg.ID).Update("created_at", overviewDay("2026-05-01"))
+	w.submit(oldAsg.ID, s1, true, overviewDay("2026-05-02")) // bài tạo trước khoảng: không tính
 	w.submit(draft.ID, s1, false, overviewDay("2026-11-01"))
 	w.submit(other.ID, s1, true, overviewDay("2026-11-01"))
 
-	// Quiz: 3 lượt của mình (90, 10, 100); lượt thi đấu, chưa nộp và quiz của người khác bị loại.
+	// Quiz: chỉ lượt chính thức đã nộp trong khoảng (90, 100); luyện tập, thi đấu, chưa nộp, trước khoảng và quiz của người khác bị loại.
 	q := model.Quiz{Title: "Quiz của tôi", CourseID: &mine.ID, CreatedBy: &w.teacher}
 	qo := model.Quiz{Title: "Quiz khác", CourseID: &theirs.ID, CreatedBy: &w.other}
 	w.create(&q)
 	w.create(&qo)
-	w.attempt(q.ID, s1, 90, true, "official", true)
-	w.attempt(q.ID, s2, 10, false, "practice", true)
-	w.attempt(q.ID, s3, 100, true, "official", true)
-	w.attempt(q.ID, s3, 50, false, "contest", true)
-	w.attempt(q.ID, s3, 70, true, "official", false)
-	w.attempt(qo.ID, s1, 20, false, "official", true)
+	inRange, before := overviewDay("2026-11-10"), overviewDay("2026-05-01")
+	w.attempt(q.ID, s1, 90, true, "official", &inRange)
+	w.attempt(q.ID, s2, 10, false, "practice", &inRange)
+	w.attempt(q.ID, s3, 100, true, "official", &inRange)
+	w.attempt(q.ID, s3, 50, false, "contest", &inRange)
+	w.attempt(q.ID, s3, 70, true, "official", nil)
+	w.attempt(q.ID, s1, 30, false, "official", &before)
+	w.attempt(qo.ID, s1, 20, false, "official", &inRange)
 
 	// Doanh thu: đơn hoàn tất tháng 10 (phí 10%), đơn hoàn tiền không tính, đơn của khoá người khác không tính.
 	w.order(mine.ID, "completed", 1000000, 100000, overviewDay("2026-10-10"))
@@ -213,6 +215,7 @@ func TestTeacherOverviewCountsOnlyOwnData(t *testing.T) {
 	w.lessonProgress(mine, "Bài giảng 1", []model.LessonProgress{
 		{UserID: s1, Status: "completed", ViewsCount: 3, WatchedPct: decimal.NewFromInt(100)},
 		{UserID: s2, Status: "in_progress", ViewsCount: 0, WatchedPct: decimal.NewFromInt(40)},
+		{UserID: s3, Status: "completed", ViewsCount: 7, WatchedPct: decimal.NewFromInt(100), LastAccessedAt: overviewDay("2026-05-01")}, // trước khoảng
 	})
 	w.lessonProgress(theirs, "Bài giảng người khác", []model.LessonProgress{{UserID: s1, Status: "completed", ViewsCount: 9, WatchedPct: decimal.NewFromInt(100)}})
 
@@ -254,13 +257,13 @@ func TestTeacherOverviewCountsOnlyOwnData(t *testing.T) {
 	}
 
 	qs := got.QuizScores
-	wantBands := []int64{1, 0, 0, 0, 2}
+	wantBands := []int64{0, 0, 0, 0, 2}
 	for i, band := range qs.Buckets {
 		if band.Count != wantBands[i] {
 			t.Errorf("khoảng %s: %d, muốn %d", band.Label, band.Count, wantBands[i])
 		}
 	}
-	if qs.Attempts != 3 || qs.AveragePercent == nil || int(*qs.AveragePercent*100) != 6666 || qs.PassRate == nil || int(*qs.PassRate*100) != 66 {
+	if qs.Attempts != 2 || qs.AveragePercent == nil || *qs.AveragePercent != 95 || qs.PassRate == nil || *qs.PassRate != 1 {
 		t.Errorf("quiz: %+v avg %v pass %v", qs, qs.AveragePercent, qs.PassRate)
 	}
 

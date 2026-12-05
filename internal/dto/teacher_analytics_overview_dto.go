@@ -1,5 +1,7 @@
 package dto
 
+// Mọi mục đều theo khoảng `months` (cùng mốc `from`): học viên mới, điểm danh, bài tập tạo trong khoảng, lượt quiz nộp trong
+// khoảng, doanh thu, bài học truy cập trong khoảng.
 // TeacherAnalyticsOverviewResponse là bức tranh tổng quan của chính giảng viên đang đăng nhập cho trang Thống kê:
 // mọi con số chỉ tính trên lớp/khoá học của họ. Tỉ lệ là 0..1; null khi chưa có mẫu để tính (UI hiện trạng thái rỗng,
 // không hiện 0% giả).
@@ -60,7 +62,7 @@ type TeacherOverviewAssignment struct {
 	Missing      int64  `json:"missing"`
 }
 
-// TeacherOverviewQuizScores: phân bố lượt làm bài đã nộp của quiz do giảng viên sở hữu, theo 5 khoảng điểm 20%.
+// TeacherOverviewQuizScores: phân bố lượt làm CHÍNH THỨC đã nộp trong khoảng của quiz do giảng viên sở hữu, theo 5 khoảng điểm 20%.
 type TeacherOverviewQuizScores struct {
 	Attempts       int64                      `json:"attempts"`
 	AveragePercent *float64                   `json:"average_percent"`

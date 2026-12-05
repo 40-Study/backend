@@ -82,16 +82,16 @@ func (s *TeacherAnalyticsOverviewService) Overview(ctx context.Context, teacherI
 	if err = s.fillAttendance(ctx, out, teacherID, fromDate, toDate); err != nil {
 		return nil, err
 	}
-	if err = s.fillAssignments(ctx, out, teacherID); err != nil {
+	if err = s.fillAssignments(ctx, out, teacherID, first); err != nil {
 		return nil, err
 	}
-	if err = s.fillQuiz(ctx, out, teacherID); err != nil {
+	if err = s.fillQuiz(ctx, out, teacherID, first); err != nil {
 		return nil, err
 	}
 	if err = s.fillRevenue(ctx, out, teacherID, first, monthKeys); err != nil {
 		return nil, err
 	}
-	return out, s.fillTopLessons(ctx, out, teacherID)
+	return out, s.fillTopLessons(ctx, out, teacherID, first)
 }
 
 func (s *TeacherAnalyticsOverviewService) fillEnrollment(ctx context.Context, out *dto.TeacherAnalyticsOverviewResponse, teacherID uuid.UUID, from time.Time, monthKeys []string) error {
@@ -134,8 +134,8 @@ func (s *TeacherAnalyticsOverviewService) fillAttendance(ctx context.Context, ou
 	return err
 }
 
-func (s *TeacherAnalyticsOverviewService) fillAssignments(ctx context.Context, out *dto.TeacherAnalyticsOverviewResponse, teacherID uuid.UUID) error {
-	rows, err := s.repo.RecentAssignments(ctx, teacherID, teacherOverviewRecentAssigns)
+func (s *TeacherAnalyticsOverviewService) fillAssignments(ctx context.Context, out *dto.TeacherAnalyticsOverviewResponse, teacherID uuid.UUID, from time.Time) error {
+	rows, err := s.repo.RecentAssignments(ctx, teacherID, from, teacherOverviewRecentAssigns)
 	if err != nil {
 		return err
 	}
@@ -150,7 +150,7 @@ func (s *TeacherAnalyticsOverviewService) fillAssignments(ctx context.Context, o
 			Submitted: r.Submitted, OnTime: r.Submitted - r.Late, Late: r.Late, Missing: missing,
 		})
 	}
-	t, err := s.repo.AssignmentTotals(ctx, teacherID)
+	t, err := s.repo.AssignmentTotals(ctx, teacherID, from)
 	if err != nil {
 		return err
 	}
@@ -159,8 +159,8 @@ func (s *TeacherAnalyticsOverviewService) fillAssignments(ctx context.Context, o
 	return nil
 }
 
-func (s *TeacherAnalyticsOverviewService) fillQuiz(ctx context.Context, out *dto.TeacherAnalyticsOverviewResponse, teacherID uuid.UUID) error {
-	rows, err := s.repo.QuizScoreBuckets(ctx, teacherID)
+func (s *TeacherAnalyticsOverviewService) fillQuiz(ctx context.Context, out *dto.TeacherAnalyticsOverviewResponse, teacherID uuid.UUID, from time.Time) error {
+	rows, err := s.repo.QuizScoreBuckets(ctx, teacherID, from)
 	if err != nil {
 		return err
 	}
@@ -208,8 +208,8 @@ func (s *TeacherAnalyticsOverviewService) fillRevenue(ctx context.Context, out *
 	return nil
 }
 
-func (s *TeacherAnalyticsOverviewService) fillTopLessons(ctx context.Context, out *dto.TeacherAnalyticsOverviewResponse, teacherID uuid.UUID) error {
-	rows, err := s.repo.TopLessons(ctx, teacherID, teacherOverviewTopLessons)
+func (s *TeacherAnalyticsOverviewService) fillTopLessons(ctx context.Context, out *dto.TeacherAnalyticsOverviewResponse, teacherID uuid.UUID, from time.Time) error {
+	rows, err := s.repo.TopLessons(ctx, teacherID, from, teacherOverviewTopLessons)
 	if err != nil {
 		return err
 	}

@@ -141,31 +141,31 @@ const assignmentRowSelect = `
 	FROM scoped sc LEFT JOIN first_sub fs ON fs.assignment_id = sc.id
 		AND EXISTS (SELECT 1 FROM student_classes st2 WHERE st2.class_id = sc.class_id AND st2.student_id = fs.user_id AND st2.status = 'active')`
 
-// RecentAssignments: `limit` bài tập (đã xuất bản) mới nhất của lớp giảng viên kèm số nộp/trễ.
-func (r *TeacherAnalyticsOverviewRepository) RecentAssignments(ctx context.Context, teacherID uuid.UUID, limit int) ([]TeacherOverviewAssignmentRow, error) {
+// RecentAssignments: `limit` bài tập (đã xuất bản, tạo từ `from`) mới nhất của lớp giảng viên kèm số nộp/trễ.
+func (r *TeacherAnalyticsOverviewRepository) RecentAssignments(ctx context.Context, teacherID uuid.UUID, from time.Time, limit int) ([]TeacherOverviewAssignmentRow, error) {
 	var rows []TeacherOverviewAssignmentRow
 	err := r.db.WithContext(ctx).Raw(`WITH `+teacherOverviewClassesCTE+`,
 		scoped AS (
 			SELECT a.id, a.title, a.class_id, a.created_at, mc.name AS class_name FROM assignments a
 			JOIN my_classes mc ON mc.id = a.class_id
-			WHERE a.deleted_at IS NULL AND a.is_published ORDER BY a.created_at DESC LIMIT @limit
+			WHERE a.deleted_at IS NULL AND a.is_published AND a.created_at >= @from ORDER BY a.created_at DESC LIMIT @limit
 		), `+firstSubmissionSQL+assignmentRowSelect+`
 		GROUP BY sc.id, sc.title, sc.class_id, sc.class_name, sc.created_at ORDER BY sc.created_at DESC`,
-		map[string]interface{}{"uid": teacherID, "limit": limit}).Scan(&rows).Error
+		map[string]interface{}{"uid": teacherID, "from": from, "limit": limit}).Scan(&rows).Error
 	return rows, err
 }
 
-// AssignmentTotals: cộng dồn mọi bài đã xuất bản của lớp giảng viên (mẫu số của tỉ lệ nộp/đúng hạn trên thẻ tổng quan).
-func (r *TeacherAnalyticsOverviewRepository) AssignmentTotals(ctx context.Context, teacherID uuid.UUID) (TeacherOverviewAssignmentRow, error) {
+// AssignmentTotals: cộng dồn mọi bài đã xuất bản (tạo từ `from`) của lớp giảng viên (mẫu số của tỉ lệ nộp/đúng hạn trên thẻ tổng quan).
+func (r *TeacherAnalyticsOverviewRepository) AssignmentTotals(ctx context.Context, teacherID uuid.UUID, from time.Time) (TeacherOverviewAssignmentRow, error) {
 	var row TeacherOverviewAssignmentRow
 	err := r.db.WithContext(ctx).Raw(`WITH `+teacherOverviewClassesCTE+`,
 		scoped AS (
 			SELECT a.id, a.title, a.class_id, mc.name AS class_name FROM assignments a
-			JOIN my_classes mc ON mc.id = a.class_id WHERE a.deleted_at IS NULL AND a.is_published
+			JOIN my_classes mc ON mc.id = a.class_id WHERE a.deleted_at IS NULL AND a.is_published AND a.created_at >= @from
 		), `+firstSubmissionSQL+`,
 		per AS (`+assignmentRowSelect+` GROUP BY sc.id, sc.title, sc.class_id, sc.class_name)
 		SELECT COALESCE(SUM(students), 0) AS students, COALESCE(SUM(submitted), 0) AS submitted, COALESCE(SUM(late), 0) AS late FROM per`,
-		map[string]interface{}{"uid": teacherID}).Scan(&row).Error
+		map[string]interface{}{"uid": teacherID, "from": from}).Scan(&row).Error
 	return row, err
 }
 
@@ -176,9 +176,9 @@ type TeacherOverviewQuizRow struct {
 	Sum    float64
 }
 
-// QuizScoreBuckets: lượt làm đã nộp của quiz giảng viên sở hữu (người tạo hoặc chủ khoá), không tính lượt thi đấu,
-// gom theo khoảng điểm 20% (bucket 0..4; 100% vào bucket 4).
-func (r *TeacherAnalyticsOverviewRepository) QuizScoreBuckets(ctx context.Context, teacherID uuid.UUID) ([]TeacherOverviewQuizRow, error) {
+// QuizScoreBuckets: lượt làm chính thức (mode official, không tính luyện tập và thi đấu) đã nộp từ `from` của quiz giảng
+// viên sở hữu (người tạo hoặc chủ khoá), gom theo khoảng điểm 20% (bucket 0..4; 100% vào bucket 4).
+func (r *TeacherAnalyticsOverviewRepository) QuizScoreBuckets(ctx context.Context, teacherID uuid.UUID, from time.Time) ([]TeacherOverviewQuizRow, error) {
 	var rows []TeacherOverviewQuizRow
 	err := r.db.WithContext(ctx).Raw(`
 		SELECT LEAST(FLOOR(qa.percentage / 20), 4)::int AS bucket, COUNT(*) AS count,
@@ -189,8 +189,8 @@ func (r *TeacherAnalyticsOverviewRepository) QuizScoreBuckets(ctx context.Contex
 		LEFT JOIN sections sec ON sec.id = l.section_id
 		LEFT JOIN courses co ON co.id = COALESCE(q.course_id, sec.course_id) AND co.deleted_at IS NULL
 		WHERE (q.created_by = @uid OR co.instructor_id = @uid)
-		  AND qa.completed_at IS NOT NULL AND qa.mode <> 'contest' AND qa.percentage IS NOT NULL
-		GROUP BY 1 ORDER BY 1`, map[string]interface{}{"uid": teacherID}).Scan(&rows).Error
+		  AND qa.completed_at >= @from AND qa.mode = 'official' AND qa.percentage IS NOT NULL
+		GROUP BY 1 ORDER BY 1`, map[string]interface{}{"uid": teacherID, "from": from}).Scan(&rows).Error
 	return rows, err
 }
 
@@ -226,8 +226,8 @@ type TeacherOverviewLessonRow struct {
 	AvgWatchedPct float64
 }
 
-// TopLessons: bài học của khoá mình có nhiều học viên xem nhất.
-func (r *TeacherAnalyticsOverviewRepository) TopLessons(ctx context.Context, teacherID uuid.UUID, limit int) ([]TeacherOverviewLessonRow, error) {
+// TopLessons: bài học của khoá mình có nhiều học viên mở nhất kể từ `from` (theo lần truy cập gần nhất).
+func (r *TeacherAnalyticsOverviewRepository) TopLessons(ctx context.Context, teacherID uuid.UUID, from time.Time, limit int) ([]TeacherOverviewLessonRow, error) {
 	var rows []TeacherOverviewLessonRow
 	err := r.db.WithContext(ctx).Raw(`
 		SELECT l.id AS lesson_id, l.title, co.title AS course_title,
@@ -238,9 +238,9 @@ func (r *TeacherAnalyticsOverviewRepository) TopLessons(ctx context.Context, tea
 		JOIN lessons l ON l.id = lp.lesson_id
 		JOIN sections sec ON sec.id = l.section_id AND sec.deleted_at IS NULL
 		JOIN courses co ON co.id = sec.course_id AND co.deleted_at IS NULL
-		WHERE co.instructor_id = @uid AND lp.deleted_at IS NULL
+		WHERE co.instructor_id = @uid AND lp.deleted_at IS NULL AND lp.last_accessed_at >= @from
 		GROUP BY l.id, l.title, co.title
 		ORDER BY viewers DESC, views DESC, l.title LIMIT @limit`,
-		map[string]interface{}{"uid": teacherID, "limit": limit}).Scan(&rows).Error
+		map[string]interface{}{"uid": teacherID, "from": from, "limit": limit}).Scan(&rows).Error
 	return rows, err
 }
