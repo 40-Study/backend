@@ -337,3 +337,89 @@ func TestStartNow_TeacherBusyInAnotherClassHasItsOwnCode_Postgres(t *testing.T) 
 		t.Fatalf("30 phút vừa khít trước buổi 10:30: %+v, %v", out, err)
 	}
 }
+
+// Bug Discord "Dạy ngay → phòng chưa mở, lát sau vẫn vào được": 503 mang session_id của buổi đã tạo; "Thử mở lại" gửi session_id
+// mở phòng của đúng buổi đó (không tạo buổi thứ hai). Trong lúc phòng chưa mở, vào phòng không được cấp token (LiveKit lỗi thì
+// trả lỗi, không để LiveKit tự tạo phòng với cấu hình mặc định); buổi không còn diễn ra thì 409 ERR_START_NOW_SESSION_GONE.
+func TestStartNow_RetryWithSessionIDOpensTheSameSession_Postgres(t *testing.T) {
+	f, svc := newStartNowFixture(t, liveRoomNow.Add(20*time.Second))
+	ctx := context.Background()
+	f.lk.createRoomErr = errors.New("livekit unreachable")
+	_, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+	var known *apperr.KnownError
+	if !errors.As(err, &known) || known.Code != "ERR_ROOM_NOT_OPEN" {
+		t.Fatalf("muốn ERR_ROOM_NOT_OPEN, có %v", err)
+	}
+	rawID, _ := known.Fields["session_id"].(string)
+	sessionID, perr := uuid.Parse(rawID)
+	if perr != nil || f.sessionCount() != 1 {
+		t.Fatalf("503 phải mang session_id của buổi đã tạo: %+v (%d buổi)", known.Fields, f.sessionCount())
+	}
+	if cs := reloadClassSession(t, f, sessionID); cs.LivestreamSession != nil {
+		if rawLive, _ := known.Fields["livestream_id"].(string); rawLive != cs.LivestreamSession.ID.String() {
+			t.Fatalf("livestream_id trong 503 phải là phòng đã gắn: %+v", known.Fields)
+		}
+		// Phòng chưa mở: vào phòng không được cấp token khi LiveKit vẫn lỗi.
+		if _, err := f.svc.Join(ctx, cs.LivestreamSession.ID, f.student, false, dto.JoinLivestreamDTO{}); err == nil || f.lk.tokenCount() != 0 {
+			t.Fatalf("phòng chưa mở được thì không cấp token: %v (%d token)", err, f.lk.tokenCount())
+		}
+	}
+
+	f.lk.createRoomErr = nil
+	out, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{SessionID: &sessionID})
+	if err != nil || out.SessionID != sessionID || !out.AlreadyRunning || f.sessionCount() != 1 {
+		t.Fatalf("thử mở lại phải mở phòng của đúng buổi cũ: %+v, %v (%d buổi)", out, err, f.sessionCount())
+	}
+	if got := reloadClassSession(t, f, sessionID); got.LivestreamSession == nil || got.LivestreamSession.Status != model.LivestreamStatusLive {
+		t.Fatalf("phòng phải live sau khi thử lại: %+v", got.LivestreamSession)
+	}
+
+	// Buổi đã huỷ / không thuộc lớp / không tồn tại: 409, không tạo buổi mới.
+	f.db.Model(&model.ClassSession{}).Where("id = ?", sessionID).Update("status", model.SessionCancelled)
+	for _, id := range []uuid.UUID{sessionID, uuid.New()} {
+		if _, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{SessionID: &id}); !errors.Is(err, errStartNowSessionGone) {
+			t.Fatalf("buổi không còn diễn ra: muốn ERR_START_NOW_SESSION_GONE, có %v", err)
+		}
+	}
+	if f.sessionCount() != 1 {
+		t.Fatalf("thử mở lại không bao giờ tạo buổi mới, có %d buổi", f.sessionCount())
+	}
+}
+
+// Buổi Dạy ngay có giờ bắt đầu làm tròn xuống phút hiện tại: không bắn nhắc "Đến giờ vào học" (đã có "Phòng học đã mở"). Buổi tạo
+// trước giờ bắt đầu vẫn được nhắc như cũ.
+func TestStartNow_NoStartTimeReminder_Postgres(t *testing.T) {
+	now := liveRoomNow.Add(37 * time.Second)
+	f, svc := newStartNowFixture(t, now)
+	ctx := context.Background()
+	out, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Đồng hồ của fixture là giả (2031): đặt created_at bằng lúc bấm như ngoài đời.
+	if err := f.db.Model(&model.ClassSession{}).Where("id = ?", out.SessionID).Update("created_at", now).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Buổi khác của lớp tạo từ trước, bắt đầu cùng lúc với lượt quét sau: vẫn được nhắc.
+	other := classSessionAt(f, 9, "12:00", "13:00", nil)
+	reminders := NewLessonReminderService(f.db, nil)
+	for _, at := range []time.Time{now, now.Add(30 * time.Second), now.Add(90 * time.Second)} {
+		if err := reminders.Sweep(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(ref uuid.UUID) int64 {
+		var n int64
+		f.db.Model(&model.Notification{}).Where("notification_type = ? AND reference_id = ?", "lesson_reminder", ref).Count(&n)
+		return n
+	}
+	if n := count(out.SessionID); n != 0 {
+		t.Fatalf("buổi Dạy ngay không nhận nhắc nào, có %d", n)
+	}
+	if err := reminders.Sweep(ctx, time.Date(2031, 3, 4, 12, 0, 10, 0, sessionDayZone)); err != nil {
+		t.Fatal(err)
+	}
+	if count(other.ID) == 0 {
+		t.Fatal("buổi tạo trước giờ bắt đầu vẫn nhận 'Đến giờ vào học'")
+	}
+}
