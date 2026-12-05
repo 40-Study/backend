@@ -2603,9 +2603,9 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
   `course_id`) vẫn chỉ giảng viên/admin. Lớp theo khoá (`course_id`, có hoặc không `organization_id`) giữ nguyên luật chủ khoá
   (lớp tổ chức gắn khoá tổ chức sẽ do B1a bổ sung).
 - **Giảng viên chính**:
-  - Có `primary_teacher_id`: phải là giảng viên (vai hệ thống `TEACHER` active) **và** đang có vai tổ chức active trong chính
-    tổ chức của lớp (cùng luật với `POST /api/classes/:id/teachers` và `GET /api/classes/:id/assignable-teachers`; vai
-    `ORG_TEACHER` hay vai khác đều được, miễn là thành viên active). Sai, hoặc gửi cho lớp cá nhân → `400 INVALID_PRIMARY_TEACHER`.
+  - Có `primary_teacher_id`: phải là giảng viên (vai hệ thống `TEACHER` active), tài khoản còn hoạt động, **và** có bản gán vai
+    tổ chức active (vai active, chưa xoá) trong chính tổ chức của lớp đang hoạt động. Vai `ORG_TEACHER` hay vai khác đều được,
+    miễn là thành viên active (chặt hơn một chút so với `POST /api/classes/:id/teachers`). Sai, hoặc gửi cho lớp cá nhân → `400 INVALID_PRIMARY_TEACHER`.
     Người không có `ORG_CLASSES_MANAGE` (vd `ORG_TEACHER` tự mở lớp) gửi trường này → `403 PRIMARY_TEACHER_FORBIDDEN`.
   - Không gửi: người tạo là giảng viên chính nếu là giảng viên (giảng viên cá nhân, `ORG_TEACHER` có hồ sơ giảng viên, chủ
     khoá, admin có hồ sơ giảng viên). Không phải giảng viên (vd `ORG_ADMIN`) → lớp tạo xong **chưa có giảng viên chính**
@@ -2613,18 +2613,32 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
     hiện ở `GET /api/classes/me` của họ (danh sách đó theo giảng viên lớp) mà ở `GET /api/organizations/:id/classes` /
     `GET /api/classes`. Gán giảng viên sau bằng `POST /api/classes/:id/teachers` (giảng viên đầu tiên mặc định thành chính).
     Thời khoá biểu/lịch hiển thị lớp không giảng viên với tên giảng viên trống; "Dạy ngay" trả `409 ERR_CLASS_NO_TEACHER`.
+- **`ORG_TEACHER` chưa có hồ sơ giảng viên** (vai tổ chức `ORG_TEACHER` nhưng không có vai hệ thống `TEACHER`): vẫn tạo được lớp
+  tổ chức, lớp không có giảng viên chính; vì không phải giảng viên chính nên người này không gán / gỡ giảng viên của lớp đó
+  (xem "Phân công giảng viên lớp tổ chức").
+- **Ngày**: `start_date` / `end_date` dạng `YYYY-MM-DD`, `end_date` không trước `start_date`; sai → `400 ERR_VALIDATION`.
+- **Phân công giảng viên lớp tổ chức** (`POST /api/classes/:id/teachers`, `POST /api/courses/:course_id/classes/:id/teachers`,
+  `PUT /api/classes/:id/teachers/:teacherId`, `DELETE /api/classes/:id/teachers/:teacherId`): admin hệ thống hoặc
+  `ORG_CLASSES_MANAGE` trong tổ chức của lớp. Chủ lớp khác chỉ được khi **chính họ là giảng viên chính** của lớp hoặc là
+  chủ khoá của lớp (giữ luật S4; lớp tổ chức gắn khoá sẽ do B1a xem lại), và không được đặt ai làm giảng viên chính (`role: "primary"` khi gán hoặc đổi vai) → `403
+  PRIMARY_TEACHER_FORBIDDEN`; không phải giảng viên chính → `403` (`ErrNotClassOwner`, không có code). `can_assign_teachers` ở
+  `GET /api/classes/:id` theo đúng luật này. Lớp cá nhân không đổi.
+- **Người tạo lớp tổ chức** chỉ được tính là chủ lớp (`created_by`) khi còn là thành viên active của tổ chức (bản gán + vai
+  active, tổ chức đang hoạt động, tài khoản còn hoạt động). Rời tổ chức thì mất quyền ghi theo `created_by` (quyền theo
+  giảng viên lớp / chủ khoá / quyền tổ chức xét riêng).
 - **Phí sàn**: tổ chức đích hết hạn phí sàn → `403 PLATFORM_FEE_EXPIRED` cho mọi vai tổ chức (kể cả khi token đang ở ngữ cảnh
   tổ chức khác nên middleware không chặn). Middleware vẫn chặn trước theo `active_org_id`. Admin hệ thống không bị khoá.
 - **Lỗi** (mọi lỗi có `code` + `message`):
 
 | HTTP | `code` | Khi nào |
 |------|--------|---------|
-| 400 | `ERR_VALIDATION` | `name` thiếu / dưới 2 / quá 255 ký tự, `max_students < 1` (`errors[]` theo trường) |
+| 400 | `ERR_VALIDATION` | `name` thiếu / dưới 2 / quá 255 ký tự, `max_students < 1`, ngày sai định dạng hoặc `end_date` trước `start_date` (`errors[]` theo trường) |
 | 400 | `INVALID_PRIMARY_TEACHER` | `primary_teacher_id` không phải giảng viên thành viên active của tổ chức, hoặc gửi cho lớp cá nhân |
+| 400 | `COURSE_NOT_FOUND` | `course_id` không tồn tại (status 400 và trường `error: "course not found"` giữ như cũ) |
 | 400 | `ORG_NOT_FOUND` | admin gửi `organization_id` không tồn tại (status 400 giữ như cũ; người không phải admin nhận `403 NOT_ORG_MEMBER`) |
 | 403 | `NOT_TEACHER` | lớp cá nhân mà người gọi không phải giảng viên |
 | 403 | `NOT_ORG_MEMBER` | không có `ORG_CLASSES_MANAGE` / vai `ORG_TEACHER` trong tổ chức (kế toán, học viên, người ngoài, tổ chức không hoạt động) |
-| 403 | `PRIMARY_TEACHER_FORBIDDEN` | gửi `primary_teacher_id` mà không có `ORG_CLASSES_MANAGE` |
+| 403 | `PRIMARY_TEACHER_FORBIDDEN` | gửi `primary_teacher_id` mà không có `ORG_CLASSES_MANAGE` (cũng dùng khi gán / đổi vai thành giảng viên chính ở lớp tổ chức) |
 | 403 | `PLATFORM_FEE_EXPIRED` | tổ chức hết hạn phí sàn |
 | 403 | (không có code) | lớp theo khoá mà không phải chủ khoá (như cũ) |
 | 422 | `COURSE_NOT_COHORT` | như cũ |

@@ -49,14 +49,31 @@ var ErrClassDeleteAdminOnly = errors.New("forbidden: only a system admin can del
 // Hep hon classTeacherOrInstructor: giang vien duoc gan vao lop (teacher_classes) quan tri lop nhung
 // KHONG phai chu, nen khong tu gan them giang vien khac — neu khong, moi giang vien deu tu gan minh
 // vao lop cua nguoi khac roi co quyen CanManage tren assignment cua lop do.
-func classOwner(ctx context.Context, courseRepo repository.CourseRepositoryInterface, userID uuid.UUID, class *model.Class) (bool, error) {
+func classOwner(ctx context.Context, classRepo repository.ClassRepositoryInterface, courseRepo repository.CourseRepositoryInterface, userID uuid.UUID, class *model.Class) (bool, error) {
 	if class == nil {
 		return false, ErrClassNotFound
 	}
-	if class.CreatedBy != nil && *class.CreatedBy == userID {
-		return true, nil
+	if creator, err := classCreator(ctx, classRepo, userID, class); err != nil || creator {
+		return creator, err
 	}
 	return courseInstructorOf(ctx, courseRepo, userID, class.CourseID)
+}
+
+// classCreator (GD1 B1c): userID là người tạo lớp (classes.created_by) VÀ, với lớp tổ chức, vẫn đang là thành viên active của
+// tổ chức đó (vai active, tổ chức còn hoạt động, ActiveOrgMemberStrictExists). Rời tổ chức thì mất quyền chủ lớp theo created_by
+// (quyền theo teacher_classes / chủ khoá / quyền tổ chức xét riêng). Lớp cá nhân giữ nguyên luật S4.
+func classCreator(ctx context.Context, classRepo repository.ClassRepositoryInterface, userID uuid.UUID, class *model.Class) (bool, error) {
+	if class == nil || class.CreatedBy == nil || *class.CreatedBy != userID {
+		return false, nil
+	}
+	if class.OrganizationID == nil {
+		return true, nil
+	}
+	ok, err := classRepo.ActiveOrgMemberStrictExists(ctx, userID, *class.OrganizationID)
+	if err != nil {
+		return false, fmt.Errorf("failed to verify class creator membership: %w", err)
+	}
+	return ok, nil
 }
 
 // courseInstructorOf: userID co phai instructor cua khoa (nil courseID = khong co khoa = false).
@@ -87,7 +104,7 @@ func ensureClassOwner(ctx context.Context, classRepo repository.ClassRepositoryI
 	if err := ensureClassPartnerActive(ctx, classID, ErrPartnerFeeExpiredManage); err != nil {
 		return err
 	}
-	owner, err := classOwner(ctx, courseRepo, userID, class)
+	owner, err := classOwner(ctx, classRepo, courseRepo, userID, class)
 	if err != nil {
 		return err
 	}
@@ -111,8 +128,8 @@ func classTeacherOrInstructor(ctx context.Context, classRepo repository.ClassRep
 	if class == nil {
 		return false, ErrClassNotFound
 	}
-	if class.CreatedBy != nil && *class.CreatedBy == userID {
-		return true, nil
+	if creator, err := classCreator(ctx, classRepo, userID, class); err != nil || creator {
+		return creator, err
 	}
 	isTeacher, err := classRepo.TeacherClassExists(ctx, class.ID, userID)
 	if err != nil {

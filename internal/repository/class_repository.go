@@ -41,6 +41,9 @@ type ClassRepositoryInterface interface {
 	// user giữ vai tên roleName active trong tổ chức đó (tạo lớp: ORG_TEACHER).
 	OrganizationActive(ctx context.Context, orgID uuid.UUID) (bool, error)
 	ActiveOrgRoleNamedExists(ctx context.Context, userID, orgID uuid.UUID, roleName string) (bool, error)
+	// ActiveOrgMemberStrictExists (GD1 B1c): như ActiveOrgMemberExists nhưng chặt hơn — user còn hoạt động, bản gán và vai
+	// active chưa xoá, tổ chức chưa xoá và đang hoạt động. Dùng cho giảng viên chính khi tạo lớp và chủ lớp theo created_by.
+	ActiveOrgMemberStrictExists(ctx context.Context, userID, orgID uuid.UUID) (bool, error)
 
 	// Teacher-Class
 	AssignTeacher(ctx context.Context, tc *model.TeacherClass) error
@@ -333,6 +336,19 @@ func (r *ClassRepository) ActiveOrgRoleNamedExists(ctx context.Context, userID, 
   JOIN organizations o ON o.id = uor.organization_id AND o.deleted_at IS NULL AND o.status = ?
   WHERE uor.user_id = ? AND uor.organization_id = ? AND uor.status = ? AND uor.deleted_at IS NULL)`,
 		model.RoleStatusActive, roleName, model.OrganizationStatusActive, userID, orgID, model.UserOrgRoleStatusActive).Scan(&ok).Error
+	return ok, err
+}
+
+// ActiveOrgMemberStrictExists: xem ClassRepositoryInterface.
+func (r *ClassRepository) ActiveOrgMemberStrictExists(ctx context.Context, userID, orgID uuid.UUID) (bool, error) {
+	var ok bool
+	err := r.db.WithContext(ctx).Raw(`SELECT EXISTS (
+  SELECT 1 FROM user_organization_roles uor
+  JOIN users u ON u.id = uor.user_id AND u.deleted_at IS NULL AND u.is_active
+  JOIN roles r ON r.id = uor.role_id AND r.deleted_at IS NULL AND r.status = ? AND r.organization_id = uor.organization_id
+  JOIN organizations o ON o.id = uor.organization_id AND o.deleted_at IS NULL AND o.status = ?
+  WHERE uor.user_id = ? AND uor.organization_id = ? AND uor.status = ? AND uor.deleted_at IS NULL)`,
+		model.RoleStatusActive, model.OrganizationStatusActive, userID, orgID, model.UserOrgRoleStatusActive).Scan(&ok).Error
 	return ok, err
 }
 

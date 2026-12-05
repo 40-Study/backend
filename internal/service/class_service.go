@@ -102,6 +102,42 @@ func (s *ClassService) ensureOwner(ctx context.Context, classID, actorUserID uui
 	return ensureClassOwner(ctx, s.classRepo, s.courseRepo, actorUserID, classID, elevated)
 }
 
+// ensureOrgClassStaffing (GD1 B1c): lớp TỔ CHỨC — gán / gỡ / đổi vai giảng viên là việc của admin hệ thống hoặc người có
+// ORG_CLASSES_MANAGE trong tổ chức của lớp. Chủ lớp khác (người tạo lớp, chủ khoá; đã qua ensureOwnerWritable) chỉ giữ quyền này
+// khi chính họ là giảng viên chính của lớp (hoặc chủ khoá của lớp, giữ luật S4), và không bao giờ đặt ai làm giảng viên chính
+// (setsPrimary) -> ErrPrimaryTeacherForbidden.
+// Nhờ vậy ORG_TEACHER không vòng qua PRIMARY_TEACHER_FORBIDDEN bằng cách tạo lớp rồi gán / nâng người khác làm chính. Lớp cá
+// nhân không đổi.
+func (s *ClassService) ensureOrgClassStaffing(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin, setsPrimary bool) error {
+	if isAdmin {
+		return nil
+	}
+	class, err := s.classRepo.GetByID(ctx, classID)
+	if err != nil {
+		return err
+	}
+	if class == nil || class.OrganizationID == nil {
+		return nil
+	}
+	manage, err := orgManagesClass(ctx, s.classRepo, s.authz, actorUserID, class, orgClassWritePerms...)
+	if err != nil || manage {
+		return err
+	}
+	if setsPrimary {
+		return ErrPrimaryTeacherForbidden
+	}
+	role, err := s.classRepo.GetTeacherRole(ctx, classID, actorUserID)
+	if err != nil || role == repository.TeacherRolePrimary {
+		return err
+	}
+	// Chủ khoá của lớp giữ quyền S4 như trước (luật lớp tổ chức gắn khoá do B1a xem lại).
+	instructor, err := courseInstructorOf(ctx, s.courseRepo, actorUserID, class.CourseID)
+	if err != nil || instructor {
+		return err
+	}
+	return ErrNotClassOwner
+}
+
 // requireOrgMemberTeacher (quyết định 04/10): lớp thuộc một tổ chức chỉ nhận giảng viên đã là thành viên active của
 // tổ chức đó. Lớp cá nhân (organization_id NULL) không bị giới hạn. Admin hệ thống (cờ gốc, KHÔNG phải quyền đã
 // nâng cho chủ tổ chức) được gán bất kỳ giảng viên nào. Ghi danh học viên không qua hàm này: học viên mua lẻ B2C.
@@ -158,6 +194,9 @@ var ErrPrimaryTeacherForbidden = errors.New("forbidden: only organization class 
 // ErrOrgNotFound: admin tạo lớp vào organization_id không tồn tại. Handler: 400 ORG_NOT_FOUND (giữ status 400 như trước).
 // Người không phải admin nhận ErrNotOrgMember để không dò được tổ chức.
 var ErrOrgNotFound = errors.New("organization not found")
+
+// IsCourseNotFoundForClass: tạo / sửa lớp với course_id không tồn tại (handler: 400 COURSE_NOT_FOUND).
+func IsCourseNotFoundForClass(err error) bool { return errors.Is(err, errCourseNotFoundForClass) }
 
 type ClassService struct {
 	classRepo         repository.ClassRepositoryInterface
@@ -398,8 +437,8 @@ func orgFeeLocked(ctx context.Context, orgID uuid.UUID) bool {
 // createPrimaryTeacher (Q3-06, GD1 B1c): giảng viên chính của lớp mới (cùng transaction với việc tạo), nil = lớp chưa có
 // giảng viên chính (như admin tạo hộ; gán sau bằng POST /classes/:id/teachers, giảng viên đầu tiên thành chính).
 //   - primary_teacher_id: chỉ cho lớp tổ chức và chỉ người có ORG_CLASSES_MANAGE (hoặc admin). Phải là giảng viên (vai hệ
-//     thống TEACHER active) VÀ đang có vai tổ chức active trong chính tổ chức đó — cùng luật với gán giảng viên vào lớp
-//     tổ chức (requireOrgMemberTeacher) và ô chọn assignable-teachers. Sai -> ErrInvalidPrimaryTeacher.
+//     thống TEACHER active) VÀ là thành viên active của chính tổ chức đó theo luật chặt ActiveOrgMemberStrictExists (tài
+//     khoản còn hoạt động, bản gán + vai active chưa xoá, tổ chức đang hoạt động). Sai -> ErrInvalidPrimaryTeacher.
 //   - Không gửi: người tạo là giảng viên chính nếu là giảng viên. Lớp cá nhân / lớp theo khoá của người không phải admin đã
 //     kiểm giảng viên / chủ khoá ở trên nên gán luôn; lớp tổ chức không gắn khoá và admin thì tra hồ sơ giảng viên.
 func (s *ClassService) createPrimaryTeacher(ctx context.Context, actorUserID uuid.UUID, isAdmin, canManageOrg bool, req dto.CreateClassDTO) (*uuid.UUID, error) {
@@ -418,7 +457,7 @@ func (s *ClassService) createPrimaryTeacher(ctx context.Context, actorUserID uui
 		if !isTeacher {
 			return nil, ErrInvalidPrimaryTeacher
 		}
-		member, err := s.classRepo.ActiveOrgMemberExists(ctx, id, *req.OrganizationID)
+		member, err := s.classRepo.ActiveOrgMemberStrictExists(ctx, id, *req.OrganizationID)
 		if err != nil {
 			return nil, err
 		}
@@ -482,7 +521,7 @@ func (s *ClassService) GetClassByID(ctx context.Context, id, actorUserID uuid.UU
 	out := s.toClassResponseDTO(ctx, class)
 	// B-12: quyền ghi tính bằng chính hàm kiểm của các thao tác ghi, nên nút ẩn/hiện không thể lệch với API.
 	out.CanManage = s.requireClassTeacherOrAdmin(ctx, id, actorUserID, isAdmin) == nil
-	out.CanAssignTeachers = s.ensureOwner(ctx, id, actorUserID, isAdmin) == nil
+	out.CanAssignTeachers = s.ensureOwner(ctx, id, actorUserID, isAdmin) == nil && s.ensureOrgClassStaffing(ctx, id, actorUserID, isAdmin, false) == nil
 	return out, nil
 }
 
@@ -685,6 +724,9 @@ func (s *ClassService) AssignTeacherToClass(ctx context.Context, classID, actorU
 	if err := s.ensureOwnerWritable(ctx, classID, actorUserID, isAdmin); err != nil {
 		return nil, err
 	}
+	if err := s.ensureOrgClassStaffing(ctx, classID, actorUserID, isAdmin, req.Role == repository.TeacherRolePrimary); err != nil {
+		return nil, err
+	}
 
 	// Check teacher exists
 	exists, err := s.teacherRepo.Exists(ctx, req.TeacherID)
@@ -739,6 +781,13 @@ func (s *ClassService) AssignTeacherToClass(ctx context.Context, classID, actorU
 // AssignTeachers assigns multiple teachers to a class at once
 func (s *ClassService) AssignTeachersToClass(ctx context.Context, classID, actorUserID uuid.UUID, isAdmin bool, req dto.AssignTeachersDTO) ([]dto.TeacherClassResponseDTO, error) {
 	if err := s.ensureOwnerWritable(ctx, classID, actorUserID, isAdmin); err != nil {
+		return nil, err
+	}
+	setsPrimary := false
+	for _, t := range req.Teachers {
+		setsPrimary = setsPrimary || t.Role == repository.TeacherRolePrimary
+	}
+	if err := s.ensureOrgClassStaffing(ctx, classID, actorUserID, isAdmin, setsPrimary); err != nil {
 		return nil, err
 	}
 
@@ -803,6 +852,9 @@ func (s *ClassService) AssignTeachersToClass(ctx context.Context, classID, actor
 
 func (s *ClassService) RemoveTeacherFromClass(ctx context.Context, classID, teacherID, actorUserID uuid.UUID, isAdmin bool) error {
 	if err := s.ensureOwnerWritable(ctx, classID, actorUserID, isAdmin); err != nil {
+		return err
+	}
+	if err := s.ensureOrgClassStaffing(ctx, classID, actorUserID, isAdmin, false); err != nil {
 		return err
 	}
 

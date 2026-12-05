@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/utils"
@@ -59,8 +60,9 @@ func classErrorStatus(err error) int {
 		errors.Is(err, service.ErrClassDeleteAdminOnly):
 		return fiber.StatusForbidden
 	case errors.Is(err, service.ErrTeacherNotOrgMember), errors.Is(err, service.ErrStudentNotEnrolledInCourse),
-		errors.Is(err, service.ErrInvalidPrimaryTeacher), errors.Is(err, service.ErrOrgNotFound):
-		// ErrOrgNotFound giữ 400 như trước (client cũ), chỉ thêm mã ORG_NOT_FOUND.
+		errors.Is(err, service.ErrInvalidPrimaryTeacher), errors.Is(err, service.ErrOrgNotFound),
+		service.IsCourseNotFoundForClass(err):
+		// ErrOrgNotFound / khoá không tồn tại giữ 400 như trước (client cũ), chỉ thêm mã ORG_NOT_FOUND / COURSE_NOT_FOUND.
 		// 400 kèm mã ổn định (classErrorBody): lỗi dữ liệu đầu vào của người gọi, không phải vi phạm luật nghiệp vụ của lớp.
 		return fiber.StatusBadRequest
 	case errors.Is(err, service.ErrClassArchived):
@@ -130,6 +132,10 @@ func classErrorBody(err error) fiber.Map {
 		body["code"] = "PRIMARY_TEACHER_FORBIDDEN"
 	case errors.Is(err, service.ErrOrgNotFound):
 		body["code"] = "ORG_NOT_FOUND"
+		body["error"] = err.Error() // giữ trường error của phản hồi 400 cũ
+	case service.IsCourseNotFoundForClass(err):
+		body["code"] = "COURSE_NOT_FOUND"
+		body["error"] = err.Error()
 	}
 	return body
 }
@@ -138,10 +144,34 @@ func classErrorBody(err error) fiber.Map {
 // -> 400 ERR_VALIDATION. ok=false thì đã ghi phản hồi.
 func validateCreateClass(c *fiber.Ctx, req *dto.CreateClassDTO) (bool, error) {
 	req.Name = strings.TrimSpace(req.Name)
-	if errs := utils.ValidateStruct(req); len(errs) > 0 {
+	errs := utils.ValidateStruct(req)
+	start, startOK := parseClassDate(req.StartDate)
+	end, endOK := parseClassDate(req.EndDate)
+	if !startOK {
+		errs = append(errs, utils.ValidationError{Field: "start_date", Tag: "date", Message: "Ngày bắt đầu phải có dạng YYYY-MM-DD."})
+	}
+	if !endOK {
+		errs = append(errs, utils.ValidationError{Field: "end_date", Tag: "date", Message: "Ngày kết thúc phải có dạng YYYY-MM-DD."})
+	}
+	if start != nil && end != nil && end.Before(*start) {
+		errs = append(errs, utils.ValidationError{Field: "end_date", Tag: "gtefield", Message: "Ngày kết thúc không được trước ngày bắt đầu."})
+	}
+	if len(errs) > 0 {
 		return false, fieldValidationFailed(c, errs...)
 	}
 	return true, nil
+}
+
+// parseClassDate: ngày YYYY-MM-DD của lớp; nil = không gửi (hợp lệ). ok=false khi sai định dạng.
+func parseClassDate(v *string) (*time.Time, bool) {
+	if v == nil {
+		return nil, true
+	}
+	t, err := time.Parse("2006-01-02", *v)
+	if err != nil {
+		return nil, false
+	}
+	return &t, true
 }
 
 func (h *ClassHandler) CreateClass(c *fiber.Ctx) error {

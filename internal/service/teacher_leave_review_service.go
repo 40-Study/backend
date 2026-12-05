@@ -67,7 +67,7 @@ func (s *TeacherLeaveReviewService) leaveDecider(ctx context.Context, actorID uu
 	if classPartnerLocked(ctx, class.ID) {
 		return false, nil
 	}
-	if owner, err := classOwner(ctx, s.courseRepo, actorID, class); err != nil || owner {
+	if owner, err := classOwner(ctx, s.classRepo, s.courseRepo, actorID, class); err != nil || owner {
 		return owner, err
 	}
 	role, err := s.classRepo.GetTeacherRole(ctx, class.ID, actorID)
