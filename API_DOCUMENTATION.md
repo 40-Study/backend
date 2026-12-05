@@ -366,7 +366,8 @@ vẫn bị khoá toàn bộ như trước. Middleware `PlatformFeeLock` (theo t�
 - **`GET /api/organizations/:organization_id/audit-logs/actions`**: cùng quyền, trả các mã ở bảng trên (`organization.update`,
   `org_role.create`, `org_role.update`, `org_role.delete`, `org_role.restore`, `org_role.permissions_change`,
   `user.org_role_assign`, `user.org_role_revoke`, và từ GD0 B0d `organization.ownership_transfer_request`,
-  `organization.ownership_transfer_accept`, `organization.ownership_transfer_cancel`, `organization.ownership_transfer_decline`).
+  `organization.ownership_transfer_accept`, `organization.ownership_transfer_cancel`, `organization.ownership_transfer_decline`;
+  từ GD2 B2b `leave.approve`, `leave.reject`).
   Các PR sau thêm mã khi bắt đầu ghi
   kèm tổ chức.
 - **`GET /api/admin/audit-logs`** (+ `/actions`): không đổi, vẫn trả mọi dòng (có hoặc không có tổ chức).
@@ -3141,7 +3142,7 @@ hay chủ lớp. Lớp của đối tác hết hạn phí sàn: chỉ admin hệ
 
 | Method | Path | Body / query | Thành công |
 |---|---|---|---|
-| GET | `/api/leave-requests` | `?class_id=&status=&page=&page_size=` (page_size tối đa 50; `status` rỗng = mọi trạng thái, màn chờ duyệt gửi `status=pending`) | `data: { items[], total, page, page_size }` |
+| GET | `/api/leave-requests` | `?class_id=&organization_id=&teacher_id=&from=&to=&status=&page=&page_size=` (GD2 B2b thêm `organization_id`, `teacher_id`, `from`, `to`, xem cuối mục; page_size tối đa 50; `status` rỗng = mọi trạng thái, màn chờ duyệt gửi `status=pending`) | `data: { items[], total, page, page_size }` |
 | GET | `/api/leave-requests/:requestId` | | `data` = đơn |
 | POST | `/api/leave-requests/:requestId/approve` | `{ "substitute_teacher_id"?: "<uuid>", "note"?: "..." }` (body tuỳ chọn; note ≤ 1000) | `data` = đơn (`status: approved`) |
 | POST | `/api/leave-requests/:requestId/reject` | `{ "note": "lý do" }` (bắt buộc, ≤ 1000) | `data` = đơn (`status: rejected`) |
@@ -3198,6 +3199,58 @@ Thông báo (`notification_type` mới, `reference_type = "teacher_leave_request
 `data = { request_id, session_id, class_id }`): `teacher_leave_approved` / `teacher_leave_rejected` cho người xin nghỉ (kèm
 ghi chú/lý do), `substitute_assigned` cho người dạy thay khi đơn được duyệt có người dạy thay. CHECK
 `chk_notifications_notification_type` được đồng bộ lúc khởi động như các loại trước.
+
+**Khu tổ chức duyệt đơn nghỉ (GD2 B2b, ORG-2.8, 05/12/2026)** — chỉ thêm, client cũ không đổi gì:
+
+- `GET /api/leave-requests` nhận thêm query:
+  - `organization_id=<uuid>`: chỉ đơn của lớp thuộc tổ chức đó. Người gọi phải có `ORG_LEAVE_APPROVE` ở đúng tổ chức (tổ chức
+    còn hoạt động; admin hệ thống thì không cần), không thì `403 ERR_FORBIDDEN` (kể cả giảng viên chủ lớp/giảng viên chính của
+    lớp trong tổ chức: khu tổ chức chỉ theo quyền tổ chức). Không bao giờ trả đơn của tổ chức khác hay lớp cá nhân. Gửi kèm
+    `class_id` thì lớp phải thuộc tổ chức đó (không: `404 ERR_NOT_FOUND`). **Khác danh sách thường**: lớp tổ chức đang quá hạn
+    phí sàn VẪN hiện (vai tổ chức quá hạn chỉ xem), mỗi đơn mang `fee_locked: true`.
+  - `teacher_id=<uuid>`: chỉ đơn của giảng viên đó.
+  - `from=YYYY-MM-DD`, `to=YYYY-MM-DD`: ngày của BUỔI xin nghỉ, gồm cả hai đầu. Sai dạng hoặc `from` sau `to`: `400 ERR_VALIDATION`.
+  - `organization_id` / `teacher_id` không phải UUID (hoặc UUID rỗng): `400 ERR_INVALID_ID`; `class_id` sai dạng `400` như cũ.
+- Một đơn thêm `organization_id?` (tổ chức sở hữu lớp; không có = lớp cá nhân, áp dụng cả `/api/me/leave-requests`) và
+  `fee_locked?` (chỉ ở `/api/leave-requests`, chỉ xuất hiện khi `true`: lớp đang khoá phí sàn với người gọi; admin luôn không có).
+- `GET /api/leave-requests?class_id=` (không kèm `organization_id`): người có `ORG_LEAVE_APPROVE` ở tổ chức của lớp xem được
+  cả khi tổ chức quá hạn phí sàn (đơn mang `fee_locked: true`); người khác không duyệt được lớp vẫn `404`. `class_id` là UUID
+  rỗng vẫn tới service và `404` như trước.
+- **403 hay 404 với một đơn** (`GET/approve/reject/substitute-candidates` theo `:requestId`):
+  - `404 ERR_NOT_FOUND`: đơn không tồn tại, lớp đã xoá, hoặc người gọi không có quan hệ nào với lớp (không vai trên lớp, không
+    `ORG_LEAVE_APPROVE` ở tổ chức của lớp, không phải thành viên lớp) — kể cả kế toán / giảng viên của tổ chức.
+  - `403 ERR_FORBIDDEN`: thành viên lớp (trợ giảng, học viên...) không có quyền duyệt; hoặc ô chọn người dạy thay của lớp cá
+    nhân khi người gọi không phải chủ lớp/admin.
+  - `403 ERR_LEAVE_SELF_REVIEW`: đơn của chính người gọi.
+  - `403 PLATFORM_FEE_EXPIRED`: người có `ORG_LEAVE_APPROVE` ở tổ chức của lớp, tổ chức đang quá hạn phí sàn, gọi
+    duyệt/từ chối/ô chọn người dạy thay (xem vẫn được, `fee_locked: true`; trước đây `404`). Chủ lớp / giảng viên chính của lớp
+    đang khoá giữ luật cũ (`403 ERR_FORBIDDEN` nếu là thành viên lớp, không thì `404`).
+  - Duyệt/từ chối/ô chọn người dạy thay tra khoá phí sàn ở chế độ chặt: lỗi DB khi tra khoá trả `500` (không coi như chưa khoá);
+    các đường đọc vẫn cho qua như cũ.
+- Quyền theo vai mặc định của tổ chức: `ORG_OWNER`, `ORG_ADMIN`, `ORG_ACADEMIC` có `ORG_LEAVE_APPROVE`; `ORG_ACCOUNTANT`,
+  `ORG_TEACHER` không (danh sách lọc tổ chức `403 ERR_FORBIDDEN`, một đơn `404`).
+- **Nhật ký**: duyệt/từ chối thành công ghi `leave.approve` / `leave.reject` (`target_type = "teacher_leave_request"`,
+  `target_id` = id đơn, `metadata.target_name` = "Đơn xin nghỉ của <tên giảng viên>", `metadata.class_id`, `session_id`,
+  `teacher_id`, `substitute_teacher_id?`). Đơn của lớp tổ chức: dòng gắn `organization_id` của lớp (hiện ở nhật ký tổ chức, hai
+  mã có trong `/organizations/:organization_id/audit-logs/actions`). Đơn của lớp cá nhân: chỉ ghi khi người quyết định là admin hệ
+  thống (cùng metadata, không gắn tổ chức); giảng viên duyệt đơn lớp mình không phải hành động quản trị nên không ghi.
+- **Ô chọn người dạy thay** `GET /api/leave-requests/:requestId/substitute-candidates?keyword=` → `200 { data: { items: [{ id,
+  user_name, full_name?, avatar_url?, busy }] } }` (tối đa 20, sắp theo tên; hạn mức 60 lần/phút mỗi user, vượt `429`). Chỉ người
+  quyết định được đơn (luật 403/404 ở trên). Ứng viên luôn là giảng viên đang hoạt động (system role TEACHER active), trừ người xin
+  nghỉ:
+  - lớp tổ chức: thành viên active của tổ chức sở hữu lớp;
+  - lớp cá nhân: chỉ chủ lớp (người tạo lớp / giảng viên chủ khoá) hoặc admin gọi được; ứng viên giới hạn ở giảng viên đã gắn với
+    lớp, giảng viên chủ khoá, hoặc đang cùng một tổ chức (active) với người gọi — không lộ giảng viên toàn nền tảng.
+
+  `busy: true` = có buổi khác trùng giờ với buổi trong đơn: chọn người đó thì duyệt trả `409 ERR_SUBSTITUTE_BUSY` (duyệt vẫn kiểm
+  lại trong transaction, `busy` chỉ để báo trước).
+
+| Mã thêm | Khi nào |
+|---|---|
+| `403 ERR_FORBIDDEN` | lọc `organization_id` mà không có `ORG_LEAVE_APPROVE` ở tổ chức đó |
+| `403 PLATFORM_FEE_EXPIRED` | duyệt/từ chối/ô chọn người dạy thay trên lớp tổ chức đang quá hạn phí sàn (người có quyền tổ chức) |
+| `429` | ô chọn người dạy thay quá 60 lần/phút |
+
 ### Đăng nhập Google/Facebook từ app mobile: deep link + mã một lần + PKCE (04/12/2026)
 
 Trước đây callback OAuth luôn redirect về web (`FRONTEND_URL/oauth/callback?access_token=...`), app không nhận được phiên
