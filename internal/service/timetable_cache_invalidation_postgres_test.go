@@ -58,8 +58,8 @@ func TestTimetableCache_ThayDoiLopXoaCacheNgay_Postgres(t *testing.T) {
 		t.Fatalf("lần đọc cache: %d mục, có lớp=%v", n, has)
 	}
 
-	// Gỡ học viên: lịch lớp vừa rời biến mất ngay, không đợi cache hết hạn.
-	if err := classes.RemoveStudentFromClass(ctx, class.ID, e.student.ID, e.ownerA.ID, false); err != nil {
+	// Gỡ học viên (chỉ admin hệ thống được gỡ, học viên chưa trả tiền): lịch lớp vừa rời biến mất ngay, không đợi cache hết hạn.
+	if err := classes.RemoveStudentFromClass(ctx, class.ID, e.student.ID, e.ownerA.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	if n, has := weekly(e.student); has || n != 1 {
