@@ -756,6 +756,24 @@ Xoá: bản ghi xoá trước, object MinIO xoá sau; lỗi xoá object chỉ gh
 | PUT | `/api/tags/:id` | UpdateTag | Cập nhật tag |
 | DELETE | `/api/tags/:id` | DeleteTag | Xóa tag |
 
+#### 4.6 Khoá học thuộc tổ chức (05/12/2026)
+
+Cột `courses.organization_id` (uuid, nullable, có index, FK `organizations(id)` ON DELETE SET NULL). **Rỗng = khoá cá nhân**, giữ nguyên mọi hành vi cũ (chủ khoá hoặc admin). Khoá của tổ chức thuộc về tổ chức; người tạo vẫn là tác giả (`instructor_id`). Một giảng viên có thể thuộc nhiều tổ chức: mỗi khoá chỉ gắn một tổ chức, chọn lúc tạo.
+
+`organization_id` chỉ nhận lúc **tạo** khoá (`POST /api/courses`), không có trong body `PUT /api/courses/:id`. Response khoá (`CourseResponseDTO`) có thêm `organization_id` (vắng với khoá cá nhân).
+
+`POST /api/courses` thêm trường tuỳ chọn `organization_id`:
+
+| Người gọi | Kết quả |
+|-----------|---------|
+| không gửi `organization_id` | khoá cá nhân như cũ (cần `COURSES_CREATE`) |
+| có `ORG_COURSES_MANAGE` trong đúng tổ chức (chủ tổ chức, quản trị, giáo vụ), kể cả khi không có `COURSES_CREATE` | `201`, khoá thuộc tổ chức |
+| giảng viên có `COURSES_CREATE` và vai `ORG_TEACHER` active trong tổ chức | `201` |
+| vai `ORG_TEACHER` mà không có `COURSES_CREATE`; kế toán; người ngoài; chủ tổ chức khác; vai đã bị gỡ; tổ chức không tồn tại hoặc đã xoá mềm / không hoạt động | `403` `COURSE_ORG_FORBIDDEN` |
+| tổ chức hết hạn phí sàn | `403` `PLATFORM_FEE_EXPIRED` (khoá của tổ chức tính phí sàn theo tổ chức; khoá cá nhân vẫn theo giảng viên) |
+
+Phí sàn: `PlatformFeeLock.CourseLocked` trả theo **tổ chức** với khoá của tổ chức (theo giảng viên với khoá cá nhân), nên khoá của tổ chức hết hạn bị ẩn khỏi cửa hàng và chặn học viên mới như khoá của giảng viên hết hạn; sửa khoá cũng bị chặn (`PLATFORM_FEE_EXPIRED`) với mọi người trừ admin hệ thống.
+
 ---
 
 ### 5. Classes

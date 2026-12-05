@@ -466,7 +466,7 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		CourseIntake:   courseIntakeSvc,
 		// C-1 (review vòng 2): toán hạng repos.Enrollment thêm vào để GetCourseByID tính được
 		// locked/lock_reason/progress theo người đang xem (xem service.NewCourseService).
-		CourseService: service.NewCourseService(repos.Course, repos.Category, repos.Tag, repos.Enrollment).WithIntakeCounter(courseIntakeSvc),
+		CourseService: service.NewCourseService(repos.Course, repos.Category, repos.Tag, repos.Enrollment).WithIntakeCounter(courseIntakeSvc).WithOrgAccess(repos.Class, permChecker, repos.Teacher),
 		Section:       service.NewSectionService(repos.Section, repos.Course, repos.Enrollment),
 		Lesson:        service.NewLessonService(repos.Lesson, repos.Section, repos.Course, repos.Enrollment).WithUploadOwnership(uploadSvc),
 		LessonContent: service.NewLessonContentService(repos.Lesson, repos.Section, repos.Course, repos.Enrollment, uploadSvc),
