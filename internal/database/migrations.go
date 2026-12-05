@@ -499,6 +499,8 @@ func RunPostMigrations(db *gorm.DB) error {
 	statements = append(statements, liveGamePostMigrations()...)
 	// Quản lý học viên của giảng viên, xem migrations_student_insight.go.
 	statements = append(statements, studentInsightPostMigrations()...)
+	// Cấp ngưỡng "org" cho cảnh báo học viên của tổ chức, xem student_alert_threshold_org_migration.go.
+	statements = append(statements, studentAlertThresholdOrgPostMigrations()...)
 
 	for _, stmt := range statements {
 		if err := db.Exec(stmt.sql).Error; err != nil {
@@ -613,6 +615,12 @@ func RunPostMigrations(db *gorm.DB) error {
 
 	// Index của quản lý bài tập (bài nộp mới nhất, dấu chấm lại), xem assignment_manage_migrations.go.
 	if err := ensureAssignmentManageIndexes(db); err != nil {
+		return err
+	}
+
+	// Khoá ngoại point_transactions -> user_points(user_id): DB cũ còn bản trỏ nhầm user_points(id),
+	// xem point_transactions_fk_fix.go.
+	if err := runPointTransactionsFKFix(db); err != nil {
 		return err
 	}
 

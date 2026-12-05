@@ -138,17 +138,29 @@ func (l *PlatformFeeLock) teacherLocked(ctx context.Context, id *uuid.UUID) bool
 	return locked
 }
 
-// CourseLocked: giảng viên chủ khoá đang bị khoá.
+// OrgLocked: tổ chức có đăng ký phí sàn và đã quá hạn.
+func (l *PlatformFeeLock) OrgLocked(ctx context.Context, orgID uuid.UUID) bool {
+	if l == nil {
+		return false
+	}
+	locked, _ := l.OwnerLocked(ctx, model.PlatformFeeTargetOrg, orgID)
+	return locked
+}
+
+// CourseLocked: khoá thuộc tổ chức -> tổ chức bị khoá; khoá cá nhân -> giảng viên chủ khoá bị khoá.
 func (l *PlatformFeeLock) CourseLocked(ctx context.Context, courseID uuid.UUID) bool {
 	if l == nil {
 		return false
 	}
-	instructor, err := l.repo.CourseInstructor(ctx, courseID)
+	owner, err := l.repo.CourseOwner(ctx, courseID)
 	if err != nil {
 		log.Printf("[PLATFORM-FEE] tra chủ khoá %s lỗi (cho qua): %v", courseID, err)
 		return false
 	}
-	return l.teacherLocked(ctx, instructor)
+	if owner.OrganizationID != nil {
+		return l.OrgLocked(ctx, *owner.OrganizationID)
+	}
+	return l.teacherLocked(ctx, owner.InstructorID)
 }
 
 // ClassLocked: lớp thuộc tổ chức -> tổ chức bị khoá; lớp cá nhân -> giảng viên chính bị khoá.

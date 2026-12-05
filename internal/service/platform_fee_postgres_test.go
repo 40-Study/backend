@@ -6,7 +6,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -567,5 +569,34 @@ func TestPlatformFee_LearningListingsAndPublicListsHideLockedTeacher(t *testing.
 	}
 	if list, _ := profiles.ListPublishedCourses(ctx, teacher.ID); len(list) != 0 {
 		t.Fatalf("hết hạn: trang giảng viên công khai phải ẩn khoá, còn %d", len(list))
+	}
+}
+
+// Đối tác chỉ thấy mức phí ĐANG MỞ của đúng loại mình, kèm giá từng kỳ, và không thấy số đối tác đang dùng mức đó.
+func TestPlatformFee_AvailableTiersShowOnlyActiveOwnTarget(t *testing.T) {
+	f := newPFFixture(t)
+	ctx := context.Background()
+	teacherTier := f.tier(model.PlatformFeeTargetTeacher)
+	hidden := f.tier(model.PlatformFeeTargetTeacher)
+	f.tier(model.PlatformFeeTargetOrg)
+	if err := f.db.Model(&model.PlatformFeeTier{}).Where("id = ?", hidden.ID).Update("is_active", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	teacher := f.user("pf-tiers-teacher")
+	f.assign(model.PlatformFeeTargetTeacher, f.user("pf-tiers-other").ID, teacherTier.ID, nil)
+
+	got, err := f.svc.AvailableTiers(ctx, PlatformFeeOwner{Type: model.PlatformFeeTargetTeacher, ID: teacher.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != teacherTier.ID || got[0].Target != model.PlatformFeeTargetTeacher {
+		t.Fatalf("chỉ mức đang mở của giảng viên: %+v", got)
+	}
+	raw, _ := json.Marshal(got[0])
+	if strings.Contains(string(raw), "subscription_count") {
+		t.Fatalf("phản hồi cho đối tác không được có subscription_count: %s", raw)
+	}
+	if len(got[0].Options) != 3 || got[0].SubscriptionCount != nil {
+		t.Fatalf("phải có 3 kỳ và không lộ số đối tác đang dùng: options=%d count=%v", len(got[0].Options), got[0].SubscriptionCount)
 	}
 }

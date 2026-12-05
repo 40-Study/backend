@@ -39,6 +39,9 @@ type LivekitServiceInterface interface {
 // là 500 "missing API key or secret key" từ SDK. Handler ánh xạ sang 503 ERR_LIVE_UNAVAILABLE.
 var ErrLivekitNotConfigured = errors.New("livekit is not configured")
 
+// ErrLivekitRoomNotFound: phòng chưa mở hoặc đã đóng trên LiveKit.
+var ErrLivekitRoomNotFound = errors.New("livekit room not found")
+
 type LivekitService struct {
 	apiKey    string
 	apiSecret string
@@ -153,7 +156,7 @@ func (s *LivekitService) GetRoom(ctx context.Context, roomName string) (*livekit
 		return nil, err
 	}
 	if len(res.Rooms) == 0 {
-		return nil, fmt.Errorf("room %q not found", roomName)
+		return nil, fmt.Errorf("%w: %q", ErrLivekitRoomNotFound, roomName)
 	}
 	return res.Rooms[0], nil
 }
@@ -219,8 +222,15 @@ func (s *LivekitService) CreateJoinToken(ctx context.Context, roomName string, r
 	}
 	at.SetValidFor(validFor)
 	at.SetVideoGrant(grant)
+	attrs := map[string]string{}
+	for k, v := range req.Attributes {
+		attrs[k] = v
+	}
 	if req.IsHost {
-		at.SetAttributes(map[string]string{LivekitManagerAttribute: "true"})
+		attrs[LivekitManagerAttribute] = "true"
+	}
+	if len(attrs) > 0 {
+		at.SetAttributes(attrs)
 	}
 	return at.ToJWT()
 }

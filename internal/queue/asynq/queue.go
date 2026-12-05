@@ -3,6 +3,7 @@ package asynq_queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -156,6 +157,28 @@ func (q *Queue) Enqueue(taskType string, payload any, queue string) error {
 	}
 
 	log.Printf("[asynq] Enqueued: id=%s type=%s queue=%s", info.ID, taskType, queue)
+	return nil
+}
+
+// ErrTaskAlreadyQueued: EnqueueUnique gặp task trùng (cùng loại + payload + hàng đợi) còn trong thời hạn khoá duy nhất.
+var ErrTaskAlreadyQueued = errors.New("task already queued")
+
+// EnqueueUnique xếp task ngay, duy nhất theo (loại, payload, hàng đợi) trong uniqueTTL (asynq.Unique): khoá nhả khi task chạy
+// xong, hoặc tự hết hạn sau uniqueTTL kể cả khi task lỗi. Trùng thì trả ErrTaskAlreadyQueued. opts thêm vào sau (Timeout, MaxRetry).
+func (q *Queue) EnqueueUnique(ctx context.Context, taskType string, payload any, queue string, uniqueTTL time.Duration, opts ...asynq.Option) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal payload for %s: %w", taskType, err)
+	}
+	info, err := q.client.EnqueueContext(ctx, asynq.NewTask(taskType, data),
+		append([]asynq.Option{asynq.Queue(queue), asynq.Unique(uniqueTTL)}, opts...)...)
+	if errors.Is(err, asynq.ErrDuplicateTask) {
+		return ErrTaskAlreadyQueued
+	}
+	if err != nil {
+		return fmt.Errorf("enqueue %s: %w", taskType, err)
+	}
+	log.Printf("[asynq] Enqueued unique: id=%s type=%s queue=%s", info.ID, taskType, queue)
 	return nil
 }
 

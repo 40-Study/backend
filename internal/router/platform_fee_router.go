@@ -24,6 +24,7 @@ func SetupPlatformFeeRoutes(api fiber.Router, cfg *config.Config, h *handler.Pla
 	feeView, feePay := permChecker.PlatformFeeOrgAccess(false), permChecker.PlatformFeeOrgAccess(true)
 
 	api.Get("/platform-fee/me", auth, feeView, h.My)
+	api.Get("/platform-fee/tiers", auth, feeView, h.MyTiers)
 	api.Get("/platform-fee/invoices", auth, feeView, h.MyInvoices)
 	api.Post("/platform-fee/invoices", auth, feePay, contestUserRateLimit(rdb, "rl:platform-fee:invoice", 20), h.CreateInvoice)
 	api.Get("/platform-fee/invoices/:id", auth, feeView, h.MyInvoice)

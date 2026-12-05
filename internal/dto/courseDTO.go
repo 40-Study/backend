@@ -29,9 +29,18 @@ type CreateCourseDTO struct {
 	TargetAudience    []string   `json:"target_audience"`
 	IsFree            *bool      `json:"is_free"`
 	TagIDs            []uuid.UUID `json:"tag_ids"`
+	// OrganizationID: tạo khoá dưới danh nghĩa một tổ chức (người tạo cần ORG_COURSES_MANAGE hoặc vai ORG_TEACHER
+	// active trong tổ chức đó). Bỏ trống = khoá cá nhân như cũ.
+	OrganizationID *uuid.UUID `json:"organization_id"`
+	// CreatorHasCoursesCreate: handler đặt true khi người gọi có COURSES_CREATE (giảng viên). Không đọc từ JSON. Khoá của tổ chức:
+	// người chỉ có ORG_COURSES_MANAGE (giáo vụ, quản trị) vẫn tạo được; vai ORG_TEACHER cần cả COURSES_CREATE.
+	CreatorHasCoursesCreate bool `json:"-"`
 }
 
 type UpdateCourseDTO struct {
+	// InstructorID: đổi giảng viên phụ trách. Chỉ khoá thuộc tổ chức, bởi người quản lý tổ chức đó (ORG_COURSES_MANAGE) hoặc
+	// admin; người mới phải là giảng viên và là thành viên active của tổ chức.
+	InstructorID *uuid.UUID `json:"instructor_id"`
 	CategoryID        *uuid.UUID       `json:"category_id"`
 	Title             *string          `json:"title" validate:"omitempty,min=2,max=255"`
 	ShortDescription  *string          `json:"short_description"`
@@ -63,6 +72,8 @@ type UpdateCourseDTO struct {
 type CourseResponseDTO struct {
 	ID                uuid.UUID        `json:"id"`
 	InstructorID      uuid.UUID        `json:"instructor_id"`
+	// OrganizationID: tổ chức sở hữu khoá, vắng = khoá cá nhân.
+	OrganizationID    *uuid.UUID       `json:"organization_id,omitempty"`
 	CategoryID        *uuid.UUID       `json:"category_id,omitempty"`
 	Title             string           `json:"title"`
 	Slug              string           `json:"slug"`
@@ -142,6 +153,8 @@ type CourseFilterParams struct {
 	MinPrice   *float64   `query:"min_price"`
 	MaxPrice   *float64   `query:"max_price"`
 	TagIDs     []uuid.UUID `query:"tag_ids"`
+	// OrganizationID: chỉ route danh sách của tổ chức đặt từ tham số URL đã qua kiểm quyền (không đọc từ query).
+	OrganizationID *uuid.UUID `query:"-"`
 	// HideLockedPartners: chỉ handler cửa hàng công khai đặt (không đọc từ query).
 	HideLockedPartners bool `query:"-"`
 	Page       int        `query:"page"`

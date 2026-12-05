@@ -30,6 +30,10 @@ type StudySegment struct {
 	Start float64 `json:"start"`
 	End   float64 `json:"end"`
 	Text  string  `json:"text"`
+	// Thông tin người nói là tuỳ chọn: payload cũ (không có các trường này) vẫn hợp lệ.
+	SpeakerID   string `json:"speaker_id,omitempty"`
+	SpeakerName string `json:"speaker_name,omitempty"`
+	SpeakerRole string `json:"speaker_role,omitempty"` // teacher | student
 }
 type StudyGenerate struct {
 	StudyScope
@@ -67,7 +71,8 @@ type StudyAssistService struct {
 	rdb *redis.Client
 	llm *OpenDesignService
 	// history (tuỳ chọn): lịch sử hỏi đáp trong phòng live do server giữ, nạp lại khi checkpoint của harness trống.
-	history repository.AIChatTurnRepositoryInterface
+	history   repository.AIChatTurnRepositoryInterface
+	attention AttentionBinRecorder // tuỳ chọn: nơi lưu bin chú ý mở rộng của Observe
 }
 
 // SetChatHistory nối kho lịch sử chat do server giữ (nil = hỏi đáp live chỉ dùng checkpoint của harness như trước).
@@ -106,10 +111,14 @@ func (s *StudyAssistService) Generate(ctx context.Context, key string, in StudyG
 		return nil, aiInvalid("Cần bản chép lời và từ 1 đến 10 câu hỏi.")
 	}
 	total := len([]rune(in.Materials))
-	for _, seg := range in.Segments {
+	for i := range in.Segments {
+		seg := &in.Segments[i]
 		total += len([]rune(seg.Text))
 		if math.IsNaN(seg.Start) || math.IsInf(seg.Start, 0) || math.IsNaN(seg.End) || math.IsInf(seg.End, 0) || seg.Start < 0 || seg.End <= seg.Start || seg.End > 86400 || strings.TrimSpace(seg.Text) == "" {
 			return nil, aiInvalid("Mốc bản chép lời không hợp lệ.")
+		}
+		if !normalizeStudySpeaker(seg) {
+			return nil, aiInvalid("Thông tin người nói không hợp lệ.")
 		}
 	}
 	// SaveContext chỉ lưu đoạn trong trần; kiểm ở đây để giáo viên nhận 400 rõ ràng, không bị bỏ im lặng.
@@ -323,6 +332,7 @@ type StudyObservation struct {
 	ID       string  `json:"id"`
 	Position float64 `json:"position"`
 	StudyObservationBin
+	studyAttentionExt // trường bin chú ý mở rộng, tuỳ chọn (xem study_attention_bin.go)
 }
 
 func studyReportKey(key string) string {
@@ -582,7 +592,22 @@ func (s *StudyAssistService) Observe(ctx context.Context, key, user string, in S
 	if math.IsNaN(in.Position) || math.IsInf(in.Position, 0) || in.Position < 0 || in.Position > 86400 || math.IsNaN(in.Seconds) || math.IsInf(in.Seconds, 0) || math.IsNaN(in.OnTab) || math.IsInf(in.OnTab, 0) || in.Seconds < 0 || in.Seconds > 60 || in.OnTab < 0 || in.OnTab > in.Seconds || in.Pauses < 0 || in.Pauses > 100 || in.Rewinds < 0 || in.Rewinds > 100 {
 		return aiInvalid("Lô quan sát không hợp lệ.")
 	}
-	return s.WithLearner(ctx, key, user, func() error {
+	// Bin mở rộng: ghi trước phần cũ. Recorder lỗi (ví dụ DB chập chờn) không được làm hỏng timeline cũ: phần cũ vẫn chạy,
+	// rồi lỗi của recorder mới được trả về để client gửi lại. Gửi lại an toàn ở cả hai phía: recorder idempotent theo
+	// bin_start_sec, phần cũ khử trùng theo ID lô.
+	var binErr error
+	if in.studyAttentionExt.present() {
+		bin, err := in.studyAttentionExt.bin(in.OnTab)
+		if err != nil {
+			return err
+		}
+		if s.attention != nil {
+			if binErr = s.attention.RecordAttentionBin(ctx, user, in.StudyScope, bin); binErr != nil {
+				log.Printf("[StudyAssist] attention bin not recorded: %v", binErr)
+			}
+		}
+	}
+	err := s.WithLearner(ctx, key, user, func() error {
 		l, err := s.learner(ctx, key, user)
 		if err != nil {
 			return err
@@ -608,6 +633,10 @@ func (s *StudyAssistService) Observe(ctx context.Context, key, user string, in S
 		l.Timeline[binID] = bin
 		return s.saveLearner(ctx, key, user, l)
 	})
+	if err != nil {
+		return err
+	}
+	return binErr
 }
 
 func (s *StudyAssistService) Status(ctx context.Context, key, user string) (*StudyPool, *StudyTicket, error) {

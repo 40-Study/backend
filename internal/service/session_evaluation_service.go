@@ -104,6 +104,9 @@ func (s *SessionEvaluationService) TriggerVideoSessionAsync(sessionID uuid.UUID)
 		return
 	}
 	utils.SafeGo(func() {
+		if sess, err := s.learningRepo.GetByID(context.Background(), sessionID); err == nil && sess != nil {
+			s.archiveStudyContext(StudyScope{LessonID: sess.LessonID.String()}, sess.UserID)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		if _, err := s.EvaluateVideoSession(ctx, sessionID, false, true); err != nil {
@@ -118,6 +121,7 @@ func (s *SessionEvaluationService) TriggerLiveSessionAsync(liveSessionID uuid.UU
 		return
 	}
 	utils.SafeGo(func() {
+		s.archiveStudyContext(StudyScope{SessionID: liveSessionID.String()}, uuid.Nil)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		if _, err := s.EvaluateLiveSessionAll(ctx, liveSessionID, false); err != nil {
@@ -232,6 +236,7 @@ func (s *SessionEvaluationService) EvaluateVideoSession(ctx context.Context, ses
 		ScoreDelta:         computed.ScoreDelta,
 		Metrics:            computed.Metrics,
 		Timeline:           computed.Timeline,
+		StudyEvidence:      s.studyEvidence(ctx, StudyScope{LessonID: sess.LessonID.String()}, sess.UserID),
 	}
 
 	analysis, evalSource, aiModel := runHybridAIEvaluation(ctx, s.llm, payload, computed.FallbackAnalysis)
@@ -478,6 +483,7 @@ func (s *SessionEvaluationService) EvaluateLiveSessionForStudent(ctx context.Con
 		ScoreDelta:         computed.ScoreDelta,
 		Metrics:            computed.Metrics,
 		Timeline:           computed.Timeline,
+		StudyEvidence:      s.studyEvidence(ctx, StudyScope{SessionID: liveSessionID.String()}, studentID),
 	}
 
 	analysis, evalSource, aiModel := runHybridAIEvaluation(ctx, s.llm, payload, computed.FallbackAnalysis)

@@ -99,7 +99,8 @@ func (s *PlatformFeeService) ListTiers(ctx context.Context, target string, activ
 	out := make([]dto.PlatformFeeTierResponse, 0, len(tiers))
 	for i := range tiers {
 		r := platformFeeTierResponse(&tiers[i])
-		r.SubscriptionCount = counts[tiers[i].ID]
+		n := counts[tiers[i].ID]
+		r.SubscriptionCount = &n
 		out = append(out, *r)
 	}
 	return out, nil
@@ -495,6 +496,20 @@ func (s *PlatformFeeService) ownInvoice(ctx context.Context, owner PlatformFeeOw
 		return nil, ErrPlatformFeeInvoiceNF
 	}
 	return inv, nil
+}
+
+// AvailableTiers: các mức phí đang mở cho loại đối tác của owner (giảng viên thấy mức của giảng viên, tổ chức thấy mức
+// của tổ chức) kèm giá từng kỳ, để đối tác xem trước khi được gán. Không trả số đối tác đang dùng mỗi mức (dữ liệu của admin).
+func (s *PlatformFeeService) AvailableTiers(ctx context.Context, owner PlatformFeeOwner) ([]dto.PlatformFeeTierResponse, error) {
+	tiers, err := s.repo.ListTiers(ctx, owner.Type, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dto.PlatformFeeTierResponse, 0, len(tiers))
+	for i := range tiers {
+		out = append(out, *platformFeeTierResponse(&tiers[i]))
+	}
+	return out, nil
 }
 
 // ===== Trình bày =====

@@ -756,6 +756,46 @@ Xoá: bản ghi xoá trước, object MinIO xoá sau; lỗi xoá object chỉ gh
 | PUT | `/api/tags/:id` | UpdateTag | Cập nhật tag |
 | DELETE | `/api/tags/:id` | DeleteTag | Xóa tag |
 
+#### 4.6 Khoá học thuộc tổ chức (05/12/2026)
+
+Cột `courses.organization_id` (uuid, nullable, có index, FK `organizations(id)` ON DELETE SET NULL). **Rỗng = khoá cá nhân**, giữ nguyên mọi hành vi cũ (chủ khoá hoặc admin). Khoá của tổ chức thuộc về tổ chức; người tạo vẫn là tác giả (`instructor_id`). Một giảng viên có thể thuộc nhiều tổ chức: mỗi khoá chỉ gắn một tổ chức, chọn lúc tạo.
+
+`organization_id` chỉ nhận lúc **tạo** khoá (`POST /api/courses`), không có trong body `PUT /api/courses/:id`. Response khoá (`CourseResponseDTO`) có thêm `organization_id` (vắng với khoá cá nhân).
+
+`POST /api/courses` thêm trường tuỳ chọn `organization_id`:
+
+| Người gọi | Kết quả |
+|-----------|---------|
+| không gửi `organization_id` | khoá cá nhân như cũ (cần `COURSES_CREATE`) |
+| có `ORG_COURSES_MANAGE` trong đúng tổ chức (chủ tổ chức, quản trị, giáo vụ), kể cả khi không có `COURSES_CREATE` | `201`, khoá thuộc tổ chức |
+| giảng viên có `COURSES_CREATE` và vai `ORG_TEACHER` active trong tổ chức | `201` |
+| vai `ORG_TEACHER` mà không có `COURSES_CREATE`; kế toán; người ngoài; chủ tổ chức khác; vai đã bị gỡ; tổ chức không tồn tại hoặc đã xoá mềm / không hoạt động | `403` `COURSE_ORG_FORBIDDEN` |
+| tổ chức hết hạn phí sàn | `403` `PLATFORM_FEE_EXPIRED` (khoá của tổ chức tính phí sàn theo tổ chức; khoá cá nhân vẫn theo giảng viên) |
+
+Phí sàn: `PlatformFeeLock.CourseLocked` trả theo **tổ chức** với khoá của tổ chức (theo giảng viên với khoá cá nhân), nên khoá của tổ chức hết hạn bị ẩn khỏi cửa hàng và chặn học viên mới như khoá của giảng viên hết hạn; sửa khoá cũng bị chặn (`PLATFORM_FEE_EXPIRED`) với mọi người trừ admin hệ thống.
+
+#### 4.7 Quản lý khoá học của tổ chức (05/12/2026)
+
+Quyền theo từng việc (dùng helper `orgManagesCourse` / `orgReadsCourse` trong `internal/service/org_access.go`, đúng tổ chức sở hữu khoá, org role active, tổ chức còn hoạt động; vai hệ thống không bao giờ được tính; **khoá cá nhân không bao giờ bị nâng quyền**, kể cả khi tác giả là thành viên tổ chức):
+
+| Việc | Quyền (any-of) | `ORG_OWNER` / `ORG_ADMIN` | `ORG_ACADEMIC` | `ORG_ACCOUNTANT` / `ORG_TEACHER` / người ngoài / tổ chức khác |
+|------|----------------|:---:|:---:|:---:|
+| Xem danh sách, mở chi tiết khoá nháp / chờ duyệt / lưu trữ | `ORG_COURSES_VIEW`, `ORG_COURSES_MANAGE`, `COURSES_APPROVE_OWN_ORG` | có | có | không |
+| Sửa thông tin, mở lại khoá lưu trữ, đổi giảng viên phụ trách | `ORG_COURSES_MANAGE` | có | có | không |
+| Lưu trữ (ẩn) khoá `published -> archived` | `COURSES_DELETE_ORG` | có | không (`403 COURSE_ARCHIVE_FORBIDDEN`) | không |
+
+Tác giả (giảng viên tạo khoá) vẫn sửa được khoá của mình như trước. Nội dung bài học (chương, bài, quiz) vẫn do giảng viên phụ trách chỉnh sửa; người quản lý tổ chức đọc được nội dung qua `GET /api/courses/:id` (không bị khoá bài, không thấy đường dẫn video gốc).
+
+**Danh sách khoá của tổ chức**: `GET /api/organizations/:organization_id/courses?status=&keyword=&instructor_id=&page=&page_size=` (Bearer; active_org_id phải khớp tổ chức trên URL, hoặc admin hệ thống). Trả `{data: {courses: [CourseResponseDTO], total, page, page_size}}`, mọi trạng thái nếu không lọc `status` (`draft|pending_review|published|rejected|archived`, giá trị lạ `400`). `organization_id` lấy từ URL, **không** đọc từ query nên không xem được khoá của tổ chức khác.
+
+**Sửa khoá**: dùng lại `PUT /api/courses/:id`. Người quản lý tổ chức nhận cùng luật và cùng lỗi như tác giả (`409 COURSE_PENDING_REVIEW` khi đang chờ duyệt, `400 COURSE_STATUS_CHANGE_NOT_ALLOWED` khi đổi trạng thái không hợp lệ: PUT không xuất bản được). Thêm trường:
+
+| Trường | Ý nghĩa |
+|--------|---------|
+| `instructor_id` | đổi giảng viên phụ trách. Chỉ khoá của tổ chức, bởi người có `ORG_COURSES_MANAGE` hoặc admin hệ thống. Người mới phải là giảng viên và là thành viên active của tổ chức (admin: chỉ cần là giảng viên). Gửi lại đúng người hiện tại không đổi gì. Response mang `instructor` mới |
+
+Lỗi: `403` (không phải chủ khoá / không có quyền tổ chức), `403 PLATFORM_FEE_EXPIRED` (tổ chức hết hạn phí sàn: khoá chỉ đọc, người có quyền tổ chức và cả tác giả nhận mã này, admin hệ thống không bị chặn), `403 COURSE_REASSIGN_FORBIDDEN` (tác giả tự chuyển khoá), `403 COURSE_ARCHIVE_FORBIDDEN`, `400 COURSE_PERSONAL_REASSIGN` (khoá cá nhân), `400 COURSE_INSTRUCTOR_NOT_ORG_MEMBER`, `400 COURSE_INSTRUCTOR_NOT_TEACHER`.
+
 ---
 
 ### 5. Classes
@@ -1408,6 +1448,7 @@ test case"); đổi `is_hidden` (ẩn ↔ hiện) cũng chấm lại để `test
 | GET | `/api/analytics/livestream/:sessionId` | GetLivestreamAnalytics | Analytics livestream |
 | GET | `/api/analytics/assignment/:assignmentId` | GetAssignmentAnalytics | Analytics assignment |
 | GET | `/api/analytics/participants/:sessionId` | GetParticipantAnalytics | Analytics participants |
+| GET | `/api/teacher/analytics/overview?months=6` | TeacherAnalyticsOverviewHandler.Overview | Tổng quan của CHÍNH giảng viên đăng nhập (vai TEACHER đang hoạt động, vai khác `403 NOT_TEACHER`). `months` 1..12 (mặc định 6, tháng hiện tại là tháng cuối, cắt tháng theo giờ Việt Nam). Trả `{ months, from, to, summary, enrollment_trend[], attendance_by_class[], assignment_submissions[], quiz_scores, revenue_by_month[], top_lessons[] }`. Mọi mục theo cùng khoảng `months` (bài tập tạo trong khoảng, lượt quiz chính thức nộp trong khoảng, bài học truy cập trong khoảng). Phạm vi: lớp được gán (`teacher_classes`) hoặc lớp của khoá mình là chủ; khoá/quiz của mình. Tỉ lệ 0..1, `null` khi chưa có mẫu. `enrollment_trend` và `revenue_by_month` đủ mọi tháng (tháng trống = 0); doanh thu là đơn `completed` sau phí nền tảng đã chốt, khớp ví giảng viên |
 
 ---
 
@@ -2375,6 +2416,7 @@ Envelope `{ "data": ... }`.
 | Method | Path | Mô tả |
 |---|---|---|
 | GET | `/api/platform-fee/me` | `{ owner_type, owner_id, owner_name, enforced, subscription }`. `subscription` (null khi chưa gán): `id, owner_type, owner_id, owner_name, tier, period, status (ACTIVE/LOCKED), locked, paid_until, days_left, locked_at, pending_invoices, created_at, updated_at`. `tier`: `id, target, name, scale, description, monthly_price, quarterly_price, yearly_price, is_active, options[] { period, months, amount, monthly_equivalent, saving }` |
+| GET | `/api/platform-fee/tiers` | Các mức phí ĐANG MỞ cho loại đối tác của người gọi (giảng viên thấy mức của giảng viên), mỗi mức kèm `options[]` giá từng kỳ; để xem trước khi được gán. Không có trường `subscription_count` (số liệu của admin). Cùng quyền xem với `/platform-fee/me` |
 | GET | `/api/platform-fee/invoices?status=&page=&page_size=` | `{ items[], total, page, page_size }` (mới nhất trước). `review_pending: true` trên hoá đơn còn khoản chuyển chờ admin đối soát |
 | POST | `/api/platform-fee/invoices` `{ "period": "MONTHLY"\|"QUARTERLY"\|"YEARLY" }` | Tạo hoá đơn theo giá hiện tại của mức (đã có hoá đơn chờ cùng kỳ thì trả lại hoá đơn đó). `201`. Chưa gán mức: `404 PLATFORM_FEE_NOT_ENFORCED` |
 | GET | `/api/platform-fee/invoices/:id` | Hoá đơn (của chủ khác: 404) |
@@ -3716,6 +3758,132 @@ lúc khởi động. Nếu backend bản CŨ khởi động lại trên DB dùng
 dòng `child_inactive` đã có làm VALIDATE thất bại nên constraint giữ NOT VALID, bản cũ vẫn chạy); trong khoảng đó INSERT
 `child_inactive` mới bị DB từ chối (job ghi log, transaction ghi sổ rollback nên lượt sau gửi lại) cho tới khi bản mới khởi
 động lại.
+
+### Học viên của tổ chức (ORG-2.x, 05/12/2026)
+
+Màn học viên cho chủ / quản trị / giáo vụ của tổ chức, nằm dưới `/organizations/:organization_id/...`. Mọi response thành công
+dạng `{ "message": "success", "data": ... }`; lỗi `{ code, message }`.
+
+**Cổng quyền (mọi route dưới đây).** `RequireOrgAnyPermission` với `TRACKING_VIEW_ORG_STUDENTS` | `ORG_STUDENTS_VIEW` |
+`ORG_STUDENTS_MANAGE` (MANAGE ngụ ý VIEW) | `ORG_STUDENT_ALERTS_MANAGE`; riêng hồ sơ tổng quan `GET .../students/:studentId` nhận thêm
+`ORG_FINANCE_VIEW` (chỉ khối học phí, xem dưới). Người gọi phải có org role active trong ĐÚNG tổ chức trên URL và tổ chức đó là `active_org_id` của
+token (khác -> `403`). Service kiểm lại bằng `orgAllows` (tổ chức đã xoá mềm / không `active` không cấp quyền; admin hệ thống không
+được nâng quyền, như tính năng giảng viên). ORG_OWNER, ORG_ADMIN, ORG_ACADEMIC được phép; ORG_ACCOUNTANT, ORG_TEACHER, ORG_STUDENT,
+người ngoài, chủ tổ chức khác: `403` (ORG_ACCOUNTANT chỉ vào được hồ sơ tổng quan, dạng chỉ học phí). `organization_id` sai định
+dạng hoặc uuid rỗng: `400 ERR_INVALID_ID` (không bao giờ rơi về phạm vi giảng viên của người gọi). Tổ chức khoá phí sàn: các route đọc vẫn mở (chỉ đọc), route ghi bị lớp khoá phí sàn chặn
+`403 PLATFORM_FEE_EXPIRED`. Không trả email / số điện thoại học viên ở bất kỳ route nào.
+
+**Phạm vi dữ liệu.** Chỉ dữ liệu phát sinh trong tổ chức: lớp có `classes.organization_id` = tổ chức (kể cả lớp lưu trữ khi
+đọc lịch sử), khoá có `courses.organization_id` = tổ chức (cột của ORG-1.1; chưa có cột thì bỏ nhánh khoá). Lớp cá nhân của
+giảng viên đồng thời là nhân sự tổ chức và lớp của tổ chức khác **không** bao giờ lọt vào; `class_id` ngoài tổ chức -> `404`.
+
+#### `GET /organizations/:organization_id/students` — danh bạ học viên (ORG-2.1)
+
+Học viên = người giữ vai `ORG_STUDENT` active của tổ chức, HOẶC đang học (`student_classes` active) một lớp của tổ chức, HOẶC đã
+ghi danh (`enrollments`) một khoá của tổ chức. Mỗi người một dòng.
+
+Query: `q` (tên / tên đăng nhập, không phân biệt hoa thường và dấu, `%`/`_` khớp literal; điều kiện nằm ngay trong truy vấn danh bạ), `class_id`, `alert_level`
+(`high` | `medium` | `none` | `any`; mức theo lớp nặng nhất), `sort` (`name` mặc định | `alerts` | `joined_at`), `order`
+(`asc` | `desc`; `alerts` mặc định giảm dần), `page`, `page_size`. Giá trị sai -> `400 INVALID_INSIGHT_FILTER`.
+
+```json
+{ "items": [ { "student": { "id": "…", "name": "Trần Hải Long", "user_name": "hailong", "avatar_url": null },
+    "is_member": false, "class_count": 2, "active_class_count": 1, "course_count": 0,
+    "open_alerts": 2, "alert_level": "high", "joined_at": "2026-11-05T09:00:00+07:00" } ],
+  "total": 4, "page": 1, "page_size": 20 }
+```
+
+`open_alerts` / `alert_level` chỉ tính cảnh báo đang mở ở lớp của tổ chức. `joined_at` = sớm nhất của lúc được cấp vai, vào lớp,
+ghi danh khoá.
+
+#### `GET /organizations/:organization_id/students/classes` — lớp của tổ chức để lọc
+
+`data`: `[ { "id", "name" } ]` (lớp `active` và `archived` của tổ chức).
+
+#### `GET /organizations/:organization_id/students/:studentId` — hồ sơ tổng quan (ORG-2.2)
+
+Học viên phải thuộc danh bạ của tổ chức (như `GET /students`), không thì `404 ERR_NOT_FOUND`. Chỉ dữ liệu phát sinh trong tổ chức:
+
+- `classes`: lớp của tổ chức (kể cả lưu trữ) mà học viên đang học, kèm chỉ số (chuyên cần, tỉ lệ nộp, điểm TB), mức cảnh báo và
+  cảnh báo đang mở — cùng DTO với `GET /teachers/me/student-insights/:studentId`. Lớp cá nhân của giảng viên, lớp của tổ chức khác
+  không bao giờ có mặt (kể cả khi người gọi vừa là chủ tổ chức vừa dạy lớp cá nhân đó).
+- `courses`: ghi danh khoá thuộc tổ chức (`courses.organization_id`) kèm tiến độ.
+- `parents` / `has_parent`: phụ huynh có liên kết `active`. Liên kết phụ huynh - học viên là của **toàn nền tảng** (không gắn tổ chức):
+  tổ chức thấy mọi phụ huynh đang liên kết của học viên thuộc danh bạ.
+- `fees_visible` / `fees`: đơn hàng (`orders`) có mục thuộc tổ chức (`order_items.class_id` là lớp của tổ chức, hoặc khoá của tổ chức).
+  Mỗi đơn chỉ liệt kê và cộng `amount` các mục của tổ chức; mục khoá cá nhân / tổ chức khác trong cùng đơn không hiện. `orders` liệt kê
+  đơn ở **mọi trạng thái** (`pending`, `completed`, `cancelled`, `refunded`, ...); `total_paid` chỉ cộng `amount` các đơn `completed`.
+  Chỉ trả khi người gọi có `ORG_FINANCE_VIEW` hoặc `ORG_STUDENTS_MANAGE`; không thì `fees_visible=false`, `fees=null`. Tối đa 200 mục mới nhất.
+- `fees_only`: `true` khi người gọi chỉ có quyền học phí (`ORG_FINANCE_VIEW`, vd ORG_ACCOUNTANT) mà không có quyền đọc học viên: chỉ
+  trả nhận diện (`student`, `is_member`, `joined_at`) và `fees`; `classes`, `courses`, `parents` luôn rỗng, `has_parent=false` (không
+  điểm, điểm danh, cảnh báo). Các tab chi tiết vẫn `403` với người này.
+- Không có chuỗi ngày học (`streak`): đó là hoạt động toàn nền tảng, không phát sinh trong tổ chức.
+
+```json
+{ "student": { "id": "…", "name": "…", "user_name": "…" }, "is_member": true, "joined_at": "…",
+  "classes": [ { "class": {…}, "class_status": "active", "enrolled_at": "…", "metrics": {…}, "alert_level": "medium", "open_alerts": [] } ],
+  "courses": [ { "course_id": "…", "course_title": "…", "progress_percentage": 40, "completed_lessons": 4, "total_lessons": 10, "enrolled_at": "…" } ],
+  "parents": [ { "id": "…", "name": "…", "relationship": "parent" } ], "has_parent": true,
+  "fees_visible": true,
+  "fees": { "orders": [ { "id": "…", "order_number": "ORD-…", "status": "completed", "currency": "VND", "amount": 100000,
+      "paid_at": "…", "created_at": "…", "items": [ { "course_id": "…", "course_title": "…", "class_id": "…", "class_name": "…", "final_price": 100000 } ] } ],
+    "total_paid": 100000 } }
+```
+
+#### Tab chi tiết: `GET /organizations/:organization_id/student-insights/:studentId/{assignments|attendance|grades|progress|ai-evaluations}`
+
+Cùng handler, query (`class_id`, `page`, `page_size`) và response với `GET /teachers/me/student-insights/:studentId/...`, nhưng chỉ xét lớp
+của tổ chức. Tab tiến độ (`progress`) chỉ gồm khoá **thuộc tổ chức** (`courses.organization_id` = tổ chức): lớp của tổ chức gắn khoá cá
+nhân của giảng viên không làm lộ tiến độ khoá đó; DB chưa có cột `courses.organization_id` thì tab trả `courses: []`. `last_active_date`
+(chỉ số "không học") tính từ hoạt động học trên **toàn nền tảng** của học viên, không riêng trong tổ chức. `class_id` ngoài tổ chức, học viên không học lớp nào của tổ chức, hoặc người gọi không có quyền: `404`. Đánh giá AI chỉ
+lấy buổi của lớp (bỏ bài video theo khoá không gắn lớp). Học viên chỉ là thành viên / chỉ ghi danh khoá (chưa học lớp) nhận `404` ở các tab
+này; web chỉ hiện tab khi tổng quan có lớp.
+
+#### Cảnh báo sớm của tổ chức (ORG-2.3)
+
+Job nền Asynq của "Học viên cần chú ý" (`student_alert_daily_sweep` 06:00 VN, `student_alert_recent_sessions` mỗi 10 phút) quét mọi
+lớp `active` kể cả lớp của tổ chức, nên cảnh báo của lớp tổ chức luôn có sẵn: vắng N buổi liên tiếp (`absent_streak`), không nộp N
+bài quá hạn liên tiếp (`missed_assignments`), điểm bài tập tụt (`score_drop`), không học (`inactive`), AI cần chú ý, chưa có phụ
+huynh — ngưỡng mặc định và ý nghĩa từng tín hiệu xem bảng "Tín hiệu cảnh báo" ở mục trên. Các route dưới đây dùng lại handler và response
+của `/teachers/me/...` nhưng chỉ xét lớp của tổ chức (lớp cá nhân của người gọi, lớp tổ chức khác không bao giờ có mặt; `class_id`
+ngoài tổ chức: `404`).
+
+| Route | Quyền |
+|---|---|
+| `GET /organizations/:organization_id/student-alerts?class_id=&course_id=&student_id=&signal=&level=&status=&page=&page_size=` | một trong các quyền đọc học viên |
+| `POST /organizations/:organization_id/student-alerts/:id/dismiss` `{note?}` | `ORG_STUDENT_ALERTS_MANAGE` |
+| `POST /organizations/:organization_id/student-alerts/recompute` (không `class_id`: mọi lớp `active` của tổ chức, bỏ lớp khoá phí sàn; có `class_id`: một lớp) | `ORG_STUDENT_ALERTS_MANAGE` |
+| `GET\|PUT /organizations/:organization_id/alert-thresholds` (ngưỡng mặc định của TỔ CHỨC, `scope = "org"`) | đọc: các quyền đọc; ghi: `ORG_STUDENT_ALERTS_MANAGE` |
+| `GET\|PUT\|DELETE /organizations/:organization_id/alert-thresholds/classes/:classId` | như trên |
+| `GET\|PUT\|DELETE /organizations/:organization_id/alert-thresholds/classes/:classId/students/:studentId` | như trên |
+
+Tính lại toàn tổ chức giới hạn 1 lần/phút/tổ chức (`429 ERR_RATE_LIMITED`).
+
+- Có hàng đợi Asynq: xếp task `student_alert_recompute_org` (timeout 15 phút, không retry, duy nhất theo tổ chức trong 20 phút) và
+  trả **`202`** `{ queued: true, deduped, errors: 0, classes: 0, opened: 0, updated: 0, closed: 0 }`. `deduped: true` khi tổ chức đã
+  có task (không xếp thêm). **Cửa sổ 202 giả:** task lỗi / bị huỷ thì khoá duy nhất không được nhả, bấm lại trong phần còn lại của 20
+  phút vẫn nhận `202 deduped` mà không task nào chạy; sau đó bấm lại được, job 06:00 cũng bắt kịp. Worker giữ khoá Redis theo tổ
+  chức (hai lượt cùng tổ chức không chạy chồng), duyệt lớp theo lô 200, tra khoá phí sàn một lượt mỗi lô, lớp lỗi được đếm rồi đi tiếp.
+- Có hàng đợi nhưng xếp lỗi (Redis hỏng): **`503 ERR_QUEUE_UNAVAILABLE`**, không chạy đồng bộ thay.
+- Môi trường không cấu hình Asynq: chạy đồng bộ (tối đa 2 phút), trả `200` `{ queued: false, deduped: false, classes, opened,
+  updated, closed, errors }` (`errors` = số lớp tính lỗi, bị bỏ qua).
+
+**Nhật ký tổ chức.** `PUT .../alert-thresholds` (đích `organization`), `PUT|DELETE .../alert-thresholds/classes/:classId` (đích `class`),
+`PUT|DELETE .../alert-thresholds/classes/:classId/students/:studentId` (đích `user` = học viên, `metadata.class_id`) ghi
+`student_alert_threshold.update`; `POST .../student-alerts/recompute` ghi `student_alert.recompute` (đích `organization`,
+`metadata.queued` / `metadata.deduped`; 503 không ghi). Cả hai gắn `organization_id` trên URL và có trong
+ô lọc nhật ký tổ chức.
+
+**Ngưỡng 5 cấp** (cấp dưới thắng): học viên trong lớp > lớp > **tổ chức** > giảng viên chính của lớp > mặc định hệ thống. Cấp tổ chức
+chỉ áp cho lớp của tổ chức và đè ngưỡng mặc định riêng của giảng viên chính trên lớp đó (quyết định 05/12); lớp cá nhân không có cấp tổ
+chức. Bỏ ngưỡng cấp tổ chức (về kế thừa): `PUT /organizations/:organization_id/alert-thresholds` với mọi trường `null` (không có
+`DELETE` cho cấp tổ chức). Response `AlertThresholdsResponse` có `scope` thêm giá trị `org` (kèm `organization_id`) và `sources` thêm giá
+trị `org`; `inherited` của cấp lớp / học viên đã gộp cả cấp tổ chức. Bảng `student_alert_thresholds`: thêm cột `organization_id`,
+unique partial `uq_alert_threshold_org (organization_id) WHERE scope='org'`, CHECK `chk_alert_threshold_scope_keys` thêm nhánh `org`
+(post-migration `student_alert_threshold_org_migration.go` sửa CHECK trên DB cũ, idempotent). Đổi ngưỡng tổ chức có hiệu lực ở lượt quét
+kế tiếp hoặc ngay khi gọi tính lại.
+
+Lớp khoá phí sàn: đọc cảnh báo / ngưỡng vẫn mở (chỉ đọc); bỏ qua cảnh báo, tính lại, ghi ngưỡng nhận `403 PLATFORM_FEE_EXPIRED`.
 
 ---
 

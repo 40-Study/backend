@@ -72,11 +72,19 @@ func ensureCourseEditable(ctx context.Context, course *model.Course, isAdmin boo
 	if course.Status == model.CourseStatusPendingReview {
 		return ErrCourseLockedForReview
 	}
-	// Phí sàn: giảng viên chủ khoá hết hạn không sửa được khoá dù đang ở vai nào (đổi vai không né được khoá).
-	if !isAdmin {
-		return ensureInstructorPartnerActive(ctx, course.InstructorID)
+	if isAdmin {
+		return nil
 	}
-	return nil
+	// Khoá của tổ chức: phí sàn tính theo TỔ CHỨC (hết hạn thì khoá chỉ đọc với mọi người trừ admin), không theo đăng ký
+	// giảng viên cá nhân của tác giả.
+	if course.OrganizationID != nil {
+		if orgFeeLocked(ctx, *course.OrganizationID) {
+			return ErrPartnerFeeExpiredManage
+		}
+		return nil
+	}
+	// Phí sàn: giảng viên chủ khoá hết hạn không sửa được khoá dù đang ở vai nào (đổi vai không né được khoá).
+	return ensureInstructorPartnerActive(ctx, course.InstructorID)
 }
 
 // ErrCourseHidden — cùng thông điệp "course not found" mà các handler đọc khoá/chương/bài vốn đã
@@ -148,6 +156,10 @@ type CourseService struct {
 	intake IntakePendingCounter
 	// partnerGate: ẩn khoá của giảng viên hết hạn phí sàn với người chưa ghi danh. nil = không ẩn.
 	partnerGate PartnerGate
+	// orgs/authz/teachers (WithOrgAccess): quyền theo tổ chức trên khoá. nil = không ai được nâng quyền.
+	orgs     courseOrgStore
+	authz    ClassAuthorizer
+	teachers repository.TeacherRepositoryInterface
 }
 
 // IntakePendingCounter: số học viên đang chờ khai giảng của khoá (CourseIntakeService).
@@ -176,8 +188,13 @@ func NewCourseService(
 }
 
 func (s *CourseService) CreateCourse(ctx context.Context, req dto.CreateCourseDTO) (*dto.CourseResponseDTO, error) {
-	// Phí sàn: giảng viên hết hạn không tạo khoá mới (dù đang ở vai nào).
-	if err := ensureInstructorPartnerActive(ctx, req.InstructorID); err != nil {
+	// Khoá dưới danh nghĩa tổ chức: quyền theo đúng tổ chức, phí sàn tính theo tổ chức; khoá cá nhân giữ luật cũ
+	// (phí sàn: giảng viên hết hạn không tạo khoá mới, dù đang ở vai nào).
+	if req.OrganizationID != nil {
+		if err := s.ensureCanCreateOrgCourse(ctx, req.InstructorID, *req.OrganizationID, req.CreatorHasCoursesCreate); err != nil {
+			return nil, err
+		}
+	} else if err := ensureInstructorPartnerActive(ctx, req.InstructorID); err != nil {
 		return nil, err
 	}
 	// Q3-09: is_free bỏ trống nghĩa là khoá có phí (mặc định của model), nên giá phải > 0.
@@ -223,6 +240,7 @@ func (s *CourseService) CreateCourse(ctx context.Context, req dto.CreateCourseDT
 
 	course := &model.Course{
 		InstructorID:      req.InstructorID,
+		OrganizationID:    req.OrganizationID,
 		CategoryID:        req.CategoryID,
 		Title:             req.Title,
 		Slug:              slug,
@@ -271,16 +289,17 @@ func (s *CourseService) GetAllCourses(ctx context.Context, params dto.CourseFilt
 	params.PageSize = utils.ClampPageSize(params.PageSize, 20, 100)
 
 	dbParams := repository.CourseFilterDBParams{
-		CategoryID:   params.CategoryID,
-		InstructorID: params.InstructorID,
-		Level:        params.Level,
-		Status:       params.Status,
-		Keyword:      params.Keyword,
-		IsFree:       params.IsFree,
-		IsFeatured:   params.IsFeatured,
-		MinPrice:     params.MinPrice,
-		MaxPrice:     params.MaxPrice,
-		TagIDs:       params.TagIDs,
+		CategoryID:     params.CategoryID,
+		InstructorID:   params.InstructorID,
+		OrganizationID: params.OrganizationID,
+		Level:          params.Level,
+		Status:         params.Status,
+		Keyword:        params.Keyword,
+		IsFree:         params.IsFree,
+		IsFeatured:     params.IsFeatured,
+		MinPrice:       params.MinPrice,
+		MaxPrice:       params.MaxPrice,
+		TagIDs:         params.TagIDs,
 		// Cửa hàng công khai: ẩn khoá của giảng viên đang hết hạn phí sàn.
 		HideLockedPartners: params.HideLockedPartners,
 		Page:               params.Page,
@@ -324,7 +343,14 @@ func (s *CourseService) GetCourseByID(ctx context.Context, id, userID uuid.UUID,
 	// Một lần cho CẢ khoá học, không phải mỗi bài một lần: enrollment/thứ tự bài/progress là dữ
 	// liệu của (người dùng, khoá học), không đổi giữa các bài — lặp lại trong vòng lặp là N+1
 	// truy vấn trên chính endpoint này. Cùng cách SectionService.GetAllSections đang làm.
-	bypass := isAdmin || course.InstructorID == userID
+	// Khoá của tổ chức: người đọc theo tổ chức (xem / quản lý / duyệt nội bộ) mở được khoá nháp, chờ duyệt, lưu trữ và không bị
+	// khoá bài; đường dẫn video gốc vẫn chỉ cho chủ khoá và admin (original).
+	orgRead, err := s.orgCourseReadable(ctx, course, userID)
+	if err != nil {
+		return nil, err
+	}
+	original := isAdmin || course.InstructorID == userID
+	bypass := original || orgRead
 	// Phí sàn: route này trả cả nội dung bài (video) cho người đã ghi danh, nên khoá của giảng viên hết hạn chặn hẳn
 	// (PARTNER_FEE_EXPIRED) với mọi người trừ chủ khoá/admin.
 	if !bypass && s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, course.ID) {
@@ -334,7 +360,7 @@ func (s *CourseService) GetCourseByID(ctx context.Context, id, userID uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	if !canViewCourse(course, userID, isAdmin, lockInput.Enrolled) {
+	if !canViewCourse(course, userID, isAdmin || orgRead, lockInput.Enrolled) {
 		return nil, ErrCourseHidden
 	}
 
@@ -353,7 +379,7 @@ func (s *CourseService) GetCourseByID(ctx context.Context, id, userID uuid.UUID,
 		detail.IntakeSubscriberCount = &pending
 	}
 
-	viewer := videoViewer{userID: userID, original: bypass}
+	viewer := videoViewer{userID: userID, original: original}
 	sections := make([]dto.SectionResponseDTO, len(course.Sections))
 	for i, sec := range course.Sections {
 		lessons := make([]dto.LessonResponseDTO, len(sec.Lessons))
@@ -405,12 +431,17 @@ func (s *CourseService) GetCourseBySlug(ctx context.Context, slug string, viewer
 	if err != nil {
 		return nil, err
 	}
-	if course.Status != model.CourseStatusPublished && !canViewCourse(course, viewerID, isAdmin, enrollment != nil) {
+	// Khoá của tổ chức: người đọc theo tổ chức xem được khoá chưa công khai và khoá đang bị khoá phí sàn.
+	orgRead, err := s.orgCourseReadable(ctx, course, viewerID)
+	if err != nil {
+		return nil, err
+	}
+	if course.Status != model.CourseStatusPublished && !canViewCourse(course, viewerID, isAdmin || orgRead, enrollment != nil) {
 		return nil, ErrCourseHidden
 	}
 	// Phí sàn: khoá của giảng viên đang hết hạn ẩn khỏi cửa hàng; học viên đã ghi danh vẫn thấy trang khoá (bài học bị
 	// chặn ở GetContentsByLessonID với mã PARTNER_FEE_EXPIRED để web báo tạm khoá).
-	if enrollment == nil && !isAdmin && course.InstructorID != viewerID && s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, course.ID) {
+	if enrollment == nil && !isAdmin && !orgRead && course.InstructorID != viewerID && s.partnerGate != nil && s.partnerGate.CourseLocked(ctx, course.ID) {
 		return nil, ErrCourseHidden
 	}
 
@@ -465,10 +496,16 @@ func (s *CourseService) UpdateCourse(ctx context.Context, id, actorUserID uuid.U
 	// học của người khác vì service không nhận/so sánh userID với course.InstructorID.
 	// Vòng 2: cho phép SYSTEM_ADMIN override (isAdmin tính sẵn ở handler qua PermissionChecker)
 	// để kiểm duyệt/sửa khóa học vi phạm của giảng viên khác.
-	if course.InstructorID != actorUserID && !isAdmin {
-		return nil, ErrNotCourseOwner
+	// Khoá của tổ chức: người có ORG_COURSES_MANAGE trong đúng tổ chức cũng sửa được (authorizeCourseWrite).
+	byOrg, err := s.authorizeCourseWrite(ctx, course, actorUserID, isAdmin, orgCourseWritePerms...)
+	if err != nil {
+		return nil, err
 	}
 	if err := ensureCourseEditable(ctx, course, isAdmin); err != nil {
+		return nil, err
+	}
+	reassigned, err := s.applyOrgCourseChanges(ctx, course, actorUserID, isAdmin, byOrg, req)
+	if err != nil {
 		return nil, err
 	}
 
@@ -603,8 +640,17 @@ func (s *CourseService) UpdateCourse(ctx context.Context, id, actorUserID uuid.U
 		course.MinVideoPct = *req.MinVideoPct
 	}
 
+	if reassigned {
+		// Bỏ bản instructor đã preload: Save sẽ ghi lại khoá ngoại theo struct liên kết và đè người phụ trách mới.
+		course.Instructor = model.User{}
+	}
 	if err := s.courseRepo.Update(ctx, course); err != nil {
 		return nil, err
+	}
+	if reassigned {
+		if course, err = s.courseRepo.GetByID(ctx, id); err != nil {
+			return nil, err
+		}
 	}
 
 	if req.TagIDs != nil {
@@ -652,6 +698,7 @@ func courseResponseDTO(course *model.Course) *dto.CourseResponseDTO {
 	resp := &dto.CourseResponseDTO{
 		ID:                course.ID,
 		InstructorID:      course.InstructorID,
+		OrganizationID:    course.OrganizationID,
 		CategoryID:        course.CategoryID,
 		Title:             course.Title,
 		Slug:              course.Slug,
