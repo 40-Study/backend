@@ -24,7 +24,7 @@ type Class struct {
 	OrganizationID *uuid.UUID `gorm:"type:uuid;index;column:organization_id" json:"organization_id,omitempty"`
 	// RoomID (GD1 B1d): phòng mặc định của lớp (org_rooms, không FK). Chỉ lớp của tổ chức, phòng thuộc đúng tổ chức của lớp.
 	// Buổi không có room_id riêng dùng phòng này.
-	RoomID *uuid.UUID `gorm:"type:uuid;index;column:room_id" json:"room_id,omitempty"`
+	RoomID *uuid.UUID `gorm:"type:uuid;column:room_id" json:"room_id,omitempty"`
 
 	// Relationships
 	Course *Course `gorm:"foreignKey:CourseID" json:"-"`

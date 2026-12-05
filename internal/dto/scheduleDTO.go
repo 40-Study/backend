@@ -102,6 +102,8 @@ const (
 	SkippedSessionDuplicate = "duplicate"
 	// SkippedSessionCancelled: buổi của lịch lặp ngày đó đã bị huỷ có chủ ý, không sinh lại.
 	SkippedSessionCancelled = "cancelled"
+	// SkippedSessionRoomBusy (GD1 B1d): phòng mặc định của lớp đã có buổi của lớp khác trong khung giờ đó.
+	SkippedSessionRoomBusy = "room_busy"
 )
 
 // SkippedSessionDTO (QA4-T06): một buổi không sinh được, trả về để web báo "bỏ qua 1 buổi trùng lịch (30/11)".

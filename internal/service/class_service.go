@@ -490,6 +490,7 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 	if class.Status == classStatusArchived && (req.Status == nil || *req.Status == classStatusArchived) {
 		return nil, ErrClassArchived
 	}
+	wasArchived := class.Status == classStatusArchived
 
 	// Validate CourseID exists if being updated
 	if req.CourseID != nil {
@@ -567,22 +568,9 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 		return nil, ErrClassInvalidDateRange
 	}
 
-	// GD1 B1d: gỡ (clear_room thắng room_id) hoặc đổi phòng mặc định. Đổi sang phòng khác: phòng hợp lệ trong tổ chức của lớp
-	// và các buổi sắp tới không có phòng riêng của lớp không trùng giờ với buổi khác đang dùng phòng đó.
-	if req.ClearRoom {
-		class.RoomID = nil
-	} else if req.RoomID != nil && (class.RoomID == nil || *class.RoomID != *req.RoomID) {
-		if err := validateRoomForOrg(ctx, s.rooms, class.OrganizationID, *req.RoomID); err != nil {
-			return nil, err
-		}
-		other, err := s.rooms.FirstClassRoomConflict(ctx, class.ID, *req.RoomID, time.Now().In(vnZone).Format("2006-01-02"))
-		if err != nil {
-			return nil, err
-		}
-		if other != uuid.Nil {
-			return nil, roomBusy(*req.RoomID, other)
-		}
-		class.RoomID = req.RoomID
+	// GD1 B1d: phòng mặc định (xem org_room_assign.go).
+	if err := s.applyClassRoom(ctx, class, req, wasArchived); err != nil {
+		return nil, err
 	}
 
 	if err := s.classRepo.Update(ctx, class); err != nil {

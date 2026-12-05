@@ -53,8 +53,16 @@ func (s *ScheduleService) CreateSessionFromSchedule(ctx context.Context, classID
 	}
 	// beforeCreate chạy trong transaction giữ khoá tạo buổi của lớp (chung với tạo lẻ và sinh hàng loạt), trên chính kết nối của
 	// transaction đó qua txCtx.
+	roomCls, err := s.roomClass(ctx, classID, false)
+	if err != nil {
+		return nil, false, err
+	}
 	got, created, err := s.repo.CreateScheduleOccurrence(ctx, session, func(txCtx context.Context) error {
-		return s.ensureSessionSlotFree(txCtx, classID, date, session.StartTime, session.EndTime, nil)
+		if err := s.ensureSessionSlotFree(txCtx, classID, date, session.StartTime, session.EndTime, nil); err != nil {
+			return err
+		}
+		// GD1 B1d: phòng mặc định của lớp bị lớp khác chiếm: 409 ERR_ROOM_BUSY.
+		return guardSessionRoom(txCtx, s.rooms, roomCls, session, nil, false)
 	})
 	if err != nil {
 		return nil, false, err

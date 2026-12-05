@@ -529,15 +529,21 @@ PLATFORM_FEE_EXPIRED`, đọc vẫn được. Id chi nhánh/phòng của tổ ch
   `clear_room?: true` (buổi dùng lại phòng của lớp). Phản hồi buổi có `room_id` (phòng RIÊNG của buổi; vắng = dùng phòng lớp).
 - Phòng phải chưa xoá, thuộc **đúng tổ chức của lớp**, phòng và chi nhánh đang `active`: sai → `400 ERR_ROOM_INVALID` (không nói
   rõ điều nào). Lớp cá nhân gắn phòng → `400 ERR_ROOM_ORG_CLASS_ONLY`.
-- **Trùng phòng bị chặn**: tạo buổi, hoặc sửa buổi còn hiệu lực có đổi ngày/giờ/phòng hay mở lại buổi đã huỷ, mà phòng hiệu lực đã
-  có buổi chưa huỷ khác giao giờ → `409 ERR_ROOM_BUSY` `{code, message, room_id, conflict_session_id}`. Đổi phòng mặc định của
-  lớp (`PUT /classes/:id room_id`) mà một buổi chưa huỷ từ hôm nay của lớp (không có phòng riêng) giao giờ với buổi đang dùng phòng
-  đó → cũng `409 ERR_ROOM_BUSY`. Không có `force`.
-- **Trùng giảng viên giữ nguyên hành vi cũ**: `409` trùng giờ (`ErrSessionOverlap`) như trước, không đổi mã. Kiểm phòng chạy
-  trước, nên buổi vừa trùng phòng vừa trùng giảng viên nhận `ERR_ROOM_BUSY`.
-- Không kiểm trùng phòng: sinh buổi hàng loạt (`/sessions/generate`), tạo từ lịch lặp (`/sessions/from-schedule`), xác nhận lịch
-  (`/schedule-plan`), dồn bài/buổi bù khi huỷ (các buổi đó dùng phòng của lớp). Lịch tổng gắn cờ trùng cho chúng. Kiểm trùng phòng
-  không nằm trong khoá theo phòng: hai lớp đặt cùng phòng đồng thời hiếm khi có thể cùng lọt; lịch tổng hiện cờ.
+- **Trùng phòng bị chặn**: tạo buổi, tạo từ lịch lặp (`/sessions/from-schedule`), hoặc sửa buổi còn hiệu lực có đổi
+  ngày/giờ/phòng (kể cả `clear_room` về phòng lớp) hay mở lại buổi đã huỷ, mà phòng hiệu lực đã có buổi chưa huỷ của **lớp
+  khác** (cùng tổ chức) giao giờ → `409 ERR_ROOM_BUSY` `{code, message, room_id, conflict_session_id}`. Kiểm trong transaction
+  ghi buổi, dưới khoá theo (phòng, ngày) và giữ `FOR SHARE` dòng phòng: hai lớp đặt cùng phòng đồng thời chỉ một lọt, phòng không
+  bị xoá giữa chừng. Đổi phòng mặc định của lớp (`PUT /classes/:id room_id`) mà một buổi chưa huỷ từ hôm nay của lớp (không có
+  phòng riêng) giao giờ với buổi lớp khác đang dùng phòng đó → cũng `409 ERR_ROOM_BUSY`; lần xuất hiện của lịch tuần CHƯA sinh
+  thành buổi không được xét (lịch tổng gắn cờ khi sinh). Không có `force`.
+- **Trùng giờ giữ nguyên hành vi cũ**: trùng buổi của chính lớp hoặc của giảng viên → `409` trùng giờ (`ErrSessionOverlap`) như
+  trước, kiểm TRƯỚC phòng; trùng với chính lớp không bao giờ thành `ERR_ROOM_BUSY` (Dạy ngay giữ `ERR_START_NOW_CLASS_OVERLAP`,
+  bấm đúp vẫn ra cùng một buổi). Buổi vừa trùng giảng viên vừa trùng phòng nhận lỗi trùng giờ.
+- Sinh buổi hàng loạt (`/sessions/generate`): ngày mà phòng của lớp đã bị lớp khác chiếm bị bỏ qua, `skipped[].reason =
+  "room_busy"` (một truy vấn cho cả khoảng, không khoá theo phòng). Xác nhận lịch (`/schedule-plan`): buổi trùng phòng làm hỏng cả
+  lần xác nhận, `409 ERR_ROOM_BUSY` kèm chỉ số buổi như lỗi trùng giờ. Buổi bù khi huỷ: khung có phòng của lớp bận bị coi như
+  không trống (tìm khung kế tiếp). Lịch tổng vẫn gắn cờ mọi trùng phòng còn sót (ví dụ buổi tạo trước khi gắn phòng).
+- Mở lại lớp đã lưu trữ mà phòng mặc định đã xoá / ngưng hoạt động (hoặc chi nhánh ngưng): phòng của lớp tự gỡ (`room_id` null).
 
 **Lịch tổng** `GET /api/organizations/:organization_id/schedule`:
 

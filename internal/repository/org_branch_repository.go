@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 	"study.com/v1/internal/model"
 )
@@ -185,18 +186,48 @@ type RoomAssignable struct {
 	BranchDeleted  bool
 }
 
-// FindRoomForAssign: phòng chưa xoá theo id (không giới hạn tổ chức, caller so tổ chức); nil nếu không có.
+// conn: kết nối của transaction trong ctx (RunInClassSessionLock / CreateSessionSerialized / RunInTx gắn txContextKey), không
+// thì pool. Nhờ đó kiểm phòng chạy trên CHÍNH transaction đang giữ khoá tạo buổi.
+func (r *OrgBranchRepository) conn(ctx context.Context) *gorm.DB {
+	if tx, ok := ctx.Value(txContextKey{}).(*gorm.DB); ok {
+		return tx.WithContext(ctx)
+	}
+	return r.db.WithContext(ctx)
+}
+
+// RunInTx chạy fn trong một transaction; ctx truyền cho fn mang transaction đó (các hàm của repository này dùng nó).
+func (r *OrgBranchRepository) RunInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return fn(context.WithValue(ctx, txContextKey{}, tx))
+	})
+}
+
+// FindRoomForAssign: phòng chưa xoá theo id (không giới hạn tổ chức, caller so tổ chức); nil nếu không có. Trong transaction:
+// giữ khoá FOR SHARE trên dòng phòng tới hết transaction, nên xoá phòng (FOR UPDATE) không chen giữa lúc gắn phòng.
 func (r *OrgBranchRepository) FindRoomForAssign(ctx context.Context, id uuid.UUID) (*RoomAssignable, error) {
 	var out []RoomAssignable
-	err := r.db.WithContext(ctx).Raw(`
+	err := r.conn(ctx).Raw(`
 		SELECT r.id AS room_id, r.organization_id, r.status AS room_status, b.status AS branch_status,
 			(b.deleted_at IS NOT NULL) AS branch_deleted
 		FROM org_rooms r JOIN org_branches b ON b.id = r.branch_id
-		WHERE r.id = ? AND r.deleted_at IS NULL`, id).Scan(&out).Error
+		WHERE r.id = ? AND r.deleted_at IS NULL
+		FOR SHARE OF r`, id).Scan(&out).Error
 	if err != nil || len(out) == 0 {
 		return nil, err
 	}
 	return &out[0], nil
+}
+
+// LockRoomDay: khoá tư vấn theo (phòng, ngày) tới hết transaction trong ctx, chung cho mọi đường kiểm-rồi-ghi phòng của buổi, nên
+// hai lớp đặt cùng phòng cùng lúc không cùng lọt. Ngoài transaction thì khoá nhả ngay (vô hại).
+func (r *OrgBranchRepository) LockRoomDay(ctx context.Context, roomID uuid.UUID, date time.Time) error {
+	return r.conn(ctx).Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+		"org-room-day|"+roomID.String()+"|"+date.Format("2006-01-02")).Error
+}
+
+// SetClassRoom ghi riêng cột room_id của lớp (không Save cả dòng).
+func (r *OrgBranchRepository) SetClassRoom(ctx context.Context, classID uuid.UUID, roomID *uuid.UUID) error {
+	return r.conn(ctx).Model(&model.Class{}).Where("id = ?", classID).UpdateColumn("room_id", roomID).Error
 }
 
 func (r *OrgBranchRepository) RoomNameTaken(ctx context.Context, branchID uuid.UUID, name string, exclude *uuid.UUID) (bool, error) {
@@ -269,12 +300,14 @@ func (r *OrgBranchRepository) DeleteRoom(ctx context.Context, orgID, id uuid.UUI
 	return found, inUse, err
 }
 
-// FirstRoomConflict: một buổi chưa huỷ khác có phòng hiệu lực là roomID, cùng ngày, giao [start, end). excludeID: bỏ chính buổi
-// đang sửa. Trả uuid.Nil nếu phòng trống.
-func (r *OrgBranchRepository) FirstRoomConflict(ctx context.Context, roomID uuid.UUID, date time.Time, start, end model.TimeOfDay, excludeID *uuid.UUID) (uuid.UUID, error) {
-	q := r.db.WithContext(ctx).Table("class_sessions AS cs").
+// FirstRoomConflict: một buổi chưa huỷ của LỚP KHÁC (lớp chưa xoá, cùng tổ chức orgID) có phòng hiệu lực là roomID, cùng ngày,
+// giao [start, end). Trùng với buổi của chính lớp là việc của kiểm trùng giờ lớp/giảng viên (ErrSessionOverlap), không phải phòng.
+// excludeID: bỏ chính buổi đang sửa. Trả uuid.Nil nếu phòng trống.
+func (r *OrgBranchRepository) FirstRoomConflict(ctx context.Context, orgID, classID, roomID uuid.UUID, date time.Time, start, end model.TimeOfDay, excludeID *uuid.UUID) (uuid.UUID, error) {
+	q := r.conn(ctx).Table("class_sessions AS cs").
 		Select("cs.id").
 		Joins("JOIN classes c ON c.id = cs.class_id AND c.deleted_at IS NULL").
+		Where("c.organization_id = ? AND cs.class_id <> ?", orgID, classID).
 		Where("cs.deleted_at IS NULL AND cs.status <> ?", model.SessionCancelled).
 		Where("cs.date = ?::date AND cs.start_time < ?::time AND cs.end_time > ?::time", date.Format("2006-01-02"), string(end), string(start)).
 		Where("COALESCE(cs.room_id, c.room_id) = ?", roomID)
@@ -291,19 +324,41 @@ func (r *OrgBranchRepository) FirstRoomConflict(ctx context.Context, roomID uuid
 	return ids[0], nil
 }
 
-// FirstClassRoomConflict: đổi phòng mặc định của lớp classID thành roomID thì buổi chưa huỷ từ hôm nay của lớp (không có phòng
-// riêng) có trùng giờ với buổi chưa huỷ của lớp khác đang dùng roomID không. Trả id buổi của lớp khác, uuid.Nil nếu không.
-func (r *OrgBranchRepository) FirstClassRoomConflict(ctx context.Context, classID, roomID uuid.UUID, today string) (uuid.UUID, error) {
+// RoomBusySlot: khung giờ một buổi của lớp khác đang chiếm phòng.
+type RoomBusySlot struct {
+	SessionID uuid.UUID
+	Date      time.Time
+	StartTime string
+	EndTime   string
+}
+
+// RoomBusySlots: mọi buổi chưa huỷ của lớp khác (cùng tổ chức) dùng phòng roomID trong [from, to] — MỘT truy vấn cho cả khoảng,
+// để sinh buổi hàng loạt / xác nhận lịch bỏ qua ngày trùng phòng mà không hỏi từng buổi.
+func (r *OrgBranchRepository) RoomBusySlots(ctx context.Context, orgID, classID, roomID uuid.UUID, from, to time.Time) ([]RoomBusySlot, error) {
+	var out []RoomBusySlot
+	err := r.conn(ctx).Raw(`
+		SELECT cs.id AS session_id, cs.date, to_char(cs.start_time, 'HH24:MI') AS start_time, to_char(cs.end_time, 'HH24:MI') AS end_time
+		FROM class_sessions cs JOIN classes c ON c.id = cs.class_id AND c.deleted_at IS NULL
+		WHERE c.organization_id = ? AND cs.class_id <> ? AND cs.deleted_at IS NULL AND cs.status <> 'cancelled'
+			AND cs.date BETWEEN ?::date AND ?::date AND COALESCE(cs.room_id, c.room_id) = ?
+		ORDER BY cs.date, cs.start_time, cs.id`, orgID, classID, from.Format("2006-01-02"), to.Format("2006-01-02"), roomID).Scan(&out).Error
+	return out, err
+}
+
+// FirstClassRoomConflict: đổi phòng mặc định của lớp classID (tổ chức orgID) thành roomID thì buổi chưa huỷ từ hôm nay của lớp
+// (không có phòng riêng) có trùng giờ với buổi chưa huỷ của lớp khác cùng tổ chức đang dùng roomID không. Trả id buổi của lớp
+// khác, uuid.Nil nếu không. Không xét buổi "ma" của lịch tuần chưa sinh.
+func (r *OrgBranchRepository) FirstClassRoomConflict(ctx context.Context, orgID, classID, roomID uuid.UUID, today string) (uuid.UUID, error) {
 	var ids []uuid.UUID
-	err := r.db.WithContext(ctx).Raw(`
+	err := r.conn(ctx).Raw(`
 		SELECT o.id FROM class_sessions a
 		JOIN class_sessions o ON o.date = a.date AND o.start_time < a.end_time AND o.end_time > a.start_time
 			AND o.class_id <> a.class_id AND o.deleted_at IS NULL AND o.status <> 'cancelled'
-		JOIN classes oc ON oc.id = o.class_id AND oc.deleted_at IS NULL
+		JOIN classes oc ON oc.id = o.class_id AND oc.deleted_at IS NULL AND oc.organization_id = ?
 		WHERE a.class_id = ? AND a.room_id IS NULL AND a.deleted_at IS NULL AND a.status <> 'cancelled' AND a.date >= ?::date
 			AND COALESCE(o.room_id, oc.room_id) = ?
 		ORDER BY o.date, o.start_time, o.id
-		LIMIT 1`, classID, today, roomID).Scan(&ids).Error
+		LIMIT 1`, orgID, classID, today, roomID).Scan(&ids).Error
 	if err != nil || len(ids) == 0 {
 		return uuid.Nil, err
 	}
@@ -346,10 +401,10 @@ type OrgScheduleRow struct {
 // sessionTeachersCTE: giảng viên của buổi = người dạy thay nếu có, không thì giảng viên của lớp (teacher_classes).
 const sessionTeachersSQL = `
 	SELECT cs.id AS session_id, cs.substitute_teacher_id AS teacher_id FROM class_sessions cs
-	WHERE cs.substitute_teacher_id IS NOT NULL AND cs.id IN @ids
+	WHERE cs.substitute_teacher_id IS NOT NULL AND cs.id = ANY(CAST(@ids AS uuid[]))
 	UNION
 	SELECT cs.id, tc.teacher_id FROM class_sessions cs JOIN teacher_classes tc ON tc.class_id = cs.class_id
-	WHERE cs.substitute_teacher_id IS NULL AND cs.id IN @ids`
+	WHERE cs.substitute_teacher_id IS NULL AND cs.id = ANY(CAST(@ids AS uuid[]))`
 
 // OrgScheduleSessions: buổi chưa huỷ, chưa xoá của lớp chưa xoá thuộc orgID trong [From, To], lọc theo chi nhánh/phòng hiệu
 // lực và giảng viên (người dạy thay của buổi, hoặc giảng viên lớp khi buổi không có người dạy thay).
@@ -403,7 +458,7 @@ func (r *OrgBranchRepository) SessionTeachers(ctx context.Context, sessionIDs []
 		JOIN users u ON u.id = st.teacher_id
 		LEFT JOIN teacher_classes tc ON tc.class_id = cs.class_id AND tc.teacher_id = st.teacher_id
 		ORDER BY st.session_id, CASE WHEN tc.role = 'primary' THEN 0 ELSE 1 END, name`,
-		map[string]any{"ids": sessionIDs}).Scan(&out).Error
+		map[string]any{"ids": uuidArray(sessionIDs)}).Scan(&out).Error
 	return out, err
 }
 
@@ -427,12 +482,12 @@ func (r *OrgBranchRepository) TeacherConflicts(ctx context.Context, sessionIDs [
 		JOIN class_sessions b ON b.id = st.session_id
 		JOIN class_sessions o ON o.date = b.date AND o.start_time < b.end_time AND o.end_time > b.start_time
 			AND o.id <> b.id AND o.deleted_at IS NULL AND o.status <> 'cancelled'
-		JOIN classes oc ON oc.id = o.class_id AND oc.deleted_at IS NULL
+		JOIN classes oc ON oc.id = o.class_id AND oc.deleted_at IS NULL AND oc.status <> 'archived'
 		WHERE o.substitute_teacher_id = st.teacher_id
 			OR (o.substitute_teacher_id IS NULL AND EXISTS (
 				SELECT 1 FROM teacher_classes tc WHERE tc.class_id = o.class_id AND tc.teacher_id = st.teacher_id))
 		ORDER BY st.session_id, st.teacher_id, o.date, o.start_time, o.id`,
-		map[string]any{"ids": sessionIDs}).Scan(&out).Error
+		map[string]any{"ids": uuidArray(sessionIDs)}).Scan(&out).Error
 	return out, err
 }
 
@@ -454,9 +509,18 @@ func (r *OrgBranchRepository) RoomConflicts(ctx context.Context, sessionIDs []uu
 		JOIN classes bc ON bc.id = b.class_id
 		JOIN class_sessions o ON o.date = b.date AND o.start_time < b.end_time AND o.end_time > b.start_time
 			AND o.id <> b.id AND o.deleted_at IS NULL AND o.status <> 'cancelled'
-		JOIN classes oc ON oc.id = o.class_id AND oc.deleted_at IS NULL
-		WHERE b.id IN ? AND COALESCE(b.room_id, bc.room_id) IS NOT NULL
+		JOIN classes oc ON oc.id = o.class_id AND oc.deleted_at IS NULL AND oc.status <> 'archived'
+		WHERE b.id = ANY(CAST(? AS uuid[])) AND COALESCE(b.room_id, bc.room_id) IS NOT NULL
 			AND COALESCE(o.room_id, oc.room_id) = COALESCE(b.room_id, bc.room_id)
-		ORDER BY b.id, o.date, o.start_time, o.id`, sessionIDs).Scan(&out).Error
+		ORDER BY b.id, o.date, o.start_time, o.id`, uuidArray(sessionIDs)).Scan(&out).Error
 	return out, err
+}
+
+// uuidArray: MỘT tham số mảng (= ANY(CAST(? AS uuid[]))) thay vì IN với một placeholder mỗi id.
+func uuidArray(ids []uuid.UUID) pq.StringArray {
+	out := make(pq.StringArray, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+	return out
 }
