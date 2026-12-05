@@ -90,6 +90,8 @@ type LivestreamService struct {
 	stopRecording func(ctx context.Context, sessionID uuid.UUID) error
 	// onSessionEnded (UC-G8): kích hoạt đánh giá hiệu suất AI cho toàn bộ học sinh sau khi kết thúc lớp trực tuyến.
 	onSessionEnded func(sessionID uuid.UUID)
+	// sessionEndedBroadcast: xem SetSessionEndedBroadcaster.
+	sessionEndedBroadcast func(ctx context.Context, session *model.LivestreamSession)
 }
 
 // SetOnSessionEnded đăng ký callback sau khi phòng livestream kết thúc (UC-G8).
@@ -831,6 +833,8 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 	if s.redis != nil {
 		s.redis.Del(ctx, livestreamJoinedKey(id))
 	}
+	// Học sinh không ở trong phòng (đang mở trang lịch) không nhận gói session_ended của LiveKit: báo qua socket để lịch làm mới.
+	s.broadcastSessionEnded(ctx, session)
 
 	if s.onSessionEnded != nil {
 		s.onSessionEnded(id)
@@ -931,7 +935,20 @@ func (s *LivestreamService) EndAsSystem(ctx context.Context, id uuid.UUID) error
 	if s.redis != nil {
 		s.redis.Del(ctx, livestreamJoinedKey(id))
 	}
+	// Hết giờ tự đóng: người đang mở trang lịch cũng phải thấy buổi đã kết thúc (không còn nút "Vào phòng").
+	s.broadcastSessionEnded(ctx, session)
 	return nil
+}
+
+// SetSessionEndedBroadcaster đăng ký hàm báo (socket) cho người trong lớp khi một buổi live kết thúc; nil (test) = không báo.
+func (s *LivestreamService) SetSessionEndedBroadcaster(fn func(ctx context.Context, session *model.LivestreamSession)) {
+	s.sessionEndedBroadcast = fn
+}
+
+func (s *LivestreamService) broadcastSessionEnded(ctx context.Context, session *model.LivestreamSession) {
+	if s.sessionEndedBroadcast != nil && session != nil {
+		s.sessionEndedBroadcast(ctx, session)
+	}
 }
 
 // resolveJoinRole (finding review V3-6, issue #58; sua D1 vong 2) quyet dinh vai tro cua nguoi
