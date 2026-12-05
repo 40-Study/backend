@@ -22,3 +22,17 @@ func SetupStudyAssistRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Cli
 	api.Post("/study-assist/context", origin, middleware.MaxBodyBytes(256<<10), auth, aiUserRateLimit(rdb, "rl:study:context", 30), h.SaveContext)
 	api.Post("/study-assist/ask/stream", origin, middleware.MaxBodyBytes(16<<10), auth, aiUserRateLimit(rdb, "rl:study:ask", 15), h.AskStream)
 }
+
+// SetupStudyTranscriptIngestRoute đăng ký cổng nhận bản chép lời của note-taker. Không qua auth/origin của người dùng:
+// handler tự xác thực chữ ký HMAC.
+func SetupStudyTranscriptIngestRoute(api fiber.Router, h *handler.StudyTranscriptIngestHandler) {
+	api.Post("/internal/study-assist/transcript-ingest", middleware.MaxBodyBytes(512<<10), h.Ingest)
+}
+
+// SetupStudyAINotesRoutes đăng ký bật/tắt ghi chú AI cả phòng (note-taker). Có auth; quyền điều hành do service kiểm.
+func SetupStudyAINotesRoutes(api fiber.Router, cfg *config.Config, rdb *redis.Client, h *handler.StudyAINotesHandler) {
+	auth := middleware.AuthMiddleware(cfg, rdb)
+	origin := middleware.SameOriginRequired(cfg.ResolvedAllowedOrigins())
+	api.Get("/study-assist/rooms/:roomName/ai-notes", auth, aiUserRateLimit(rdb, "rl:study:ainotes-get", 30), h.Get)
+	api.Post("/study-assist/rooms/:roomName/ai-notes", origin, middleware.MaxBodyBytes(1<<10), auth, aiUserRateLimit(rdb, "rl:study:ainotes-set", 20), h.Set)
+}

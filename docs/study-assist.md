@@ -29,6 +29,17 @@ Tất cả là POST `/api/study-assist/*`, có auth, same-origin, rate limit the
 
 `generate` live chỉ host. Video cho phép người học tạo ôn tập riêng từ phần đã học. Transcript/học liệu do client cung cấp để hỗ trợ luyện tập, không phải dữ liệu tin cậy dùng cho thi chính thức.
 
+## Người nói, chương 5 phút và hỏi đáp 4 lớp
+
+- Mỗi đoạn transcript có thể kèm `speaker_id`, `speaker_name`, `speaker_role` (`teacher|student`); payload cũ không có các trường này vẫn hợp lệ.
+- Khi mốc cuối của transcript vượt một ranh giới 300 giây, chương vừa khép (`[i*300, (i+1)*300]`, `i` bắt đầu từ 0) được tóm tắt nền bằng flow harness `lecture-chapter` (`reasoning_profile` FAST, `is_final=false`); harness tắt thì gọi Viettel AI trực tiếp với model cấu hình ở `VIETTEL_AI_MODEL`; cả hai đều không có thì bỏ qua và ghi log. Nếu `AI_HARNESS_FLOWS` liệt kê tường minh các flow thì phải thêm `lecture-chapter`. Kết quả nằm ở `StudyLectureContext.Chapters` (Redis, 24 giờ), mỗi chương chạy đúng một lần nhờ Redis lock.
+- Khi buổi/video kết thúc, bước lưu trữ gọi `StudyAssistService.FinalizeLectureChapters(ctx, scope)` (đồng bộ, gọi lại an toàn): bù các chương còn thiếu rồi tóm tắt đoạn dở dang cuối cùng (từ ranh giới gần nhất tới mốc cuối) với `is_final=true`, chương kết thúc đúng chỗ bản chép lời dừng.
+- `POST /api/internal/study-assist/transcript-ingest` (note-taker, không có auth người dùng): body `{session_id, segments:[…]}`, trả `{accepted}` (số đoạn mới sau khi khử trùng theo `speaker_id`+`start`+`end`). Header `X-Harness-Timestamp` + `X-Harness-Signature` ký HMAC-SHA256 `<unix_ts>.<sha256_hex(body)>` bằng `AI_HARNESS_SHARED_SECRET`, lệch đồng hồ tối đa 300 giây, đúng như `AI/ai_harness/security/signing.py`. Thiếu bí mật hoặc chữ ký sai trả 401.
+- Token LiveKit do backend cấp mang thuộc tính participant `role` = `teacher` (host, GV lớp, GV dạy thay, admin giám sát) hoặc `student`; note-taker đọc `participant.attributes["role"]`.
+- Ghi chú AI cả phòng: `GET|POST /api/study-assist/rooms/:roomName/ai-notes`, POST body `{enabled: bool}`, cả hai trả `{enabled}`. Chỉ người điều hành phòng (host, GV lớp/instructor khoá, GV dạy thay, admin) gọi được. Công tắc là khoá `ai_notes` (`"on"`/`"off"`) trong metadata phòng LiveKit; backend đọc metadata hiện tại, gộp khoá này rồi ghi lại nên các khoá khác (cài đặt phòng) không mất, và khoá/mở bảng trắng cũng gộp theo cách đó. Phòng chưa mở: GET trả `enabled=false`, POST trả 409.
+- `ask/stream` gửi root_edu 4 lớp: mọi chương từ 00:00 đến hiện tại (`bundle.chapters`), 4 phút lời giảng nguyên văn gần nhất, tối đa 8 đoạn khớp từ khóa câu hỏi kèm tên và vai trò người nói, và học liệu.
+- `observe` nhận thêm các trường bin chú ý tùy chọn (`bin_start_sec`, `gaze_aligned_seconds`, `taking_notes_seconds`, `look_away_seconds`, `face_absent_seconds`, `drowsy_seconds`, `interaction_count`, `focus_score`, `state`, `camera_mode`, `calibration_quality`). Có `AttentionBinRecorder` được gắn thì bin được chuyển cho recorder; không thì bị bỏ qua và hành vi cũ không đổi.
+
 ## Thời hạn và tính điểm
 
 - Pool live dùng chung phòng; pool video riêng từng học sinh. Cache ngữ cảnh 20 phút, khóa sinh để tránh các request chạy trùng. Live chỉ giao câu tạo trong 5 phút gần nhất, loại câu đã xem và cooldown 5 phút **ở server**.
