@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"study.com/v1/internal/handler"
 	"study.com/v1/internal/middleware"
@@ -23,7 +24,7 @@ import (
 // Mỗi job có khoá Redis theo khung lịch, chống trùng bằng DB và asynq.Timeout rõ ràng, chạy được trên nhiều instance.
 // Quét hằng ngày retry tối đa 3 lần (khoá chạy được nhả khi lỗi); hai job còn lại không retry vì chu kỳ sau tự bắt kịp.
 func registerStudentInsightRoutes(fiberApp *fiber.App, res *Resources, repos *Repositories, notifier *socket.Notifier,
-	permChecker *middleware.PermissionChecker) {
+	permChecker *middleware.PermissionChecker, auditRec middleware.AuditRecorder) {
 	var authz service.ClassAuthorizer
 	if permChecker != nil {
 		authz = permChecker
@@ -33,9 +34,22 @@ func registerStudentInsightRoutes(fiberApp *fiber.App, res *Resources, repos *Re
 		svc.SetSweepLocker(service.NewRedisSweepLocker(res.Redis))
 	}
 	router.SetupStudentInsightRoutes(fiberApp.Group("/api"), res.Config, handler.NewStudentInsightHandler(svc), res.Redis)
+	// Học viên của tổ chức (danh bạ, hồ sơ, cảnh báo): dùng lại svc với phạm vi tổ chức - xem service/org_student_*.go.
+	orgSvc := service.NewOrgStudentService(svc)
+	insightHandler := handler.NewStudentInsightHandler(svc)
+	router.SetupOrgStudentRoutes(fiberApp.Group("/api"), res.Config, handler.NewOrgStudentHandler(orgSvc), insightHandler, res.Redis, permChecker)
+	router.SetupOrgStudentAlertRoutes(fiberApp.Group("/api"), res.Config, insightHandler, res.Redis, permChecker, auditRec)
 	if res.Queue == nil {
+		// Không có Asynq: tính lại toàn tổ chức chạy đồng bộ theo lô (RecomputeOrgAlerts).
 		return
 	}
+	// Tính lại cảnh báo toàn tổ chức: task Asynq duy nhất theo tổ chức (POST .../student-alerts/recompute trả 202).
+	svc.SetOrgAlertRecomputeEnqueuer(asynq_queue.RegisterStudentAlertRecomputeOrg(res.Queue, service.StudentAlertOrgRecomputeTimeout, service.StudentAlertOrgRecomputeUniqueTTL,
+		service.ErrOrgAlertRecomputeQueued, func(ctx context.Context, orgID uuid.UUID) error {
+			r, err := svc.RunOrgAlertRecompute(ctx, orgID)
+			log.Printf("[STUDENT-ALERT] tính lại tổ chức %s: %+v", orgID, r)
+			return err
+		}))
 	jobs := []struct {
 		name string
 		freq asynq_queue.Frequency

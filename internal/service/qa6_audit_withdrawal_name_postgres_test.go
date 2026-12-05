@@ -29,3 +29,14 @@ func TestQA6_AuditTargetName_Withdrawal(t *testing.T) {
 		t.Errorf("withdrawal không tồn tại: got %q err=%v, muốn rỗng", got, err)
 	}
 }
+
+// GD2 2.3: nhật ký ngưỡng cảnh báo cấp lớp (đích "class") có tên lớp.
+func TestAuditTargetName_Class(t *testing.T) {
+	f := newS2Fixture(t)
+	svc := NewAuditLogService(repository.NewAuditLogRepository(f.db))
+	c := model.Class{Name: "Lớp Toán 7A", Status: "active"}
+	qa5Must(t, f.db.Create(&c).Error)
+	if got, err := svc.AuditTargetName(context.Background(), "class", c.ID.String()); err != nil || got != "Lớp Toán 7A" {
+		t.Errorf("class: got %q err=%v", got, err)
+	}
+}
