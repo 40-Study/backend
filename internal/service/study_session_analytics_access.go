@@ -34,7 +34,9 @@ func (s *StudySessionAnalyticsService) scopeCourseAndClass(ctx context.Context, 
 	return
 }
 
-// isScopeTeacher: the course instructor, a teacher of a class of that course (or of the live room's class), or the live host.
+// isScopeTeacher: VOD: the course instructor or a teacher of a class of that course. Live: only the host or a teacher of
+// the room's own class (same rule as canManageSession), so a teacher of another class of the same course, or the course
+// instructor, cannot read per-student attention data of a session they do not run.
 func (s *StudySessionAnalyticsService) isScopeTeacher(ctx context.Context, sc analyticsScope, user uuid.UUID) (bool, error) {
 	course, class, host, err := s.scopeCourseAndClass(ctx, sc)
 	if err != nil {
@@ -44,31 +46,31 @@ func (s *StudySessionAnalyticsService) isScopeTeacher(ctx context.Context, sc an
 		return true, nil
 	}
 	db := s.db.WithContext(ctx)
-	if course != nil {
-		var n int64
-		if err = db.Table("courses").Where("id = ? AND instructor_id = ? AND deleted_at IS NULL", *course, user).Count(&n).Error; err != nil {
-			return false, fmt.Errorf("check course instructor: %w", err)
+	var n int64
+	if sc.Type != model.StudyScopeVOD {
+		if class == nil {
+			return false, nil
 		}
-		if n > 0 {
-			return true, nil
-		}
-		if err = db.Table("teacher_classes").
-			Joins("JOIN classes ON classes.id = teacher_classes.class_id").
-			Where("teacher_classes.teacher_id = ? AND classes.course_id = ? AND classes.deleted_at IS NULL", user, *course).Count(&n).Error; err != nil {
-			return false, fmt.Errorf("check class teacher: %w", err)
-		}
-		if n > 0 {
-			return true, nil
-		}
-	}
-	if class != nil {
-		var n int64
 		if err = db.Table("teacher_classes").Where("teacher_id = ? AND class_id = ?", user, *class).Count(&n).Error; err != nil {
 			return false, fmt.Errorf("check live class teacher: %w", err)
 		}
 		return n > 0, nil
 	}
-	return false, nil
+	if course == nil {
+		return false, nil
+	}
+	if err = db.Table("courses").Where("id = ? AND instructor_id = ? AND deleted_at IS NULL", *course, user).Count(&n).Error; err != nil {
+		return false, fmt.Errorf("check course instructor: %w", err)
+	}
+	if n > 0 {
+		return true, nil
+	}
+	if err = db.Table("teacher_classes").
+		Joins("JOIN classes ON classes.id = teacher_classes.class_id").
+		Where("teacher_classes.teacher_id = ? AND classes.course_id = ? AND classes.deleted_at IS NULL", user, *course).Count(&n).Error; err != nil {
+		return false, fmt.Errorf("check class teacher: %w", err)
+	}
+	return n > 0, nil
 }
 
 // analyticsViewer says how the caller may read `target`'s analytics.

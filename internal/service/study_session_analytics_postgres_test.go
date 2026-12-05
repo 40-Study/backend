@@ -249,3 +249,49 @@ func TestAnalytics_ConcurrentTriggersIssueExactlyOneOpenSet(t *testing.T) {
 		}
 	}
 }
+
+// A live room's per-student attention data is readable only by the host and teachers of the room's own class:
+// not by the course instructor, nor by a teacher of another class of the same course.
+func TestAnalytics_LiveAccessIsLimitedToHostAndRoomClassTeachers(t *testing.T) {
+	w := newInterventionWorld(t)
+	var course model.Course
+	w.must(w.db.First(&course, "instructor_id = ?", w.teacher.ID).Error)
+	host := w.parentLinkFixture.user("live-host", "TEACHER")
+	coTeacher := w.parentLinkFixture.user("live-co", "TEACHER")
+	otherClassTeacher := w.parentLinkFixture.user("live-other", "TEACHER")
+	// Built by hand: w.class makes w.teacher (the course instructor) a teacher of every class it creates.
+	roomClass := model.Class{Name: "Lớp live", Status: "active", CourseID: &course.ID}
+	otherClass := model.Class{Name: "Lớp khác cùng khoá", Status: "active", CourseID: &course.ID}
+	w.must(w.db.Create(&roomClass).Error)
+	w.must(w.db.Create(&otherClass).Error)
+	w.must(w.db.Create(&model.StudentClass{StudentID: w.child.ID, ClassID: roomClass.ID, Status: "active"}).Error)
+	w.must(w.db.Create(&model.TeacherClass{TeacherID: coTeacher.ID, ClassID: roomClass.ID, Role: "assistant"}).Error)
+	w.must(w.db.Create(&model.TeacherClass{TeacherID: otherClassTeacher.ID, ClassID: otherClass.ID, Role: "assistant"}).Error)
+	live := model.LivestreamSession{Title: "Buổi live", HostID: host.ID, ClassID: roomClass.ID, CourseID: &course.ID, RoomName: "room-" + uuid.NewString()}
+	w.must(w.db.Create(&live).Error)
+	w.scope = StudyScope{SessionID: live.ID.String()}
+	w.record(w.child.ID, w.bin(w.child.ID, 0, 80, false))
+
+	read := func(caller uuid.UUID) error {
+		_, err := w.svc.GetAnalytics(context.Background(), w.scope, caller, false, w.child.ID)
+		return err
+	}
+	for name, caller := range map[string]uuid.UUID{"host": host.ID, "teacher of the room's class": coTeacher.ID} {
+		if err := read(caller); err != nil {
+			t.Fatalf("%s must read the live analytics: %v", name, err)
+		}
+	}
+	for name, caller := range map[string]uuid.UUID{
+		"course instructor":                     w.teacher.ID,
+		"teacher of another class, same course": otherClassTeacher.ID,
+	} {
+		if err := read(caller); err == nil {
+			t.Fatalf("%s must not read per-student live analytics", name)
+		}
+	}
+	// The same people still count as teachers for the VOD lesson of that course.
+	w.scope = StudyScope{LessonID: w.lesson.ID.String()}
+	if err := read(otherClassTeacher.ID); err != nil {
+		t.Fatalf("a class teacher of the course keeps VOD access: %v", err)
+	}
+}
