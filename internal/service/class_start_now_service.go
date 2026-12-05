@@ -234,8 +234,13 @@ func (s *ClassStartNowService) openRoom(ctx context.Context, classID, sessionID 
 	if live == nil || live.Status != model.LivestreamStatusLive {
 		if openErr != nil {
 			log.Printf("[START-NOW] mở phòng của buổi %s thất bại: %v", sessionID, openErr)
+			// LiveKit hỏng (chưa cấu hình / không gọi được / từ chối): trả đúng mã và reason như các lệnh LiveKit khác để web nói
+			// được nguyên nhân thay cho "chưa mở được" chung chung. Buổi vẫn còn, bấm lại sẽ thử mở tiếp.
+			if known := LivekitFailureKnownError(openErr); known != nil {
+				return nil, known
+			}
 		}
-		return nil, errStartNowRoomNotOpen // LiveKit lỗi hoặc lớp chưa có giảng viên làm host: buổi vẫn còn, bấm lại sẽ thử mở tiếp
+		return nil, errStartNowRoomNotOpen // lớp chưa có giảng viên làm host hoặc phòng đang được mở bởi yêu cầu khác: bấm lại sẽ thử mở tiếp
 	}
 	return &dto.StartClassNowResponseDTO{SessionID: cs.ID, ClassID: classID, LivestreamID: live.ID, RoomName: live.RoomName, JoinURL: "/rooms/" + live.ID.String(),
 		Date: cs.Date.Format("2006-01-02"), StartTime: cs.StartTime.String(), EndTime: cs.EndTime.String(), AlreadyRunning: already}, nil

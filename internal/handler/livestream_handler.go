@@ -44,17 +44,6 @@ func NewLivestreamHandler(svc service.LivestreamServiceInterface, permChecker *m
 	return &LivestreamHandler{svc: svc, permChecker: permChecker}
 }
 
-// livestreamUnavailableMessage: câu tiếng Việt hiển thị thẳng cho người dùng khi dịch vụ học trực tuyến chưa sẵn sàng.
-const livestreamRoomFailedMessage = "Không tạo được phòng học trực tuyến. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
-
-const livestreamUnavailableMessage = "Dịch vụ học trực tuyến hiện chưa sẵn sàng. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
-
-// Lý do của 503 ERR_LIVE_UNAVAILABLE (trường "reason"): thiếu biến môi trường LiveKit, hoặc đã cấu hình nhưng không gọi được.
-const (
-	livekitReasonNotConfigured = "LIVEKIT_NOT_CONFIGURED"
-	livekitReasonUnreachable   = "LIVEKIT_UNREACHABLE"
-)
-
 // respondForbiddenOrError (V3-6/V3-7, issue #58) gom MOT cho duy nhat viec phan loai loi cua moi
 // handler livestream: sentinel UY QUYEN -> 403, con lai -> 500. Truoc day moi handler tu viet
 // `if err != nil { 500 }`, nen khi them kiem quyen ma quen nhanh phan loai thi nguoi dung nhan 500
@@ -71,6 +60,11 @@ func respondForbiddenOrError(c *fiber.Ctx, err error) error {
 			"message": service.ForbiddenCode(err), "error": err.Error(),
 		})
 	}
+	// LiveKit chưa cấu hình (503 LIVEKIT_NOT_CONFIGURED), không gọi được (503 LIVEKIT_UNREACHABLE) hoặc từ chối (502
+	// LIVEKIT_REQUEST_FAILED): lỗi môi trường, không phải lỗi của người dùng; reason cho web/người vận hành biết nguyên nhân.
+	if known := service.LivekitFailureKnownError(err); known != nil {
+		return c.Status(known.Status).JSON(knownErrorBody(known))
+	}
 	// B-10/B-21: lỗi đầu vào 400, sai trạng thái 409, không tồn tại 404 — trước đây tất cả về 500.
 	switch {
 	case errors.Is(err, service.ErrClassArchived):
@@ -79,23 +73,6 @@ func respondForbiddenOrError(c *fiber.Ctx, err error) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": "Validation failed", "error": err.Error()})
 	case errors.Is(err, service.ErrLivestreamStateConflict):
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"message": "LIVESTREAM_STATE_CONFLICT", "error": err.Error()})
-	case errors.Is(err, service.ErrLivekitNotConfigured):
-		// Q3-13: LiveKit chưa cấu hình là lỗi môi trường, không phải lỗi của người dùng hay của request: 503 có mã ổn định.
-		// reason tách với LIVEKIT_UNREACHABLE để web nói đúng việc quản trị viên cần làm (đặt biến môi trường).
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-			"code": "ERR_LIVE_UNAVAILABLE", "reason": livekitReasonNotConfigured, "message": livestreamUnavailableMessage,
-		})
-	case errors.Is(err, service.ErrLivekitUnavailable):
-		// LiveKit đã cấu hình nhưng không gọi được (sai LIVEKIT_NODE_IP/PORT, LiveKit chưa chạy): cùng mã 503 để client
-		// xử lý như nhau, reason giúp người vận hành phân biệt với trường hợp thiếu cấu hình.
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-			"code": "ERR_LIVE_UNAVAILABLE", "reason": livekitReasonUnreachable, "message": livestreamUnavailableMessage,
-		})
-	case errors.Is(err, service.ErrLivekitRequestFailed):
-		// LiveKit trả lời nhưng từ chối/lỗi (sai khoá, request không hợp lệ, bị huỷ): lỗi phía upstream, không phải "không gọi được".
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-			"code": "ERR_LIVE_ROOM_FAILED", "reason": "LIVEKIT_REQUEST_FAILED", "message": livestreamRoomFailedMessage,
-		})
 	case errors.Is(err, service.ErrSessionNotFound):
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"code": apperr.NotFoundCode, "message": "Không tìm thấy buổi học.", "error": err.Error()})
 	case errors.Is(err, service.ErrClassNotFound):

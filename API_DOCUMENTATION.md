@@ -2601,6 +2601,12 @@ API thử kết nối TCP tới `LIVEKIT_NODE_IP:LIVEKIT_NODE_PORT` (chạy nề
 Mọi lần tạo phòng lỗi đều ghi log phía server `[LIVEKIT] mở phòng <room> thất bại: ...` kèm lỗi gốc và địa chỉ quản trị
 LiveKit (chỉ host:port, không bao giờ có khoá/secret).
 
+Cùng ba dạng lỗi (503 `LIVEKIT_NOT_CONFIGURED`, 503 `LIVEKIT_UNREACHABLE`, 502 `LIVEKIT_REQUEST_FAILED`, kèm `reason`) áp dụng cho
+MỌI lệnh quản trị LiveKit, không chỉ tạo phòng: duyệt/thu chia sẻ màn hình, khoá/mở bảng, tắt mic, kick, phát sự kiện bảng
+trắng, và "Dạy ngay" (`POST /api/classes/:classId/sessions/start-now`, buổi vẫn được tạo và bấm lại sẽ mở tiếp đúng phòng đó).
+Trước đây các lệnh này trả `500` thô hoặc bị bỏ qua. Mỗi lệnh lỗi ghi log `[LIVEKIT] <lệnh> phòng <room> thất bại: ...` kèm địa
+chỉ quản trị.
+
 Dev cục bộ: xem `docs/livekit-local-development.md`.
 
 ### Vào phòng, chat và bảng trắng livestream (12/2026)

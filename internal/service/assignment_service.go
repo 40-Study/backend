@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -639,7 +640,9 @@ func (s *AssignmentService) Publish(ctx context.Context, id uuid.UUID, livekitSv
 			Topic: "collaboration",
 		}
 		// Dùng SessionID (chính là room name trong LiveKit)
-		_ = livekitSvc.SendData(context.Background(), assignment.SessionID.String(), sendReq)
+		if err := livekitSvc.SendData(context.Background(), assignment.SessionID.String(), sendReq); err != nil {
+			log.Printf("[LIVEKIT] báo bài tập %s vào phòng %s thất bại: %v", id, assignment.SessionID, err)
+		}
 	}
 
 	return s.repo.GetByID(ctx, id)

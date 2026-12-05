@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/config"
 )
 
@@ -42,10 +43,56 @@ func classifyCreateRoomError(err error) error {
 	switch {
 	case errors.Is(err, ErrLivekitNotConfigured):
 		return ErrLivekitNotConfigured
+	case errors.Is(err, ErrLivekitUnavailable):
+		return ErrLivekitUnavailable
+	case errors.Is(err, ErrLivekitRequestFailed):
+		return ErrLivekitRequestFailed
 	case isLivekitUnreachable(err):
 		return ErrLivekitUnavailable
 	default:
 		return ErrLivekitRequestFailed
+	}
+}
+
+// livekitAdminError: lỗi của một lệnh quản trị LiveKit đã được phân loại (kind là ErrLivekitNotConfigured /
+// ErrLivekitUnavailable / ErrLivekitRequestFailed). errors.Is thấy kind để handler trả đúng 503/502 kèm reason, còn
+// Unwrap giữ nguyên lỗi gốc (twirp, lỗi mạng) cho log và cho isLivekitRoomNotFound.
+type livekitAdminError struct {
+	kind  error
+	cause error
+}
+
+func (e *livekitAdminError) Error() string        { return e.kind.Error() + ": " + e.cause.Error() }
+func (e *livekitAdminError) Is(target error) bool { return target == e.kind }
+func (e *livekitAdminError) Unwrap() error        { return e.cause }
+
+// wrapLivekitAdminError phân loại lỗi của lệnh quản trị `op` (DeleteRoom, UpdateParticipant, ...) và ghi log nêu rõ lệnh nào
+// hỏng, tới địa chỉ nào. Trước đây các lệnh này trả lỗi SDK thô (handler gộp thành 500) hoặc bị bỏ qua, nên sai
+// LIVEKIT_NODE_IP chỉ lộ ra như "phòng chưa mở" mà không có nguyên nhân. CreateRoom do chỗ gọi tự ghi log (kèm tên buổi).
+func wrapLivekitAdminError(addr, op, roomName string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var already *livekitAdminError
+	if errors.As(err, &already) {
+		return err
+	}
+	kind := classifyCreateRoomError(err)
+	// Phòng đã không còn khi xoá/kick là kết quả mong muốn, không phải sự cố cấu hình.
+	if !(isLivekitRoomNotFound(err) && (op == "DeleteRoom" || op == "RemoveParticipant")) && op != "CreateRoom" {
+		logLivekitAdminFailure(addr, op, roomName, kind, err)
+	}
+	return &livekitAdminError{kind: kind, cause: err}
+}
+
+func logLivekitAdminFailure(addr, op, roomName string, kind, err error) {
+	switch kind {
+	case ErrLivekitNotConfigured:
+		log.Printf("[LIVEKIT] %s phòng %s thất bại: LiveKit chưa cấu hình (thiếu LIVEKIT_API_KEY/LIVEKIT_API_SECRET/LIVEKIT_NODE_IP/LIVEKIT_NODE_PORT)", op, roomName)
+	case ErrLivekitUnavailable:
+		log.Printf("[LIVEKIT] %s phòng %s thất bại: không kết nối được LiveKit tại %s (LIVEKIT_NODE_IP:LIVEKIT_NODE_PORT): %v", op, roomName, addr, err)
+	default:
+		log.Printf("[LIVEKIT] %s phòng %s thất bại: LiveKit tại %s từ chối yêu cầu (kiểm tra LIVEKIT_API_KEY/LIVEKIT_API_SECRET và địa chỉ có đúng máy LiveKit của mình): %v", op, roomName, addr, err)
 	}
 }
 
@@ -86,4 +133,34 @@ func warnIfLivekitUnreachable(addr string, dial func(network, address string, ti
 	}
 	_ = conn.Close()
 	return true
+}
+
+// Mã, lý do và câu tiếng Việt hiển thị cho người dùng khi một lệnh LiveKit hỏng (mở phòng, duyệt chia sẻ, mute, kết thúc...).
+// Lý do (trường "reason") để người vận hành phân biệt thiếu cấu hình / không gọi được / LiveKit từ chối.
+const (
+	LivekitReasonNotConfigured = "LIVEKIT_NOT_CONFIGURED"
+	LivekitReasonUnreachable   = "LIVEKIT_UNREACHABLE"
+	LivekitReasonRequestFailed = "LIVEKIT_REQUEST_FAILED"
+
+	livekitUnavailableMessage   = "Dịch vụ học trực tuyến hiện chưa sẵn sàng. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
+	livekitRequestFailedMessage = "Dịch vụ học trực tuyến từ chối yêu cầu. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
+)
+
+// LivekitFailureKnownError ánh xạ lỗi của lệnh LiveKit (đã phân loại bởi wrapLivekitAdminError / classifyCreateRoomError)
+// sang lỗi nghiệp vụ có status, code và reason ổn định; nil nếu err không phải lỗi LiveKit. Dùng chung cho handler livestream
+// và "Dạy ngay" để mọi nơi trả cùng một dạng lỗi, không còn 500 thô hay lỗi nuốt mất lý do.
+func LivekitFailureKnownError(err error) *apperr.KnownError {
+	switch {
+	case errors.Is(err, ErrLivekitNotConfigured):
+		return livekitKnownError(503, "ERR_LIVE_UNAVAILABLE", LivekitReasonNotConfigured, livekitUnavailableMessage)
+	case errors.Is(err, ErrLivekitUnavailable):
+		return livekitKnownError(503, "ERR_LIVE_UNAVAILABLE", LivekitReasonUnreachable, livekitUnavailableMessage)
+	case errors.Is(err, ErrLivekitRequestFailed):
+		return livekitKnownError(502, "ERR_LIVE_ROOM_FAILED", LivekitReasonRequestFailed, livekitRequestFailedMessage)
+	}
+	return nil
+}
+
+func livekitKnownError(status int, code, reason, message string) *apperr.KnownError {
+	return (&apperr.KnownError{Status: status, Code: code, Message: message}).WithFields(map[string]any{"reason": reason})
 }

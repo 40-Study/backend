@@ -106,6 +106,9 @@ func (h *WhiteboardHandler) BroadcastEvent(c *fiber.Ctx) error {
 		if status := whiteboardErrorStatus(err); status != 0 {
 			return c.Status(status).JSON(fiber.Map{"message": service.ForbiddenCode(err), "error": err.Error()})
 		}
+		if known := service.LivekitFailureKnownError(err); known != nil {
+			return c.Status(known.Status).JSON(knownErrorBody(known))
+		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 

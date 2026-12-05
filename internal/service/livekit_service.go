@@ -38,6 +38,8 @@ type LivekitService struct {
 	apiKey    string
 	apiSecret string
 	host      string
+	// addr: host:port quản trị (không có khoá/secret), chỉ dùng cho log.
+	addr string
 	// configured: khoá, secret và địa chỉ node đều có (livekitMissingConfig rỗng) lúc khởi tạo.
 	configured bool
 }
@@ -48,6 +50,7 @@ func NewLivekitService(cfg *config.Config) *LivekitService {
 		apiSecret: cfg.LivekitAPISecret,
 		// Cùng địa chỉ với phép thử lúc khởi động (bỏ khoảng trắng thừa, IPv6 trong ngoặc vuông).
 		host: "http://" + livekitAdminAddr(cfg),
+		addr: livekitAdminAddr(cfg),
 	}
 	missing := livekitMissingConfig(cfg)
 	s.configured = len(missing) == 0
@@ -96,30 +99,42 @@ func (s *LivekitService) CreateRoom(ctx context.Context, req dto.CreateRoomDTO) 
 	if err := s.ensureConfigured(); err != nil {
 		return nil, err
 	}
-	return s.client().CreateRoom(ctx, &livekit.CreateRoomRequest{
+	room, err := s.client().CreateRoom(ctx, &livekit.CreateRoomRequest{
 		Name:            req.RoomName,
 		EmptyTimeout:    req.EmptyTimeout,
 		MaxParticipants: req.MaxParticipants,
 		Metadata:        req.Metadata,
 	})
+	return room, s.adminErr("CreateRoom", req.RoomName, err)
+}
+
+// adminErr phân loại + ghi log lỗi của một lệnh quản trị LiveKit (xem wrapLivekitAdminError).
+func (s *LivekitService) adminErr(op, roomName string, err error) error {
+	return wrapLivekitAdminError(s.addr, op, roomName, err)
 }
 
 // ListRooms returns all active rooms.
 func (s *LivekitService) ListRooms(ctx context.Context) ([]*livekit.Room, error) {
+	if err := s.ensureConfigured(); err != nil {
+		return nil, err
+	}
 	res, err := s.client().ListRooms(ctx, &livekit.ListRoomsRequest{})
 	if err != nil {
-		return nil, err
+		return nil, s.adminErr("ListRooms", "", err)
 	}
 	return res.Rooms, nil
 }
 
 // GetRoom returns info for a single room by name.
 func (s *LivekitService) GetRoom(ctx context.Context, roomName string) (*livekit.Room, error) {
+	if err := s.ensureConfigured(); err != nil {
+		return nil, err
+	}
 	res, err := s.client().ListRooms(ctx, &livekit.ListRoomsRequest{
 		Names: []string{roomName},
 	})
 	if err != nil {
-		return nil, err
+		return nil, s.adminErr("GetRoom", roomName, err)
 	}
 	if len(res.Rooms) == 0 {
 		return nil, fmt.Errorf("room %q not found", roomName)
@@ -129,16 +144,23 @@ func (s *LivekitService) GetRoom(ctx context.Context, roomName string) (*livekit
 
 // DeleteRoom ends a room and disconnects all participants.
 func (s *LivekitService) DeleteRoom(ctx context.Context, roomName string) error {
+	if err := s.ensureConfigured(); err != nil {
+		return err
+	}
 	_, err := s.client().DeleteRoom(ctx, &livekit.DeleteRoomRequest{Room: roomName})
-	return err
+	return s.adminErr("DeleteRoom", roomName, err)
 }
 
 // UpdateRoomMetadata updates the metadata of a room.
 func (s *LivekitService) UpdateRoomMetadata(ctx context.Context, roomName string, req dto.UpdateRoomMetadataDTO) (*livekit.Room, error) {
-	return s.client().UpdateRoomMetadata(ctx, &livekit.UpdateRoomMetadataRequest{
+	if err := s.ensureConfigured(); err != nil {
+		return nil, err
+	}
+	room, err := s.client().UpdateRoomMetadata(ctx, &livekit.UpdateRoomMetadataRequest{
 		Room:     roomName,
 		Metadata: req.Metadata,
 	})
+	return room, s.adminErr("UpdateRoomMetadata", roomName, err)
 }
 
 // CreateJoinToken generates a JWT token for a participant to join a room.
@@ -192,28 +214,38 @@ func (s *LivekitService) CreateJoinToken(ctx context.Context, roomName string, r
 
 // ListParticipants returns all participants currently in a room.
 func (s *LivekitService) ListParticipants(ctx context.Context, roomName string) ([]*livekit.ParticipantInfo, error) {
+	if err := s.ensureConfigured(); err != nil {
+		return nil, err
+	}
 	res, err := s.client().ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: roomName})
 	if err != nil {
-		return nil, err
+		return nil, s.adminErr("ListParticipants", roomName, err)
 	}
 	return res.Participants, nil
 }
 
 // GetParticipant returns info for a single participant.
 func (s *LivekitService) GetParticipant(ctx context.Context, roomName, identity string) (*livekit.ParticipantInfo, error) {
-	return s.client().GetParticipant(ctx, &livekit.RoomParticipantIdentity{
+	if err := s.ensureConfigured(); err != nil {
+		return nil, err
+	}
+	info, err := s.client().GetParticipant(ctx, &livekit.RoomParticipantIdentity{
 		Room:     roomName,
 		Identity: identity,
 	})
+	return info, s.adminErr("GetParticipant", roomName, err)
 }
 
 // RemoveParticipant forcefully disconnects a participant from a room.
 func (s *LivekitService) RemoveParticipant(ctx context.Context, roomName, identity string) error {
+	if err := s.ensureConfigured(); err != nil {
+		return err
+	}
 	_, err := s.client().RemoveParticipant(ctx, &livekit.RoomParticipantIdentity{
 		Room:     roomName,
 		Identity: identity,
 	})
-	return err
+	return s.adminErr("RemoveParticipant", roomName, err)
 }
 
 // buildUpdateParticipantRequest (R3-1, issue #58 review vòng 4): tách phần XÂY
@@ -266,7 +298,11 @@ func buildUpdateParticipantRequest(roomName, identity string, req dto.UpdatePart
 
 // UpdateParticipant updates a participant's permissions or metadata.
 func (s *LivekitService) UpdateParticipant(ctx context.Context, roomName, identity string, req dto.UpdateParticipantDTO) (*livekit.ParticipantInfo, error) {
-	return s.client().UpdateParticipant(ctx, buildUpdateParticipantRequest(roomName, identity, req))
+	if err := s.ensureConfigured(); err != nil {
+		return nil, err
+	}
+	info, err := s.client().UpdateParticipant(ctx, buildUpdateParticipantRequest(roomName, identity, req))
+	return info, s.adminErr("UpdateParticipant", roomName, err)
 }
 
 // trackSourcesFromStrings (D5, issue #58 review vòng 3) chuyển các tên nguồn publish dạng chuỗi
@@ -323,6 +359,9 @@ func (s *LivekitService) SendData(ctx context.Context, roomName string, req dto.
 	if len(req.Identities) > 0 {
 		sendReq.DestinationIdentities = req.Identities
 	}
+	if err := s.ensureConfigured(); err != nil {
+		return err
+	}
 	_, err := s.client().SendData(ctx, sendReq)
-	return err
+	return s.adminErr("SendData", roomName, err)
 }

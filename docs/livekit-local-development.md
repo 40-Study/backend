@@ -27,6 +27,23 @@ When the API runs directly on the Mac, set `LIVEKIT_NODE_IP=127.0.0.1` and `LIVE
 
 The API calls LiveKit at `http://$LIVEKIT_NODE_IP:$LIVEKIT_NODE_PORT`. If that address is unreachable (DNS failure, connection refused, timeout), `POST /api/livestream/:id/start` returns `503` with `code: ERR_LIVE_UNAVAILABLE` and `reason: LIVEKIT_UNREACHABLE`, the session stays `scheduled`, and the API log shows `[LIVEKIT] mở phòng ... thất bại: không kết nối được LiveKit tại <host:port> ...` with the underlying error. At startup the API also probes that address in the background and logs `[LIVEKIT] CẢNH BÁO: không kết nối được LiveKit tại <host:port>` when it cannot connect. Missing LiveKit variables give the same `503` with `reason: LIVEKIT_NOT_CONFIGURED`. Check the two variables first (for example `host.docker.internal` only works when the API itself runs in a container). A `502` with `reason: LIVEKIT_REQUEST_FAILED` means LiveKit answered but refused the request: check `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET`.
 
+### Native runs: `LIVEKIT_NODE_IP` must reach the right machine
+
+Every LiveKit admin command goes to `http://$LIVEKIT_NODE_IP:$LIVEKIT_NODE_PORT`, not only room creation: `CreateRoom`, `DeleteRoom` (end session), `UpdateParticipant` (approve screen share, mute a student), `UpdateRoomMetadata` (lock whiteboard), `RemoveParticipant` (kick) and `SendData`. Joining a room does **not** need that address (the join token is signed offline and the browser connects to `LIVEKIT_URL`), so a wrong `LIVEKIT_NODE_IP` leaves the room joinable while every admin command fails. Typical trap: `host.docker.internal` resolves through the host machine's `hosts` file when the API runs natively, and can point at a stale IP or at another LiveKit in the LAN (a `401 invalid API key` from `ListRooms` is the giveaway).
+
+- Backend run natively (`go run`): `LIVEKIT_NODE_IP=127.0.0.1`.
+- Backend run inside a container (production env file): `host.docker.internal` (or the LiveKit service name) is fine.
+
+None of these failures are swallowed any more. Each admin command that fails returns the same body as room creation, so the web can say what is wrong:
+
+| Situation | Status | `code` | `reason` |
+| --- | --- | --- | --- |
+| Variables missing | `503` | `ERR_LIVE_UNAVAILABLE` | `LIVEKIT_NOT_CONFIGURED` |
+| Address unreachable (DNS, refused, timeout) | `503` | `ERR_LIVE_UNAVAILABLE` | `LIVEKIT_UNREACHABLE` |
+| LiveKit answered but refused (wrong key/secret, bad request) | `502` | `ERR_LIVE_ROOM_FAILED` | `LIVEKIT_REQUEST_FAILED` |
+
+The API log names the failing command and address, for example `[LIVEKIT] UpdateParticipant phòng <room> thất bại: không kết nối được LiveKit tại 127.0.0.1:7880 ...`. "Dạy ngay" (`POST /api/classes/:classId/sessions/start-now`) also returns this body when the room cannot be opened; the session it created stays on the schedule and a retry reopens the same room.
+
 Start the local-only ICE override:
 
 ```bash

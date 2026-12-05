@@ -6,8 +6,10 @@ package service
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -211,12 +213,21 @@ func TestStartNow_OnlyClassManagersAndOpenableClasses_Postgres(t *testing.T) {
 func TestStartNow_LiveKitDownKeepsSessionAndRetrySucceeds_Postgres(t *testing.T) {
 	f, svc := newStartNowFixture(t, liveRoomNow)
 	ctx := context.Background()
-	f.lk.createRoomErr = errors.New("livekit unreachable")
-	if _, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{}); !errors.Is(err, errStartNowRoomNotOpen) {
-		t.Fatalf("LiveKit lỗi: muốn ERR_ROOM_NOT_OPEN, nhận %v", err)
+	f.lk.createRoomErr = &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	// LiveKit không gọi được (sai LIVEKIT_NODE_IP...): lỗi mang mã ERR_LIVE_UNAVAILABLE + reason, không còn ERR_ROOM_NOT_OPEN mù mờ.
+	_, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+	var known *apperr.KnownError
+	if !errors.As(err, &known) || known.Status != 503 || known.Code != "ERR_LIVE_UNAVAILABLE" || known.Fields["reason"] != LivekitReasonUnreachable {
+		t.Fatalf("LiveKit không gọi được: muốn 503 ERR_LIVE_UNAVAILABLE reason LIVEKIT_UNREACHABLE, nhận %v", err)
 	}
 	if f.sessionCount() != 1 {
 		t.Fatalf("buổi vẫn được giữ để thử lại, có %d", f.sessionCount())
+	}
+	// LiveKit từ chối (sai khoá/secret): 502 ERR_LIVE_ROOM_FAILED.
+	f.lk.createRoomErr = errors.New("twirp error unauthenticated: invalid API key")
+	_, err = svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})
+	if !errors.As(err, &known) || known.Status != 502 || known.Code != "ERR_LIVE_ROOM_FAILED" || known.Fields["reason"] != LivekitReasonRequestFailed {
+		t.Fatalf("LiveKit từ chối: muốn 502 ERR_LIVE_ROOM_FAILED, nhận %v", err)
 	}
 	f.lk.createRoomErr = nil
 	out, err := svc.StartNow(ctx, f.classID, f.teacher, false, dto.StartClassNowDTO{})

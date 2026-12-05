@@ -45,6 +45,9 @@ type reminderOccurrence struct {
 	StartsAt      time.Time
 	ReferenceType string
 	Status        string
+	// CreatedAt: lúc lịch được tạo (nil với lịch tuần chưa sinh buổi). Lịch tạo ngay sau giờ bắt đầu của chính nó (vd "Dạy
+	// ngay") thì người tạo đang ở đó, không cần nhắc "đến giờ vào học".
+	CreatedAt *time.Time
 }
 
 const (
@@ -198,6 +201,12 @@ func (s *LessonReminderService) Sweep(ctx context.Context, now time.Time) error 
 		// ai đó. Người nhận nào thật sự nhận mốc nào do deliver lọc theo cấu hình của chính họ.
 		var phases []int
 		if !now.Before(occurrence.StartsAt) {
+			// Lịch tạo ngay sau giờ bắt đầu của nó (Dạy ngay: giờ bắt đầu = phút hiện tại) thì nhắc "đến giờ" bắn ngay khi vừa
+			// tạo, trong lúc người tạo đã ở trong buổi học: bỏ nhắc. Chỉ xét trong khung reminderGrace: lịch tạo muộn hơn
+			// không bao giờ được quét ở mốc 0 nữa.
+			if c := occurrence.CreatedAt; c != nil && !c.Before(occurrence.StartsAt) && c.Before(occurrence.StartsAt.Add(reminderGrace)) {
+				continue
+			}
 			phases = []int{0}
 		} else {
 			phases = dueReminderOffsets(occurrence.StartsAt, now, offsets)
@@ -226,21 +235,21 @@ func (s *LessonReminderService) dueOccurrences(ctx context.Context, now time.Tim
 	var occurrences []reminderOccurrence
 	err := s.db.WithContext(ctx).Raw(`
  WITH occurrences AS (
-  SELECT l.id, l.class_id, l.host_id, l.title, l.scheduled_at AS starts_at, 'livestream' AS reference_type, l.status
+  SELECT l.id, l.class_id, l.host_id, l.title, l.scheduled_at AS starts_at, 'livestream' AS reference_type, l.status, l.created_at
   FROM livestream_sessions l JOIN classes c ON c.id = l.class_id
   WHERE l.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
    AND l.status IN ('scheduled','live') AND l.scheduled_at BETWEEN @from AND @to
    AND NOT EXISTS (SELECT 1 FROM class_sessions lcs WHERE lcs.livestream_session_id = l.id AND lcs.deleted_at IS NULL)
   UNION ALL
   SELECT cs.id, cs.class_id, cs.substitute_teacher_id, coalesce(cs.topic, c.name),
-   (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'class_session', cs.status
+   (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'class_session', cs.status, cs.created_at
   FROM class_sessions cs JOIN classes c ON c.id = cs.class_id
   WHERE cs.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
    AND cs.status IN ('scheduled','in_progress')
    AND (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh' BETWEEN @from AND @to
   UNION ALL
   SELECT sc.id, sc.class_id, NULL::uuid, c.name,
-   (d.day::date + sc.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'class_schedule', 'scheduled'
+   (d.day::date + sc.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'class_schedule', 'scheduled', NULL::timestamptz
   FROM class_schedules sc JOIN classes c ON c.id = sc.class_id
   CROSS JOIN generate_series((CAST(@from AS timestamptz) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1,
     (CAST(@to AS timestamptz) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 1, interval '1 day') d(day)

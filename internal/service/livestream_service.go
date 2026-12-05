@@ -682,8 +682,17 @@ func (s *LivestreamService) Delete(ctx context.Context, userID uuid.UUID, isAdmi
 		return err
 	}
 
-	_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+	// Xoá phiên không bị chặn bởi LiveKit; phòng sót lại (lỗi ở đây đã ghi log) được job dọn phòng buổi lẻ xoá lại.
+	s.cleanupRoom(ctx, session.RoomName, "xoá phiên")
 	return s.repo.Delete(ctx, id)
+}
+
+// cleanupRoom xoá phòng LiveKit trong các luồng dọn dẹp mà lỗi không được làm hỏng việc đang làm. Phòng không còn là xong;
+// lỗi khác thì ghi log nêu lý do thay vì bỏ qua (xem wrapLivekitAdminError cho nguyên nhân kết nối/khoá).
+func (s *LivestreamService) cleanupRoom(ctx context.Context, roomName, reason string) {
+	if err := s.livekitSvc.DeleteRoom(ctx, roomName); err != nil && !isLivekitRoomNotFound(err) {
+		log.Printf("[LIVEKIT] dọn phòng %s (%s) thất bại: %v", roomName, reason, err)
+	}
 }
 
 func (s *LivestreamService) Start(ctx context.Context, userID uuid.UUID, isAdmin bool, id uuid.UUID) (*model.LivestreamSession, error) {
@@ -761,7 +770,7 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 
 	if err := s.repo.StartSession(ctx, session.ID); err != nil {
 		// Cleanup room nếu update DB fail
-		_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+		s.cleanupRoom(ctx, session.RoomName, "ghi DB lúc bắt đầu thất bại")
 		return nil, err
 	}
 
@@ -771,7 +780,7 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 	}
 	// StartSession chỉ đổi hàng còn "scheduled": buổi vừa bị kết thúc/huỷ/xoá giữa chừng thì không để lại phòng mồ côi.
 	if started == nil || started.Status != model.LivestreamStatusLive {
-		_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+		s.cleanupRoom(ctx, session.RoomName, "buổi đã kết thúc/huỷ giữa lúc bắt đầu")
 		return nil, fmt.Errorf("%w: buổi học đã kết thúc hoặc bị huỷ", ErrLivestreamStateConflict)
 	}
 	return started, nil
