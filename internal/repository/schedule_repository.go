@@ -113,6 +113,9 @@ type ScheduleRepositoryInterface interface {
 	FilterClassIDsByOrganization(ctx context.Context, classIDs []uuid.UUID, filter dto.TimetableOrgFilter) ([]uuid.UUID, error)
 	GetClassOrganizations(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassOrganization, error)
 	GetClassMainTeacherNames(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]string, error)
+	// GetClassTimetableAudience: id mọi giảng viên và học viên gắn với lớp (mọi trạng thái, để người vừa rời lớp cũng được tính) và
+	// tổ chức của lớp (nil = lớp cá nhân). Dùng để xoá cache thời khoá biểu khi lịch của lớp đổi.
+	GetClassTimetableAudience(ctx context.Context, classID uuid.UUID) (userIDs []uuid.UUID, orgID *uuid.UUID, err error)
 	GetClassNames(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]ClassNames, error)
 	GetCalendarLivestreamsByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.LivestreamSession, error)
 }
@@ -707,6 +710,18 @@ func (r *ScheduleRepository) GetClassMainTeacherNames(ctx context.Context, class
 		out[row.ClassID] = name
 	}
 	return out, nil
+}
+
+func (r *ScheduleRepository) GetClassTimetableAudience(ctx context.Context, classID uuid.UUID) ([]uuid.UUID, *uuid.UUID, error) {
+	var class struct{ OrganizationID *uuid.UUID }
+	if err := r.db.WithContext(ctx).Unscoped().Table("classes").Select("organization_id").Where("id = ?", classID).Scan(&class).Error; err != nil {
+		return nil, nil, err
+	}
+	orgID := class.OrganizationID
+	var ids []uuid.UUID
+	err := r.db.WithContext(ctx).Raw(`SELECT teacher_id FROM teacher_classes WHERE class_id = @c
+		UNION SELECT student_id FROM student_classes WHERE class_id = @c`, map[string]interface{}{"c": classID}).Scan(&ids).Error
+	return ids, orgID, err
 }
 
 func (r *ScheduleRepository) GetSchedulesByClassIDs(ctx context.Context, classIDs []uuid.UUID) ([]model.ClassSchedule, error) {

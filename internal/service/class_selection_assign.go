@@ -205,11 +205,13 @@ func (s *ClassSelectionService) tryPlace(ctx context.Context, userID, courseID, 
 	if reactivated, err := s.repo.ReactivateStudentClass(ctx, classID, userID); err != nil {
 		return class, placeFailed, err
 	} else if reactivated {
+		invalidateUserTimetables(ctx, s.timetableCache, class.OrganizationID, userID)
 		return class, placedNow, nil
 	}
 	sc := &model.StudentClass{ID: uuid.New(), StudentID: userID, ClassID: classID, Status: "active"}
 	switch err := s.classRepo.EnrollStudentWithLock(ctx, sc, class.MaxStudents); {
 	case err == nil:
+		invalidateUserTimetables(ctx, s.timetableCache, class.OrganizationID, userID)
 		return class, placedNow, nil
 	case errors.Is(err, repository.ErrClassFull):
 		return class, classFull, err
@@ -217,6 +219,7 @@ func (s *ClassSelectionService) tryPlace(ctx context.Context, userID, courseID, 
 		if reactivated, rerr := s.repo.ReactivateStudentClass(ctx, classID, userID); rerr != nil {
 			return class, placeFailed, rerr
 		} else if reactivated {
+			invalidateUserTimetables(ctx, s.timetableCache, class.OrganizationID, userID)
 			return class, placedNow, nil
 		}
 		return class, alreadyMember, nil
