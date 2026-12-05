@@ -66,6 +66,8 @@ type CreateClassSessionDTO struct {
 	EndTime   string `json:"end_time" validate:"required"`
 	Topic     string `json:"topic,omitempty"`
 	Notes     string `json:"notes,omitempty"`
+	// RoomID (GD1 B1d): phòng riêng của buổi (chỉ lớp tổ chức, phòng của đúng tổ chức). Không gửi = dùng phòng của lớp.
+	RoomID *uuid.UUID `json:"room_id,omitempty"`
 }
 
 type UpdateClassSessionDTO struct {
@@ -76,6 +78,9 @@ type UpdateClassSessionDTO struct {
 	Topic        *string `json:"topic"`
 	Notes        *string `json:"notes"`
 	CancelReason *string `json:"cancel_reason"`
+	// RoomID / ClearRoom (GD1 B1d): đặt / gỡ phòng riêng của buổi (gỡ thì buổi dùng lại phòng của lớp).
+	RoomID    *uuid.UUID `json:"room_id"`
+	ClearRoom bool       `json:"clear_room"`
 }
 
 // CreateSessionFromScheduleDTO: tạo MỘT buổi thật từ đúng một ngày của lịch lặp (POST /classes/:classId/sessions/from-schedule).
@@ -97,6 +102,8 @@ const (
 	SkippedSessionDuplicate = "duplicate"
 	// SkippedSessionCancelled: buổi của lịch lặp ngày đó đã bị huỷ có chủ ý, không sinh lại.
 	SkippedSessionCancelled = "cancelled"
+	// SkippedSessionRoomBusy (GD1 B1d): phòng mặc định của lớp đã có buổi của lớp khác trong khung giờ đó.
+	SkippedSessionRoomBusy = "room_busy"
 )
 
 // SkippedSessionDTO (QA4-T06): một buổi không sinh được, trả về để web báo "bỏ qua 1 buổi trùng lịch (30/11)".
@@ -131,6 +138,8 @@ type ClassSessionResponseDTO struct {
 	SectionID   *uuid.UUID `json:"section_id,omitempty"`
 	// MakeupForSessionID: buổi này là buổi bù cho buổi đã huỷ có id này.
 	MakeupForSessionID *uuid.UUID `json:"makeup_for_session_id,omitempty"`
+	// RoomID (GD1 B1d): phòng riêng của buổi; vắng = buổi dùng phòng của lớp (nếu có).
+	RoomID *uuid.UUID `json:"room_id,omitempty"`
 	// Viewer: quyền của người đang gọi trên buổi này; chỉ có ở chi tiết và danh sách buổi của lớp.
 	Viewer    *SessionViewerDTO `json:"viewer,omitempty"`
 	CreatedAt time.Time         `json:"created_at"`

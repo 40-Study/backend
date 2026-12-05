@@ -105,6 +105,16 @@ const (
 	AuditActionTimesheetReject                      = "timesheet.reject"
 )
 
+// GD1 B1d: chi nhánh / phòng học của tổ chức (route /organizations/:organization_id/branches, /rooms; ghi kèm tổ chức).
+const (
+	AuditActionOrgBranchCreate = "org_branch.create"
+	AuditActionOrgBranchUpdate = "org_branch.update"
+	AuditActionOrgBranchDelete = "org_branch.delete"
+	AuditActionOrgRoomCreate   = "org_room.create"
+	AuditActionOrgRoomUpdate   = "org_room.update"
+	AuditActionOrgRoomDelete   = "org_room.delete"
+)
+
 // AuditActions: toàn bộ mã hành động hợp lệ, theo thứ tự nhóm trong bảng của phase 8.
 var AuditActions = []string{
 	AuditActionUserLock, AuditActionUserUnlock, AuditActionUserRoleAssign, AuditActionUserRoleRevoke,
@@ -132,6 +142,9 @@ var AuditActions = []string{
 	// GD0 B0d
 	AuditActionOrganizationOwnershipTransferRequest, AuditActionOrganizationOwnershipTransferAccept,
 	AuditActionOrganizationOwnershipTransferCancel, AuditActionOrganizationOwnershipTransferDecline,
+	// GD1 B1d
+	AuditActionOrgBranchCreate, AuditActionOrgBranchUpdate, AuditActionOrgBranchDelete,
+	AuditActionOrgRoomCreate, AuditActionOrgRoomUpdate, AuditActionOrgRoomDelete,
 	// GD2 B2b
 	AuditActionLeaveApprove, AuditActionLeaveReject,
 }
@@ -145,6 +158,9 @@ var OrgAuditActions = []string{
 	AuditActionUserOrgRoleAssign, AuditActionUserOrgRoleRevoke,
 	AuditActionOrganizationOwnershipTransferRequest, AuditActionOrganizationOwnershipTransferAccept,
 	AuditActionOrganizationOwnershipTransferCancel, AuditActionOrganizationOwnershipTransferDecline,
+	// GD1 B1d
+	AuditActionOrgBranchCreate, AuditActionOrgBranchUpdate, AuditActionOrgBranchDelete,
+	AuditActionOrgRoomCreate, AuditActionOrgRoomUpdate, AuditActionOrgRoomDelete,
 	// GD2 B2b
 	AuditActionLeaveApprove, AuditActionLeaveReject,
 }

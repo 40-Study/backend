@@ -59,6 +59,9 @@ var auditTargetNameSQL = map[string]string{
 	// QA6-A10: yêu cầu rút tiền (bảng instructor_payouts) gọi bằng tên giảng viên rút, cùng kiểu với "report".
 	"withdrawal": "SELECT 'Yêu cầu rút tiền của ' || COALESCE(NULLIF(u.full_name, ''), u.user_name) FROM instructor_payouts p JOIN users u ON u.id = p.instructor_id WHERE p.id = ?",
 	"user":       "SELECT COALESCE(NULLIF(full_name, ''), user_name) FROM users WHERE id = ?",
+	// GD1 B1d: chi nhánh / phòng của tổ chức.
+	"org_branch": "SELECT name FROM org_branches WHERE id = ?",
+	"org_room":   "SELECT name FROM org_rooms WHERE id = ?",
 	// GD2 B2b: đơn xin nghỉ của giảng viên, gọi bằng tên giảng viên xin nghỉ.
 	"teacher_leave_request": "SELECT 'Đơn xin nghỉ của ' || COALESCE(NULLIF(u.full_name, ''), u.user_name) FROM teacher_leave_requests l JOIN users u ON u.id = l.teacher_id WHERE l.id = ?",
 }

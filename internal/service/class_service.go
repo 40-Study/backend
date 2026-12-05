@@ -209,6 +209,8 @@ type ClassService struct {
 	joinNotifier ClassJoinNotifier
 	// openNotifier: báo người chờ khai giảng khi khoá có lớp mở còn chỗ (nil = không báo). Xem WithOpenNotifier.
 	openNotifier ClassOpenedNotifier
+	// rooms: phòng học của tổ chức (GD1 B1d, org_room_assign.go). Nil = không gắn được phòng.
+	rooms OrgRoomLookup
 }
 
 // ClassOpenedNotifier: báo học viên đã đăng ký nhận thông báo khai giảng khi khoá GIỜ mua được (CourseIntakeService). Tự kiểm
@@ -337,6 +339,13 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 		}
 	}
 
+	// GD1 B1d: phòng mặc định chỉ cho lớp tổ chức, phòng của đúng tổ chức đó (xét sau quyền tạo lớp trong tổ chức).
+	if req.RoomID != nil {
+		if err := validateRoomForOrg(ctx, s.rooms, req.OrganizationID, *req.RoomID); err != nil {
+			return nil, err
+		}
+	}
+
 	// Class luôn bắt đầu với status "draft".
 	// Để chuyển sang "active" (lớp thật), cần gọi API Update với status = "active"
 	// khi lớp đã sẵn sàng hoạt động (có đủ giáo viên, lịch học, etc.)
@@ -349,6 +358,7 @@ func (s *ClassService) CreateClass(ctx context.Context, actorUserID uuid.UUID, i
 		CreatedBy:   &actorUserID,
 
 		OrganizationID: req.OrganizationID,
+		RoomID:         req.RoomID,
 	}
 
 	if req.StartDate != nil {
@@ -598,6 +608,7 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 	if class.Status == classStatusArchived && (req.Status == nil || *req.Status == classStatusArchived) {
 		return nil, ErrClassArchived
 	}
+	wasArchived := class.Status == classStatusArchived
 
 	// Validate CourseID exists if being updated
 	if req.CourseID != nil {
@@ -673,6 +684,11 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 	if (req.StartDate != nil || req.EndDate != nil) && class.StartDate != nil && class.EndDate != nil &&
 		class.EndDate.Format("2006-01-02") < class.StartDate.Format("2006-01-02") {
 		return nil, ErrClassInvalidDateRange
+	}
+
+	// GD1 B1d: phòng mặc định (xem org_room_assign.go).
+	if err := s.applyClassRoom(ctx, class, req, wasArchived); err != nil {
+		return nil, err
 	}
 
 	if err := s.classRepo.Update(ctx, class); err != nil {
@@ -1132,6 +1148,7 @@ func (s *ClassService) toClassResponseDTO(ctx context.Context, class *model.Clas
 		Description:    class.Description,
 		CourseID:       class.CourseID,
 		OrganizationID: class.OrganizationID,
+		RoomID:         class.RoomID,
 		Status:         class.Status,
 		MaxStudents:    class.MaxStudents,
 		StartDate:      class.StartDate,

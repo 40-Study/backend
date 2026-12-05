@@ -18,6 +18,8 @@ type CreateClassDTO struct {
 	MaxStudents    *int       `json:"max_students" validate:"omitempty,min=1"`
 	StartDate      *string    `json:"start_date"`
 	EndDate        *string    `json:"end_date"`
+	// RoomID (GD1 B1d): phòng mặc định, chỉ lớp có organization_id; phòng phải thuộc đúng tổ chức đó và đang hoạt động.
+	RoomID *uuid.UUID `json:"room_id"`
 
 	// PrimaryTeacherID (GD1 B1c): giảng viên chính của lớp tổ chức, chỉ người có ORG_CLASSES_MANAGE (hoặc admin) gửi được.
 	// Phải là giảng viên có vai active trong tổ chức đó. Bỏ trống = người tạo (nếu là giảng viên), không thì lớp chưa có.
@@ -32,6 +34,10 @@ type UpdateClassDTO struct {
 	MaxStudents *int       `json:"max_students" validate:"omitempty,min=1"`
 	StartDate   *string    `json:"start_date"`
 	EndDate     *string    `json:"end_date"`
+	// RoomID / ClearRoom (GD1 B1d): đổi / gỡ phòng mặc định của lớp tổ chức (room_id null không phân biệt được với "không
+	// gửi", nên gỡ bằng clear_room=true).
+	RoomID    *uuid.UUID `json:"room_id"`
+	ClearRoom bool       `json:"clear_room"`
 }
 
 type ClassResponseDTO struct {
@@ -40,6 +46,7 @@ type ClassResponseDTO struct {
 	Description    *string    `json:"description,omitempty"`
 	CourseID       *uuid.UUID `json:"course_id,omitempty"`
 	OrganizationID *uuid.UUID `json:"organization_id,omitempty"`
+	RoomID         *uuid.UUID `json:"room_id,omitempty"` // GD1 B1d: phòng mặc định của lớp tổ chức
 	Status         string     `json:"status"`
 	MaxStudents    *int       `json:"max_students,omitempty"`
 	StartDate      *time.Time `json:"start_date,omitempty"`

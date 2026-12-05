@@ -192,9 +192,21 @@ func (s *ScheduleService) makeupSession(txCtx context.Context, cancelled *model.
 		}
 	}
 	sort.SliceStable(schedules, func(i, j int) bool { return schedules[i].StartTime < schedules[j].StartTime })
+	// GD1 B1d: buổi bù dùng phòng mặc định của lớp; khung mà phòng đó đã bị lớp khác chiếm không tính là trống.
+	roomCls, err := s.roomClass(txCtx, cancelled.ClassID, false)
+	if err != nil {
+		return nil, err
+	}
 	free := func(d time.Time, start, end model.TimeOfDay) (bool, error) {
 		busy, err := s.repo.HasOverlappingSession(txCtx, cancelled.ClassID, d, start, end, nil)
-		return !busy, err
+		if err != nil || busy {
+			return !busy, err
+		}
+		if s.rooms == nil || roomCls == nil || roomCls.OrganizationID == nil || roomCls.RoomID == nil {
+			return true, nil
+		}
+		other, err := s.rooms.FirstRoomConflict(txCtx, *roomCls.OrganizationID, roomCls.ID, *roomCls.RoomID, d, start, end, nil)
+		return other == uuid.Nil, err
 	}
 	if len(schedules) == 0 { // lớp không có lịch tuần: cùng thứ, cùng giờ với buổi cuối, các tuần sau
 		for d := baseDate.AddDate(0, 0, 7); !d.After(limit); d = d.AddDate(0, 0, 7) {

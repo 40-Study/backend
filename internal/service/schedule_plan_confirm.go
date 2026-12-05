@@ -161,7 +161,16 @@ func (s *ScheduleService) ConfirmSchedulePlan(ctx context.Context, classID, acto
 	end := planned[len(planned)-1].date
 	schedules := make([]model.ClassSchedule, 0, len(slots))
 	sessions := make([]model.ClassSession, 0, len(planned))
+	// GD1 B1d: buổi của kế hoạch dùng phòng mặc định của lớp; trùng phòng với lớp khác làm hỏng lần xác nhận như trùng giờ.
+	roomCls, err := s.roomClass(ctx, classID, false)
+	if err != nil {
+		return nil, err
+	}
 	err = s.repo.RunInClassSessionLock(ctx, classID, func(txCtx context.Context) error {
+		busyRoom, err := roomBusySlotsFor(txCtx, s.rooms, roomCls, planned[0].date, end)
+		if err != nil {
+			return err
+		}
 		exists, err := s.repo.ClassHasSchedulePlan(txCtx, classID, today)
 		if err != nil {
 			return err
@@ -185,6 +194,9 @@ func (s *ScheduleService) ConfirmSchedulePlan(ctx context.Context, classID, acto
 		for _, p := range planned {
 			if err := s.ensureSessionSlotFree(txCtx, classID, p.date, p.start, p.end, nil); err != nil {
 				return rowFailure(p.index, err)
+			}
+			if other := firstBusySlot(busyRoom, p.date, p.start, p.end); other != uuid.Nil {
+				return rowFailure(p.index, roomBusy(*roomCls.RoomID, other))
 			}
 			sess := model.ClassSession{ClassID: classID, Date: p.date, StartTime: p.start, EndTime: p.end, Status: model.SessionScheduled}
 			for j := range schedules { // buổi đúng khung của lịch tuần thì thuộc lịch đó

@@ -22,6 +22,9 @@ type Class struct {
 	// bởi thành viên active của tổ chức đó (ClassService.CreateClass); KHÔNG backfill theo suy luận thành viên.
 	// Chủ/quản trị tổ chức chỉ chấm điểm được lớp có organization_id bằng tổ chức của mình (ensureClassGrade).
 	OrganizationID *uuid.UUID `gorm:"type:uuid;index;column:organization_id" json:"organization_id,omitempty"`
+	// RoomID (GD1 B1d): phòng mặc định của lớp (org_rooms, không FK). Chỉ lớp của tổ chức, phòng thuộc đúng tổ chức của lớp.
+	// Buổi không có room_id riêng dùng phòng này.
+	RoomID *uuid.UUID `gorm:"type:uuid;column:room_id" json:"room_id,omitempty"`
 
 	// Relationships
 	Course *Course `gorm:"foreignKey:CourseID" json:"-"`
