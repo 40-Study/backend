@@ -66,11 +66,14 @@ func (s *StudentInsightService) GetStudentProfile(ctx context.Context, actorID, 
 			ClassStatus: r.ClassStatus, EnrolledAt: r.EnrolledAt, Metrics: metricsOf(r),
 			AlertLevel: alertLevelForCount(r.OpenAlerts), OpenAlerts: open})
 	}
-	streak, err := s.GetMyLearningStreak(ctx, studentID)
-	if err != nil {
-		return nil, err
+	// Chuỗi ngày học là hoạt động toàn nền tảng của học viên: không đưa vào màn của tổ chức (phạm vi tổ chức).
+	if _, scoped := insightOrgScopeOf(ctx); !scoped {
+		streak, err := s.GetMyLearningStreak(ctx, studentID)
+		if err != nil {
+			return nil, err
+		}
+		out.Streak = *streak
 	}
-	out.Streak = *streak
 	parents, err := s.parentsOf(ctx, []uuid.UUID{studentID})
 	if err != nil {
 		return nil, err
@@ -299,10 +302,25 @@ func (s *StudentInsightService) classInfos(ctx context.Context, classes []uuid.U
 }
 
 // GetStudentProgress: tab Tiến độ học — ghi danh của học viên vào khoá của các lớp (tiến độ bài, thời gian xem video).
+// Phạm vi tổ chức: chỉ khoá THUỘC tổ chức (courses.organization_id = tổ chức). Lớp của tổ chức gắn khoá cá nhân của giảng viên
+// không làm lộ tiến độ khoá cá nhân đó; chưa có cột organization_id (ORG-1.1 chưa vào) thì tab rỗng.
 func (s *StudentInsightService) GetStudentProgress(ctx context.Context, actorID, studentID uuid.UUID, classID *uuid.UUID) (*dto.StudentProfileProgressDTO, error) {
 	classes, err := s.studentClassesInScope(ctx, actorID, studentID, classID)
 	if err != nil {
 		return nil, err
+	}
+	out := &dto.StudentProfileProgressDTO{Courses: []dto.StudentProfileCourseProgressDTO{}}
+	courseFilter, args := "", []interface{}{studentID, classes}
+	if org, scoped := insightOrgScopeOf(ctx); scoped {
+		has, err := s.hasCourseOrgColumn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !has {
+			return out, nil
+		}
+		courseFilter = " AND co.organization_id = ?"
+		args = append(args, org)
 	}
 	var rows []struct {
 		CourseID           uuid.UUID
@@ -322,11 +340,10 @@ func (s *StudentInsightService) GetStudentProgress(ctx context.Context, actorID,
   COALESCE((SELECT SUM(lp.time_spent_seconds) FROM lesson_progress lp WHERE lp.enrollment_id = e.id AND lp.deleted_at IS NULL), 0) AS time_spent_secs
  FROM enrollments e JOIN courses co ON co.id = e.course_id
  WHERE e.user_id = ? AND e.deleted_at IS NULL
-  AND e.course_id IN (SELECT c.course_id FROM classes c WHERE c.id IN ? AND c.course_id IS NOT NULL)
- ORDER BY e.enrolled_at`, studentID, classes).Scan(&rows).Error; err != nil {
+  AND e.course_id IN (SELECT c.course_id FROM classes c WHERE c.id IN ? AND c.course_id IS NOT NULL)`+courseFilter+`
+ ORDER BY e.enrolled_at`, args...).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("load course progress: %w", err)
 	}
-	out := &dto.StudentProfileProgressDTO{Courses: []dto.StudentProfileCourseProgressDTO{}}
 	for _, r := range rows {
 		out.Courses = append(out.Courses, dto.StudentProfileCourseProgressDTO{CourseID: r.CourseID, CourseTitle: r.CourseTitle,
 			ProgressPercentage: r.ProgressPercentage, CompletedLessons: r.CompletedLessons, TotalLessons: r.TotalLessons,
@@ -348,9 +365,15 @@ func (s *StudentInsightService) GetStudentEvaluations(ctx context.Context, actor
 		model.SessionEvaluation
 		Total int64
 	}
+	// Bài video theo khoá (class_id NULL) là việc học khoá của học viên, không gắn với tổ chức: phạm vi tổ chức chỉ lấy đánh giá
+	// buổi của lớp.
+	byCourse := ` OR (se.class_id IS NULL
+   AND se.course_id IN (SELECT c.course_id FROM classes c WHERE c.id IN @classes AND c.course_id IS NOT NULL))`
+	if _, scoped := insightOrgScopeOf(ctx); scoped {
+		byCourse = ""
+	}
 	if err := s.db.WithContext(ctx).Raw(`SELECT se.*, COUNT(*) OVER () AS total FROM session_evaluations se
- WHERE se.student_id = @student AND (se.class_id IN @classes OR (se.class_id IS NULL
-   AND se.course_id IN (SELECT c.course_id FROM classes c WHERE c.id IN @classes AND c.course_id IS NOT NULL)))
+ WHERE se.student_id = @student AND (se.class_id IN @classes`+byCourse+`)
  ORDER BY se.created_at DESC, se.id LIMIT @limit OFFSET @offset`,
 		map[string]interface{}{"student": studentID, "classes": classes, "limit": pageSize, "offset": (page - 1) * pageSize}).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("load evaluations: %w", err)

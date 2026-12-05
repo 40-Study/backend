@@ -379,7 +379,7 @@ func New() (*App, error) {
 	// Thống kê tổng quan của giảng viên: GET /teacher/analytics/overview - xem teacher_analytics_overview_routes.go.
 	registerTeacherAnalyticsOverviewRoutes(fiberApp, resources)
 	// Quản lý học viên của giảng viên: cảnh báo, chỉ số, hồ sơ học tập, ngưỡng; chuỗi ngày học + nhắc học (3 job nền).
-	registerStudentInsightRoutes(fiberApp, resources, repos, notifier, permChecker)
+	registerStudentInsightRoutes(fiberApp, resources, repos, notifier, permChecker, services.AuditLog)
 	registerClassStartNowRoutes(fiberApp, resources, startNow, permChecker)
 	// Chọn lớp khi mua khoá: GET /courses/:course_id/open-classes công khai - xem open_classes_routes.go.
 	registerOpenClassesRoutes(fiberApp, resources, services)

@@ -39,6 +39,8 @@ const (
 	permOrgScheduleManage      = "ORG_SCHEDULE_MANAGE"
 	permOrgLeaveApprove        = "ORG_LEAVE_APPROVE"
 	permOrgStudentsView        = "ORG_STUDENTS_VIEW"
+	permOrgStudentsManage      = "ORG_STUDENTS_MANAGE"
+	permOrgFinanceView         = "ORG_FINANCE_VIEW"
 	permTrackingOrgStudents    = "TRACKING_VIEW_ORG_STUDENTS"
 	permOrgStudentAlertsManage = "ORG_STUDENT_ALERTS_MANAGE"
 	// Khoá học và danh mục của tổ chức.
@@ -65,8 +67,12 @@ var (
 	orgAssignmentWritePerms = []string{permOrgAssignmentsManage}
 	// orgLeaveApprovePerms: duyệt / từ chối đơn nghỉ của giảng viên dạy lớp tổ chức.
 	orgLeaveApprovePerms = []string{permOrgLeaveApprove}
-	// orgInsightReadPerms: danh sách học viên, hồ sơ học tập, cảnh báo, ngưỡng (đọc). Người quản lý cảnh báo cũng đọc được.
-	orgInsightReadPerms = []string{permTrackingOrgStudents, permOrgStudentsView, permOrgStudentAlertsManage}
+	// orgInsightReadPerms: danh sách học viên, hồ sơ học tập, cảnh báo, ngưỡng (đọc). Người quản lý học viên / quản lý cảnh báo
+	// cũng đọc được (MANAGE ngụ ý VIEW).
+	orgInsightReadPerms = []string{permTrackingOrgStudents, permOrgStudentsView, permOrgStudentsManage, permOrgStudentAlertsManage}
+	// orgFeesPerms: khối học phí trong hồ sơ học viên của tổ chức: quyền tài chính hoặc quản lý học viên. Người CHỈ có
+	// ORG_FINANCE_VIEW (không có quyền đọc học viên) chỉ nhận học phí + thông tin nhận diện cơ bản.
+	orgFeesPerms = []string{permOrgFinanceView, permOrgStudentsManage}
 	// orgAlertWritePerms: bỏ qua cảnh báo, tính lại, sửa ngưỡng cảnh báo của lớp tổ chức.
 	orgAlertWritePerms = []string{permOrgStudentAlertsManage}
 	// orgAssignmentGradePerms: chốt điểm / ghi điểm 0 của BÀI TẬP vào sổ điểm lớp (trang quản lý bài tập). Người có

@@ -54,6 +54,7 @@ var auditTargetNameSQL = map[string]string{
 	"course":       "SELECT title FROM courses WHERE id = ?",
 	"contest":      "SELECT title FROM contests WHERE id = ?",
 	"organization": "SELECT name FROM organizations WHERE id = ?",
+	"class":        "SELECT name FROM classes WHERE id = ?",
 	"report":       "SELECT 'Báo cáo của ' || COALESCE(NULLIF(u.full_name, ''), u.user_name) FROM reports r JOIN users u ON u.id = r.reporter_id WHERE r.id = ?",
 	"order":        "SELECT order_number FROM orders WHERE id = ?",
 	// QA6-A10: yêu cầu rút tiền (bảng instructor_payouts) gọi bằng tên giảng viên rút, cùng kiểu với "report".

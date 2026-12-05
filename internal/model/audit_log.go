@@ -103,6 +103,9 @@ const (
 	AuditActionTimesheetSubmit                      = "timesheet.submit"
 	AuditActionTimesheetApprove                     = "timesheet.approve"
 	AuditActionTimesheetReject                      = "timesheet.reject"
+	// GD2 2.3: sửa / bỏ ngưỡng cảnh báo học viên qua route tổ chức (cấp tổ chức, lớp, học viên) và tính lại cảnh báo.
+	AuditActionStudentAlertThresholdUpdate = "student_alert_threshold.update"
+	AuditActionStudentAlertRecompute       = "student_alert.recompute"
 )
 
 // GD1 B1d: chi nhánh / phòng học của tổ chức (route /organizations/:organization_id/branches, /rooms; ghi kèm tổ chức).
@@ -147,6 +150,8 @@ var AuditActions = []string{
 	AuditActionOrgRoomCreate, AuditActionOrgRoomUpdate, AuditActionOrgRoomDelete,
 	// GD2 B2b
 	AuditActionLeaveApprove, AuditActionLeaveReject,
+	// GD2 2.3
+	AuditActionStudentAlertThresholdUpdate, AuditActionStudentAlertRecompute,
 }
 
 // OrgAuditActions: mã hành động mà nhật ký TỔ CHỨC (GET /organizations/:organization_id/audit-logs) liệt kê và nhận làm
@@ -163,6 +168,8 @@ var OrgAuditActions = []string{
 	AuditActionOrgRoomCreate, AuditActionOrgRoomUpdate, AuditActionOrgRoomDelete,
 	// GD2 B2b
 	AuditActionLeaveApprove, AuditActionLeaveReject,
+	// GD2 2.3
+	AuditActionStudentAlertThresholdUpdate, AuditActionStudentAlertRecompute,
 }
 
 // AuditLog là một dòng nhật ký hoạt động quản trị. Chỉ-thêm (append-only): không có đường update
