@@ -121,11 +121,11 @@ func (r *ParentChildReadRepository) ListClassSessionsForChild(ctx context.Contex
 	return rows, err
 }
 
-// ListChildGradesInClass: điểm của con trong lớp, mới chấm trước.
+// ListChildGradesInClass: điểm ĐÃ CHỐT của con trong lớp, mới chấm trước.
 func (r *ParentChildReadRepository) ListChildGradesInClass(ctx context.Context, childID, classID uuid.UUID) ([]model.Grade, error) {
 	var grades []model.Grade
 	err := r.db.WithContext(ctx).
-		Where("student_id = ? AND class_id = ?", childID, classID).
+		Where("student_id = ? AND class_id = ? AND is_final = TRUE", childID, classID).
 		Order("graded_at DESC, id").
 		Find(&grades).Error
 	return grades, err
@@ -153,11 +153,11 @@ func (r *ParentChildReadRepository) CountChildAttendanceInClass(ctx context.Cont
 	return out, nil
 }
 
-// LatestChildGradeForAssignment: lần chấm mới nhất của con cho bài tập (nil = chưa chấm).
+// LatestChildGradeForAssignment: lần chấm ĐÃ CHỐT mới nhất của con cho bài tập (nil = chưa chấm).
 func (r *ParentChildReadRepository) LatestChildGradeForAssignment(ctx context.Context, childID, assignmentID uuid.UUID) (*model.Grade, error) {
 	var grade model.Grade
 	err := r.db.WithContext(ctx).
-		Where("student_id = ? AND assignment_id = ?", childID, assignmentID).
+		Where("student_id = ? AND assignment_id = ? AND is_final = TRUE", childID, assignmentID).
 		Order("graded_at DESC, created_at DESC").
 		First(&grade).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {

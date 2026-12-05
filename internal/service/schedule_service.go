@@ -75,6 +75,8 @@ type ScheduleService struct {
 	sessionNotice sessionChangeNotifier
 	// liveRoomSync: xem SetLiveRoomSync (schedule_live_room_hook.go).
 	liveRoomSync func(ctx context.Context, session *model.ClassSession, now time.Time, reactivated bool) error
+	// rooms: phòng học của tổ chức (GD1 B1d, org_room_assign.go). Nil = không gắn phòng riêng cho buổi, không kiểm trùng phòng.
+	rooms OrgRoomLookup
 }
 
 func NewScheduleService(
@@ -523,10 +525,25 @@ func (s *ScheduleService) CreateSession(ctx context.Context, classID, actorID uu
 	if req.Notes != "" {
 		session.Notes = &req.Notes
 	}
+	// GD1 B1d: phòng riêng (kiểm sơ bộ ở đây, kiểm lại có khoá trong transaction tạo buổi).
+	class, err := s.roomClass(ctx, classID, req.RoomID != nil)
+	if err != nil {
+		return nil, err
+	}
+	if req.RoomID != nil {
+		if err := validateRoomForOrg(ctx, s.rooms, class.OrganizationID, *req.RoomID); err != nil {
+			return nil, err
+		}
+		session.RoomID = req.RoomID
+	}
 
-	// Kiểm giờ trống + gán số buổi + tạo nằm chung một khoá của lớp với sinh hàng loạt và tạo từ lịch lặp.
+	// Kiểm giờ trống + gán số buổi + tạo nằm chung một khoá của lớp với sinh hàng loạt và tạo từ lịch lặp. Trùng phòng kiểm SAU
+	// trùng giờ lớp/giảng viên (trùng với chính lớp vẫn là ErrSessionOverlap).
 	err = s.repo.CreateSessionSerialized(ctx, session, func(txCtx context.Context) error {
-		return s.ensureOneOffSlotFree(txCtx, classID, date, startTime, endTime, nil)
+		if err := s.ensureOneOffSlotFree(txCtx, classID, date, startTime, endTime, nil); err != nil {
+			return err
+		}
+		return guardSessionRoom(txCtx, s.rooms, class, session, nil, true)
 	})
 	if err != nil {
 		return nil, err
@@ -678,6 +695,27 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 		session.Notes = req.Notes
 		columns = append(columns, "notes")
 	}
+	// GD1 B1d: phòng riêng của buổi; trùng phòng (phòng hiệu lực) kiểm lúc ghi khi đổi ngày/giờ/phòng hoặc mở lại buổi.
+	// Chỉ đọc lớp khi sửa có thể đụng phòng (đặt/gỡ phòng — gỡ thì về phòng của lớp —, đổi ngày/giờ, mở lại buổi).
+	var roomClass *model.Class
+	if (req.RoomID != nil && !req.ClearRoom) || (s.rooms != nil && (req.ClearRoom || req.Date != nil || req.StartTime != nil || req.EndTime != nil || reactivated)) {
+		if roomClass, err = s.roomClass(ctx, session.ClassID, req.RoomID != nil && !req.ClearRoom); err != nil {
+			return nil, err
+		}
+	}
+	roomChanged := false
+	if roomClass != nil {
+		if roomChanged, err = s.applySessionRoomOnUpdate(ctx, roomClass, session, req.RoomID, req.ClearRoom); err != nil {
+			return nil, err
+		}
+	} else if req.ClearRoom && session.RoomID != nil {
+		session.RoomID, roomChanged = nil, true
+	}
+	if roomChanged {
+		columns = append(columns, "room_id")
+	}
+	guardRoom := roomClass != nil && session.Status != model.SessionCancelled &&
+		(req.Date != nil || req.StartTime != nil || req.EndTime != nil || reactivated || roomChanged)
 
 	if cancelling {
 		// Huỷ qua PUT cũng dồn bài và thêm buổi bù như DELETE; các sửa khác của request áp lên dòng đọc lại trong khoá, chỉ ghi cột đã đổi.
@@ -698,6 +736,9 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 			if req.Notes != nil {
 				fresh.Notes, cols = req.Notes, append(cols, "notes")
 			}
+			if roomChanged {
+				fresh.RoomID, cols = session.RoomID, append(cols, "room_id")
+			}
 			return cols
 		}
 		_, fresh, err := s.cancelWithLessonShift(ctx, session.ID, session.ClassID, actorID, "", cancelNow, edit)
@@ -716,7 +757,21 @@ func (s *ScheduleService) UpdateSession(ctx context.Context, id, actorID uuid.UU
 			return nil, ErrReopenShiftedSession
 		}
 	}
-	if len(columns) > 0 {
+	if guardRoom {
+		// Khoá tạo buổi của lớp rồi khoá (phòng, ngày), kiểm phòng và ghi trong cùng transaction.
+		err := s.repo.RunInClassSessionLock(ctx, session.ClassID, func(txCtx context.Context) error {
+			if err := guardSessionRoom(txCtx, s.rooms, roomClass, session, &session.ID, roomChanged); err != nil {
+				return err
+			}
+			if len(columns) == 0 {
+				return nil
+			}
+			return s.repo.UpdateSession(txCtx, session, columns...)
+		})
+		if err != nil {
+			return nil, err
+		}
+	} else if len(columns) > 0 {
 		if err := s.repo.UpdateSession(ctx, session, columns...); err != nil {
 			return nil, err
 		}
@@ -853,11 +908,25 @@ func (s *ScheduleService) GenerateSessions(ctx context.Context, classID, actorID
 			ownSlots[sessionSlotKey(e)] = struct{}{}
 		}
 	}
+	// GD1 B1d: buổi sinh ra dùng phòng mặc định của lớp; ngày phòng đã bị lớp khác chiếm thì bỏ qua (reason room_busy). Một
+	// truy vấn cho cả khoảng, không khoá theo phòng (lịch tổng gắn cờ nếu có lớp chen vào cùng lúc).
+	roomCls, err := s.roomClass(ctx, classID, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	busyRoom, err := roomBusySlotsFor(ctx, s.rooms, roomCls, startDate, endDate)
+	if err != nil {
+		return nil, nil, err
+	}
 	created := make([]model.ClassSession, 0, len(sessions))
 	for i := range sessions {
 		// Từng buổi kiểm giờ và tạo dưới khoá của lớp (chung với tạo lẻ và tạo từ lịch lặp), số buổi gán lúc tạo nên buổi bị
 		// bỏ qua không để lại lỗ hổng.
 		sess := &sessions[i]
+		if firstBusySlot(busyRoom, sess.Date, sess.StartTime, sess.EndTime) != uuid.Nil {
+			skipped = append(skipped, dto.SkippedSessionDTO{Date: sess.Date.Format("2006-01-02"), Reason: dto.SkippedSessionRoomBusy})
+			continue
+		}
 		err := s.repo.CreateSessionSerialized(ctx, sess, func(txCtx context.Context) error {
 			return s.ensureSessionSlotFree(txCtx, classID, sess.Date, sess.StartTime, sess.EndTime, nil)
 		})
@@ -1555,6 +1624,7 @@ func (s *ScheduleService) mapSessionToDTO(sess *model.ClassSession) *dto.ClassSe
 		LessonID:            sess.LessonID,
 		SectionID:           sess.SectionID,
 		MakeupForSessionID:  sess.MakeupForSessionID,
+		RoomID:              sess.RoomID,
 		Topic:               sess.Topic,
 		Notes:               sess.Notes,
 		LivestreamSessionID: sess.LivestreamSessionID,

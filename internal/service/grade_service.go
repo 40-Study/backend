@@ -61,6 +61,7 @@ type GradeService struct {
 	courseRepo repository.CourseRepositoryInterface
 	authz      ClassAuthorizer
 	redis      *redis.Client
+	publisher  gradePublishNotifier
 }
 
 // authz có thể nil (test, hoặc môi trường không có PermissionChecker): khi đó không ai được nâng quyền
@@ -144,7 +145,7 @@ func (s *GradeService) GetFinalGrades(ctx context.Context, classID, actorUserID 
 }
 
 func (s *GradeService) GetMyGrades(ctx context.Context, studentID uuid.UUID) ([]dto.GradeResponseDTO, error) {
-	grades, err := s.repo.GetGradesByStudentID(ctx, studentID)
+	grades, err := s.repo.GetFinalGradesByStudentID(ctx, studentID)
 	if err != nil {
 		return nil, err
 	}

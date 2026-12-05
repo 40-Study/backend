@@ -231,9 +231,10 @@ func (s *Seeder) upsertDemoGrade(g demoGrade) error {
 		GradedBy:     g.Teacher.ID,
 		GradedAt:     g.GradedAt,
 		Feedback:     ptr(g.Feedback),
+		IsFinal:      true, // học viên / phụ huynh chỉ thấy điểm đã chốt
 	}
 	if err := s.db.Where("student_id = ? AND class_id = ? AND title = ?", g.Student.ID, g.Class.ID, g.Title).
-		Attrs(row).Assign(map[string]interface{}{"graded_at": row.GradedAt}).FirstOrCreate(&row).Error; err != nil {
+		Attrs(row).Assign(map[string]interface{}{"graded_at": row.GradedAt, "is_final": true}).FirstOrCreate(&row).Error; err != nil {
 		return fmt.Errorf("failed to seed grade %q: %w", g.Title, err)
 	}
 	return nil

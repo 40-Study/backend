@@ -127,6 +127,13 @@ var auditRoutes = []auditRoute{
 	{"PUT", "/api/tags/:id", model.AuditActionTagUpdate, "tag", "id"},
 	{"DELETE", "/api/tags/:id", model.AuditActionTagDelete, "tag", "id"},
 	{"DELETE", "/api/courses/:id", model.AuditActionCourseDelete, "course", "id"},
+	// GD1 B1d: chi nhánh / phòng học của tổ chức
+	{"POST", "/api/organizations/:organization_id/branches", model.AuditActionOrgBranchCreate, "org_branch", ""},
+	{"PUT", "/api/organizations/:organization_id/branches/:branch_id", model.AuditActionOrgBranchUpdate, "org_branch", "branch_id"},
+	{"DELETE", "/api/organizations/:organization_id/branches/:branch_id", model.AuditActionOrgBranchDelete, "org_branch", "branch_id"},
+	{"POST", "/api/organizations/:organization_id/rooms", model.AuditActionOrgRoomCreate, "org_room", ""},
+	{"PUT", "/api/organizations/:organization_id/rooms/:room_id", model.AuditActionOrgRoomUpdate, "org_room", "room_id"},
+	{"DELETE", "/api/organizations/:organization_id/rooms/:room_id", model.AuditActionOrgRoomDelete, "org_room", "room_id"},
 	// GD2 B2b: duyệt / từ chối đơn xin nghỉ của giảng viên. Tổ chức của dòng do handler gắn từ lớp của đơn (route test phủ).
 	{"POST", "/api/leave-requests/:requestId/approve", model.AuditActionLeaveApprove, "teacher_leave_request", "requestId"},
 	{"POST", "/api/leave-requests/:requestId/reject", model.AuditActionLeaveReject, "teacher_leave_request", "requestId"},
@@ -154,7 +161,7 @@ var auditRoutePerms = []string{
 	"ROLES_MANAGE_SYSTEM", "USERS_BAN", "COURSES_APPROVE_ALL", "REPORTS_MODERATE",
 	"PAYMENTS_MANAGE", "WALLET_WITHDRAWALS_MANAGE", "SYSTEM_SETTINGS_MANAGE",
 	"ORG_CREATE", "ORG_ROLES_MANAGE", "ORG_MEMBERS_MANAGE", "ORG_PROFILE_MANAGE", "CATEGORIES_SYSTEM_MANAGE", "CONTESTS_APPROVE_ALL",
-	"ORG_STUDENT_ALERTS_MANAGE",
+	"ORG_STUDENT_ALERTS_MANAGE", "ORG_BRANCHES_MANAGE",
 }
 
 type auditEnv struct {
@@ -199,6 +206,7 @@ func newAuditEnv(t *testing.T) *auditEnv {
 	SetupReportModerationRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupPlatformFeeRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupOrgOwnershipRoutes(app.Group("/api"), cfg, nil, rdb, rec)
+	SetupOrgBranchRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupTeacherLeaveReviewRoutes(app.Group("/api"), cfg, nil, rdb, rec)
 	SetupOrgStudentAlertRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 
