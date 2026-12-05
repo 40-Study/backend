@@ -122,6 +122,7 @@ func New() (*App, error) {
 	// Buổi live lẻ (không gắn buổi học): mở phòng ở T-15, đóng cứng ở E+15, dọn phòng; tạo live trùng buổi học thì dùng
 	// phòng của buổi học. Xem OneOffLivestreamLifecycleService.
 	services.Livestream.SetClassSessionRooms(liveRooms)
+	services.Livestream.SetSessionEndedBroadcaster(liveRooms.NotifyEnded)
 	startNow := service.NewClassStartNowService(resources.DB, services.Schedule, liveRooms) // "Dạy ngay": POST /classes/:classId/sessions/start-now
 	oneOffLives := service.NewOneOffLivestreamLifecycleService(resources.DB, services.Livestream)
 	if err := resources.Queue.Schedule("one_off_livestream_lifecycle_sweep", asynq_queue.EveryInterval(30*time.Second), func(ctx context.Context, _ []byte) error {

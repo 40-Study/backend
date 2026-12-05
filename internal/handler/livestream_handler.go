@@ -78,6 +78,10 @@ func respondForbiddenOrError(c *fiber.Ctx, err error) error {
 	case errors.Is(err, service.ErrLivestreamInvalidInput):
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": "Validation failed", "error": err.Error()})
 	case errors.Is(err, service.ErrLivestreamStateConflict):
+		// 409 có mã riêng (SESSION_ENDED / SESSION_CANCELLED / SESSION_NOT_LIVE của kết thúc buổi): giữ nguyên mã để web phân biệt.
+		if handled, sendErr := respondIfKnownError(c, err); handled {
+			return sendErr
+		}
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"message": "LIVESTREAM_STATE_CONFLICT", "error": err.Error()})
 	case errors.Is(err, service.ErrLivekitNotConfigured):
 		// Q3-13: LiveKit chưa cấu hình là lỗi môi trường, không phải lỗi của người dùng hay của request: 503 có mã ổn định.

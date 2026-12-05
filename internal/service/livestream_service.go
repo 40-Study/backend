@@ -90,6 +90,8 @@ type LivestreamService struct {
 	stopRecording func(ctx context.Context, sessionID uuid.UUID) error
 	// onSessionEnded (UC-G8): kích hoạt đánh giá hiệu suất AI cho toàn bộ học sinh sau khi kết thúc lớp trực tuyến.
 	onSessionEnded func(sessionID uuid.UUID)
+	// sessionEndedBroadcast: xem SetSessionEndedBroadcaster.
+	sessionEndedBroadcast func(ctx context.Context, session *model.LivestreamSession)
 }
 
 // SetOnSessionEnded đăng ký callback sau khi phòng livestream kết thúc (UC-G8).
@@ -782,13 +784,25 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 	if err != nil {
 		return nil, err
 	}
-
-	if session.Status != model.LivestreamStatusLive {
-		// B-21: 409 (đúng người, sai trạng thái), không phải 500.
-		return nil, fmt.Errorf("%w: buổi học chưa bắt đầu hoặc đã kết thúc", ErrLivestreamStateConflict)
+	wasLive := session.Status == model.LivestreamStatusLive
+	if err := checkEndable(session, time.Now()); err != nil {
+		return nil, err
 	}
 
 	s.stopOpenRecording(ctx, id)
+	// Báo học sinh trong phòng trước khi xoá phòng (best-effort: lỗi chỉ ghi log, ROOM_DELETED bên dưới vẫn đưa họ ra).
+	s.sendSessionEndedToRoom(ctx, session)
+	// Xoá phòng LiveKit TRƯỚC khi ghi DB: phiên đang live mà không đưa được học sinh ra thì phải báo lỗi (kèm reason) để giáo
+	// viên thử lại, không được chốt "ended" trong DB trong khi học sinh vẫn ở trong phòng (trước đây lỗi này bị nuốt). Phòng
+	// không còn là xong. Phiên chưa từng mở (scheduled) có thể không có phòng nào, nên chỉ ghi log.
+	if err := s.livekitSvc.DeleteRoom(ctx, session.RoomName); err != nil && !isLivekitRoomNotFound(err) {
+		if wasLive {
+			kind := classifyCreateRoomError(err)
+			log.Printf("[LIVEKIT] kết thúc buổi %s thất bại: không xoá được phòng %s (%v): %v", id, session.RoomName, kind, err)
+			return nil, fmt.Errorf("failed to close livekit room: %w", kind)
+		}
+		log.Printf("[LIVEKIT] xoá phòng %s của phiên chưa live %s khi kết thúc thất bại: %v", session.RoomName, id, err)
+	}
 	if err := s.repo.EndSession(ctx, id); err != nil {
 		return nil, err
 	}
@@ -800,11 +814,11 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 		}
 	}
 
-	_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
 	// Cleanup Redis joined set
 	if s.redis != nil {
 		s.redis.Del(ctx, livestreamJoinedKey(id))
 	}
+	s.broadcastSessionEnded(ctx, session)
 
 	if s.onSessionEnded != nil {
 		s.onSessionEnded(id)
@@ -852,6 +866,8 @@ func (s *LivestreamService) EndAsSystem(ctx context.Context, id uuid.UUID) error
 	if s.redis != nil {
 		s.redis.Del(ctx, livestreamJoinedKey(id))
 	}
+	// Hết giờ tự đóng: học sinh đang ở trang lịch cũng phải thấy buổi đã kết thúc (không còn nút "Vào phòng").
+	s.broadcastSessionEnded(ctx, session)
 	return nil
 }
 
