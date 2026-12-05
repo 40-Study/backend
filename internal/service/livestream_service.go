@@ -1034,7 +1034,6 @@ func (s *LivestreamService) EnsureSessionManage(ctx context.Context, sessionID, 
 // trang dang khoa (gio tay, xin chia se, chat... di qua data channel); khoa bang chi chan qua
 // metadata phong va SaveSnapshot. whiteboardLocked giu lai trong chu ky de khong doi cac cho goi.
 func participantGrant(role model.ParticipantRole, whiteboardLocked bool) (canPublish, canSubscribe, canPublishData bool) {
-	isManager := role == model.ParticipantRoleTeacher
 	canPublish = true
 	canSubscribe = true
 	canPublishData = true
