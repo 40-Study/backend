@@ -305,6 +305,10 @@ func Migrate(db *gorm.DB) error {
 		// ===== 33. Chi nhánh / phòng của tổ chức (GD1 B1d, không FK) =====
 		&model.OrgBranch{},
 		&model.OrgRoom{},
+
+		// ===== 34. Bảng công giảng viên theo tháng của tổ chức (phụ thuộc Organization, User) =====
+		&model.OrgTimesheet{},
+		&model.OrgTimesheetMonth{},
 	); err != nil {
 		return err
 	}

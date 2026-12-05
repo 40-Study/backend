@@ -126,6 +126,10 @@ var auditRoutes = []auditRoute{
 	{"POST", "/api/tags/", model.AuditActionTagCreate, "tag", ""},
 	{"PUT", "/api/tags/:id", model.AuditActionTagUpdate, "tag", "id"},
 	{"DELETE", "/api/tags/:id", model.AuditActionTagDelete, "tag", "id"},
+	// bảng công giảng viên của tổ chức
+	{"POST", "/api/organizations/:organization_id/timesheets/me/:month/confirm", model.AuditActionTimesheetSubmit, "organization", "organization_id"},
+	{"POST", "/api/organizations/:organization_id/timesheets/:month/teachers/:teacherId/approve", model.AuditActionTimesheetApprove, "user", "teacherId"},
+	{"POST", "/api/organizations/:organization_id/timesheets/:month/lock", model.AuditActionTimesheetApprove, "organization", "organization_id"},
 	{"DELETE", "/api/courses/:id", model.AuditActionCourseDelete, "course", "id"},
 	// GD1 B1d: chi nhánh / phòng học của tổ chức
 	{"POST", "/api/organizations/:organization_id/branches", model.AuditActionOrgBranchCreate, "org_branch", ""},
@@ -154,7 +158,7 @@ var auditRoutePerms = []string{
 	"ROLES_MANAGE_SYSTEM", "USERS_BAN", "COURSES_APPROVE_ALL", "REPORTS_MODERATE",
 	"PAYMENTS_MANAGE", "WALLET_WITHDRAWALS_MANAGE", "SYSTEM_SETTINGS_MANAGE",
 	"ORG_CREATE", "ORG_ROLES_MANAGE", "ORG_MEMBERS_MANAGE", "ORG_PROFILE_MANAGE", "CATEGORIES_SYSTEM_MANAGE", "CONTESTS_APPROVE_ALL",
-	"ORG_BRANCHES_MANAGE",
+	"ORG_BRANCHES_MANAGE", "ORG_TIMESHEETS_APPROVE",
 }
 
 type auditEnv struct {
@@ -201,6 +205,7 @@ func newAuditEnv(t *testing.T) *auditEnv {
 	SetupOrgOwnershipRoutes(app.Group("/api"), cfg, nil, rdb, rec)
 	SetupOrgBranchRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupTeacherLeaveReviewRoutes(app.Group("/api"), cfg, nil, rdb, rec)
+	SetupOrgTimesheetRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 
 	stub := func(c *fiber.Ctx) error {
 		status, err := strconv.Atoi(c.Get(stubStatusHeader))
