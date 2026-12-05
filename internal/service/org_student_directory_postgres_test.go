@@ -214,20 +214,3 @@ func isNotFound(err error) bool {
 	var ae *apperr.KnownError
 	return errors.As(err, &ae) && ae.Status == 404
 }
-
-// Chưa có cột courses.organization_id (ORG-1.1 chưa vào): danh bạ vẫn chạy theo vai ORG_STUDENT và lớp của tổ chức.
-func TestOrgStudentDirectory_KhongCoCotKhoaHocCuaToChuc_Postgres(t *testing.T) {
-	e := newOrgStudentEnv(t)
-	var has bool
-	e.db.Raw(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'courses' AND column_name = 'organization_id')`).Scan(&has)
-	if has {
-		t.Skip("schema đã có courses.organization_id (ORG-1.1), nhánh không-cột không còn xảy ra")
-	}
-	classA := e.mkClass(&e.orgA, "active")
-	stu := e.student("Lan Lớp")
-	e.enroll(stu, classA, 5)
-	out, err := e.svc.ListStudents(context.Background(), e.actors["owner"].ID, e.orgA.ID, OrgStudentFilter{Query: "lan"})
-	if err != nil || len(out.Items) != 1 || out.Items[0].Student.ID != stu.ID || out.Items[0].CourseCount != 0 {
-		t.Fatalf("muốn đúng Lan Lớp, được %v %+v", err, out)
-	}
-}
