@@ -1262,7 +1262,7 @@ func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UU
 	// hinh dang duoc duyet). Hoc sinh van tu bat lai mic duoc; giao vien tat lai neu can.
 	info, err := s.livekitSvc.GetParticipant(ctx, session.RoomName, targetID.String())
 	if err != nil {
-		return err
+		return livekitCallFailure(s.cfg, "đọc mic của người tham gia", session.RoomName, err)
 	}
 	muted := false
 	if info != nil {
@@ -1271,7 +1271,7 @@ func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UU
 				continue
 			}
 			if _, err := s.livekitSvc.MutePublishedTrack(ctx, session.RoomName, targetID.String(), track.Sid, true); err != nil {
-				return err
+				return livekitCallFailure(s.cfg, "tắt mic người tham gia", session.RoomName, err)
 			}
 			muted = true
 		}
@@ -1437,7 +1437,7 @@ func (s *LivestreamService) StopScreenShare(ctx context.Context, actorID uuid.UU
 		CanPublishData:    ptrBool(canPublishData),
 	}
 	_, err = s.livekitSvc.UpdateParticipant(ctx, session.RoomName, targetID.String(), update)
-	return err
+	return livekitCallFailure(s.cfg, "thu quyền chia sẻ màn hình", session.RoomName, err)
 }
 
 // responseFor: DTO theo người xem (review L3). Buổi quá giờ chưa từng bắt đầu hiển thị "ended" cho mọi người, trừ CHỦ
