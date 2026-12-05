@@ -19,7 +19,7 @@ const (
 var ErrClassCapacityBelowEnrolled = &apperr.KnownError{
 	Status:  http.StatusUnprocessableEntity,
 	Code:    ClassCapacityBelowEnrolledCode,
-	Message: "Sĩ số tối đa không được nhỏ hơn số học viên hiện có trong lớp. Hãy gỡ bớt học viên hoặc chọn sĩ số lớn hơn.",
+	Message: "Sĩ số tối đa không được nhỏ hơn số học viên hiện có trong lớp. Hãy chọn sĩ số lớn hơn.",
 }
 
 // ErrClassInvalidDateRange: 422 CLASS_INVALID_DATE_RANGE.

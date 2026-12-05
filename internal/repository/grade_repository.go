@@ -25,7 +25,7 @@ type GradeRepositoryInterface interface {
 	GetGradeByID(ctx context.Context, id uuid.UUID) (*model.Grade, error)
 	GetGradesByClassID(ctx context.Context, classID uuid.UUID) ([]model.Grade, error)
 	GetGradesByStudentAndClass(ctx context.Context, studentID, classID uuid.UUID) ([]model.Grade, error)
-	GetGradesByStudentID(ctx context.Context, studentID uuid.UUID) ([]model.Grade, error)
+	GetFinalGradesByStudentID(ctx context.Context, studentID uuid.UUID) ([]model.Grade, error)
 	UpdateGrade(ctx context.Context, grade *model.Grade) error
 	DeleteGrade(ctx context.Context, id uuid.UUID) error
 
@@ -37,6 +37,7 @@ type GradeRepositoryInterface interface {
 	UpdateFinalGrade(ctx context.Context, fg *model.FinalGrade) error
 	GetFinalGradeByStudentAndClass(ctx context.Context, studentID, classID uuid.UUID) (*model.FinalGrade, error)
 	FinalizeFinalGrades(ctx context.Context, classID, finalizedBy uuid.UUID) error
+	FinalizeClassGrades(ctx context.Context, classID uuid.UUID) ([]model.Grade, error)
 	ClearFinalGradeRanksOfDepartedStudents(ctx context.Context, classID uuid.UUID) error
 
 	// Gradebook theo cột + khoá lớp + khoá sau khi chốt (grade_repository_gradebook.go)
@@ -161,12 +162,14 @@ func (r *GradeRepository) GetGradesByStudentAndClass(ctx context.Context, studen
 	return grades, err
 }
 
-func (r *GradeRepository) GetGradesByStudentID(ctx context.Context, studentID uuid.UUID) ([]model.Grade, error) {
+// GetFinalGradesByStudentID: điểm ĐÃ CHỐT (is_final) của học viên ở mọi lớp. Dành cho người xem là học viên / phụ huynh:
+// điểm chưa chốt (chấm tay, nhập sổ, 0 điểm tự động) giảng viên còn sửa/hoàn tác được nên chưa được lộ ra.
+func (r *GradeRepository) GetFinalGradesByStudentID(ctx context.Context, studentID uuid.UUID) ([]model.Grade, error) {
 	var grades []model.Grade
 	err := r.db.WithContext(ctx).
 		Preload("Class").
 		Preload("Grader").
-		Where("student_id = ?", studentID).
+		Where("student_id = ? AND is_final = TRUE", studentID).
 		Order("created_at DESC").
 		Find(&grades).Error
 	return grades, err
@@ -267,6 +270,17 @@ func (r *GradeRepository) FinalizeFinalGrades(ctx context.Context, classID, fina
 			"finalized_at": gorm.Expr("NOW()"),
 			"finalized_by": finalizedBy,
 		}).Error
+}
+
+// FinalizeClassGrades đóng sổ điểm lớp: mọi điểm chưa chốt (is_final = false) của học viên ĐANG học lớp thành đã chốt, trả về
+// đúng các dòng vừa chuyển (để báo học viên/phụ huynh). Nếu không, điểm chưa chốt từng dòng sẽ bị ẩn khỏi học viên mãi mãi.
+func (r *GradeRepository) FinalizeClassGrades(ctx context.Context, classID uuid.UUID) ([]model.Grade, error) {
+	var flipped []model.Grade
+	err := r.db.WithContext(ctx).Model(&flipped).Clauses(clause.Returning{}).
+		Where("class_id = ? AND is_final = FALSE", classID).
+		Where(activeStudentOfClassSQL, classID).
+		Update("is_final", true).Error
+	return flipped, err
 }
 
 // ClearFinalGradeRanksOfDepartedStudents bỏ hạng (rank = NULL) trên dòng tổng kết của người không còn học lớp. Hạng là

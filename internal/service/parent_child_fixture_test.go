@@ -85,7 +85,7 @@ func (w *parentChildWorld) grade(c model.Class, a *model.Assignment, score, max 
 	w.t.Helper()
 	feedback := "Làm tốt"
 	g := model.Grade{StudentID: w.child.ID, ClassID: c.ID, GradeType: model.GradeAssignment, Title: "Điểm", GradedBy: w.teacher.ID,
-		Score: decimal.NewFromInt(score), MaxScore: decimal.NewFromInt(max), GradedAt: at, Feedback: &feedback}
+		Score: decimal.NewFromInt(score), MaxScore: decimal.NewFromInt(max), GradedAt: at, Feedback: &feedback, IsFinal: true}
 	if a != nil {
 		g.AssignmentID, g.Title = &a.ID, a.Title
 	}

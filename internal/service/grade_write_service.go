@@ -162,11 +162,13 @@ func (s *GradeService) UpdateGrade(ctx context.Context, id, gradedBy uuid.UUID, 
 		return nil, errors.New("grade not found")
 	}
 	var out *dto.GradeResponseDTO
+	var published []model.Grade // điểm vừa chuyển sang đã chốt: báo học viên/phụ huynh sau khi commit
 	err = s.inGradeWriteTx(ctx, existing.ClassID, gradedBy, func(r repository.GradeRepositoryInterface) error {
 		grade, err := r.GetGradeByID(ctx, id) // đọc lại trong khoá
 		if err != nil || grade == nil {
 			return errors.New("grade not found")
 		}
+		wasFinal := grade.IsFinal
 		if req.Score != nil {
 			grade.Score = decimal.NewFromFloat(*req.Score)
 			grade.AutoZeroAt = nil // giảng viên nhập điểm: không còn là điểm 0 tự động
@@ -197,6 +199,9 @@ func (s *GradeService) UpdateGrade(ctx context.Context, id, gradedBy uuid.UUID, 
 		if err := r.UpdateGrade(ctx, grade); err != nil {
 			return err
 		}
+		if !wasFinal && grade.IsFinal {
+			published = append(published, *grade)
+		}
 		out = s.mapGradeToDTO(grade)
 		// Nạp lại để Grader là người vừa chấm (grade.Grader đang giữ người chấm cũ).
 		if updated, _ := r.GetGradeByID(ctx, grade.ID); updated != nil {
@@ -208,6 +213,7 @@ func (s *GradeService) UpdateGrade(ctx context.Context, id, gradedBy uuid.UUID, 
 		return nil, err
 	}
 	s.invalidateGradeCache(ctx, existing.ClassID)
+	s.notifyGradesPublished(ctx, published)
 	return out, nil
 }
 

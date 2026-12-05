@@ -29,7 +29,7 @@ func TestL7_CreateClassHandler_KhongPhaiThanhVienToChuc403(t *testing.T) {
 	app.Use(func(c *fiber.Ctx) error { c.Locals("user_id", uuid.New()); return c.Next() })
 	app.Post("/classes", NewClassHandler(svc, nil).CreateClass)
 
-	req := httptest.NewRequest("POST", "/classes", strings.NewReader(`{"name":"x","organization_id":"`+uuid.NewString()+`"}`))
+	req := httptest.NewRequest("POST", "/classes", strings.NewReader(`{"name":"xx","organization_id":"`+uuid.NewString()+`"}`))
 	req.Header.Set("Content-Type", "application/json")
 	res, err := app.Test(req, -1)
 	if err != nil {

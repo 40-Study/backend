@@ -122,7 +122,7 @@ func (w *scaleWorld) scaleExamGrades(r *rand.Rand, out *scaleAssignmentRows, cl 
 func (w *scaleWorld) scaleGrade(cl *scaleClass, e *scaleEnroll, assignmentID *uuid.UUID, t model.GradeType, title string, score, weight float64, at time.Time, feedback string) model.Grade {
 	g := model.Grade{BaseModel: model.BaseModel{ID: scaleID("grade", cl.Key, e.Student.User.Email, title)}, StudentID: e.Student.User.ID, ClassID: cl.ID, GradeType: t, Title: title,
 		Score: decimal.NewFromFloat(score), MaxScore: decimal.NewFromInt(10), Weight: decimal.NewFromFloat(weight),
-		GradedBy: cl.Teacher.User.ID, GradedAt: at, Feedback: ptr(feedback)}
+		GradedBy: cl.Teacher.User.ID, GradedAt: at, Feedback: ptr(feedback), IsFinal: true} // chỉ điểm đã chốt hiện cho học viên / phụ huynh
 	g.AssignmentID = assignmentID
 	g.CreatedAt, g.UpdatedAt = at, at
 	return g
@@ -135,6 +135,7 @@ func (w *scaleWorld) insertScaleAssignments(t *scaleTx) error {
 		func() error { return scaleInsert(t, "test_cases", rows.tests) },
 		func() error { return scaleInsert(t, "submissions", rows.submissions) },
 		func() error { return scaleInsert(t, "grades", rows.grades) },
+		func() error { return finalizeScaleGrades(t, rows.grades) },
 		func() error { return syncScaleAssignmentContent(t, rows) },
 	} {
 		if err := step(); err != nil {
@@ -219,6 +220,22 @@ func syncScaleAssignmentContent(t *scaleTx, rows *scaleAssignmentRows) error {
 				code, submissions[title], old.Solution); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// finalizeScaleGrades đặt is_final = true cho đúng các điểm seed sở hữu (id cố định): DB đã seed từ trước khi quy tắc "học
+// viên/phụ huynh chỉ thấy điểm đã chốt" có điểm seed ở trạng thái nháp; chạy lại seed là hiện lại, chỉ ghi dòng thực sự đổi.
+func finalizeScaleGrades(t *scaleTx, grades []model.Grade) error {
+	ids := make([]uuid.UUID, 0, len(grades))
+	for _, g := range grades {
+		ids = append(ids, g.ID)
+	}
+	for start := 0; start < len(ids); start += scaleBatchSize {
+		end := min(start+scaleBatchSize, len(ids))
+		if err := scaleExec(t, "finalize_scale_grades", `UPDATE grades SET is_final = TRUE WHERE id IN ? AND is_final = FALSE`, ids[start:end]); err != nil {
+			return err
 		}
 	}
 	return nil

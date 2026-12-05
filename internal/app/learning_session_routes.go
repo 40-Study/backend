@@ -30,6 +30,8 @@ func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *R
 	// Huỷ buổi / buổi bù: báo in-app cho giảng viên và học viên của lớp.
 	services.Schedule.WithSessionNotifier(services.Notification)
 	services.Achievement.WithParentNotifier(parentNotice)
+	// Chốt điểm (finalize-grades, PUT /grades/:id is_final): báo học viên + phụ huynh được xem điểm.
+	services.Grade.WithGradeNotifier(service.NewGradePublishNotifier(services.Notification, parentNotice))
 
 	// UC-G8: đánh giá hiệu suất buổi học bằng AI sau từng video hoặc buổi học trực tuyến + gửi thông báo phụ huynh.
 	evalSvc := service.NewSessionEvaluationService(res.DB, res.Config, res.Redis, learningRepo, svc, services.Livestream, services.ParentChild, parentNotice)

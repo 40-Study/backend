@@ -67,6 +67,12 @@ type AssignmentResponseDTO struct {
 	PublishedAt  *string    `json:"published_at,omitempty"`
 	StartTime    *string    `json:"start_time,omitempty"`
 	EndTime      *string    `json:"end_time,omitempty"`
+	// EffectiveEndTime / ExtensionUntil / HasExtension: hạn nộp CỦA NGƯỜI GỌI. Học viên được duyệt gia hạn riêng muộn hơn
+	// end_time thì effective_end_time = extension_until và has_extension = true; còn lại effective_end_time = end_time.
+	// Chỉ danh sách bài của học viên (GET /me/assignments, theo phiên/lớp) điền.
+	EffectiveEndTime *string `json:"effective_end_time,omitempty"`
+	ExtensionUntil   *string `json:"extension_until,omitempty"`
+	HasExtension     bool    `json:"has_extension"`
 	// ClosedAt: giảng viên đã đóng bài sớm từ mốc này (học viên không nộp được nữa). Vắng = chưa đóng.
 	ClosedAt *string `json:"closed_at,omitempty"`
 	ShowInRecap  bool       `json:"show_in_recap"`

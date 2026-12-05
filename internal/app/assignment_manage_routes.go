@@ -30,9 +30,11 @@ func registerAssignmentManageRoutes(fiberApp *fiber.App, res *Resources, service
 		repository.NewTestCaseRepository(res.DB), services.Grade, services.Notification, services.Submission, locker)
 	svc.SetCache(res.Redis)
 	services.Assignment.SetTestCasesChangedHook(svc.OnTestCasesChanged)
+	services.Assignment.SetExtensionLookup(svc) // hạn riêng đã duyệt trong danh sách bài của học viên
 	// Nhóm sửa bài /assignments/:id theo cùng luật ghi (chủ tổ chức sửa được, quyết định PO 04/12).
 	if assignmentHandler != nil {
 		assignmentHandler.SetEditAuthorizer(svc)
+		assignmentHandler.SetExtensionReader(svc) // hạn riêng đã duyệt trong GET /assignments/:id
 	}
 	services.Submission.SetExtensionLookup(svc)
 	router.SetupAssignmentManageRoutes(fiberApp.Group("/api"), res.Config, handler.NewAssignmentManageHandler(svc, permChecker), res.Redis)

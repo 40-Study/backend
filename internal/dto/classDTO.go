@@ -18,6 +18,10 @@ type CreateClassDTO struct {
 	MaxStudents    *int       `json:"max_students" validate:"omitempty,min=1"`
 	StartDate      *string    `json:"start_date"`
 	EndDate        *string    `json:"end_date"`
+
+	// PrimaryTeacherID (GD1 B1c): giảng viên chính của lớp tổ chức, chỉ người có ORG_CLASSES_MANAGE (hoặc admin) gửi được.
+	// Phải là giảng viên có vai active trong tổ chức đó. Bỏ trống = người tạo (nếu là giảng viên), không thì lớp chưa có.
+	PrimaryTeacherID *uuid.UUID `json:"primary_teacher_id"`
 }
 
 type UpdateClassDTO struct {

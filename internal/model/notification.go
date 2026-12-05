@@ -65,6 +65,13 @@ const (
 // last_active_date. Nhắc chính học viên dùng loại "streak" có sẵn (theo cài đặt push_streak_reminders).
 const NotificationTypeChildInactive = "child_inactive"
 
+// Điểm được chốt (grades.is_final false -> true). grade_published: gửi học viên; child_grade_published: gửi phụ huynh có
+// can_view_grades. reference_type = grade (học viên) / user (phụ huynh); data có grade_id, class_id, assignment_id.
+const (
+	NotificationTypeGradePublished      = "grade_published"
+	NotificationTypeChildGradePublished = "child_grade_published"
+)
+
 // ResolvedFriendRequestNoticeSQL (QA hồi quy A-14): điều kiện WHERE (trên bảng notifications, không alias) chọn thông
 // báo "lời mời kết bạn" ĐÃ HẾT HIỆU LỰC: lời mời đã bị huỷ/từ chối/chấp nhận/chặn nên không còn dòng PENDING nào
 // gửi tới đúng người nhận thông báo. Bấm vào thông báo như vậy dẫn tới tab Lời mời trống. SSOT cho cả đường xoá
@@ -91,6 +98,7 @@ var NotificationTypes = []string{
 	// Quản lý bài tập của giảng viên (model/assignment_manage.go).
 	NotificationTypeAssignmentReminder, NotificationTypeChildAssignmentOverdue,
 	NotificationTypeAssignmentExtensionDecided, NotificationTypeAssignmentDeadlineChanged,
+	NotificationTypeGradePublished, NotificationTypeChildGradePublished,
 }
 
 type Notification struct {
@@ -99,7 +107,7 @@ type Notification struct {
 	UserID           uuid.UUID  `gorm:"type:uuid;not null;index" json:"user_id"`
 	Title            string     `gorm:"type:varchar(255);not null" json:"title"`
 	Content          string     `gorm:"type:text;not null" json:"content"`
-	NotificationType string     `gorm:"type:varchar(30);not null;check:notification_type IN ('course_update', 'new_lesson', 'quiz_reminder', 'certificate_earned', 'payment_success', 'payment_failed', 'promotion', 'system', 'achievement', 'streak', 'point_earned', 'friend_request', 'friend_accepted', 'group_added', 'lesson_reminder', 'event_reminder', 'parent_invitation_sent', 'parent_invitation_accepted', 'parent_invitation_rejected', 'absence_request_created', 'absence_request_approved', 'absence_request_rejected', 'child_absent', 'child_late', 'child_achievement', 'live_room_opened', 'child_session_evaluated', 'session_evaluated', 'new_message', 'teacher_leave_approved', 'teacher_leave_rejected', 'substitute_assigned', 'child_absence_requested', 'child_inactive', 'assignment_reminder', 'child_assignment_overdue', 'assignment_extension_decided', 'assignment_deadline_changed')" json:"notification_type"`
+	NotificationType string     `gorm:"type:varchar(30);not null;check:notification_type IN ('course_update', 'new_lesson', 'quiz_reminder', 'certificate_earned', 'payment_success', 'payment_failed', 'promotion', 'system', 'achievement', 'streak', 'point_earned', 'friend_request', 'friend_accepted', 'group_added', 'lesson_reminder', 'event_reminder', 'parent_invitation_sent', 'parent_invitation_accepted', 'parent_invitation_rejected', 'absence_request_created', 'absence_request_approved', 'absence_request_rejected', 'child_absent', 'child_late', 'child_achievement', 'live_room_opened', 'child_session_evaluated', 'session_evaluated', 'new_message', 'teacher_leave_approved', 'teacher_leave_rejected', 'substitute_assigned', 'child_absence_requested', 'child_inactive', 'assignment_reminder', 'child_assignment_overdue', 'assignment_extension_decided', 'assignment_deadline_changed', 'grade_published', 'child_grade_published')" json:"notification_type"`
 	ReferenceType    *string    `gorm:"type:varchar(30)" json:"reference_type,omitempty"`
 	ReferenceID      *uuid.UUID `gorm:"type:uuid;index" json:"reference_id,omitempty"`
 	IsRead           bool       `gorm:"default:false;index" json:"is_read"`

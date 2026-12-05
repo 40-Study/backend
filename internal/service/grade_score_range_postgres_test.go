@@ -46,7 +46,7 @@ func TestGradeScoreRange_ZeroAllowedOverMaxRejected(t *testing.T) {
 	if _, err := svc.CreateGrade(ctx, e.class.ID, teacher, req(15, 10)); !errors.Is(err, ErrGradeScoreOutOfRange) {
 		t.Fatalf("điểm 15/10: err=%v, muốn ErrGradeScoreOutOfRange", err)
 	}
-	if mine, err := svc.GetMyGrades(ctx, e.student.ID); err != nil || len(mine) != 1 {
+	if mine, err := svc.GetStudentGrades(ctx, e.class.ID, e.student.ID, teacher); err != nil || len(mine) != 1 {
 		t.Fatalf("sau khi bị từ chối còn %d dòng điểm (err=%v), muốn đúng 1 dòng điểm 0", len(mine), err)
 	}
 
@@ -71,9 +71,14 @@ func TestGradeResponse_MyGradesCarryClassName(t *testing.T) {
 	ctx := context.Background()
 	svc := NewGradeService(repository.NewGradeRepository(e.f.db), repository.NewClassRepository(e.f.db), repository.NewCourseRepository(e.f.db), nil, nil)
 
-	if _, err := svc.CreateGrade(ctx, e.class.ID, e.coTeacher.ID, dto.CreateGradeDTO{
+	created, err := svc.CreateGrade(ctx, e.class.ID, e.coTeacher.ID, dto.CreateGradeDTO{
 		StudentID: e.student.ID.String(), GradeType: "assignment", Title: "Bài tập", Score: gradeF64(8), MaxScore: 10,
-	}); err != nil {
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := true // học viên chỉ đọc được điểm đã chốt
+	if _, err := svc.UpdateGrade(ctx, created.ID, e.coTeacher.ID, dto.UpdateGradeDTO{IsFinal: &final}); err != nil {
 		t.Fatal(err)
 	}
 

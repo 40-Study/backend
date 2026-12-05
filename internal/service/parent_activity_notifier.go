@@ -66,6 +66,11 @@ type childNoticeData struct {
 	OverallScore    *int       `json:"overall_score,omitempty"`
 	PerformanceBand string     `json:"performance_band,omitempty"`
 	RiskLevel       string     `json:"risk_level,omitempty"`
+	// Điểm đã chốt (child_grade_published): client dựng link tới điểm/bài của con.
+	ClassID      *uuid.UUID `json:"class_id,omitempty"`
+	GradeID      *uuid.UUID `json:"grade_id,omitempty"`
+	AssignmentID *uuid.UUID `json:"assignment_id,omitempty"`
+	GradeTitle   string     `json:"grade_title,omitempty"`
 }
 
 // NotifyAttendance gọi SAU khi ghi điểm danh một buổi; chỉ absent/late phát thông báo.

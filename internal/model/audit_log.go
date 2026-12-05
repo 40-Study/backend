@@ -132,6 +132,8 @@ var AuditActions = []string{
 	// GD0 B0d
 	AuditActionOrganizationOwnershipTransferRequest, AuditActionOrganizationOwnershipTransferAccept,
 	AuditActionOrganizationOwnershipTransferCancel, AuditActionOrganizationOwnershipTransferDecline,
+	// GD2 B2b
+	AuditActionLeaveApprove, AuditActionLeaveReject,
 }
 
 // OrgAuditActions: mã hành động mà nhật ký TỔ CHỨC (GET /organizations/:organization_id/audit-logs) liệt kê và nhận làm
@@ -143,6 +145,8 @@ var OrgAuditActions = []string{
 	AuditActionUserOrgRoleAssign, AuditActionUserOrgRoleRevoke,
 	AuditActionOrganizationOwnershipTransferRequest, AuditActionOrganizationOwnershipTransferAccept,
 	AuditActionOrganizationOwnershipTransferCancel, AuditActionOrganizationOwnershipTransferDecline,
+	// GD2 B2b
+	AuditActionLeaveApprove, AuditActionLeaveReject,
 }
 
 // AuditLog là một dòng nhật ký hoạt động quản trị. Chỉ-thêm (append-only): không có đường update

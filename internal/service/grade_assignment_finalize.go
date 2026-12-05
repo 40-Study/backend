@@ -101,6 +101,7 @@ func hasFinalGrade(gs []model.Grade) bool {
 func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, actorID uuid.UUID, in AssignmentFinalizeInput) (*dto.AssignmentFinalizeResultDTO, error) {
 	res := &dto.AssignmentFinalizeResultDTO{DryRun: in.DryRun, Items: []dto.AssignmentFinalizeItemDTO{}, Skipped: []dto.AssignmentFinalizeSkipDTO{}}
 	errDryRun := errors.New("dry run")
+	var published []model.Grade // điểm vừa được chốt: báo học viên/phụ huynh sau khi commit
 	err := s.inGradeWriteTxOrg(ctx, classID, actorID, orgAssignmentGradePerms, func(r repository.GradeRepositoryInterface) error {
 		members, err := activeStudentSet(ctx, r, classID)
 		if err != nil {
@@ -131,6 +132,7 @@ func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, ac
 				}
 				id := g.ID
 				item.Action, item.GradeID = "replace_auto_zero", &id
+				published = append(published, *g)
 				item.Score, _ = g.Score.Float64()
 				item.MaxScore, _ = g.MaxScore.Float64()
 				res.ReplacedAutoZero++
@@ -141,6 +143,7 @@ func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, ac
 				}
 				id := g.ID
 				item.Action, item.GradeID = "keep_manual", &id
+				published = append(published, *g)
 				item.Score, _ = g.Score.Float64()
 				item.MaxScore, _ = g.MaxScore.Float64()
 				res.KeptManual++
@@ -158,6 +161,7 @@ func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, ac
 				}
 				id := g.ID
 				item.Action, item.GradeID = "create", &id
+				published = append(published, *g)
 				item.Score, _ = g.Score.Float64()
 				item.MaxScore, _ = g.MaxScore.Float64()
 				res.Created++
@@ -180,6 +184,7 @@ func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, ac
 		return nil, err
 	}
 	s.invalidateGradeCache(ctx, classID)
+	s.notifyGradesPublished(ctx, published)
 	return res, nil
 }
 
