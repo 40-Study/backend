@@ -64,8 +64,8 @@ func TestOneClassPerCourse_GiaoVienThemTayBiChan_Postgres(t *testing.T) {
 		t.Fatalf("lớp của khoá khác bị chặn nhầm: %v", err)
 	}
 
-	// Gỡ khỏi lớp A rồi vào lớp B được (luật chỉ xét lớp đang học).
-	if err := e.classes.RemoveStudentFromClass(ctx, classA.ID, e.student.ID, e.ownerA.ID, false); err != nil {
+	// Gỡ khỏi lớp A (chỉ admin hệ thống được gỡ) rồi vào lớp B được (luật chỉ xét lớp đang học).
+	if err := e.classes.RemoveStudentFromClass(ctx, classA.ID, e.student.ID, e.ownerA.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := enroll(classB, e.student); err != nil {
