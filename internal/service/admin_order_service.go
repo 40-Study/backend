@@ -183,6 +183,11 @@ func (s *AdminOrderService) RefundOrder(ctx context.Context, actorID, orderID uu
 			return ErrOrderAlreadyRefunded
 		}
 
+		// Khoá của tổ chức: ghi bút toán âm đối ứng vào ví tổ chức (đơn khoá cá nhân không có dòng sale nên không ghi gì).
+		if _, err := repository.NewOrgWalletRepository(txDB).DebitOrderRefund(ctx, order.ID, now); err != nil {
+			return fmt.Errorf("debit org wallet: %w", err)
+		}
+
 		history := &model.OrderStatusHistory{
 			ID:         uuid.New(),
 			CreatedAt:  now,

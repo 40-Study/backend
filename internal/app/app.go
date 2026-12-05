@@ -393,6 +393,7 @@ func New() (*App, error) {
 	registerOrgOwnershipRoutes(fiberApp, resources, repos, services, platformFee)
 	// GD1 B1d: chi nhánh, phòng học, lịch tổng của tổ chức - xem org_branch_routes.go.
 	registerOrgBranchRoutes(fiberApp, resources, services, permChecker)
+	registerOrgWalletRoutes(fiberApp, resources, permChecker)
 
 	return &App{
 		Resources: resources,
