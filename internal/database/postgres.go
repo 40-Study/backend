@@ -311,6 +311,10 @@ func Migrate(db *gorm.DB) error {
 		&model.SessionQuizIntervention{},
 		&model.SessionTranscriptChunk{},
 		&model.SessionChapterSummary{},
+
+		// ===== 35. Bảng công giảng viên theo tháng của tổ chức (phụ thuộc Organization, User) =====
+		&model.OrgTimesheet{},
+		&model.OrgTimesheetMonth{},
 	); err != nil {
 		return err
 	}
