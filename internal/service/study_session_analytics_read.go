@@ -84,7 +84,7 @@ type SessionAnalytics struct {
 	ClassHeatmap []ClassHeatmapCell `json:"class_heatmap,omitempty"`
 }
 
-func pct(part, whole float64) float64 {
+func studyPercent(part, whole float64) float64 {
 	if whole <= 0 {
 		return 0
 	}
@@ -119,10 +119,10 @@ func computeKPIs(bins []AnalyticsBin, qis []AnalyticsIntervention) AnalyticsKPIs
 	}
 	if len(bins) > 0 {
 		k.FocusScore = round1(focus / float64(len(bins)))
-		k.OnTabPct = pct(onTab, attentionBinSeconds*float64(len(bins)))
+		k.OnTabPct = studyPercent(onTab, attentionBinSeconds*float64(len(bins)))
 	}
 	if camera > 0 {
-		g := pct(gaze, camera)
+		g := studyPercent(gaze, camera)
 		k.GazeAlignedPct = &g
 	}
 	measured, recovered := 0, 0
@@ -137,7 +137,7 @@ func computeKPIs(bins []AnalyticsBin, qis []AnalyticsIntervention) AnalyticsKPIs
 		}
 	}
 	if measured > 0 {
-		r := pct(float64(recovered), float64(measured))
+		r := studyPercent(float64(recovered), float64(measured))
 		k.RecoveryRate = &r
 	}
 	return k
