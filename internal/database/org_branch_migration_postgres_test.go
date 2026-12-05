@@ -44,3 +44,20 @@ func TestOrgBranchTables_MigrateIdempotent_Postgres(t *testing.T) {
 		t.Fatal("CHECK capacity không chặn 0")
 	}
 }
+
+// Index room_id tạo CONCURRENTLY: lần CREATE trước hỏng để lại index INVALID thì lần migrate sau xoá và tạo lại.
+func TestOrgRoomIDIndex_RebuildsInvalid_Postgres(t *testing.T) {
+	db := pgtest.IsolatedSchema(t, Migrate)
+	if err := db.Exec(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = (
+		SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname = ? AND n.nspname = current_schema())`, sessionRoomIndex).Error; err != nil {
+		t.Skipf("không đánh dấu được index INVALID (cần quyền superuser): %v", err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatalf("migrate lại: %v", err)
+	}
+	var valid []bool
+	if err := db.Raw(auditLogOrgIndexStateSQL, sessionRoomIndex).Scan(&valid).Error; err != nil || len(valid) != 1 || !valid[0] {
+		t.Fatalf("index %s phải được tạo lại hợp lệ: %v %v", sessionRoomIndex, valid, err)
+	}
+}
