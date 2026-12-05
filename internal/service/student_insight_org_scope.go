@@ -22,6 +22,9 @@ func WithInsightOrgScope(ctx context.Context, orgID uuid.UUID) context.Context {
 	return context.WithValue(ctx, insightOrgScopeKey{}, orgID)
 }
 
+// InsightOrgScopeOf: tổ chức của phạm vi trong ctx (ok=false: không có phạm vi tổ chức).
+func InsightOrgScopeOf(ctx context.Context) (uuid.UUID, bool) { return insightOrgScopeOf(ctx) }
+
 func insightOrgScopeOf(ctx context.Context) (uuid.UUID, bool) {
 	id, ok := ctx.Value(insightOrgScopeKey{}).(uuid.UUID)
 	return id, ok && id != uuid.Nil
@@ -39,8 +42,6 @@ var (
 type OrgStudentService struct {
 	insight *StudentInsightService
 	db      *gorm.DB
-	// courseOrgColumn: courses.organization_id có tồn tại không (cột do ORG-1.1 thêm), đọc một lần.
-	courseOrgColumn *bool
 }
 
 func NewOrgStudentService(insight *StudentInsightService) *OrgStudentService {
@@ -67,18 +68,26 @@ func (o *OrgStudentService) requireAlertWrite(ctx context.Context, actorID, orgI
 	return o.requireOrgPerms(ctx, actorID, orgID, errOrgAlertForbidden, orgAlertWritePerms)
 }
 
-// hasCourseOrgColumn: courses.organization_id có trong DB không. Cột thuộc ORG-1.1 (khoá học của tổ chức); chưa có thì không
-// khoá học nào thuộc tổ chức và học viên chỉ tính theo lớp / vai ORG_STUDENT. Chỉ cache kết quả "có" (đã thêm cột thì không mất).
+// hasCourseOrgColumn: xem StudentInsightService.hasCourseOrgColumn.
 func (o *OrgStudentService) hasCourseOrgColumn(ctx context.Context) (bool, error) {
-	if o.courseOrgColumn != nil && *o.courseOrgColumn {
+	return o.insight.hasCourseOrgColumn(ctx)
+}
+
+// hasCourseOrgColumn: courses.organization_id có trong DB không. Cột thuộc ORG-1.1 (khoá học của tổ chức); chưa có thì không
+// khoá học nào thuộc tổ chức và học viên chỉ tính theo lớp / vai ORG_STUDENT. Chỉ nhớ kết quả "có" (đã thêm cột thì không
+// mất; "chưa có" đọc lại để thấy cột ngay khi migration thêm). atomic.Bool: an toàn khi nhiều request đọc / ghi cùng lúc.
+func (s *StudentInsightService) hasCourseOrgColumn(ctx context.Context) (bool, error) {
+	if s.courseOrgColumn.Load() {
 		return true, nil
 	}
 	var ok bool
-	if err := o.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+	if err := s.db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
   WHERE table_schema = current_schema() AND table_name = 'courses' AND column_name = 'organization_id')`).Scan(&ok).Error; err != nil {
 		return false, fmt.Errorf("check courses.organization_id: %w", err)
 	}
-	o.courseOrgColumn = &ok
+	if ok {
+		s.courseOrgColumn.Store(true)
+	}
 	return ok, nil
 }
 

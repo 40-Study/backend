@@ -26,12 +26,13 @@ type orgStudentRouteEnv struct {
 	student model.User
 	classA  model.Class
 	classB  model.Class
+	audit   *auditSpyRouter
 }
 
 func newOrgStudentRouteEnv(t *testing.T) *orgStudentRouteEnv {
 	t.Helper()
 	g := newGD0RouteEnv(t)
-	e := &orgStudentRouteEnv{gd0RouteEnv: g, toks: map[string]string{}}
+	e := &orgStudentRouteEnv{gd0RouteEnv: g, toks: map[string]string{}, audit: &auditSpyRouter{}}
 	e.orgB = model.Organization{Name: "Student route B " + uuid.NewString()[:6]}
 	e.must(e.db.Create(&e.orgB).Error)
 	if _, err := repository.BackfillOrgRolePermissions(t.Context(), e.db); err != nil {
@@ -64,7 +65,7 @@ func newOrgStudentRouteEnv(t *testing.T) *orgStudentRouteEnv {
 	pc := middleware.NewPermissionChecker(repository.NewUserSystemRoleRepository(e.db), repository.NewSystemRoleRepository(e.db), uorRepo, repository.NewRoleRepository(e.db))
 	insight := service.NewStudentInsightService(e.db, repository.NewClassRepository(e.db), repository.NewCourseRepository(e.db), pc, nil)
 	SetupOrgStudentRoutes(e.app.Group("/api"), e.cfg, handler.NewOrgStudentHandler(service.NewOrgStudentService(insight)), handler.NewStudentInsightHandler(insight), e.rdb, pc)
-	SetupOrgStudentAlertRoutes(e.app.Group("/api"), e.cfg, handler.NewStudentInsightHandler(insight), e.rdb, pc)
+	SetupOrgStudentAlertRoutes(e.app.Group("/api"), e.cfg, handler.NewStudentInsightHandler(insight), e.rdb, pc, e.audit)
 	return e
 }
 
@@ -125,9 +126,16 @@ func TestOrgStudentRoutes_Profile(t *testing.T) {
 			t.Errorf("%s tab với lớp tổ chức B: %d, muốn 404", who, status)
 		}
 	}
+	// Kế toán (ORG_FINANCE_VIEW, không có quyền đọc học viên): hồ sơ chỉ học phí + nhận diện; tab chi tiết vẫn 403.
+	if status, raw := e.do(e.toks["accountant"], "GET", profile, ""); status != fiber.StatusOK || !strings.Contains(raw, `"fees_only":true`) ||
+		!strings.Contains(raw, `"fees_visible":true`) || !strings.Contains(raw, `"classes":[]`) {
+		t.Errorf("kế toán đọc hồ sơ: %d %s, muốn 200 chỉ học phí", status, raw)
+	}
 	for _, who := range []string{"accountant", "org-teacher", "org-student", "outsider", "owner-b", "owner-a-wrong-active"} {
-		if status, _ := e.do(e.toks[who], "GET", profile, ""); status != fiber.StatusForbidden {
-			t.Errorf("%s đọc hồ sơ: %d, muốn 403", who, status)
+		if who != "accountant" {
+			if status, _ := e.do(e.toks[who], "GET", profile, ""); status != fiber.StatusForbidden {
+				t.Errorf("%s đọc hồ sơ: %d, muốn 403", who, status)
+			}
 		}
 		if status, _ := e.do(e.toks[who], "GET", base+"/student-insights/"+e.student.ID.String()+"/grades", ""); status != fiber.StatusForbidden {
 			t.Errorf("%s đọc tab điểm: %d, muốn 403", who, status)
@@ -200,14 +208,24 @@ func TestOrgStudentRoutes_AlertsAndThresholds(t *testing.T) {
 			t.Errorf("%s bỏ qua cảnh báo: %d, muốn 403", who, status)
 		}
 	}
+	e.audit.take()
 	if status, raw := e.do(e.toks["owner"], "PUT", base+"/alert-thresholds", `{"absent_consecutive":3}`); status != fiber.StatusOK || !strings.Contains(raw, `"absent_consecutive":3`) {
 		t.Errorf("chủ ghi ngưỡng org: %d %s", status, raw)
+	}
+	if got := e.audit.take(); len(got) != 1 || got[0].Action != model.AuditActionStudentAlertThresholdUpdate ||
+		got[0].OrganizationID == nil || *got[0].OrganizationID != e.orgA.ID || got[0].TargetType != "organization" {
+		t.Errorf("nhật ký sửa ngưỡng org: %+v, muốn 1 dòng student_alert_threshold.update gắn tổ chức A", got)
 	}
 	if status, _ := e.do(e.toks["owner"], "PUT", base+"/alert-thresholds", `{"absent_consecutive":99}`); status != fiber.StatusBadRequest {
 		t.Errorf("ngưỡng ngoài miền: %d, muốn 400", status)
 	}
-	if status, raw := e.do(e.toks["academic"], "POST", base+"/student-alerts/recompute", ""); status != fiber.StatusOK || !strings.Contains(raw, `"classes"`) {
+	e.audit.take()
+	// Không gắn hàng đợi Asynq: chạy đồng bộ, 200 kèm bộ đếm (queued=false).
+	if status, raw := e.do(e.toks["academic"], "POST", base+"/student-alerts/recompute", ""); status != fiber.StatusOK || !strings.Contains(raw, `"classes":1`) || !strings.Contains(raw, `"queued":false`) {
 		t.Errorf("giáo vụ tính lại toàn tổ chức: %d %s", status, raw)
+	}
+	if got := e.audit.take(); len(got) != 1 || got[0].Action != model.AuditActionStudentAlertRecompute || got[0].OrganizationID == nil || *got[0].OrganizationID != e.orgA.ID {
+		t.Errorf("nhật ký tính lại: %+v", got)
 	}
 	if status, raw := e.do(e.toks["owner"], "POST", base+"/student-alerts/"+otherAlert.ID.String()+"/dismiss", `{}`); status != fiber.StatusNotFound {
 		t.Errorf("bỏ qua cảnh báo tổ chức B: %d %s, muốn 404", status, raw)

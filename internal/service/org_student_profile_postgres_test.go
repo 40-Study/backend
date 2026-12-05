@@ -154,6 +154,9 @@ func TestOrgStudentProfile_ChiDuLieuCuaToChuc_Postgres(t *testing.T) {
 
 	t.Run("vai không có quyền bị từ chối, học viên ngoài tổ chức 404", func(t *testing.T) {
 		for _, who := range orgStudentDenied {
+			if who == "accountant" { // ORG_FINANCE_VIEW: hồ sơ chỉ học phí (ca riêng bên dưới)
+				continue
+			}
 			if _, err := f.svc.GetProfile(ctx, f.actors[who].ID, f.orgA.ID, f.stu.ID); !errors.Is(err, ErrOrgStudentForbidden) {
 				t.Errorf("%s: muốn từ chối, được %v", who, err)
 			}
@@ -178,6 +181,32 @@ func TestOrgStudentProfile_ChiDuLieuCuaToChuc_Postgres(t *testing.T) {
 		p, err := f.svc.GetProfile(ctx, viewer.ID, f.orgA.ID, f.stu.ID)
 		if err != nil || p.FeesVisible || p.Fees != nil || len(p.Classes) != 1 {
 			t.Fatalf("muốn hồ sơ không có học phí: %v %+v", err, p)
+		}
+	})
+
+	t.Run("chỉ quyền học phí: nhận diện + học phí, không lớp / khoá / phụ huynh", func(t *testing.T) {
+		p, err := f.svc.GetProfile(ctx, f.actors["accountant"].ID, f.orgA.ID, f.stu.ID)
+		if err != nil || !p.FeesOnly || !p.FeesVisible || p.Fees == nil || len(p.Fees.Orders) != 2 || p.Fees.TotalPaid != 100000 {
+			t.Fatalf("kế toán: muốn hồ sơ chỉ học phí (2 đơn, đã đóng 100000): %v %+v", err, p)
+		}
+		if p.Student.ID != f.stu.ID || len(p.Classes) != 0 || len(p.Courses) != 0 || len(p.Parents) != 0 || p.HasParent {
+			t.Errorf("kế toán không được thấy lớp / khoá / phụ huynh: %+v", p)
+		}
+		// Học viên ngoài tổ chức vẫn 404 với người chỉ có quyền học phí.
+		if _, err := f.svc.GetProfile(ctx, f.actors["accountant"].ID, f.orgA.ID, uuid.New()); !errors.Is(err, errOrgStudentNotFound) {
+			t.Errorf("kế toán, học viên lạ: muốn 404, được %v", err)
+		}
+	})
+
+	t.Run("ORG_STUDENTS_MANAGE ngụ ý xem: đọc hồ sơ đầy đủ kèm học phí", func(t *testing.T) {
+		mgr := f.user("students-manager")
+		f.grantOrgRole(mgr, f.orgA, f.role(f.orgA, "QUAN_LY_HV", "ORG_STUDENTS_MANAGE"))
+		p, err := f.svc.GetProfile(ctx, mgr.ID, f.orgA.ID, f.stu.ID)
+		if err != nil || p.FeesOnly || !p.FeesVisible || len(p.Classes) != 1 || len(p.Parents) != 1 {
+			t.Fatalf("quản lý học viên: muốn hồ sơ đầy đủ: %v %+v", err, p)
+		}
+		if out, err := f.svc.ListStudents(ctx, mgr.ID, f.orgA.ID, OrgStudentFilter{}); err != nil || out.Total == 0 {
+			t.Errorf("quản lý học viên đọc danh bạ: %v %+v", err, out)
 		}
 	})
 
@@ -206,9 +235,23 @@ func TestOrgStudentProfile_ChiDuLieuCuaToChuc_Postgres(t *testing.T) {
 		if err != nil || ev.Total != 1 || ev.Items[0].SessionTitle != "Buổi lớp A" {
 			t.Fatalf("đánh giá AI chỉ buổi lớp A (không có video theo khoá, lớp B): %v %+v", err, ev)
 		}
-		if _, err := f.insight.GetStudentProgress(scoped, owner, f.stu.ID, nil); err != nil {
-			t.Fatalf("tiến độ: %v", err)
+		// Tiến độ: lớp A gắn KHOÁ CÁ NHÂN của giảng viên (học viên có ghi danh khoá đó) -> không lộ tiến độ khoá cá nhân;
+		// gắn khoá của tổ chức A -> có. Bỏ điều kiện courses.organization_id ở GetStudentProgress thì ca đầu ĐỎ.
+		setCourse := func(id *uuid.UUID) {
+			t.Helper()
+			if err := f.db.Model(&model.Class{}).Where("id = ?", f.classA.ID).Update("course_id", id).Error; err != nil {
+				t.Fatal(err)
+			}
 		}
+		setCourse(&f.courseP.ID)
+		if pr, err := f.insight.GetStudentProgress(scoped, owner, f.stu.ID, nil); err != nil || len(pr.Courses) != 0 {
+			t.Fatalf("tiến độ: lớp tổ chức gắn khoá cá nhân không được lộ tiến độ khoá cá nhân: %v %+v", err, pr)
+		}
+		setCourse(&f.courseA.ID)
+		if pr, err := f.insight.GetStudentProgress(scoped, owner, f.stu.ID, nil); err != nil || len(pr.Courses) != 1 || pr.Courses[0].CourseID != f.courseA.ID {
+			t.Fatalf("tiến độ: khoá của tổ chức phải hiện: %v %+v", err, pr)
+		}
+		setCourse(nil)
 		// class_id ngoài tổ chức (lớp B, lớp cá nhân): 404, không dò được.
 		for _, c := range []model.Class{f.classB, f.personal} {
 			if _, err := f.insight.GetStudentAttendance(scoped, owner, f.stu.ID, &c.ID, 1, 10); !errors.Is(err, errInsightStudentNotFound) {

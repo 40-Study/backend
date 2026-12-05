@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,6 +30,10 @@ type StudentInsightService struct {
 	notifier   *socket.Notifier
 	locker     SweepLocker
 	now        func() time.Time
+	// courseOrgColumn: đã thấy cột courses.organization_id (xem hasCourseOrgColumn).
+	courseOrgColumn atomic.Bool
+	// enqueueOrgRecompute: xếp task tính lại cảnh báo toàn tổ chức vào Asynq; nil = chạy đồng bộ (xem RecomputeOrgAlerts).
+	enqueueOrgRecompute OrgAlertRecomputeEnqueuer
 }
 
 func NewStudentInsightService(db *gorm.DB, classRepo repository.ClassRepositoryInterface, courseRepo repository.CourseRepositoryInterface,

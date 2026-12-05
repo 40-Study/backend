@@ -1,8 +1,9 @@
 package service
 
 // ORG-2.3 (Postgres thật): cảnh báo sớm của tổ chức và ngưỡng cấp org. Danh sách / bỏ qua cảnh báo chỉ trong lớp của tổ chức; ngưỡng
-// cấp org là mặc định của mọi lớp của tổ chức (thấp hơn giảng viên chính, lớp, học viên) và làm job quét mở / đóng cảnh báo theo ngưỡng
-// đó; quyền ghi chỉ ORG_STUDENT_ALERTS_MANAGE; lớp khoá phí sàn chỉ đọc.
+// cấp org là mặc định của mọi lớp của tổ chức (đè ngưỡng mặc định riêng của giảng viên chính, thấp hơn lớp, học viên) và làm job quét
+// mở / đóng cảnh báo theo ngưỡng đó; quyền ghi chỉ ORG_STUDENT_ALERTS_MANAGE; lớp khoá phí sàn chỉ đọc. Tính lại toàn tổ chức xếp task
+// nền khi có hàng đợi (202 queued), không có thì chạy đồng bộ.
 // Bỏ cấp org khỏi classThresholdLayers thì ca "ngưỡng org đổi kết quả quét" ĐỎ; bỏ phạm vi tổ chức ở ensureManagesClass thì ca bỏ qua
 // cảnh báo lớp B / lớp cá nhân ĐỎ.
 
@@ -224,5 +225,114 @@ func TestOrgStudentAlerts_NguongToChucQuyetDinhJobQuet_Postgres(t *testing.T) {
 		if _, err := f.insight.PutClassThresholds(scoped, owner, c.ID, dto.AlertThresholdValuesDTO{AbsentConsecutive: intPtr(3)}); !errors.Is(err, errInsightClassNotFound) {
 			t.Errorf("ngưỡng lớp %s ngoài tổ chức: muốn 404, được %v", c.Name, err)
 		}
+	}
+}
+
+// Quyết định 05/12: trên lớp của tổ chức, ngưỡng cấp org đè ngưỡng mặc định riêng của giảng viên chính (trường org không đặt thì
+// vẫn kế thừa giảng viên); lớp cá nhân của cùng giảng viên không bị org đụng. Đảo lại thứ tự ở classThresholdLayers thì ca này ĐỎ.
+func TestOrgStudentAlerts_NguongToChucDeGiangVienChinh_Postgres(t *testing.T) {
+	f := newOrgAlertFx(t)
+	ctx := context.Background()
+	scoped := WithInsightOrgScope(ctx, f.orgA.ID)
+	owner := f.actors["owner"].ID
+	teacher := f.user("primary-teacher")
+	for _, c := range []model.Class{f.classA, f.personal} {
+		mustCreate(t, f.db, &model.TeacherClass{TeacherID: teacher.ID, ClassID: c.ID, Role: "primary"})
+	}
+	mustCreate(t, f.db, &model.StudentAlertThreshold{Scope: model.AlertThresholdScopeTeacher, TeacherID: &teacher.ID,
+		AbsentConsecutive: intPtr(3), InactiveDays: intPtr(10)})
+	if _, err := f.insight.PutTeacherThresholds(scoped, owner, dto.AlertThresholdValuesDTO{AbsentConsecutive: intPtr(5)}); err != nil {
+		t.Fatal(err)
+	}
+	cls, err := f.insight.GetClassThresholds(scoped, owner, f.classA.ID)
+	if err != nil || cls.Effective.AbsentConsecutive != 5 || cls.Sources["absent_consecutive"] != "org" ||
+		cls.Effective.InactiveDays != 10 || cls.Sources["inactive_days"] != "teacher" {
+		t.Fatalf("lớp tổ chức: org (5) đè giảng viên (3), trường org không đặt kế thừa giảng viên (10): %v %+v", err, cls)
+	}
+	// Ghi đè cấp lớp vẫn cao nhất.
+	if _, err := f.insight.PutClassThresholds(scoped, owner, f.classA.ID, dto.AlertThresholdValuesDTO{AbsentConsecutive: intPtr(4)}); err != nil {
+		t.Fatal(err)
+	}
+	if cls, err = f.insight.GetClassThresholds(scoped, owner, f.classA.ID); err != nil || cls.Effective.AbsentConsecutive != 4 || cls.Inherited.AbsentConsecutive != 5 {
+		t.Fatalf("cấp lớp (4) thắng, kế thừa org (5): %v %+v", err, cls)
+	}
+	// Lớp cá nhân của cùng giảng viên: không có cấp org.
+	pers, err := f.insight.GetClassThresholds(ctx, teacher.ID, f.personal.ID)
+	if err != nil || pers.Effective.AbsentConsecutive != 3 || pers.Sources["absent_consecutive"] != "teacher" {
+		t.Fatalf("lớp cá nhân giữ ngưỡng giảng viên (3): %v %+v", err, pers)
+	}
+}
+
+// Tính lại toàn tổ chức: có hàng đợi thì chỉ xếp task (không tính trong request), worker RunOrgAlertRecompute tính theo lô và bỏ
+// lớp khoá phí sàn; task trùng vẫn là "đã xếp"; xếp lỗi thì chạy đồng bộ.
+func TestOrgStudentAlerts_TinhLaiQuaHangDoi_Postgres(t *testing.T) {
+	f := newOrgAlertFx(t)
+	ctx := context.Background()
+	scoped := WithInsightOrgScope(ctx, f.orgA.ID)
+	owner := f.actors["owner"].ID
+	f.absences(f.classA, f.stuA, 3)
+	if _, err := f.insight.RunAlertSweep(ctx, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.insight.PutTeacherThresholds(scoped, owner, dto.AlertThresholdValuesDTO{AbsentConsecutive: intPtr(5)}); err != nil {
+		t.Fatal(err)
+	}
+	var queued []uuid.UUID
+	enqueueErr := error(nil)
+	f.insight.SetOrgAlertRecomputeEnqueuer(func(_ context.Context, orgID uuid.UUID) error {
+		queued = append(queued, orgID)
+		return enqueueErr
+	})
+	out, err := f.insight.RecomputeOrgAlerts(ctx, owner, f.orgA.ID)
+	if err != nil || !out.Queued || out.Classes != 0 || len(queued) != 1 || queued[0] != f.orgA.ID {
+		t.Fatalf("có hàng đợi: muốn xếp đúng 1 task của tổ chức A, không tính trong request: %v %+v %v", err, out, queued)
+	}
+	if !hasSignal(f.openAlerts(f.classA.ID), model.StudentAlertSignalAbsentStreak) {
+		t.Fatal("chưa chạy worker: cảnh báo vắng còn mở")
+	}
+	// Không có quyền: bị từ chối trước khi xếp.
+	if _, err := f.insight.RecomputeOrgAlerts(ctx, f.actors["accountant"].ID, f.orgA.ID); !errors.Is(err, errOrgAlertForbidden) || len(queued) != 1 {
+		t.Errorf("kế toán: muốn từ chối, không xếp task: %v %v", err, queued)
+	}
+	// Lớp khoá phí sàn bị worker bỏ qua.
+	if res, err := f.insight.RunOrgAlertRecompute(WithPartnerGate(ctx, lockedClassGate{class: f.classA.ID}), f.orgA.ID); err != nil || res.Classes != 0 {
+		t.Fatalf("lớp khoá phí sàn: muốn bỏ qua: %v %+v", err, res)
+	}
+	res, err := f.insight.RunOrgAlertRecompute(ctx, f.orgA.ID)
+	if err != nil || res.Classes != 1 || res.Errors != 0 {
+		t.Fatalf("worker: %v %+v", err, res)
+	}
+	if hasSignal(f.openAlerts(f.classA.ID), model.StudentAlertSignalAbsentStreak) {
+		t.Error("worker với ngưỡng org N=5: cảnh báo vắng phải tự đóng")
+	}
+	enqueueErr = ErrOrgAlertRecomputeQueued
+	if out, err := f.insight.RecomputeOrgAlerts(ctx, owner, f.orgA.ID); err != nil || !out.Queued {
+		t.Errorf("task đang chờ: vẫn trả queued: %v %+v", err, out)
+	}
+	enqueueErr = errors.New("redis down")
+	if out, err := f.insight.RecomputeOrgAlerts(ctx, owner, f.orgA.ID); err != nil || out.Queued || out.Classes != 1 {
+		t.Errorf("xếp lỗi: chạy đồng bộ: %v %+v", err, out)
+	}
+}
+
+// Tab tiến độ trong phạm vi tổ chức khi DB chưa có courses.organization_id (ORG-1.1 chưa vào): rỗng, kể cả khi lớp của tổ chức gắn
+// khoá cá nhân mà học viên có ghi danh.
+func TestOrgStudentProgress_ChuaCoCotToChucCuaKhoa_Postgres(t *testing.T) {
+	f := newOrgAlertFx(t)
+	var has bool
+	f.db.Raw(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'courses' AND column_name = 'organization_id')`).Scan(&has)
+	if has {
+		t.Skip("DB đã có courses.organization_id: ca có cột do TestOrgStudentProfile_ChiDuLieuCuaToChuc_Postgres phủ")
+	}
+	teacher := f.user("course-owner")
+	course := model.Course{InstructorID: teacher.ID, Title: "Khoá cá nhân", Slug: "p-" + uuid.NewString()[:10], Status: model.CourseStatusPublished, Level: "beginner"}
+	mustCreate(t, f.db, &course)
+	mustCreate(t, f.db, &model.Enrollment{UserID: f.stuA.ID, CourseID: course.ID})
+	if err := f.db.Model(&model.Class{}).Where("id = ?", f.classA.ID).Update("course_id", course.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	scoped := WithInsightOrgScope(context.Background(), f.orgA.ID)
+	if pr, err := f.insight.GetStudentProgress(scoped, f.actors["owner"].ID, f.stuA.ID, nil); err != nil || len(pr.Courses) != 0 {
+		t.Fatalf("phạm vi tổ chức, chưa có cột: muốn rỗng: %v %+v", err, pr)
 	}
 }

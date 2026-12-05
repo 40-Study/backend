@@ -126,16 +126,9 @@ func (o *OrgStudentService) ListStudents(ctx context.Context, actorID, orgID uui
 		args["class"] = *f.ClassID
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
-		var matched []uuid.UUID
-		query := o.db.WithContext(ctx).Model(&model.User{})
-		if err := utils.ApplyKeywordSearch(query, q, "users.full_name", "users.user_name").Pluck("users.id", &matched).Error; err != nil {
-			return nil, fmt.Errorf("search org students: %w", err)
-		}
-		if len(matched) == 0 {
-			return out, nil
-		}
-		where = append(where, "ids.student_id IN @matched")
-		args["matched"] = matched
+		// Điều kiện nằm ngay trong câu chính (không lấy id rồi IN): cùng cách khớp không dấu, escape wildcard với ApplyKeywordSearch.
+		where = append(where, utils.AccentInsensitiveKeywordSQL("q", "u.full_name", "u.user_name"))
+		args["q"] = utils.AccentInsensitiveKeywordPattern(q)
 	}
 	switch f.AlertLevel {
 	case "none":

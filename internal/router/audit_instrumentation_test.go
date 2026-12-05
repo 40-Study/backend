@@ -130,6 +130,13 @@ var auditRoutes = []auditRoute{
 	// GD2 B2b: duyệt / từ chối đơn xin nghỉ của giảng viên. Tổ chức của dòng do handler gắn từ lớp của đơn (route test phủ).
 	{"POST", "/api/leave-requests/:requestId/approve", model.AuditActionLeaveApprove, "teacher_leave_request", "requestId"},
 	{"POST", "/api/leave-requests/:requestId/reject", model.AuditActionLeaveReject, "teacher_leave_request", "requestId"},
+	// GD2 2.3: ngưỡng cảnh báo học viên và tính lại cảnh báo qua route tổ chức (AuditOrg gắn organization_id; route test phủ).
+	{"PUT", "/api/organizations/:organization_id/alert-thresholds/", model.AuditActionStudentAlertThresholdUpdate, "organization", "organization_id"},
+	{"PUT", "/api/organizations/:organization_id/alert-thresholds/classes/:classId", model.AuditActionStudentAlertThresholdUpdate, "class", "classId"},
+	{"DELETE", "/api/organizations/:organization_id/alert-thresholds/classes/:classId", model.AuditActionStudentAlertThresholdUpdate, "class", "classId"},
+	{"PUT", "/api/organizations/:organization_id/alert-thresholds/classes/:classId/students/:studentId", model.AuditActionStudentAlertThresholdUpdate, "user", "studentId"},
+	{"DELETE", "/api/organizations/:organization_id/alert-thresholds/classes/:classId/students/:studentId", model.AuditActionStudentAlertThresholdUpdate, "user", "studentId"},
+	{"POST", "/api/organizations/:organization_id/student-alerts/recompute", model.AuditActionStudentAlertRecompute, "organization", "organization_id"},
 }
 
 // auditRoutesNotInTable: action do HANDLER đặt (SetAuditAction), cùng route với một dòng bảng.
@@ -147,6 +154,7 @@ var auditRoutePerms = []string{
 	"ROLES_MANAGE_SYSTEM", "USERS_BAN", "COURSES_APPROVE_ALL", "REPORTS_MODERATE",
 	"PAYMENTS_MANAGE", "WALLET_WITHDRAWALS_MANAGE", "SYSTEM_SETTINGS_MANAGE",
 	"ORG_CREATE", "ORG_ROLES_MANAGE", "ORG_MEMBERS_MANAGE", "ORG_PROFILE_MANAGE", "CATEGORIES_SYSTEM_MANAGE", "CONTESTS_APPROVE_ALL",
+	"ORG_STUDENT_ALERTS_MANAGE",
 }
 
 type auditEnv struct {
@@ -192,6 +200,7 @@ func newAuditEnv(t *testing.T) *auditEnv {
 	SetupPlatformFeeRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 	SetupOrgOwnershipRoutes(app.Group("/api"), cfg, nil, rdb, rec)
 	SetupTeacherLeaveReviewRoutes(app.Group("/api"), cfg, nil, rdb, rec)
+	SetupOrgStudentAlertRoutes(app.Group("/api"), cfg, nil, rdb, pc, rec)
 
 	stub := func(c *fiber.Ctx) error {
 		status, err := strconv.Atoi(c.Get(stubStatusHeader))

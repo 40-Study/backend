@@ -3553,10 +3553,12 @@ Màn học viên cho chủ / quản trị / giáo vụ của tổ chức, nằm 
 dạng `{ "message": "success", "data": ... }`; lỗi `{ code, message }`.
 
 **Cổng quyền (mọi route dưới đây).** `RequireOrgAnyPermission` với `TRACKING_VIEW_ORG_STUDENTS` | `ORG_STUDENTS_VIEW` |
-`ORG_STUDENT_ALERTS_MANAGE`: người gọi phải có org role active trong ĐÚNG tổ chức trên URL và tổ chức đó là `active_org_id` của
+`ORG_STUDENTS_MANAGE` (MANAGE ngụ ý VIEW) | `ORG_STUDENT_ALERTS_MANAGE`; riêng hồ sơ tổng quan `GET .../students/:studentId` nhận thêm
+`ORG_FINANCE_VIEW` (chỉ khối học phí, xem dưới). Người gọi phải có org role active trong ĐÚNG tổ chức trên URL và tổ chức đó là `active_org_id` của
 token (khác -> `403`). Service kiểm lại bằng `orgAllows` (tổ chức đã xoá mềm / không `active` không cấp quyền; admin hệ thống không
 được nâng quyền, như tính năng giảng viên). ORG_OWNER, ORG_ADMIN, ORG_ACADEMIC được phép; ORG_ACCOUNTANT, ORG_TEACHER, ORG_STUDENT,
-người ngoài, chủ tổ chức khác: `403`. Tổ chức khoá phí sàn: các route đọc vẫn mở (chỉ đọc), route ghi bị lớp khoá phí sàn chặn
+người ngoài, chủ tổ chức khác: `403` (ORG_ACCOUNTANT chỉ vào được hồ sơ tổng quan, dạng chỉ học phí). `organization_id` sai định
+dạng hoặc uuid rỗng: `400 ERR_INVALID_ID` (không bao giờ rơi về phạm vi giảng viên của người gọi). Tổ chức khoá phí sàn: các route đọc vẫn mở (chỉ đọc), route ghi bị lớp khoá phí sàn chặn
 `403 PLATFORM_FEE_EXPIRED`. Không trả email / số điện thoại học viên ở bất kỳ route nào.
 
 **Phạm vi dữ liệu.** Chỉ dữ liệu phát sinh trong tổ chức: lớp có `classes.organization_id` = tổ chức (kể cả lớp lưu trữ khi
@@ -3568,7 +3570,7 @@ giảng viên đồng thời là nhân sự tổ chức và lớp của tổ ch�
 Học viên = người giữ vai `ORG_STUDENT` active của tổ chức, HOẶC đang học (`student_classes` active) một lớp của tổ chức, HOẶC đã
 ghi danh (`enrollments`) một khoá của tổ chức. Mỗi người một dòng.
 
-Query: `q` (tên / tên đăng nhập, không phân biệt hoa thường và dấu, `%`/`_` khớp literal), `class_id`, `alert_level`
+Query: `q` (tên / tên đăng nhập, không phân biệt hoa thường và dấu, `%`/`_` khớp literal; điều kiện nằm ngay trong truy vấn danh bạ), `class_id`, `alert_level`
 (`high` | `medium` | `none` | `any`; mức theo lớp nặng nhất), `sort` (`name` mặc định | `alerts` | `joined_at`), `order`
 (`asc` | `desc`; `alerts` mặc định giảm dần), `page`, `page_size`. Giá trị sai -> `400 INVALID_INSIGHT_FILTER`.
 
@@ -3594,11 +3596,15 @@ Học viên phải thuộc danh bạ của tổ chức (như `GET /students`), k
   cảnh báo đang mở — cùng DTO với `GET /teachers/me/student-insights/:studentId`. Lớp cá nhân của giảng viên, lớp của tổ chức khác
   không bao giờ có mặt (kể cả khi người gọi vừa là chủ tổ chức vừa dạy lớp cá nhân đó).
 - `courses`: ghi danh khoá thuộc tổ chức (`courses.organization_id`) kèm tiến độ.
-- `parents` / `has_parent`: phụ huynh có liên kết `active`.
+- `parents` / `has_parent`: phụ huynh có liên kết `active`. Liên kết phụ huynh - học viên là của **toàn nền tảng** (không gắn tổ chức):
+  tổ chức thấy mọi phụ huynh đang liên kết của học viên thuộc danh bạ.
 - `fees_visible` / `fees`: đơn hàng (`orders`) có mục thuộc tổ chức (`order_items.class_id` là lớp của tổ chức, hoặc khoá của tổ chức).
-  Mỗi đơn chỉ liệt kê và cộng `amount` các mục của tổ chức; mục khoá cá nhân / tổ chức khác trong cùng đơn không hiện. `total_paid` =
-  tổng `amount` đơn `completed`. Chỉ trả khi người gọi có `ORG_FINANCE_VIEW` hoặc `ORG_STUDENTS_MANAGE`; không thì `fees_visible=false`,
-  `fees=null`. Tối đa 200 mục mới nhất.
+  Mỗi đơn chỉ liệt kê và cộng `amount` các mục của tổ chức; mục khoá cá nhân / tổ chức khác trong cùng đơn không hiện. `orders` liệt kê
+  đơn ở **mọi trạng thái** (`pending`, `completed`, `cancelled`, `refunded`, ...); `total_paid` chỉ cộng `amount` các đơn `completed`.
+  Chỉ trả khi người gọi có `ORG_FINANCE_VIEW` hoặc `ORG_STUDENTS_MANAGE`; không thì `fees_visible=false`, `fees=null`. Tối đa 200 mục mới nhất.
+- `fees_only`: `true` khi người gọi chỉ có quyền học phí (`ORG_FINANCE_VIEW`, vd ORG_ACCOUNTANT) mà không có quyền đọc học viên: chỉ
+  trả nhận diện (`student`, `is_member`, `joined_at`) và `fees`; `classes`, `courses`, `parents` luôn rỗng, `has_parent=false` (không
+  điểm, điểm danh, cảnh báo). Các tab chi tiết vẫn `403` với người này.
 - Không có chuỗi ngày học (`streak`): đó là hoạt động toàn nền tảng, không phát sinh trong tổ chức.
 
 ```json
@@ -3615,7 +3621,9 @@ Học viên phải thuộc danh bạ của tổ chức (như `GET /students`), k
 #### Tab chi tiết: `GET /organizations/:organization_id/student-insights/:studentId/{assignments|attendance|grades|progress|ai-evaluations}`
 
 Cùng handler, query (`class_id`, `page`, `page_size`) và response với `GET /teachers/me/student-insights/:studentId/...`, nhưng chỉ xét lớp
-của tổ chức. `class_id` ngoài tổ chức, học viên không học lớp nào của tổ chức, hoặc người gọi không có quyền: `404`. Đánh giá AI chỉ
+của tổ chức. Tab tiến độ (`progress`) chỉ gồm khoá **thuộc tổ chức** (`courses.organization_id` = tổ chức): lớp của tổ chức gắn khoá cá
+nhân của giảng viên không làm lộ tiến độ khoá đó; DB chưa có cột `courses.organization_id` thì tab trả `courses: []`. `last_active_date`
+(chỉ số "không học") tính từ hoạt động học trên **toàn nền tảng** của học viên, không riêng trong tổ chức. `class_id` ngoài tổ chức, học viên không học lớp nào của tổ chức, hoặc người gọi không có quyền: `404`. Đánh giá AI chỉ
 lấy buổi của lớp (bỏ bài video theo khoá không gắn lớp). Học viên chỉ là thành viên / chỉ ghi danh khoá (chưa học lớp) nhận `404` ở các tab
 này; web chỉ hiện tab khi tổng quan có lớp.
 
@@ -3630,17 +3638,28 @@ ngoài tổ chức: `404`).
 
 | Route | Quyền |
 |---|---|
-| `GET /organizations/:organization_id/student-alerts?class_id=&course_id=&student_id=&signal=&level=&status=&page=&page_size=` | một trong ba quyền đọc học viên |
+| `GET /organizations/:organization_id/student-alerts?class_id=&course_id=&student_id=&signal=&level=&status=&page=&page_size=` | một trong các quyền đọc học viên |
 | `POST /organizations/:organization_id/student-alerts/:id/dismiss` `{note?}` | `ORG_STUDENT_ALERTS_MANAGE` |
 | `POST /organizations/:organization_id/student-alerts/recompute` (không `class_id`: mọi lớp `active` của tổ chức, bỏ lớp khoá phí sàn; có `class_id`: một lớp) | `ORG_STUDENT_ALERTS_MANAGE` |
-| `GET\|PUT /organizations/:organization_id/alert-thresholds` (ngưỡng mặc định của TỔ CHỨC, `scope = "org"`) | đọc: ba quyền đọc; ghi: `ORG_STUDENT_ALERTS_MANAGE` |
+| `GET\|PUT /organizations/:organization_id/alert-thresholds` (ngưỡng mặc định của TỔ CHỨC, `scope = "org"`) | đọc: các quyền đọc; ghi: `ORG_STUDENT_ALERTS_MANAGE` |
 | `GET\|PUT\|DELETE /organizations/:organization_id/alert-thresholds/classes/:classId` | như trên |
 | `GET\|PUT\|DELETE /organizations/:organization_id/alert-thresholds/classes/:classId/students/:studentId` | như trên |
 
-Tính lại toàn tổ chức giới hạn 1 lần/phút/tổ chức (`429 ERR_RATE_LIMITED`); response `{ classes, opened, updated, closed }`.
+Tính lại toàn tổ chức giới hạn 1 lần/phút/tổ chức (`429 ERR_RATE_LIMITED`). Có hàng đợi Asynq: xếp task `student_alert_recompute_org`
+(duy nhất theo tổ chức trong 15 phút, timeout 15 phút, không retry; bấm lại khi task còn chờ / đang chạy vẫn nhận 202) và trả **`202`**
+`{ queued: true, errors: 0, classes: 0, opened: 0, updated: 0, closed: 0 }`; worker duyệt lớp theo lô 200, tra khoá phí sàn một lượt mỗi
+lô, lớp lỗi được đếm rồi đi tiếp. Môi trường không có Asynq (hoặc xếp task lỗi): chạy đồng bộ, trả `200` `{ queued: false, classes,
+opened, updated, closed, errors }` (`errors` = số lớp tính lỗi, bị bỏ qua).
 
-**Ngưỡng 5 cấp** (cấp dưới thắng): học viên trong lớp > lớp > giảng viên chính của lớp > **tổ chức** > mặc định hệ thống. Cấp tổ chức
-chỉ áp cho lớp của tổ chức. Response `AlertThresholdsResponse` có `scope` thêm giá trị `org` (kèm `organization_id`) và `sources` thêm giá
+**Nhật ký tổ chức.** `PUT .../alert-thresholds` (đích `organization`), `PUT|DELETE .../alert-thresholds/classes/:classId` (đích `class`),
+`PUT|DELETE .../alert-thresholds/classes/:classId/students/:studentId` (đích `user` = học viên) ghi `student_alert_threshold.update`;
+`POST .../student-alerts/recompute` ghi `student_alert.recompute` (đích `organization`). Cả hai gắn `organization_id` trên URL và có trong
+ô lọc nhật ký tổ chức.
+
+**Ngưỡng 5 cấp** (cấp dưới thắng): học viên trong lớp > lớp > **tổ chức** > giảng viên chính của lớp > mặc định hệ thống. Cấp tổ chức
+chỉ áp cho lớp của tổ chức và đè ngưỡng mặc định riêng của giảng viên chính trên lớp đó (quyết định 05/12); lớp cá nhân không có cấp tổ
+chức. Bỏ ngưỡng cấp tổ chức (về kế thừa): `PUT /organizations/:organization_id/alert-thresholds` với mọi trường `null` (không có
+`DELETE` cho cấp tổ chức). Response `AlertThresholdsResponse` có `scope` thêm giá trị `org` (kèm `organization_id`) và `sources` thêm giá
 trị `org`; `inherited` của cấp lớp / học viên đã gộp cả cấp tổ chức. Bảng `student_alert_thresholds`: thêm cột `organization_id`,
 unique partial `uq_alert_threshold_org (organization_id) WHERE scope='org'`, CHECK `chk_alert_threshold_scope_keys` thêm nhánh `org`
 (post-migration `student_alert_threshold_org_migration.go` sửa CHECK trên DB cũ, idempotent). Đổi ngưỡng tổ chức có hiệu lực ở lượt quét

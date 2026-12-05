@@ -15,9 +15,6 @@ import (
 // ngày học (hoạt động toàn nền tảng). Các tab chi tiết (bài tập, điểm danh, điểm, tiến độ, đánh giá AI) là route
 // /organizations/:id/student-insights/:studentId/... dùng lại StudentInsightService với phạm vi tổ chức.
 
-// orgFeesPerms: xem học phí của học viên trong hồ sơ — quyền tài chính hoặc quyền quản lý học viên.
-var orgFeesPerms = []string{"ORG_FINANCE_VIEW", "ORG_STUDENTS_MANAGE"}
-
 // orgFeeRowLimit: số mục đơn hàng tối đa trả về (mới nhất trước).
 const orgFeeRowLimit = 200
 
@@ -43,9 +40,20 @@ func (o *OrgStudentService) studentInOrg(ctx context.Context, orgID, studentID u
 }
 
 // GetProfile: GET /organizations/:organization_id/students/:studentId. Học viên ngoài danh bạ của tổ chức -> 404.
+// Quyền: đọc học viên (orgInsightReadPerms) -> lớp, chỉ số, cảnh báo, khoá, phụ huynh; học phí (orgFeesPerms) -> khối học phí.
+// Người chỉ có quyền học phí (vd kế toán: ORG_FINANCE_VIEW) nhận thông tin nhận diện + học phí (fees_only = true), không có
+// lớp / điểm / điểm danh / khoá / phụ huynh. Không có quyền nào -> ErrOrgStudentForbidden.
 func (o *OrgStudentService) GetProfile(ctx context.Context, actorID, orgID, studentID uuid.UUID) (*dto.OrgStudentProfileDTO, error) {
-	if err := o.requireRead(ctx, actorID, orgID); err != nil {
+	canRead, err := orgAllows(ctx, o.insight.classRepo, o.insight.authz, actorID, &orgID, orgInsightReadPerms...)
+	if err != nil {
 		return nil, err
+	}
+	canFees, err := orgAllows(ctx, o.insight.classRepo, o.insight.authz, actorID, &orgID, orgFeesPerms...)
+	if err != nil {
+		return nil, err
+	}
+	if !canRead && !canFees {
+		return nil, ErrOrgStudentForbidden
 	}
 	courseSQL, err := o.orgCourseIDsSQL(ctx)
 	if err != nil {
@@ -59,39 +67,12 @@ func (o *OrgStudentService) GetProfile(ctx context.Context, actorID, orgID, stud
 	if err != nil {
 		return nil, errOrgStudentNotFound
 	}
-	out := &dto.OrgStudentProfileDTO{Student: student, IsMember: isMember, JoinedAt: joinedAt,
-		Classes: []dto.StudentProfileClassDTO{}, Courses: []dto.OrgStudentCourseDTO{}}
-
-	// Lớp + chỉ số + cảnh báo: dùng lại hồ sơ của giảng viên với phạm vi tổ chức. Chưa học lớp nào của tổ chức -> rỗng.
-	scoped := WithInsightOrgScope(ctx, orgID)
-	overview, err := o.insight.GetStudentProfile(scoped, actorID, studentID, nil)
-	switch {
-	case err == nil:
-		out.Classes = overview.Classes
-	case errors.Is(err, errInsightStudentNotFound):
-	default:
-		return nil, err
-	}
-	if err := o.db.WithContext(ctx).Raw(`SELECT e.course_id, co.title AS course_title, e.progress_percentage::float8 AS progress_percentage,
-  e.completed_lessons, e.total_lessons, e.enrolled_at, e.last_accessed_at, e.completed_at
- FROM enrollments e JOIN courses co ON co.id = e.course_id
- WHERE e.user_id = @student AND e.deleted_at IS NULL AND e.course_id IN (`+courseSQL+`) ORDER BY e.enrolled_at`,
-		map[string]interface{}{"org": orgID, "student": studentID}).Scan(&out.Courses).Error; err != nil {
-		return nil, fmt.Errorf("load org courses: %w", err)
-	}
-	parents, err := o.insight.parentsOf(ctx, []uuid.UUID{studentID})
-	if err != nil {
-		return nil, err
-	}
-	out.Parents = parents[studentID]
-	if out.Parents == nil {
-		out.Parents = []dto.InsightParentDTO{}
-	}
-	out.HasParent = len(out.Parents) > 0
-
-	canFees, err := orgAllows(ctx, o.insight.classRepo, o.insight.authz, actorID, &orgID, orgFeesPerms...)
-	if err != nil {
-		return nil, err
+	out := &dto.OrgStudentProfileDTO{Student: student, IsMember: isMember, JoinedAt: joinedAt, FeesOnly: !canRead,
+		Classes: []dto.StudentProfileClassDTO{}, Courses: []dto.OrgStudentCourseDTO{}, Parents: []dto.InsightParentDTO{}}
+	if canRead {
+		if err := o.fillLearning(ctx, actorID, orgID, studentID, courseSQL, out); err != nil {
+			return nil, err
+		}
 	}
 	if canFees {
 		if out.Fees, err = o.orgFees(ctx, orgID, studentID, courseSQL); err != nil {
@@ -100,6 +81,37 @@ func (o *OrgStudentService) GetProfile(ctx context.Context, actorID, orgID, stud
 		out.FeesVisible = true
 	}
 	return out, nil
+}
+
+// fillLearning: phần học tập của hồ sơ (lớp + chỉ số + cảnh báo, khoá của tổ chức, phụ huynh) cho người có quyền đọc học viên.
+func (o *OrgStudentService) fillLearning(ctx context.Context, actorID, orgID, studentID uuid.UUID, courseSQL string, out *dto.OrgStudentProfileDTO) error {
+	// Lớp + chỉ số + cảnh báo: dùng lại hồ sơ của giảng viên với phạm vi tổ chức. Chưa học lớp nào của tổ chức -> rỗng.
+	scoped := WithInsightOrgScope(ctx, orgID)
+	overview, err := o.insight.GetStudentProfile(scoped, actorID, studentID, nil)
+	switch {
+	case err == nil:
+		out.Classes = overview.Classes
+	case errors.Is(err, errInsightStudentNotFound):
+	default:
+		return err
+	}
+	if err := o.db.WithContext(ctx).Raw(`SELECT e.course_id, co.title AS course_title, e.progress_percentage::float8 AS progress_percentage,
+  e.completed_lessons, e.total_lessons, e.enrolled_at, e.last_accessed_at, e.completed_at
+ FROM enrollments e JOIN courses co ON co.id = e.course_id
+ WHERE e.user_id = @student AND e.deleted_at IS NULL AND e.course_id IN (`+courseSQL+`) ORDER BY e.enrolled_at`,
+		map[string]interface{}{"org": orgID, "student": studentID}).Scan(&out.Courses).Error; err != nil {
+		return fmt.Errorf("load org courses: %w", err)
+	}
+	// Phụ huynh: liên kết phụ huynh - học viên là của toàn nền tảng (không gắn tổ chức), hiện cho người đọc được học viên.
+	parents, err := o.insight.parentsOf(ctx, []uuid.UUID{studentID})
+	if err != nil {
+		return err
+	}
+	if p := parents[studentID]; p != nil {
+		out.Parents = p
+	}
+	out.HasParent = len(out.Parents) > 0
+	return nil
 }
 
 // orgFees: đơn hàng của học viên có mục thuộc tổ chức (lớp của tổ chức, hoặc khoá của tổ chức). Chỉ các mục đó được trả về và

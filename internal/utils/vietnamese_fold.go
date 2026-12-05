@@ -84,7 +84,7 @@ func ApplyAccentInsensitiveKeywordSearch(query *gorm.DB, keyword string, columns
 		return query
 	}
 
-	pattern := ContainsLikePattern(FoldVietnamese(keyword))
+	pattern := AccentInsensitiveKeywordPattern(keyword)
 	conditions := make([]string, len(columns))
 	args := make([]interface{}, len(columns))
 	for i, col := range columns {
@@ -92,4 +92,21 @@ func ApplyAccentInsensitiveKeywordSearch(query *gorm.DB, keyword string, columns
 		args[i] = pattern
 	}
 	return query.Where(strings.Join(conditions, " OR "), args...)
+}
+
+// AccentInsensitiveKeywordPattern: pattern LIKE "chứa chuỗi" (đã bỏ dấu, hạ chữ thường, escape wildcard) cho từ khoá người
+// dùng, đi cùng AccentInsensitiveKeywordSQL.
+func AccentInsensitiveKeywordPattern(keyword string) string {
+	return ContainsLikePattern(FoldVietnamese(keyword))
+}
+
+// AccentInsensitiveKeywordSQL: cùng điều kiện với ApplyAccentInsensitiveKeywordSearch nhưng dạng chuỗi SQL dùng tham số có tên
+// @param (giá trị = AccentInsensitiveKeywordPattern), cho truy vấn Raw với map tham số (vd CTE): "(fold(c1) LIKE @param OR ...)".
+// param và columns là hằng số của nơi gọi, không bao giờ là input người dùng.
+func AccentInsensitiveKeywordSQL(param string, columns ...string) string {
+	conditions := make([]string, len(columns))
+	for i, col := range columns {
+		conditions[i] = vietnameseFoldSQL(col) + " LIKE @" + param
+	}
+	return "(" + strings.Join(conditions, " OR ") + ")"
 }

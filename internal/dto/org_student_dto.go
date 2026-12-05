@@ -76,10 +76,13 @@ type OrgStudentFeesDTO struct {
 
 // OrgStudentProfileDTO: hồ sơ tổng quan của một học viên tại tổ chức (ORG-2.2). Chỉ dữ liệu phát sinh trong tổ chức; không có
 // chuỗi ngày học (hoạt động toàn nền tảng). Fees = nil khi người gọi không có quyền xem học phí (FeesVisible = false).
+// FeesOnly = true: người gọi chỉ có quyền học phí (ORG_FINANCE_VIEW, không có quyền đọc học viên) - chỉ có thông tin nhận diện
+// (student, is_member, joined_at) và fees; classes / courses / parents luôn rỗng, has_parent = false.
 type OrgStudentProfileDTO struct {
 	Student     InsightUserDTO           `json:"student"`
 	IsMember    bool                     `json:"is_member"`
 	JoinedAt    time.Time                `json:"joined_at"`
+	FeesOnly    bool                     `json:"fees_only"`
 	Classes     []StudentProfileClassDTO `json:"classes"`
 	Courses     []OrgStudentCourseDTO    `json:"courses"`
 	Parents     []InsightParentDTO       `json:"parents"`
@@ -88,10 +91,14 @@ type OrgStudentProfileDTO struct {
 	Fees        *OrgStudentFeesDTO       `json:"fees"`
 }
 
-// OrgAlertRecomputeDTO: kết quả tính lại cảnh báo mọi lớp active của tổ chức (tổng các lớp, bỏ lớp khoá phí sàn).
+// OrgAlertRecomputeDTO: kết quả tính lại cảnh báo mọi lớp active của tổ chức. Queued = true: đã xếp task nền (HTTP 202), các bộ
+// đếm bằng 0. Queued = false (môi trường không có hàng đợi): đã chạy đồng bộ, bộ đếm là tổng các lớp (bỏ lớp khoá phí sàn),
+// Errors = số lớp tính lỗi (bị bỏ qua, các lớp khác vẫn chạy).
 type OrgAlertRecomputeDTO struct {
-	Classes int `json:"classes"`
-	Opened  int `json:"opened"`
-	Updated int `json:"updated"`
-	Closed  int `json:"closed"`
+	Queued  bool `json:"queued"`
+	Errors  int  `json:"errors"`
+	Classes int  `json:"classes"`
+	Opened  int  `json:"opened"`
+	Updated int  `json:"updated"`
+	Closed  int  `json:"closed"`
 }

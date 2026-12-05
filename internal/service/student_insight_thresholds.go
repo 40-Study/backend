@@ -14,8 +14,10 @@ import (
 	"study.com/v1/internal/model"
 )
 
-// Ngưỡng cảnh báo học viên: 5 lớp chồng nhau, cấp dưới thắng — học viên trong lớp > lớp > giảng viên > tổ chức (chỉ lớp của
-// tổ chức) > mặc định hệ thống. Cấp "giảng viên" của một lớp là dòng của GIẢNG VIÊN CHÍNH lớp (teacher_classes.role = primary; lớp chưa có
+// Ngưỡng cảnh báo học viên: 5 lớp chồng nhau, cấp dưới thắng — học viên trong lớp > lớp > tổ chức (chỉ lớp của tổ chức) >
+// giảng viên > mặc định hệ thống. Quyết định 05/12: trên lớp của tổ chức, ngưỡng mặc định của TỔ CHỨC đè ngưỡng mặc định
+// riêng của giảng viên chính (tổ chức đặt chuẩn chung cho lớp của mình); ghi đè cấp lớp / học viên vẫn cao nhất. Lớp cá nhân
+// không có cấp tổ chức. Cấp "giảng viên" của một lớp là dòng của GIẢNG VIÊN CHÍNH lớp (teacher_classes.role = primary; lớp chưa có
 // giảng viên chính thì người tạo lớp), vì lớp có nhiều giảng viên mà ngưỡng phải là một bộ duy nhất. Giảng viên khác
 // của lớp vẫn sửa được ngưỡng cấp lớp/học viên.
 
@@ -206,25 +208,25 @@ func (s *StudentInsightService) classOrganization(ctx context.Context, classID u
 	return ids[0], nil
 }
 
-// classThresholdLayers: các cấp org + teacher + class của một lớp (dùng chung cho mọi học viên lớp đó), đúng thứ tự từ xa tới
-// gần; phần tử CUỐI là cấp lớp, các phần tử trước là cấp cha của nó.
+// classThresholdLayers: các cấp teacher + org + class của một lớp (dùng chung cho mọi học viên lớp đó), đúng thứ tự từ xa tới
+// gần (cấp tổ chức đè cấp giảng viên chính); phần tử CUỐI là cấp lớp, các phần tử trước là cấp cha của nó.
 func (s *StudentInsightService) classThresholdLayers(ctx context.Context, classID uuid.UUID) ([]thresholdLayer, error) {
-	layers := []thresholdLayer{{source: thresholdSourceOrg}, {source: thresholdSourceTeacher}, {source: thresholdSourceClass}}
-	org, err := s.classOrganization(ctx, classID)
-	if err != nil {
-		return nil, err
-	}
-	if org != nil {
-		if layers[0].row, err = s.orgThresholdRow(ctx, *org); err != nil {
-			return nil, err
-		}
-	}
+	layers := []thresholdLayer{{source: thresholdSourceTeacher}, {source: thresholdSourceOrg}, {source: thresholdSourceClass}}
 	owner, err := s.classOwnerTeacher(ctx, classID)
 	if err != nil {
 		return nil, err
 	}
 	if owner != nil {
-		if layers[1].row, err = s.teacherThresholdRow(ctx, *owner); err != nil {
+		if layers[0].row, err = s.teacherThresholdRow(ctx, *owner); err != nil {
+			return nil, err
+		}
+	}
+	org, err := s.classOrganization(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if org != nil {
+		if layers[1].row, err = s.orgThresholdRow(ctx, *org); err != nil {
 			return nil, err
 		}
 	}

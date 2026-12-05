@@ -23,6 +23,9 @@ func orgStudentCaller(c *fiber.Ctx) (userID, orgID uuid.UUID, ok bool, resp erro
 		return uuid.Nil, uuid.Nil, false, insightUnauthorized(c)
 	}
 	orgID, ok, resp = pathUUID(c, "organization_id", "ID tổ chức không hợp lệ.")
+	if ok && orgID == uuid.Nil {
+		return uuid.Nil, uuid.Nil, false, invalidIDResponse(c, "ID tổ chức không hợp lệ.")
+	}
 	return userID, orgID, ok, resp
 }
 
