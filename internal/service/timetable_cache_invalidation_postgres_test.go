@@ -92,6 +92,8 @@ func TestTimetableCache_ThayDoiLopXoaCacheNgay_Postgres(t *testing.T) {
 		t.Fatalf("sau khi xoá lịch lớp: %d mục, muốn 2", n)
 	}
 
+	// Chỉ gán được giảng viên đã là thành viên tổ chức.
+	e.grant(e.newTeacher, e.orgA, e.orgRole(e.orgA, "GIANG_VIEN"))
 	// Gán / gỡ giảng viên: cache của giảng viên đó (khoá không lọc và khoá lọc theo tổ chức của lớp) bị xoá.
 	keys := timetableCacheKeys(e.newTeacher.ID, class.OrganizationID)
 	for _, k := range keys {
