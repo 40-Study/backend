@@ -2442,7 +2442,7 @@ giảng viên không duyệt được đơn của lớp lưu trữ.
 | POST | `/api/parent/children/:id/absence-requests/:requestId/cancel` | Phụ huynh đã liên kết | | `200` |
 | GET | `/api/absence-requests` | Giảng viên | `?class_id=&status=&page=&page_size=`; không có `class_id` = mọi lớp mình được phân công | `200` |
 | POST | `/api/absence-requests/:requestId/approve` | Người quản lý lớp | `{ "note": "..." }` tuỳ chọn | `200` |
-| POST | `/api/absence-requests/:requestId/reject` | Người quản lý lớp | `{ "note": "..." }` tuỳ chọn | `200` |
+| POST | `/api/absence-requests/:requestId/reject` | Người quản lý lớp | `{ "note": "..." }` **bắt buộc** (bỏ khoảng trắng, ≤ 1000); thiếu = `400 ERR_VALIDATION` | `200` |
 
 Route `/api/student/...` sai vai đang hoạt động: `403 NOT_STUDENT`.
 
