@@ -24,6 +24,8 @@ type DiscussionRepositoryInterface interface {
 	IncrementUpvoteCount(ctx context.Context, id uuid.UUID, delta int) error
 	// CreateReply chèn một trả lời và đếm lại reply_count của bài gốc trong CÙNG giao dịch (khoá dòng bài gốc).
 	CreateReply(ctx context.Context, reply *model.Discussion) error
+	// ThreadRootID trả id bài gốc của dòng `id` (chính nó nếu là bài gốc). Dòng không tồn tại: gorm.ErrRecordNotFound.
+	ThreadRootID(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	DeletePost(ctx context.Context, id uuid.UUID) error
 }
 
@@ -224,6 +226,18 @@ func lockThreadRoot(tx *gorm.DB, fromID uuid.UUID) (uuid.UUID, error) {
 		return uuid.Nil, err
 	}
 	return rootID, nil
+}
+
+// ThreadRootID tìm bài gốc của dòng id (không khoá), để AddComment kiểm trả lời thuộc đúng bài trong URL.
+func (r *DiscussionRepository) ThreadRootID(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	var roots []string
+	if err := r.db.WithContext(ctx).Raw(threadRootSQL, id).Scan(&roots).Error; err != nil {
+		return uuid.Nil, err
+	}
+	if len(roots) == 0 {
+		return uuid.Nil, gorm.ErrRecordNotFound
+	}
+	return uuid.Parse(roots[0])
 }
 
 // DeletePost xoá mềm một bài/trả lời. Xoá một TRẢ LỜI thì đếm lại reply_count của bài gốc trong CÙNG giao dịch

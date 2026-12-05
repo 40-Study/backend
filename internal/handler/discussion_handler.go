@@ -182,6 +182,9 @@ func (h *DiscussionHandler) AddComment(c *fiber.Ctx) error {
 
 	comment, err := h.svc.AddComment(c.Context(), slug, userID, req)
 	if err != nil {
+		if errors.Is(err, service.ErrDiscussionInvalidParent) {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid parent_id"})
+		}
 		if err.Error() == "post not found" {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "post not found"})
 		}

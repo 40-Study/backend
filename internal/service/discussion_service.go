@@ -23,6 +23,11 @@ var ErrDiscussionLessonNotFound = errors.New("lesson not found")
 // hoc). Handler anh xa sang 403, dung mau voi ErrNoteNotEnrolled (note_service.go).
 var ErrDiscussionNotEnrolled = errors.New("not enrolled in the course containing this lesson")
 
+// ErrDiscussionInvalidParent: parent_id của bình luận không hợp lệ (không phải uuid, không tồn tại, đã xoá/ẩn, hoặc
+// thuộc bài khác với bài trong URL). Trước đây không kiểm nên trả lời gắn được vào bài khác và bỏ qua kiểm tra ẩn của bài
+// đó. Handler ánh xạ sang 400.
+var ErrDiscussionInvalidParent = errors.New("invalid parent_id")
+
 type DiscussionServiceInterface interface {
 	CreatePost(ctx context.Context, userID uuid.UUID, req dto.CreateForumPostDTO) (*dto.ForumPostResponseDTO, error)
 	GetPostBySlug(ctx context.Context, slug string, userID *uuid.UUID) (*dto.ForumPostDetailResponseDTO, error)
@@ -283,9 +288,9 @@ func (s *DiscussionService) AddComment(ctx context.Context, postSlug string, use
 	}
 
 	if req.ParentID != nil {
-		parentID, err := uuid.Parse(*req.ParentID)
+		parentID, err := s.validateReplyParent(ctx, post.ID, *req.ParentID)
 		if err != nil {
-			return nil, errors.New("invalid parent_id")
+			return nil, err
 		}
 		comment.ParentID = &parentID
 	}
@@ -301,6 +306,30 @@ func (s *DiscussionService) AddComment(ctx context.Context, postSlug string, use
 	}
 
 	return mapCommentToDTO(created, nil, revealAuthor), nil
+}
+
+// validateReplyParent: parent phải còn sống, không bị ẩn và nằm trong cùng chuỗi với bài postID (CreateReply đếm lại theo
+// bài gốc của parent, nên parent của bài khác sẽ đẩy trả lời sang bài đó).
+func (s *DiscussionService) validateReplyParent(ctx context.Context, postID uuid.UUID, rawParentID string) (uuid.UUID, error) {
+	parentID, err := uuid.Parse(rawParentID)
+	if err != nil {
+		return uuid.Nil, ErrDiscussionInvalidParent
+	}
+	parent, err := s.repo.GetPostByID(ctx, parentID) // đã xoá mềm thì trả nil
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if parent == nil || parent.IsHidden {
+		return uuid.Nil, ErrDiscussionInvalidParent
+	}
+	rootID, err := s.repo.ThreadRootID(ctx, parentID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if rootID != postID {
+		return uuid.Nil, ErrDiscussionInvalidParent
+	}
+	return parentID, nil
 }
 
 func (s *DiscussionService) VoteDiscussion(ctx context.Context, discussionID, userID uuid.UUID, voteType string) error {

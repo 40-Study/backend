@@ -75,3 +75,24 @@ func TestDiscussionHandler_BaiDaAn_Tra404(t *testing.T) {
 		t.Fatalf("status %d, muon 404", code)
 	}
 }
+
+type addCommentSpy struct {
+	service.DiscussionServiceInterface
+	err error
+}
+
+func (s *addCommentSpy) AddComment(context.Context, string, uuid.UUID, dto.CreateForumCommentDTO) (*dto.ForumCommentResponseDTO, error) {
+	return nil, s.err
+}
+
+// parent_id sai bài / đã ẩn / đã xoá là lỗi của người gọi: 400, không phải 500.
+func TestDiscussionHandler_AddComment_InvalidParent_Tra400(t *testing.T) {
+	h := NewDiscussionHandler(&addCommentSpy{err: service.ErrDiscussionInvalidParent})
+	user := uuid.New()
+	app := fiber.New()
+	app.Use(func(c *fiber.Ctx) error { c.Locals("user_id", user); return c.Next() })
+	app.Post("/discussions/:slug/comments", h.AddComment)
+	if code, _ := doWishlist(t, app, "POST", "/discussions/abc/comments", `{"content":"x","parent_id":"`+uuid.NewString()+`"}`); code != 400 {
+		t.Fatalf("status %d, muon 400", code)
+	}
+}
