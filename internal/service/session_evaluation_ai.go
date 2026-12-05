@@ -42,6 +42,8 @@ type sessionEvalPromptPayload struct {
 	ScoreDelta         *float64                        `json:"score_delta,omitempty"`
 	Metrics            dto.SessionEvaluationMetricsDTO `json:"metrics"`
 	Timeline           []dto.SessionTimelineSegmentDTO `json:"timeline"`
+	// Attention bins, intervention quizzes, chapters and camera mode of the learner (study_session_analytics_evidence.go).
+	*StudyEvidence
 }
 
 type viettelSessionEvalLLM struct {
