@@ -191,7 +191,7 @@ func TestAbsenceRequest_ApproveMarksExcused(t *testing.T) {
 	wantAbsenceData(t, toParent, approved)
 	wantAbsenceData(t, toChild, approved)
 
-	_, err = f.svc.Review(f.ctx, f.teacher.ID, false, req.ID, false, "")
+	_, err = f.svc.Review(f.ctx, f.teacher.ID, false, req.ID, false, "Đổi ý")
 	wantKnown(t, err, 409, ErrAbsenceRequestNotPendingCode)
 	_, err = f.create(f.session.ID)
 	wantKnown(t, err, 409, ErrAbsenceAlreadyApprovedCode)
@@ -202,6 +202,35 @@ func TestAbsenceRequest_ApproveMarksExcused(t *testing.T) {
 	}
 	_, err = f.svc.ListForTeacher(f.ctx, outsider.ID, false, &f.class.ID, "", 1, 20)
 	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+}
+
+func TestAbsenceRequest_RejectRequiresReason(t *testing.T) {
+	f := newAbsenceFx(t)
+	req, err := f.create(f.session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentBefore := len(f.notes.sent)
+	for _, note := range []string{"", "   ", "\t\n"} {
+		_, err = f.svc.Review(f.ctx, f.teacher.ID, false, req.ID, false, note)
+		wantKnown(t, err, 400, "ERR_VALIDATION")
+	}
+	// Quyền kiểm trước lý do: người ngoài lớp vẫn nhận 404 (không lộ đơn), không phải 400.
+	outsider := f.user("o2", "TEACHER")
+	_, err = f.svc.Review(f.ctx, outsider.ID, false, req.ID, false, "")
+	wantKnown(t, err, 404, "ERR_NOT_FOUND")
+	var row model.AbsenceRequest
+	if err := f.db.First(&row, "id = ?", req.ID).Error; err != nil || row.Status != model.AbsenceRequestPending {
+		t.Fatalf("đơn bị đổi dù thiếu lý do: %+v, %v", row, err)
+	}
+	if len(f.notes.sent) != sentBefore {
+		t.Fatal("từ chối bị 400 mà vẫn gửi thông báo")
+	}
+	// Lý do được cắt khoảng trắng và lưu; duyệt vẫn không cần lý do.
+	rejected, err := f.svc.Review(f.ctx, f.teacher.ID, false, req.ID, false, "  Trùng giờ kiểm tra  ")
+	if err != nil || rejected.Status != model.AbsenceRequestRejected || rejected.ReviewNote == nil || *rejected.ReviewNote != "Trùng giờ kiểm tra" {
+		t.Fatalf("từ chối có lý do: %+v, %v", rejected, err)
+	}
 }
 
 func TestAbsenceRequest_RejectCreatesNoAttendance(t *testing.T) {

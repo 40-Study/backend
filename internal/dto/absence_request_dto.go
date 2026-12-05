@@ -55,7 +55,7 @@ type AbsencePreviewDTO struct {
 	Stats         AbsenceStatsDTO `json:"absence_stats"`
 }
 
-// ReviewAbsenceRequestDTO — POST /absence-requests/:requestId/approve|reject (ghi chú của giảng viên, tuỳ chọn).
+// ReviewAbsenceRequestDTO — POST /absence-requests/:requestId/approve|reject (ghi chú của giảng viên: tuỳ chọn khi duyệt, bắt buộc khi từ chối — kiểm ở service để trả đúng mã lỗi).
 type ReviewAbsenceRequestDTO struct {
 	Note string `json:"note" validate:"max=1000"`
 }

@@ -682,7 +682,7 @@ func (s *LivestreamService) Delete(ctx context.Context, userID uuid.UUID, isAdmi
 		return err
 	}
 
-	_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+	s.deleteRoomLogged(ctx, session, "xoá buổi")
 	return s.repo.Delete(ctx, id)
 }
 
@@ -761,7 +761,7 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 
 	if err := s.repo.StartSession(ctx, session.ID); err != nil {
 		// Cleanup room nếu update DB fail
-		_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+		s.deleteRoomLogged(ctx, session, "dọn phòng sau khi ghi DB bắt đầu buổi lỗi")
 		return nil, err
 	}
 
@@ -771,7 +771,7 @@ func (s *LivestreamService) startSession(ctx context.Context, session *model.Liv
 	}
 	// StartSession chỉ đổi hàng còn "scheduled": buổi vừa bị kết thúc/huỷ/xoá giữa chừng thì không để lại phòng mồ côi.
 	if started == nil || started.Status != model.LivestreamStatusLive {
-		_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+		s.deleteRoomLogged(ctx, session, "dọn phòng của buổi vừa kết thúc/huỷ giữa chừng")
 		return nil, fmt.Errorf("%w: buổi học đã kết thúc hoặc bị huỷ", ErrLivestreamStateConflict)
 	}
 	return started, nil
@@ -800,7 +800,7 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 		}
 	}
 
-	_ = s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+	s.deleteRoomLogged(ctx, session, "kết thúc buổi")
 	// Cleanup Redis joined set
 	if s.redis != nil {
 		s.redis.Del(ctx, livestreamJoinedKey(id))
@@ -811,6 +811,17 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 	}
 
 	return s.repo.GetByID(ctx, id)
+}
+
+// deleteRoomLogged xoá phòng LiveKit của phiên mà không chặn thao tác đang làm (giữ hành vi cũ), nhưng ghi log lỗi kèm
+// phòng, phiên và loại lỗi thay vì nuốt im lặng. Phòng không (còn) tồn tại là bình thường, không ghi.
+func (s *LivestreamService) deleteRoomLogged(ctx context.Context, session *model.LivestreamSession, why string) {
+	err := s.livekitSvc.DeleteRoom(ctx, session.RoomName)
+	if err == nil || isLivekitRoomNotFound(err) {
+		return
+	}
+	log.Printf("[LIVEKIT] xoá phòng %s của phiên %s (%s) thất bại, %s, LiveKit tại %s: %v", session.RoomName, session.ID, why,
+		LivekitFailureReason(classifyLivekitError(err)), livekitAdminAddr(s.cfg), err)
 }
 
 // SetRecordingStopper: hàm dừng bản ghi đang mở của phiên (LivestreamRecordingService.StopAsSystem) cho EndAsSystem.
@@ -1014,12 +1025,12 @@ func (s *LivestreamService) EnsureSessionManage(ctx context.Context, sessionID, 
 	return err
 }
 
-// participantGrant giữ quyền cam/mic cho thành viên; khóa bảng chỉ đổi data channel.
+// participantGrant giữ quyền cam/mic mặc định; khóa bảng không tắt data channel.
 func participantGrant(role model.ParticipantRole, whiteboardLocked bool) (canPublish, canSubscribe, canPublishData bool) {
 	isManager := role == model.ParticipantRoleTeacher
 	canPublish = isManager || role == model.ParticipantRoleStudent
 	canSubscribe = true
-	canPublishData = isManager || !whiteboardLocked
+	canPublishData = true
 	return
 }
 
@@ -1254,7 +1265,8 @@ func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UU
 	default:
 		return errors.New("invalid media source")
 	}
-	return s.livekitSvc.MutePublishedTracks(ctx, session.RoomName, targetID.String(), trackSource)
+	err = s.livekitSvc.MutePublishedTracks(ctx, session.RoomName, targetID.String(), trackSource)
+	return livekitCallFailure(s.cfg, "tắt cam/mic người tham gia", session.RoomName, err)
 }
 
 func (s *LivestreamService) KickParticipant(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {
@@ -1271,7 +1283,7 @@ func (s *LivestreamService) KickParticipant(ctx context.Context, actorID uuid.UU
 	}
 
 	if err := s.livekitSvc.RemoveParticipant(ctx, session.RoomName, targetID.String()); err != nil {
-		return err
+		return livekitCallFailure(s.cfg, "mời người tham gia ra khỏi phòng", session.RoomName, err)
 	}
 
 	// F-5 (issue #58 review vong 2): ghi BEN trang thai bi kick — truoc day chi goi
@@ -1298,57 +1310,16 @@ func (s *LivestreamService) LockWhiteboard(ctx context.Context, actorID uuid.UUI
 		Metadata: string(settingsJSON),
 	}
 	if _, err := s.livekitSvc.UpdateRoomMetadata(ctx, session.RoomName, updateReq); err != nil {
-		return err
+		return livekitCallFailure(s.cfg, "khoá/mở bảng trắng", session.RoomName, err)
 	}
 
 	if err := s.repo.Update(ctx, session); err != nil {
 		return err
 	}
 
-	// D3 (issue #58 review vong 2): khoa/mo bang phai tat/bat lai CanPublishData cua MOI
-	// participant khong phai nguoi quan tri dang trong phong — truoc day chi doi Settings (anh
-	// huong SaveSnapshot qua EnsureSessionMember/F-4) va broadcast qua data channel (van bi khoa
-	// o BroadcastEvent), nhung KHONG doi grant LiveKit cua ai — hoc sinh van publish thang len
-	// topic "whiteboard" qua LiveKit duoc, di vong hoan toan qua server (F-2).
-	//
-	// R2-1/R2-11 (issue #58 review vong 3): truoc day vong lap nay LUON dat CanPublish=false cho
-	// MOI non-manager, bat ke ho co dang duoc duyet chia se man hinh hay khong (R2-11) — vo tinh
-	// thu lai quyen do moi lan GV khoa/mo bang. Va vi khong truyen CanSubscribe, no bi LiveKit dat
-	// ve false theo mac dinh cu (R2-1, BLOCKER) — CA LOP mat kha nang nhan hinh/tieng khi bang bi
-	// khoa hoac mo. Sua: doc lai CanPublish/CanPublishSources HIEN TAI cua tung participant tu
-	// chinh ket qua ListParticipants (p.Permission), truyen nguyen ven lai, CHI doi CanPublishData
-	// theo trang thai khoa — khong con dua doan nao vao gia tri mac dinh nua.
-	participants, err := s.livekitSvc.ListParticipants(ctx, session.RoomName)
-	if err != nil {
-		// Khong chan thao tac khoa bang chi vi khong lay duoc danh sach realtime — Settings va
-		// SaveSnapshot van duoc bao ve du LiveKit tam thoi khong dong bo duoc.
-		return nil
-	}
-	for _, p := range participants {
-		identity, parseErr := uuid.Parse(p.Identity)
-		if parseErr != nil {
-			continue
-		}
-		if identity == session.HostID {
-			continue
-		}
-		role, roleErr := s.resolveJoinRole(ctx, identity, session)
-		if roleErr == nil && role == model.ParticipantRoleTeacher {
-			continue
-		}
-		canPublish := false
-		var sources []string
-		if p.Permission != nil {
-			canPublish = p.Permission.CanPublish
-			sources = trackSourceStrings(p.Permission.CanPublishSources)
-		}
-		_, _ = s.livekitSvc.UpdateParticipant(ctx, session.RoomName, p.Identity, dto.UpdateParticipantDTO{
-			CanPublish:        ptrBool(canPublish),
-			CanPublishSources: sources,
-			CanPublishData:    ptrBool(!locked),
-		})
-	}
-
+	// Khoa bang KHONG doi grant LiveKit cua ai (truoc day D3 tat CanPublishData cua moi hoc sinh,
+	// lam hong gio tay/chat/xin chia se man hinh khi bang khoa). Chan ve dua vao metadata phong
+	// vua cap nhat (client chan ve va bo qua su kien ve cua nguoi khong quan ly) va SaveSnapshot.
 	return nil
 }
 
@@ -1368,7 +1339,7 @@ func (s *LivestreamService) StartScreenShare(ctx context.Context, actorID uuid.U
 		CanPublishSources: participantSources(role, true),
 		CanPublishData:    ptrBool(canPublishData),
 	})
-	return err
+	return livekitCallFailure(s.cfg, "cấp quyền chia sẻ màn hình", session.RoomName, err)
 }
 
 func (s *LivestreamService) StopScreenShare(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {
@@ -1390,7 +1361,7 @@ func (s *LivestreamService) StopScreenShare(ctx context.Context, actorID uuid.UU
 		CanPublishSources: participantSources(role, false),
 		CanPublishData:    ptrBool(canPublishData),
 	})
-	return err
+	return livekitCallFailure(s.cfg, "thu quyền chia sẻ màn hình", session.RoomName, err)
 }
 
 // responseFor: DTO theo người xem (review L3). Buổi quá giờ chưa từng bắt đầu hiển thị "ended" cho mọi người, trừ CHỦ

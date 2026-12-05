@@ -225,15 +225,7 @@ func (r *ClassSelectionRepository) NoticeExists(ctx context.Context, userID, ord
 // MemberClassesInCourse: các lớp của khoá courseID mà userID đang là thành viên (cùng điều kiện "active" với
 // StudentClassExists), mới tham gia trước; bỏ lớp đã xoá mềm. Dùng cho "lớp của tôi trong khoá" và chống xếp vào lớp thứ hai.
 func (r *ClassSelectionRepository) MemberClassesInCourse(ctx context.Context, userID, courseID uuid.UUID) ([]model.Class, error) {
-	var out []model.Class
-	err := r.db.WithContext(ctx).Table("classes AS c").
-		Select("c.*").
-		Joins("JOIN student_classes sc ON sc.class_id = c.id").
-		Where("c.deleted_at IS NULL AND c.course_id = ? AND sc.student_id = ? AND "+
-			"(sc.status = 'active' OR sc.status = '' OR sc.status IS NULL)", courseID, userID).
-		Order("sc.enrolled_at DESC, sc.created_at DESC, c.id ASC").
-		Scan(&out).Error
-	return out, err
+	return memberClassesInCourse(r.db.WithContext(ctx), userID, courseID)
 }
 
 // ReactivateStudentClass: dòng student_classes cũ (status dropped/completed) của học viên trong lớp được bật lại thành

@@ -250,3 +250,17 @@ func (r *TeacherLeaveRequestRepository) ReviewPending(ctx context.Context, id uu
 		Where("id = ? AND status = ?", id, model.TeacherLeavePending).Updates(updates)
 	return res.RowsAffected == 1, res.Error
 }
+
+// ClassStudentAndParentIDs: học viên đang học (student_classes.status = active) của lớp và phụ huynh đang liên kết
+// (parent_student_relations.status = active) với các học viên đó, bỏ tài khoản đã xoá mềm. Dùng để báo buổi học đổi người dạy.
+func (r *TeacherLeaveRequestRepository) ClassStudentAndParentIDs(ctx context.Context, classID uuid.UUID) (students, parents []uuid.UUID, err error) {
+	if err = r.db.WithContext(ctx).Raw(`SELECT DISTINCT u.id FROM student_classes sc JOIN users u ON u.id = sc.student_id AND u.deleted_at IS NULL
+		WHERE sc.class_id = ? AND sc.status = 'active'`, classID).Scan(&students).Error; err != nil {
+		return nil, nil, err
+	}
+	err = r.db.WithContext(ctx).Raw(`SELECT DISTINCT p.id FROM student_classes sc
+		JOIN parent_student_relations psr ON psr.student_user_id = sc.student_id AND psr.status = ?
+		JOIN users p ON p.id = psr.parent_user_id AND p.deleted_at IS NULL
+		WHERE sc.class_id = ? AND sc.status = 'active'`, model.ParentStudentStatusActive, classID).Scan(&parents).Error
+	return students, parents, err
+}

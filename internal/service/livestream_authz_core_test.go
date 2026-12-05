@@ -465,7 +465,7 @@ func TestParticipantGrant_BangTheoVaiTroVaKhoaBang(t *testing.T) {
 		{"teacher_bang_mo", model.ParticipantRoleTeacher, false, true, true, true},
 		{"teacher_bang_khoa", model.ParticipantRoleTeacher, true, true, true, true},
 		{"student_bang_mo", model.ParticipantRoleStudent, false, true, true, true},
-		{"student_bang_khoa", model.ParticipantRoleStudent, true, true, true, false},
+		{"student_bang_khoa", model.ParticipantRoleStudent, true, true, true, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

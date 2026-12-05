@@ -47,6 +47,9 @@ func NewLivestreamHandler(svc service.LivestreamServiceInterface, permChecker *m
 // livestreamUnavailableMessage: câu tiếng Việt hiển thị thẳng cho người dùng khi dịch vụ học trực tuyến chưa sẵn sàng.
 const livestreamRoomFailedMessage = "Không tạo được phòng học trực tuyến. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
 
+// livestreamActionFailedMessage: LiveKit từ chối một lệnh quản trị trong phòng đang mở (không phải lúc tạo phòng).
+const livestreamActionFailedMessage = "Máy chủ học trực tuyến không thực hiện được thao tác này. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
+
 const livestreamUnavailableMessage = "Dịch vụ học trực tuyến hiện chưa sẵn sàng. Vui lòng thử lại sau hoặc liên hệ quản trị viên."
 
 // Lý do của 503 ERR_LIVE_UNAVAILABLE (trường "reason"): thiếu biến môi trường LiveKit, hoặc đã cấu hình nhưng không gọi được.
@@ -93,8 +96,15 @@ func respondForbiddenOrError(c *fiber.Ctx, err error) error {
 		})
 	case errors.Is(err, service.ErrLivekitRequestFailed):
 		// LiveKit trả lời nhưng từ chối/lỗi (sai khoá, request không hợp lệ, bị huỷ): lỗi phía upstream, không phải "không gọi được".
+		// reason LIVEKIT_AUTH_FAILED khi LiveKit từ chối khoá/secret. Lệnh quản trị trong phòng (tắt mic, chia sẻ màn hình,
+		// khoá bảng, ...) dùng câu chung, không nói "không tạo được phòng".
+		msg := livestreamRoomFailedMessage
+		var callErr *service.LivekitCallError
+		if errors.As(err, &callErr) {
+			msg = livestreamActionFailedMessage
+		}
 		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-			"code": "ERR_LIVE_ROOM_FAILED", "reason": "LIVEKIT_REQUEST_FAILED", "message": livestreamRoomFailedMessage,
+			"code": "ERR_LIVE_ROOM_FAILED", "reason": service.LivekitFailureReason(err), "message": msg,
 		})
 	case errors.Is(err, service.ErrSessionNotFound):
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"code": apperr.NotFoundCode, "message": "Không tìm thấy buổi học.", "error": err.Error()})
