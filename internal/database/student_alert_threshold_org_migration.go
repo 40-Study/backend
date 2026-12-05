@@ -20,10 +20,16 @@ func studentAlertThresholdOrgPostMigrations() []struct {
 DECLARE c record;
 BEGIN
   IF to_regclass('student_alert_thresholds') IS NULL THEN RETURN; END IF;
-  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('student_alert_thresholds') AND contype = 'c'
-             AND conname = 'chk_alert_threshold_scope_keys' AND pg_get_constraintdef(oid) LIKE '%''org''%') THEN RETURN; END IF;
-  FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = to_regclass('student_alert_thresholds') AND contype = 'c'
-           AND pg_get_constraintdef(oid) LIKE '%scope%'
+  -- Lọc theo bảng trong CTE MATERIALIZED trước rồi mới gọi pg_get_constraintdef: nếu để chung WHERE, planner có thể gọi
+  -- pg_get_constraintdef trên constraint của schema khác đang bị xoá song song (test chạy nhiều schema tạm) và lỗi
+  -- "could not open relation with OID".
+  IF EXISTS (WITH cs AS MATERIALIZED (SELECT oid, conname FROM pg_constraint
+               WHERE conrelid = to_regclass('student_alert_thresholds') AND contype = 'c')
+             SELECT 1 FROM cs WHERE conname = 'chk_alert_threshold_scope_keys'
+               AND pg_get_constraintdef(cs.oid) LIKE '%''org''%') THEN RETURN; END IF;
+  FOR c IN WITH cs AS MATERIALIZED (SELECT oid, conname FROM pg_constraint
+             WHERE conrelid = to_regclass('student_alert_thresholds') AND contype = 'c')
+           SELECT conname FROM cs WHERE pg_get_constraintdef(cs.oid) LIKE '%scope%'
   LOOP
     EXECUTE format('ALTER TABLE student_alert_thresholds DROP CONSTRAINT %I', c.conname);
   END LOOP;
