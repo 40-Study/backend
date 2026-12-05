@@ -472,6 +472,10 @@ func (h *ClassHandler) UpdateClass(c *fiber.Ctx) error {
 		if status := classErrorStatus(err); status != 0 {
 			return c.Status(status).JSON(classErrorBody(err))
 		}
+		var known *apperr.KnownError
+		if errors.As(err, &known) {
+			return RespondServiceError(c, err, "Failed to update class")
+		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to update class",
 			"error":   err.Error(),
@@ -670,6 +674,10 @@ func (h *ClassHandler) EnrollStudentToClass(c *fiber.Ctx) error {
 	if err != nil {
 		if status := classErrorStatus(err); status != 0 {
 			return c.Status(status).JSON(classErrorBody(err))
+		}
+		var known *apperr.KnownError
+		if errors.As(err, &known) {
+			return RespondServiceError(c, err, "Failed to enroll student")
 		}
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"message": "Failed to enroll student",

@@ -12,7 +12,7 @@ import (
 // resolveClassPicks gộp lựa chọn lớp của đơn: mục giỏ (cartPicks, chỉ source=cart) bị class_selections ghi đè; buy_now chỉ có
 // class_selections. Mục thuộc khoá không có trong đơn bị bỏ qua. Mỗi lựa chọn phải qua ResolveClassPick (400 CLASS_NOT_OPEN /
 // 409 CLASS_FULL). classSelection nil (tính năng tắt) thì trả map rỗng.
-func (s *OrderService) resolveClassPicks(ctx context.Context, courseIDs []uuid.UUID, cartPicks map[uuid.UUID]uuid.UUID,
+func (s *OrderService) resolveClassPicks(ctx context.Context, userID uuid.UUID, courseIDs []uuid.UUID, cartPicks map[uuid.UUID]uuid.UUID,
 	selections []dto.ClassSelectionDTO) (map[uuid.UUID]*model.Class, error) {
 	picks := map[uuid.UUID]*model.Class{}
 	if s.classSelection == nil {
@@ -38,7 +38,7 @@ func (s *OrderService) resolveClassPicks(ctx context.Context, courseIDs []uuid.U
 		if !ok {
 			continue
 		}
-		class, err := s.classSelection.ResolveClassPick(ctx, courseID, classID)
+		class, err := s.classSelection.ResolveClassPickFor(ctx, userID, courseID, classID)
 		if err != nil {
 			return nil, err
 		}
