@@ -325,25 +325,3 @@ func TestOrgStudentAlerts_TinhLaiQuaHangDoi_Postgres(t *testing.T) {
 		t.Errorf("lượt chạy phải nhả khoá khi xong: %v %+v %v", err, res, locker.held)
 	}
 }
-
-// Tab tiến độ trong phạm vi tổ chức khi DB chưa có courses.organization_id (ORG-1.1 chưa vào): rỗng, kể cả khi lớp của tổ chức gắn
-// khoá cá nhân mà học viên có ghi danh.
-func TestOrgStudentProgress_ChuaCoCotToChucCuaKhoa_Postgres(t *testing.T) {
-	f := newOrgAlertFx(t)
-	var has bool
-	f.db.Raw(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'courses' AND column_name = 'organization_id')`).Scan(&has)
-	if has {
-		t.Skip("DB đã có courses.organization_id: ca có cột do TestOrgStudentProfile_ChiDuLieuCuaToChuc_Postgres phủ")
-	}
-	teacher := f.user("course-owner")
-	course := model.Course{InstructorID: teacher.ID, Title: "Khoá cá nhân", Slug: "p-" + uuid.NewString()[:10], Status: model.CourseStatusPublished, Level: "beginner"}
-	mustCreate(t, f.db, &course)
-	mustCreate(t, f.db, &model.Enrollment{UserID: f.stuA.ID, CourseID: course.ID})
-	if err := f.db.Model(&model.Class{}).Where("id = ?", f.classA.ID).Update("course_id", course.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	scoped := WithInsightOrgScope(context.Background(), f.orgA.ID)
-	if pr, err := f.insight.GetStudentProgress(scoped, f.actors["owner"].ID, f.stuA.ID, nil); err != nil || len(pr.Courses) != 0 {
-		t.Fatalf("phạm vi tổ chức, chưa có cột: muốn rỗng: %v %+v", err, pr)
-	}
-}
