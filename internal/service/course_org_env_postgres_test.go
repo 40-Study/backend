@@ -7,6 +7,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -33,7 +34,9 @@ type courseOrgEnv struct {
 // feeGate: cổng phí sàn giả; lockedOrgs là tổ chức đang hết hạn. Mọi câu hỏi khác trả false.
 type feeGate struct{ lockedOrgs map[uuid.UUID]bool }
 
-func (g feeGate) OrgLocked(_ context.Context, id uuid.UUID) bool               { return g.lockedOrgs[id] }
+func (g feeGate) OwnerLocked(_ context.Context, ownerType string, id uuid.UUID) (bool, *time.Time) {
+	return ownerType == model.PlatformFeeTargetOrg && g.lockedOrgs[id], nil
+}
 func (feeGate) CourseLocked(context.Context, uuid.UUID) bool                   { return false }
 func (feeGate) ClassLocked(context.Context, uuid.UUID) bool                    { return false }
 func (feeGate) AssignmentLocked(context.Context, uuid.UUID) bool               { return false }
