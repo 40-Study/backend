@@ -106,6 +106,7 @@ func SetupAllRoutes(
 	SetupCategoryRoutes(api, cfg, categoryHandler, tagHandler, redis, permChecker, auditRec)
 	SetupCartRoutes(api, cfg, cartHandler, redis)
 	SetupCourseRoutes(api, cfg, courseHandler, sectionHandler, lessonHandler, lessonContentHandler, lessonPreviewHandler, classHandler, classLessonContentHandler, attendanceHandler, redis, auditRec)
+	SetupOrgCourseRoutes(api, cfg, courseHandler, redis, permChecker)
 	SetupEnrollmentRoutes(api, cfg, enrollmentHandler, redis)
 	SetupUploadRoutes(api, cfg, uploadHandler, redis, permChecker)
 	SetupVideoUploadRoutes(api, videoHandler, cfg, redis)
