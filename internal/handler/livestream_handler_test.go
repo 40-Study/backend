@@ -34,6 +34,7 @@ type stubLivestreamService struct {
 	gotActorID       uuid.UUID
 	gotSessionID     uuid.UUID
 	gotTargetID      uuid.UUID
+	gotMuteSource    string
 	gotJoinUserID    uuid.UUID
 	gotLeaveUserID   uuid.UUID
 	gotJoinReq       dto.JoinLivestreamDTO
@@ -108,7 +109,8 @@ func (s *stubLivestreamService) Leave(ctx context.Context, sessionID, userID uui
 func (s *stubLivestreamService) GetParticipants(ctx context.Context, userID uuid.UUID, isAdmin bool, sessionID uuid.UUID, page, pageSize int) ([]model.Participant, int64, error) {
 	return nil, 0, errors.New("not used in these tests")
 }
-func (s *stubLivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error {
+func (s *stubLivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID, source string) error {
+	s.gotMuteSource = source
 	s.gotActorID, s.gotSessionID, s.gotTargetID = actorID, sessionID, targetID
 	return s.authzErr
 }

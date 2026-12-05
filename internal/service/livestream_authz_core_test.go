@@ -464,8 +464,8 @@ func TestParticipantGrant_BangTheoVaiTroVaKhoaBang(t *testing.T) {
 	}{
 		{"teacher_bang_mo", model.ParticipantRoleTeacher, false, true, true, true},
 		{"teacher_bang_khoa", model.ParticipantRoleTeacher, true, true, true, true},
-		{"student_bang_mo", model.ParticipantRoleStudent, false, false, true, true},
-		{"student_bang_khoa", model.ParticipantRoleStudent, true, false, true, false},
+		{"student_bang_mo", model.ParticipantRoleStudent, false, true, true, true},
+		{"student_bang_khoa", model.ParticipantRoleStudent, true, true, true, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -483,10 +483,8 @@ func TestParticipantGrant_BangTheoVaiTroVaKhoaBang(t *testing.T) {
 	}
 }
 
-// --- R3-2 (review vong 3): D5 khong co test — M-7 xoa CanPublishSources khoi StartScreenShare
-// (duyet chia se man hinh mo lai ca camera/microphone) ma suite van xanh.
-
-func TestStartScreenShare_ChiCapNguonManHinh_KhongCamMic(t *testing.T) {
+// Duyệt màn hình giữ nguyên cam/mic mặc định.
+func TestStartScreenShare_GiuCamMicVaThemManHinh(t *testing.T) {
 	hostID := uuid.New()
 	sessionID := uuid.New()
 	targetID := uuid.New()
@@ -509,17 +507,15 @@ func TestStartScreenShare_ChiCapNguonManHinh_KhongCamMic(t *testing.T) {
 	if livekitSvc.gotUpdateReq.CanPublish == nil || !*livekitSvc.gotUpdateReq.CanPublish {
 		t.Error("CanPublish phai la true khi duyet chia se man hinh")
 	}
-	wantSources := []string{"screen_share", "screen_share_audio"}
+	wantSources := []string{"camera", "microphone", "screen_share", "screen_share_audio"}
 	if !reflect.DeepEqual(livekitSvc.gotUpdateReq.CanPublishSources, wantSources) {
-		t.Errorf("CanPublishSources = %v, muon %v (D5: khong duoc mo kem camera/microphone)",
+		t.Errorf("CanPublishSources = %v, muon %v (giu cam/mic mac dinh)",
 			livekitSvc.gotUpdateReq.CanPublishSources, wantSources)
 	}
 }
 
-// TestStopScreenShare_HaCanPublish_KhongConGioiHanNguon: StopScreenShare thu lai quyen bang cach
-// dat CanPublish=false — kiem tra khong con truyen CanPublishSources (khong can thiet khi da tat
-// publish hoan toan), tranh nham lan neu ai do sau nay vo tinh copy sai tu StartScreenShare.
-func TestStopScreenShare_HaCanPublish(t *testing.T) {
+// Dừng màn hình chỉ thu nguồn màn hình, không thu quyền cam/mic.
+func TestStopScreenShare_GiuCamMic(t *testing.T) {
 	hostID := uuid.New()
 	sessionID := uuid.New()
 	targetID := uuid.New()
@@ -536,8 +532,11 @@ func TestStopScreenShare_HaCanPublish(t *testing.T) {
 	if err := svc.StopScreenShare(context.Background(), hostID, false, sessionID, targetID); err != nil {
 		t.Fatalf("khong mong doi loi: %v", err)
 	}
-	if livekitSvc.gotUpdateReq.CanPublish == nil || *livekitSvc.gotUpdateReq.CanPublish {
-		t.Error("CanPublish phai la false sau khi thu hoi chia se man hinh")
+	if livekitSvc.gotUpdateReq.CanPublish == nil || !*livekitSvc.gotUpdateReq.CanPublish {
+		t.Error("CanPublish phai giu true cho cam/mic")
+	}
+	if !reflect.DeepEqual(livekitSvc.gotUpdateReq.CanPublishSources, []string{"camera", "microphone"}) {
+		t.Fatal("dung chia se man hinh phai giu cam/mic va thu nguon man hinh")
 	}
 }
 

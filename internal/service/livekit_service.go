@@ -27,6 +27,7 @@ type LivekitServiceInterface interface {
 	GetParticipant(ctx context.Context, roomName, identity string) (*livekit.ParticipantInfo, error)
 	RemoveParticipant(ctx context.Context, roomName, identity string) error
 	UpdateParticipant(ctx context.Context, roomName, identity string, req dto.UpdateParticipantDTO) (*livekit.ParticipantInfo, error)
+	MutePublishedTracks(ctx context.Context, roomName, identity string, source livekit.TrackSource) error
 	SendData(ctx context.Context, roomName string, req dto.SendDataDTO) error
 }
 
@@ -89,6 +90,32 @@ func (s *LivekitService) ensureConfigured() error {
 
 func (s *LivekitService) client() *lksdk.RoomServiceClient {
 	return lksdk.NewRoomServiceClient(s.host, s.apiKey, s.apiSecret)
+}
+
+// MutePublishedTracks chỉ tắt nguồn được chọn, không thu quyền hoặc bật thiết bị từ xa.
+func (s *LivekitService) MutePublishedTracks(ctx context.Context, roomName, identity string, source livekit.TrackSource) error {
+	if err := s.ensureConfigured(); err != nil {
+		return err
+	}
+	if source != livekit.TrackSource_MICROPHONE && source != livekit.TrackSource_CAMERA {
+		return errors.New("invalid media source")
+	}
+	client := s.client()
+	participant, err := client.GetParticipant(ctx, &livekit.RoomParticipantIdentity{Room: roomName, Identity: identity})
+	if err != nil {
+		return err
+	}
+	for _, track := range participant.Tracks {
+		if track.Source != source || track.Muted {
+			continue
+		}
+		if _, err := client.MutePublishedTrack(ctx, &livekit.MuteRoomTrackRequest{
+			Room: roomName, Identity: identity, TrackSid: track.Sid, Muted: true,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CreateRoom creates a new LiveKit room.
@@ -160,11 +187,12 @@ func (s *LivekitService) CreateJoinToken(ctx context.Context, roomName string, r
 	}
 
 	grant := &auth.VideoGrant{
-		RoomJoin:       true,
-		Room:           roomName,
-		CanPublish:     &canPublish,
-		CanSubscribe:   &canSubscribe,
-		CanPublishData: &canPublishData,
+		RoomJoin:          true,
+		Room:              roomName,
+		CanPublish:        &canPublish,
+		CanSubscribe:      &canSubscribe,
+		CanPublishData:    &canPublishData,
+		CanPublishSources: req.CanPublishSources,
 	}
 	if req.IsHost {
 		grant.RoomAdmin = true

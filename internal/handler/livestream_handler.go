@@ -435,12 +435,12 @@ func (h *LivestreamHandler) MuteParticipant(c *fiber.Ctx) error {
 	}
 	isAdmin := isAdminActor(c, h.permChecker, actorID)
 
-	targetID, _, err := moderationTarget(c)
+	targetID, req, err := moderationTarget(c)
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user_id"})
 	}
 
-	if err := h.svc.MuteParticipant(c.Context(), actorID, isAdmin, id, targetID); err != nil {
+	if err := h.svc.MuteParticipant(c.Context(), actorID, isAdmin, id, targetID, req.Source); err != nil {
 		return respondForbiddenOrError(c, err)
 	}
 
