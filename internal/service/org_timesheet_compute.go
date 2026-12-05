@@ -92,7 +92,8 @@ func syncRow(ctx context.Context, repo *repository.OrgTimesheetRepository, orgID
 }
 
 // syncMonth: đồng bộ cả tháng: mọi giảng viên có buổi dạy / livestream, và mọi giảng viên đã có dòng (số liệu về 0 nếu hết buổi).
-func syncMonth(ctx context.Context, repo *repository.OrgTimesheetRepository, orgID uuid.UUID, month, now time.Time) error {
+// keepApproved = true (khoá tháng): dòng ĐÃ duyệt giữ nguyên số liệu và người duyệt, không bị sinh lại kéo về nháp rồi duyệt đè.
+func syncMonth(ctx context.Context, repo *repository.OrgTimesheetRepository, orgID uuid.UUID, month, now time.Time, keepApproved bool) error {
 	counts, _, err := computeCounts(ctx, repo, orgID, month, now, nil)
 	if err != nil {
 		return err
@@ -101,12 +102,20 @@ func syncMonth(ctx context.Context, repo *repository.OrgTimesheetRepository, org
 	if err != nil {
 		return err
 	}
+	approved := map[uuid.UUID]bool{}
 	for _, e := range existing {
+		if keepApproved && e.Status == model.OrgTimesheetApproved {
+			approved[e.TeacherID] = true
+			continue
+		}
 		if counts[e.TeacherID] == nil {
 			counts[e.TeacherID] = &tsCounts{}
 		}
 	}
 	for teacherID, c := range counts {
+		if approved[teacherID] {
+			continue
+		}
 		if _, _, err := syncRow(ctx, repo, orgID, teacherID, month, *c); err != nil {
 			return err
 		}

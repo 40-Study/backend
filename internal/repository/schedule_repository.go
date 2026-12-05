@@ -282,7 +282,22 @@ func (r *ScheduleRepository) UpdateSession(ctx context.Context, session *model.C
 	session.UpdatedAt = time.Now()
 	// r.conn: chạy trong transaction của ctx nếu có (vd. huỷ buổi dưới khoá của lớp), không thì r.db.
 	cols := append(append([]string{}, columns...), "updated_at")
-	return r.conn(ctx).Model(session).Select(cols).Omit(clause.Associations).Updates(session).Error
+	if err := r.conn(ctx).Model(session).Select(cols).Omit(clause.Associations).Updates(session).Error; err != nil {
+		return err
+	}
+	// Chốt completed bằng tay: ghi người dạy thật khi buổi đã qua giờ kết thúc; đưa về scheduled thì xoá để ghi lại sau.
+	for _, c := range columns {
+		if c != "status" {
+			continue
+		}
+		switch session.Status {
+		case model.SessionCompleted:
+			return StampEndedSessionTaughtBy(r.conn(ctx), session.ID)
+		case model.SessionScheduled:
+			return ClearSessionTaughtBy(r.conn(ctx), session.ID)
+		}
+	}
+	return nil
 }
 
 func (r *ScheduleRepository) DeleteSession(ctx context.Context, id uuid.UUID) error {

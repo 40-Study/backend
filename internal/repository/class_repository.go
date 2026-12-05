@@ -399,10 +399,22 @@ func (r *ClassRepository) AssignTeachers(ctx context.Context, tcs []*model.Teach
 	return r.db.WithContext(ctx).Create(&tcs).Error
 }
 
+// RemoveTeacher gỡ giảng viên khỏi lớp. Gỡ giảng viên chính thì ghi trước người dạy của các buổi đã dạy chưa ghi (class_sessions.taught_by)
+// cho người đó, để bảng công không mất công của họ hoặc chuyển sang người chính mới.
 func (r *ClassRepository) RemoveTeacher(ctx context.Context, classID, teacherID uuid.UUID) error {
-	return r.db.WithContext(ctx).
-		Where("class_id = ? AND teacher_id = ?", classID, teacherID).
-		Delete(&model.TeacherClass{}).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var primary int64
+		if err := tx.Model(&model.TeacherClass{}).
+			Where("class_id = ? AND teacher_id = ? AND role = ?", classID, teacherID, TeacherRolePrimary).Count(&primary).Error; err != nil {
+			return err
+		}
+		if primary > 0 {
+			if err := stampPastSessionsTaughtBy(tx, classID); err != nil {
+				return err
+			}
+		}
+		return tx.Where("class_id = ? AND teacher_id = ?", classID, teacherID).Delete(&model.TeacherClass{}).Error
+	})
 }
 
 func (r *ClassRepository) GetTeachers(ctx context.Context, classID uuid.UUID, page, pageSize int) ([]model.TeacherClass, int64, error) {

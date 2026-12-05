@@ -109,7 +109,7 @@ func (s *OrgTimesheetService) Generate(ctx context.Context, actor OrgActor, orgI
 			}
 			return err
 		}
-		if err := syncMonth(ctx, tx, orgID, month, s.now()); err != nil {
+		if err := syncMonth(ctx, tx, orgID, month, s.now(), false); err != nil {
 			return err
 		}
 		out, err = s.monthDTO(ctx, tx, orgID, month)
@@ -239,7 +239,7 @@ func (s *OrgTimesheetService) LockMonth(ctx context.Context, actor OrgActor, org
 		}
 		if locked == nil {
 			now := s.now()
-			if err := syncMonth(ctx, tx, orgID, month, now); err != nil {
+			if err := syncMonth(ctx, tx, orgID, month, now, true); err != nil {
 				return err
 			}
 			if _, err := tx.ApproveAll(ctx, orgID, month, actor.UserID, now); err != nil {
