@@ -53,7 +53,11 @@ func (l *roomLivekit) CreateJoinToken(_ context.Context, _ string, req dto.JoinT
 	return "token-" + req.Identity, nil
 }
 func (l *roomLivekit) SendData(_ context.Context, _ string, req dto.SendDataDTO) error {
-	l.sent <- req
+	// Không chặn khi bộ đệm đầy (vd test kết thúc nhiều phòng mà không đọc gói session_ended).
+	select {
+	case l.sent <- req:
+	default:
+	}
 	return nil
 }
 

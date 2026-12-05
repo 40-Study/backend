@@ -81,7 +81,11 @@ func respondForbiddenOrError(c *fiber.Ctx, err error) error {
 	case errors.Is(err, service.ErrLivestreamInvalidInput):
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": "Validation failed", "error": err.Error()})
 	case errors.Is(err, service.ErrLivestreamStateConflict):
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"message": "LIVESTREAM_STATE_CONFLICT", "error": err.Error()})
+		body := fiber.Map{"message": "LIVESTREAM_STATE_CONFLICT", "error": err.Error()}
+		if code := service.LivestreamConflictCode(err); code != "" {
+			body["code"] = code
+		}
+		return c.Status(fiber.StatusConflict).JSON(body)
 	case errors.Is(err, service.ErrLivekitNotConfigured):
 		// Q3-13: LiveKit chưa cấu hình là lỗi môi trường, không phải lỗi của người dùng hay của request: 503 có mã ổn định.
 		// reason tách với LIVEKIT_UNREACHABLE để web nói đúng việc quản trị viên cần làm (đặt biến môi trường).
@@ -328,7 +332,12 @@ func (h *LivestreamHandler) End(c *fiber.Ctx) error {
 		return respondForbiddenOrError(c, err)
 	}
 
-	return c.JSON(fiber.Map{"message": "Session ended", "data": session})
+	resp := fiber.Map{"message": "Session ended", "data": session}
+	if session != nil && session.RoomCloseFailed {
+		// Đã chốt ended nhưng LiveKit chưa xoá được phòng: người trong phòng có thể chưa bị ngắt ngay.
+		resp["warning"] = "LIVEKIT_ROOM_NOT_CLOSED"
+	}
+	return c.JSON(resp)
 }
 
 func (h *LivestreamHandler) Join(c *fiber.Ctx) error {
