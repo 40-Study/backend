@@ -235,8 +235,18 @@ func (s *ClassStartNowService) openRoom(ctx context.Context, classID, sessionID 
 		if openErr != nil {
 			log.Printf("[START-NOW] mở phòng của buổi %s thất bại: %v", sessionID, openErr)
 		}
-		return nil, errStartNowRoomNotOpen // LiveKit lỗi hoặc lớp chưa có giảng viên làm host: buổi vẫn còn, bấm lại sẽ thử mở tiếp
+		return nil, startNowRoomNotOpenErr(openErr) // LiveKit lỗi hoặc lớp chưa có giảng viên làm host: buổi vẫn còn, bấm lại sẽ thử mở tiếp
 	}
 	return &dto.StartClassNowResponseDTO{SessionID: cs.ID, ClassID: classID, LivestreamID: live.ID, RoomName: live.RoomName, JoinURL: "/rooms/" + live.ID.String(),
 		Date: cs.Date.Format("2006-01-02"), StartTime: cs.StartTime.String(), EndTime: cs.EndTime.String(), AlreadyRunning: already}, nil
+}
+
+// startNowRoomNotOpenErr: lỗi ERR_ROOM_NOT_OPEN (503) kèm reason đã phân loại khi phòng không mở được vì LiveKit
+// (LIVEKIT_UNREACHABLE, LIVEKIT_AUTH_FAILED, ...), để web và người vận hành biết vì sao. Lỗi khác giữ nguyên lỗi chung.
+func startNowRoomNotOpenErr(openErr error) error {
+	reason := LivekitFailureReason(openErr)
+	if reason == "" {
+		return errStartNowRoomNotOpen
+	}
+	return errStartNowRoomNotOpen.WithFields(map[string]any{"reason": reason})
 }
