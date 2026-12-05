@@ -27,6 +27,15 @@ func (f *fakeLivekitSvcLock) UpdateRoomMetadata(ctx context.Context, roomName st
 	return &livekit.Room{Name: roomName, Metadata: req.Metadata}, nil
 }
 
+// GetRoom: LockWhiteboard gộp vào metadata hiện có của phòng (giữ các khoá khác như ai_notes) nên cần đọc phòng trước.
+func (f *fakeLivekitSvcLock) GetRoom(ctx context.Context, roomName string) (*livekit.Room, error) {
+	meta := ""
+	if n := len(f.metadata); n > 0 {
+		meta = f.metadata[n-1]
+	}
+	return &livekit.Room{Name: roomName, Metadata: meta}, nil
+}
+
 func (f *fakeLivekitSvcLock) ListParticipants(ctx context.Context, roomName string) ([]*livekit.ParticipantInfo, error) {
 	f.listCalls++
 	return []*livekit.ParticipantInfo{{Identity: uuid.NewString()}}, nil
