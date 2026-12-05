@@ -88,7 +88,7 @@ func (s *TeacherLeaveReviewService) leaveDecider(ctx context.Context, actorID uu
 		return leaveAccess{decide: true}, nil
 	}
 	var acc leaveAccess
-	roleOK, err := classOwner(ctx, s.courseRepo, actorID, class)
+	roleOK, err := classOwner(ctx, s.classRepo, s.courseRepo, actorID, class)
 	if err != nil {
 		return acc, err
 	}
@@ -490,7 +490,7 @@ func (s *TeacherLeaveReviewService) SubstituteCandidates(ctx context.Context, ac
 		users, err = s.candidates.SearchAssignable(ctx, class.OrganizationID, keyword, maxLeaveSubstituteCandidates+1)
 	} else {
 		if !isAdmin {
-			owner, err := classOwner(ctx, s.courseRepo, actorID, class)
+			owner, err := classOwner(ctx, s.classRepo, s.courseRepo, actorID, class)
 			if err != nil {
 				return nil, err
 			}

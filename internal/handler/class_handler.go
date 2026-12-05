@@ -2,7 +2,11 @@ package handler
 
 import (
 	"errors"
+	"strings"
+	"time"
+
 	"study.com/v1/internal/apperr"
+	"study.com/v1/internal/utils"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -52,10 +56,14 @@ func classErrorStatus(err error) int {
 		errors.Is(err, service.ErrNotCourseInstructor),
 		errors.Is(err, service.ErrNotOrgMember),
 		errors.Is(err, service.ErrNotTeacher),
+		errors.Is(err, service.ErrPrimaryTeacherForbidden),
 		errors.Is(err, service.ErrClassDeleteAdminOnly),
 		errors.Is(err, service.ErrClassStudentRemoveForbidden):
 		return fiber.StatusForbidden
-	case errors.Is(err, service.ErrTeacherNotOrgMember), errors.Is(err, service.ErrStudentNotEnrolledInCourse):
+	case errors.Is(err, service.ErrTeacherNotOrgMember), errors.Is(err, service.ErrStudentNotEnrolledInCourse),
+		errors.Is(err, service.ErrInvalidPrimaryTeacher), errors.Is(err, service.ErrOrgNotFound),
+		service.IsCourseNotFoundForClass(err):
+		// ErrOrgNotFound / khoá không tồn tại giữ 400 như trước (client cũ), chỉ thêm mã ORG_NOT_FOUND / COURSE_NOT_FOUND.
 		// 400 kèm mã ổn định (classErrorBody): lỗi dữ liệu đầu vào của người gọi, không phải vi phạm luật nghiệp vụ của lớp.
 		return fiber.StatusBadRequest
 	case errors.Is(err, service.ErrClassArchived), errors.Is(err, service.ErrClassStudentPaid):
@@ -115,12 +123,60 @@ func classErrorBody(err error) fiber.Map {
 		body["code"] = service.ClassCapacityBelowEnrolledCode
 	case errors.Is(err, service.ErrClassInvalidDateRange):
 		body["code"] = service.ClassInvalidDateRangeCode
+	case errors.Is(err, service.ErrNotTeacher):
+		body["code"] = "NOT_TEACHER"
+	case errors.Is(err, service.ErrNotOrgMember):
+		body["code"] = "NOT_ORG_MEMBER"
+	case errors.Is(err, service.ErrInvalidPrimaryTeacher):
+		body["code"] = "INVALID_PRIMARY_TEACHER"
+	case errors.Is(err, service.ErrPrimaryTeacherForbidden):
+		body["code"] = "PRIMARY_TEACHER_FORBIDDEN"
+	case errors.Is(err, service.ErrOrgNotFound):
+		body["code"] = "ORG_NOT_FOUND"
+		body["error"] = err.Error() // giữ trường error của phản hồi 400 cũ
+	case service.IsCourseNotFoundForClass(err):
+		body["code"] = "COURSE_NOT_FOUND"
+		body["error"] = err.Error()
 	case errors.Is(err, service.ErrClassStudentRemoveForbidden):
 		body["code"] = service.ClassStudentRemoveForbiddenCode
 	case errors.Is(err, service.ErrClassStudentPaid):
 		body["code"] = service.ClassStudentPaidCode
 	}
 	return body
+}
+
+// validateCreateClass (GD1 B1c): tên lớp (bỏ khoảng trắng hai đầu) 2–255 ký tự và các luật khác khai trên CreateClassDTO
+// -> 400 ERR_VALIDATION. ok=false thì đã ghi phản hồi.
+func validateCreateClass(c *fiber.Ctx, req *dto.CreateClassDTO) (bool, error) {
+	req.Name = strings.TrimSpace(req.Name)
+	errs := utils.ValidateStruct(req)
+	start, startOK := parseClassDate(req.StartDate)
+	end, endOK := parseClassDate(req.EndDate)
+	if !startOK {
+		errs = append(errs, utils.ValidationError{Field: "start_date", Tag: "date", Message: "Ngày bắt đầu phải có dạng YYYY-MM-DD."})
+	}
+	if !endOK {
+		errs = append(errs, utils.ValidationError{Field: "end_date", Tag: "date", Message: "Ngày kết thúc phải có dạng YYYY-MM-DD."})
+	}
+	if start != nil && end != nil && end.Before(*start) {
+		errs = append(errs, utils.ValidationError{Field: "end_date", Tag: "gtefield", Message: "Ngày kết thúc không được trước ngày bắt đầu."})
+	}
+	if len(errs) > 0 {
+		return false, fieldValidationFailed(c, errs...)
+	}
+	return true, nil
+}
+
+// parseClassDate: ngày YYYY-MM-DD của lớp; nil = không gửi (hợp lệ). ok=false khi sai định dạng.
+func parseClassDate(v *string) (*time.Time, bool) {
+	if v == nil {
+		return nil, true
+	}
+	t, err := time.Parse("2006-01-02", *v)
+	if err != nil {
+		return nil, false
+	}
+	return &t, true
 }
 
 func (h *ClassHandler) CreateClass(c *fiber.Ctx) error {
@@ -135,6 +191,9 @@ func (h *ClassHandler) CreateClass(c *fiber.Ctx) error {
 	actorUserID, ok := c.Locals("user_id").(uuid.UUID)
 	if !ok {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"message": "Unauthorized"})
+	}
+	if ok, err := validateCreateClass(c, &req); !ok {
+		return err
 	}
 
 	class, err := h.service.CreateClass(c.Context(), actorUserID, isAdminActor(c, h.permChecker, actorUserID), req)
@@ -175,6 +234,9 @@ func (h *ClassHandler) CreateClassForCourse(c *fiber.Ctx) error {
 	actorUserID, ok := c.Locals("user_id").(uuid.UUID)
 	if !ok {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"message": "Unauthorized"})
+	}
+	if ok, err := validateCreateClass(c, &req); !ok {
+		return err
 	}
 
 	class, err := h.service.CreateClass(c.Context(), actorUserID, isAdminActor(c, h.permChecker, actorUserID), req)
