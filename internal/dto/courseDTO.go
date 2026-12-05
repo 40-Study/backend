@@ -38,6 +38,9 @@ type CreateCourseDTO struct {
 }
 
 type UpdateCourseDTO struct {
+	// InstructorID: đổi giảng viên phụ trách. Chỉ khoá thuộc tổ chức, bởi người quản lý tổ chức đó (ORG_COURSES_MANAGE) hoặc
+	// admin; người mới phải là giảng viên và là thành viên active của tổ chức.
+	InstructorID *uuid.UUID `json:"instructor_id"`
 	CategoryID        *uuid.UUID       `json:"category_id"`
 	Title             *string          `json:"title" validate:"omitempty,min=2,max=255"`
 	ShortDescription  *string          `json:"short_description"`
@@ -150,6 +153,8 @@ type CourseFilterParams struct {
 	MinPrice   *float64   `query:"min_price"`
 	MaxPrice   *float64   `query:"max_price"`
 	TagIDs     []uuid.UUID `query:"tag_ids"`
+	// OrganizationID: chỉ route danh sách của tổ chức đặt từ tham số URL đã qua kiểm quyền (không đọc từ query).
+	OrganizationID *uuid.UUID `query:"-"`
 	// HideLockedPartners: chỉ handler cửa hàng công khai đặt (không đọc từ query).
 	HideLockedPartners bool `query:"-"`
 	Page       int        `query:"page"`
