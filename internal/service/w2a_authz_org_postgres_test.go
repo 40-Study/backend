@@ -89,6 +89,11 @@ func TestW2A_XoaLop_HardDeleteChiAdmin_Postgres(t *testing.T) {
 	}
 
 	inA := e.classInOrgA(t)
+	// Test này kiểm QUYỀN xoá/lưu trữ. Luật "lớp còn học viên không đóng/xoá được" (chốt 05/12/2026) có test riêng
+	// (class_close_rules_postgres_test.go): lớp đã qua ngày kết thúc thì lưu trữ được, nên đặt ngày kết thúc về quá khứ.
+	if err := e.db.Model(&model.Class{}).Where("id = ?", inA.ID).Update("end_date", time.Now().AddDate(0, 0, -7)).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, hard := range []bool{false, true} {
 		if err := e.classes.DeleteClass(ctx, inA.ID, e.ownerA.ID, false, hard); !errors.Is(err, ErrClassDeleteAdminOnly) {
 			t.Errorf("chủ tổ chức xoá (hard=%v): err=%v, muốn ErrClassDeleteAdminOnly", hard, err)
@@ -112,6 +117,13 @@ func TestW2A_XoaLop_HardDeleteChiAdmin_Postgres(t *testing.T) {
 	}
 	if err := e.classes.DeleteClass(ctx, inA.ID, e.student.ID, false, false); !errors.Is(err, ErrNotClassTeacher) {
 		t.Errorf("học viên xoá lớp: err=%v, muốn ErrNotClassTeacher", err)
+	}
+	// Xoá thì còn học viên là bị chặn (kể cả lớp đã kết thúc); học viên rút hết thì chủ khoá xoá mềm được như cũ.
+	if err := e.classes.DeleteClass(ctx, inA.ID, e.instructor.ID, false, false); !errors.Is(err, ErrClassHasStudents) {
+		t.Errorf("giảng viên chủ khoá xoá lớp còn học viên: err=%v, muốn ErrClassHasStudents", err)
+	}
+	if err := e.db.Model(&model.StudentClass{}).Where("class_id = ?", inA.ID).Update("status", "dropped").Error; err != nil {
+		t.Fatal(err)
 	}
 	if err := e.classes.DeleteClass(ctx, inA.ID, e.instructor.ID, false, false); err != nil {
 		t.Errorf("giảng viên chủ khoá xoá mềm bị chặn nhầm: %v", err)

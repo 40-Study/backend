@@ -33,6 +33,8 @@ type ClassRepositoryInterface interface {
 	// Class relationship checks
 	TeacherClassExists(ctx context.Context, classID, teacherID uuid.UUID) (bool, error)
 	StudentClassExists(ctx context.Context, classID, studentID uuid.UUID) (bool, error)
+	// ActiveStudentSummary: số học viên đang học (status active) của lớp và bao nhiêu người trong đó đã thanh toán khoá của lớp.
+	ActiveStudentSummary(ctx context.Context, classID uuid.UUID) (active, paid int64, err error)
 	// StudentPaidForCourse: học viên có đơn đã thanh toán (completed, giá cuối > 0) cho khoá này — chặn gỡ khỏi lớp.
 	StudentPaidForCourse(ctx context.Context, studentID, courseID uuid.UUID) (bool, error)
 	IsUserRelatedToClass(ctx context.Context, classID, userID uuid.UUID) (bool, error)
@@ -285,6 +287,21 @@ func (r *ClassRepository) StudentPaidForCourse(ctx context.Context, studentID, c
 			WHERE o.user_id = ? AND o.status = 'completed' AND oi.course_id = ? AND oi.final_price > 0
 		)`, studentID, courseID).Scan(&paid).Error
 	return paid, err
+}
+
+// ActiveStudentSummary: đếm học viên active của lớp; "đã thanh toán" cùng luật StudentPaidForCourse (đơn completed của chính học
+// viên, dòng của khoá của lớp có giá cuối > 0). Lớp không gắn khoá thì không ai tính là đã thanh toán.
+func (r *ClassRepository) ActiveStudentSummary(ctx context.Context, classID uuid.UUID) (active, paid int64, err error) {
+	var row struct{ Active, Paid int64 }
+	err = r.db.WithContext(ctx).Raw(`
+		SELECT count(*) AS active,
+		       count(*) FILTER (WHERE EXISTS (
+		           SELECT 1 FROM orders o JOIN order_items oi ON oi.order_id = o.id
+		           WHERE o.user_id = sc.student_id AND o.status = 'completed' AND oi.course_id = c.course_id AND oi.final_price > 0
+		       )) AS paid
+		FROM student_classes sc JOIN classes c ON c.id = sc.class_id
+		WHERE sc.class_id = ? AND sc.status = 'active'`, classID).Scan(&row).Error
+	return row.Active, row.Paid, err
 }
 
 // buildIsUserRelatedToClassQuery (D6/R2-7, cùng lý do với buildStudentClassExistsQuery ở trên).

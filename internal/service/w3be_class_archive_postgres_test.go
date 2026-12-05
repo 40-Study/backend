@@ -242,7 +242,11 @@ func TestW3BE_LopLuuTru_ChiDoc_Postgres(t *testing.T) {
 		return s
 	}
 
-	// Chủ tổ chức A lưu trữ lớp (thao tác này phải đi được).
+	// Chủ tổ chức A lưu trữ lớp (thao tác này phải đi được). Lớp còn học viên nên phải đã qua ngày kết thúc mới lưu trữ được
+	// (chốt 05/12/2026, class_close_rules.go).
+	if err := e.db.Model(&model.Class{}).Where("id = ?", class.ID).Update("end_date", time.Now().AddDate(0, 0, -7)).Error; err != nil {
+		t.Fatal(err)
+	}
 	archived := "archived"
 	if got, err := e.classes.UpdateClass(ctx, class.ID, e.ownerA.ID, false, dto.UpdateClassDTO{Status: &archived}); err != nil || got.Status != "archived" {
 		t.Fatalf("lưu trữ lớp: %+v err=%v", got, err)

@@ -645,6 +645,26 @@ func (s *ClassService) UpdateClass(ctx context.Context, id, actorUserID uuid.UUI
 		class.CourseID = req.CourseID
 	}
 
+	// Chốt 05/12/2026 (class_close_rules.go): lớp còn học viên không đóng được (trừ lưu trữ lớp đã kết thúc) và không đặt được
+	// ngày kết thúc về quá khứ. Xét trên trạng thái/ngày ĐÃ LƯU, trước khi áp request.
+	now := time.Now()
+	if req.Status != nil && isClosingTransition(class.Status, *req.Status) {
+		archiveEnded := *req.Status == classStatusArchived && req.EndDate == nil && classEndedBeforeUpdate(*class, now)
+		if err := s.guardClassWithStudents(ctx, id, isAdmin, archiveEnded); err != nil {
+			return nil, err
+		}
+	}
+	if req.EndDate != nil && *req.EndDate < now.In(vnZone).Format("2006-01-02") &&
+		(class.EndDate == nil || class.EndDate.Format("2006-01-02") != *req.EndDate) {
+		active, _, err := s.classRepo.ActiveStudentSummary(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if active > 0 {
+			return nil, ErrClassEndDatePastWithStudents
+		}
+	}
+
 	if req.Name != nil {
 		class.Name = *req.Name
 	}
@@ -725,6 +745,11 @@ func (s *ClassService) DeleteClass(ctx context.Context, id, actorUserID uuid.UUI
 	}
 	if class == nil {
 		return errors.New("class not found")
+	}
+	// Chốt 05/12/2026 (class_close_rules.go): lớp còn học viên không xoá được (mềm hay cứng), admin chỉ bị chặn khi có học viên đã
+	// thanh toán.
+	if err := s.guardClassWithStudents(ctx, id, isAdmin, false); err != nil {
+		return err
 	}
 	return s.classRepo.Delete(ctx, id, hardDelete)
 }
