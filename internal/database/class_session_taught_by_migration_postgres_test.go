@@ -32,25 +32,28 @@ func TestClassSessionTaughtBy_MigrateOnExistingDB_Postgres(t *testing.T) {
 		}
 	}
 	var col struct {
-		DataType   string
-		IsNullable string
-		Default    *string
+		DataType string
+		NotNull  bool
+		HasDef   bool
 	}
-	if err := db.Raw(`SELECT data_type, is_nullable, column_default AS "default" FROM information_schema.columns
-WHERE table_schema = current_schema() AND table_name = 'class_sessions' AND column_name = 'taught_by'`).Scan(&col).Error; err != nil {
+	if err := db.Raw(`SELECT format_type(a.atttypid, a.atttypmod) AS data_type, a.attnotnull AS not_null, a.atthasdef AS has_def
+FROM pg_attribute a WHERE a.attrelid = 'class_sessions'::regclass AND a.attname = 'taught_by' AND NOT a.attisdropped`).Scan(&col).Error; err != nil {
 		t.Fatal(err)
 	}
-	if col.DataType != "uuid" || col.IsNullable != "YES" || col.Default != nil {
+	if col.DataType != "uuid" || col.NotNull || col.HasDef {
 		t.Fatalf("taught_by phải là uuid nullable không default: %+v", col)
 	}
 	var withValue int64
 	if err := db.Raw(`SELECT count(*) FROM class_sessions WHERE taught_by IS NOT NULL`).Scan(&withValue).Error; err != nil || withValue != 0 {
 		t.Fatalf("buổi cũ phải giữ taught_by NULL: %d %v", withValue, err)
 	}
+	// Chỉ tra catalog của đúng bảng class_sessions trong schema test (information_schema quét cả schema của test chạy song song).
 	var extra int64
-	if err := db.Raw(`SELECT (SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'class_sessions' AND indexdef LIKE '%taught_by%')
- + (SELECT count(*) FROM information_schema.key_column_usage WHERE table_schema = current_schema() AND table_name = 'class_sessions' AND column_name = 'taught_by')`).
-		Scan(&extra).Error; err != nil || extra != 0 {
-		t.Fatalf("taught_by không được có index hay khoá ngoại: %d %v", extra, err)
+	if err := db.Raw(`SELECT
+ (SELECT count(*) FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+   WHERE i.indrelid = 'class_sessions'::regclass AND a.attname = 'taught_by')
+ + (SELECT count(*) FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+   WHERE c.conrelid = 'class_sessions'::regclass AND a.attname = 'taught_by')`).Scan(&extra).Error; err != nil || extra != 0 {
+		t.Fatalf("taught_by không được có index hay ràng buộc: %d %v", extra, err)
 	}
 }

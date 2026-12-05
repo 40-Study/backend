@@ -93,16 +93,14 @@ func TestOrgTimesheet_GhiNguoiDayKhiChotBuoi(t *testing.T) {
 	hostOnly := e.session(c, "2026-11-03", "08:00", "09:00", sched, nil)
 	liveHost := withLive(hostOnly, host)
 	subAndHost := e.session(c, "2026-11-04", "08:00", "09:00", sched, &sub)
-	withLive(subAndHost, host)
+	subLive := withLive(subAndHost, host)
 	cancelledSession := e.session(c, "2026-11-06", "08:00", "09:00", cancelled, nil)
 
 	// Chốt buổi theo phiên live: người dạy thay > host. Buổi đã huỷ không bao giờ được ghi.
 	if err := repository.StampSessionTaughtByLive(e.db, liveHost.ID); err != nil {
 		t.Fatal(err)
 	}
-	var subLive uuid.UUID
-	e.db.Model(&model.ClassSession{}).Where("id = ?", subAndHost.ID).Select("livestream_session_id").Scan(&subLive)
-	if err := repository.StampSessionTaughtByLive(e.db, subLive); err != nil {
+	if err := repository.StampSessionTaughtByLive(e.db, subLive.ID); err != nil {
 		t.Fatal(err)
 	}
 	wantTaughtBy(t, "buổi có host", e.taughtBy(hostOnly), &host)
