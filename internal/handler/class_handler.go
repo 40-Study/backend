@@ -58,7 +58,9 @@ func classErrorStatus(err error) int {
 	case errors.Is(err, service.ErrTeacherNotOrgMember), errors.Is(err, service.ErrStudentNotEnrolledInCourse):
 		// 400 kèm mã ổn định (classErrorBody): lỗi dữ liệu đầu vào của người gọi, không phải vi phạm luật nghiệp vụ của lớp.
 		return fiber.StatusBadRequest
-	case errors.Is(err, service.ErrClassArchived), errors.Is(err, service.ErrClassStudentPaid):
+	case errors.Is(err, service.ErrClassArchived), errors.Is(err, service.ErrClassStudentPaid),
+		errors.Is(err, service.ErrClassHasStudents), errors.Is(err, service.ErrClassHasPaidStudents),
+		errors.Is(err, service.ErrClassEndDatePastWithStudents):
 		// W3-BE: ghi vào lớp đã lưu trữ. Học viên đã thanh toán khoá thì không gỡ khỏi lớp được.
 		return fiber.StatusConflict
 	case errors.Is(err, service.ErrCourseNotCohort), errors.Is(err, service.ErrClassCapacityBelowEnrolled),
@@ -119,6 +121,12 @@ func classErrorBody(err error) fiber.Map {
 		body["code"] = service.ClassStudentRemoveForbiddenCode
 	case errors.Is(err, service.ErrClassStudentPaid):
 		body["code"] = service.ClassStudentPaidCode
+	case errors.Is(err, service.ErrClassHasStudents):
+		body["code"] = service.ClassHasStudentsCode
+	case errors.Is(err, service.ErrClassHasPaidStudents):
+		body["code"] = service.ClassHasPaidStudentsCode
+	case errors.Is(err, service.ErrClassEndDatePastWithStudents):
+		body["code"] = service.ClassEndDatePastWithStudentsCode
 	}
 	return body
 }
