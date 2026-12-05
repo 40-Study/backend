@@ -127,11 +127,12 @@ type Event struct {
 }
 
 type flowBody struct {
-	ThreadID       string         `json:"thread_id,omitempty"`
-	RunID          string         `json:"run_id,omitempty"`
-	RequestContext RequestContext `json:"request_context"`
-	Payload        interface{}    `json:"payload"`
-	Stream         bool           `json:"stream"`
+	ThreadID         string         `json:"thread_id,omitempty"`
+	RunID            string         `json:"run_id,omitempty"`
+	RequestContext   RequestContext `json:"request_context"`
+	Payload          interface{}    `json:"payload"`
+	ReasoningProfile string         `json:"reasoning_profile,omitempty"` // FAST | AUTO | ...; trống = harness tự chọn (AUTO)
+	Stream           bool           `json:"stream"`
 }
 
 type RunBody struct {
@@ -213,6 +214,15 @@ func decode(res *http.Response, out interface{}) error {
 // Flow gọi /v1/flows/<name> (JSON) và giải mã kết quả vào out.
 func (c *Client) Flow(ctx context.Context, name string, rc RequestContext, payload interface{}, out interface{}) error {
 	res, err := c.post(ctx, "/v1/flows/"+name, flowBody{RequestContext: rc, Payload: payload}, false)
+	if err != nil {
+		return err
+	}
+	return decode(res, out)
+}
+
+// FlowWithProfile như Flow nhưng chọn reasoning profile (vd "FAST" cho tóm tắt chương); harness không tự đặt FAST.
+func (c *Client) FlowWithProfile(ctx context.Context, name, profile string, rc RequestContext, payload interface{}, out interface{}) error {
+	res, err := c.post(ctx, "/v1/flows/"+name, flowBody{RequestContext: rc, Payload: payload, ReasoningProfile: profile}, false)
 	if err != nil {
 		return err
 	}

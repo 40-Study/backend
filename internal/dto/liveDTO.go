@@ -22,6 +22,8 @@ type JoinTokenDTO struct {
 	// ValidFor: thời hạn token; 0 = mặc định 4 giờ. Buổi có lịch truyền thời gian còn tới mốc đóng phòng để token cũ
 	// không dùng được (không tạo lại được phòng) sau khi buổi đã đóng.
 	ValidFor time.Duration `json:"-"`
+	// Attributes: thuộc tính participant ký vào token (vd role=teacher|student cho note-taker đọc).
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
 // UpdateParticipantDTO - payload to update participant permissions/metadata
