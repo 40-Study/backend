@@ -179,6 +179,46 @@ func TestOrgCourseUpdate_DoiGiangVienPhuTrach(t *testing.T) {
 	}
 }
 
+// Người phụ trách mới phải là thành viên còn hoạt động theo luật chặt: tài khoản bị vô hiệu, bản gán vai bị gỡ hoặc vai bị
+// khoá đều không nhận được khoá. Dùng ActiveOrgMemberExists (luật lỏng) thì ba ca này ĐỎ.
+func TestOrgCourseUpdate_DoiGiangVienChiChoThanhVienConHoatDong(t *testing.T) {
+	e := newCourseOrgEnv(t)
+	ctx := context.Background()
+	c := e.orgCourse(e.orgA, e.authorTeacher, model.CourseStatusDraft)
+
+	newTeacher := func(name string) model.User {
+		u := e.user(name)
+		e.grant(u, e.orgA, e.defaultRole(e.orgA, "ORG_TEACHER"))
+		e.teachers[u.ID] = true
+		return u
+	}
+	inactiveUser := newTeacher("inactive-user")
+	if err := e.db.Model(&model.User{}).Where("id = ?", inactiveUser.ID).Update("is_active", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	inactiveAssign := newTeacher("inactive-assignment")
+	if err := e.db.Model(&model.UserOrganizationRole{}).Where("user_id = ?", inactiveAssign.ID).
+		Update("status", model.UserOrgRoleStatusInactive).Error; err != nil {
+		t.Fatal(err)
+	}
+	inactiveRole := newTeacher("inactive-role")
+	if err := e.db.Model(&model.Role{}).Where("id IN (?)",
+		e.db.Model(&model.UserOrganizationRole{}).Select("role_id").Where("user_id = ?", inactiveRole.ID)).
+		Update("status", "inactive").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	for name, u := range map[string]model.User{"tài khoản bị vô hiệu": inactiveUser, "bản gán vai bị gỡ": inactiveAssign, "vai bị khoá": inactiveRole} {
+		id := u.ID
+		if _, err := e.svc().UpdateCourse(ctx, c.ID, e.owner.ID, false, dto.UpdateCourseDTO{InstructorID: &id}); !errors.Is(err, ErrCourseInstructorNotOrgMember) {
+			t.Fatalf("%s: muốn %v, được %v", name, ErrCourseInstructorNotOrgMember, err)
+		}
+	}
+	if got := e.reload(c).InstructorID; got != e.authorTeacher.ID {
+		t.Fatalf("giao thất bại không được đổi người phụ trách, DB đang là %v", got)
+	}
+}
+
 func TestOrgCourseRead_KhoaNhapCuaToChuc(t *testing.T) {
 	e := newCourseOrgEnv(t)
 	ctx := context.Background()

@@ -20,7 +20,7 @@ import (
 // courseOrgStore: phần ClassRepository mà luồng khoá-tổ chức cần (ClassRepository có sẵn, không viết lại truy vấn).
 type courseOrgStore interface {
 	orgMembershipReader
-	ActiveOrgMemberExists(ctx context.Context, userID, orgID uuid.UUID) (bool, error)
+	ActiveOrgMemberStrictExists(ctx context.Context, userID, orgID uuid.UUID) (bool, error)
 	ActiveOrgRoleNamedExists(ctx context.Context, userID, orgID uuid.UUID, roleName string) (bool, error)
 }
 
@@ -133,7 +133,7 @@ func (s *CourseService) validateNewCourseInstructor(ctx context.Context, course 
 	if isAdmin {
 		return nil
 	}
-	member, err := s.orgs.ActiveOrgMemberExists(ctx, newID, *course.OrganizationID)
+	member, err := s.orgs.ActiveOrgMemberStrictExists(ctx, newID, *course.OrganizationID)
 	if err != nil {
 		return err
 	}
