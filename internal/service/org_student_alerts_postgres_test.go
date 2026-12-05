@@ -306,12 +306,23 @@ func TestOrgStudentAlerts_TinhLaiQuaHangDoi_Postgres(t *testing.T) {
 		t.Error("worker với ngưỡng org N=5: cảnh báo vắng phải tự đóng")
 	}
 	enqueueErr = ErrOrgAlertRecomputeQueued
-	if out, err := f.insight.RecomputeOrgAlerts(ctx, owner, f.orgA.ID); err != nil || !out.Queued {
-		t.Errorf("task đang chờ: vẫn trả queued: %v %+v", err, out)
+	if out, err := f.insight.RecomputeOrgAlerts(ctx, owner, f.orgA.ID); err != nil || !out.Queued || !out.Deduped {
+		t.Errorf("task đang chờ: vẫn trả queued, deduped: %v %+v", err, out)
 	}
+	// Có hàng đợi mà xếp lỗi: 503 ERR_QUEUE_UNAVAILABLE, KHÔNG chạy đồng bộ thay.
 	enqueueErr = errors.New("redis down")
-	if out, err := f.insight.RecomputeOrgAlerts(ctx, owner, f.orgA.ID); err != nil || out.Queued || out.Classes != 1 {
-		t.Errorf("xếp lỗi: chạy đồng bộ: %v %+v", err, out)
+	if out, err := f.insight.RecomputeOrgAlerts(ctx, owner, f.orgA.ID); !errors.Is(err, ErrOrgAlertQueueUnavailable) || out != nil {
+		t.Errorf("xếp lỗi: muốn ERR_QUEUE_UNAVAILABLE, được %v %+v", err, out)
+	}
+	// Khoá chạy theo tổ chức: lượt thứ hai khi lượt đầu còn giữ khoá thì bỏ qua; xong thì nhả.
+	locker := &insightWindowLocker{held: map[string]bool{"lock:student-alert-recompute-org:run:" + f.orgA.ID.String(): true}}
+	f.insight.SetSweepLocker(locker)
+	if res, err := f.insight.RunOrgAlertRecompute(ctx, f.orgA.ID); err != nil || !res.Skipped || res.Classes != 0 {
+		t.Errorf("tổ chức đang có lượt chạy: muốn bỏ qua: %v %+v", err, res)
+	}
+	locker.held = map[string]bool{}
+	if res, err := f.insight.RunOrgAlertRecompute(ctx, f.orgA.ID); err != nil || res.Skipped || res.Classes != 1 || len(locker.held) != 0 {
+		t.Errorf("lượt chạy phải nhả khoá khi xong: %v %+v %v", err, res, locker.held)
 	}
 }
 

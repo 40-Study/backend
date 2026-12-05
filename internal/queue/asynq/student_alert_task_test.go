@@ -21,7 +21,7 @@ func TestStudentAlertRecomputeOrg_DuyNhatTheoToChuc(t *testing.T) {
 	t.Cleanup(func() { _ = q.client.Close() })
 	already := errors.New("already")
 	var ran []uuid.UUID
-	enqueue := RegisterStudentAlertRecomputeOrg(q, 15*time.Minute, already, func(_ context.Context, id uuid.UUID) error {
+	enqueue := RegisterStudentAlertRecomputeOrg(q, 15*time.Minute, 20*time.Minute, already, func(_ context.Context, id uuid.UUID) error {
 		ran = append(ran, id)
 		return nil
 	})

@@ -44,7 +44,7 @@ func registerStudentInsightRoutes(fiberApp *fiber.App, res *Resources, repos *Re
 		return
 	}
 	// Tính lại cảnh báo toàn tổ chức: task Asynq duy nhất theo tổ chức (POST .../student-alerts/recompute trả 202).
-	svc.SetOrgAlertRecomputeEnqueuer(asynq_queue.RegisterStudentAlertRecomputeOrg(res.Queue, service.StudentAlertOrgRecomputeTimeout,
+	svc.SetOrgAlertRecomputeEnqueuer(asynq_queue.RegisterStudentAlertRecomputeOrg(res.Queue, service.StudentAlertOrgRecomputeTimeout, service.StudentAlertOrgRecomputeUniqueTTL,
 		service.ErrOrgAlertRecomputeQueued, func(ctx context.Context, orgID uuid.UUID) error {
 			r, err := svc.RunOrgAlertRecompute(ctx, orgID)
 			log.Printf("[STUDENT-ALERT] tính lại tổ chức %s: %+v", orgID, r)

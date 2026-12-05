@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 )
@@ -68,8 +70,22 @@ type OrgAlertRecomputeEnqueuer func(ctx context.Context, orgID uuid.UUID) error
 // ErrOrgAlertRecomputeQueued: tổ chức đã có task tính lại đang chờ / đang chạy.
 var ErrOrgAlertRecomputeQueued = errors.New("org alert recompute already queued")
 
-// StudentAlertOrgRecomputeTimeout: asynq.Timeout của task tính lại toàn tổ chức (cũng là TTL khoá duy nhất theo tổ chức).
-const StudentAlertOrgRecomputeTimeout = 15 * time.Minute
+const (
+	// StudentAlertOrgRecomputeTimeout: asynq.Timeout của task tính lại toàn tổ chức.
+	StudentAlertOrgRecomputeTimeout = 15 * time.Minute
+	// StudentAlertOrgRecomputeUniqueTTL: TTL khoá duy nhất theo tổ chức của asynq, DÀI hơn timeout để task đang chạy không bao
+	// giờ mất khoá trước khi hết giờ (không có hai task cùng tổ chức chạy chồng). Đổi lại có "cửa sổ 202 giả": task lỗi / bị
+	// huỷ thì asynq không nhả khoá, bấm lại trong phần còn lại của TTL vẫn nhận 202 {queued, deduped: true} mà không task nào
+	// chạy; hết TTL (tối đa 20 phút) bấm lại được, và job 06:00 vẫn bắt kịp.
+	StudentAlertOrgRecomputeUniqueTTL = 20 * time.Minute
+	// orgRecomputeSyncTimeout: giới hạn lượt tính đồng bộ trong request (môi trường không có Asynq).
+	orgRecomputeSyncTimeout = 2 * time.Minute
+)
+
+// ErrOrgAlertQueueUnavailable: có cấu hình hàng đợi nhưng không xếp được task (Redis hỏng). Không chạy đồng bộ thay: một lượt
+// tính cả tổ chức trong request dễ treo đúng lúc hạ tầng đang lỗi.
+var ErrOrgAlertQueueUnavailable = &apperr.KnownError{Status: http.StatusServiceUnavailable, Code: "ERR_QUEUE_UNAVAILABLE",
+	Message: "Hàng đợi đang bận, vui lòng thử lại sau ít phút."}
 
 // SetOrgAlertRecomputeEnqueuer gắn hàng đợi cho RecomputeOrgAlerts; không gắn (môi trường không có Asynq) thì chạy đồng bộ.
 func (s *StudentInsightService) SetOrgAlertRecomputeEnqueuer(fn OrgAlertRecomputeEnqueuer) {
@@ -78,8 +94,9 @@ func (s *StudentInsightService) SetOrgAlertRecomputeEnqueuer(fn OrgAlertRecomput
 
 // RecomputeOrgAlerts: POST /organizations/:id/student-alerts/recompute không kèm class_id — tính lại cảnh báo mọi lớp active của tổ
 // chức (sau khi đổi ngưỡng cấp org, khi không muốn chờ job 06:00). Mỗi tổ chức tối đa 1 lần/phút. Có hàng đợi: xếp một task Asynq
-// (duy nhất theo tổ chức) và trả {queued: true} ngay (HTTP 202); worker chạy RunOrgAlertRecompute. Không có hàng đợi, hoặc xếp
-// lỗi (Redis hỏng): chạy đồng bộ theo lô và trả bộ đếm (queued = false).
+// (duy nhất theo tổ chức) và trả {queued: true} ngay (HTTP 202; deduped = true khi tổ chức đã có task); worker chạy
+// RunOrgAlertRecompute. Có hàng đợi mà xếp lỗi: 503 ERR_QUEUE_UNAVAILABLE. Không cấu hình hàng đợi (enqueue nil): chạy đồng bộ
+// theo lô, tối đa orgRecomputeSyncTimeout, và trả bộ đếm (queued = false).
 func (s *StudentInsightService) RecomputeOrgAlerts(ctx context.Context, actorID, orgID uuid.UUID) (*dto.OrgAlertRecomputeDTO, error) {
 	if err := s.requireOrg(ctx, actorID, orgID, errOrgAlertForbidden, orgAlertWritePerms); err != nil {
 		return nil, err
@@ -91,12 +108,19 @@ func (s *StudentInsightService) RecomputeOrgAlerts(ctx context.Context, actorID,
 	}
 	if s.enqueueOrgRecompute != nil {
 		err := s.enqueueOrgRecompute(ctx, orgID)
-		if err == nil || errors.Is(err, ErrOrgAlertRecomputeQueued) {
+		switch {
+		case err == nil:
 			return &dto.OrgAlertRecomputeDTO{Queued: true}, nil
+		case errors.Is(err, ErrOrgAlertRecomputeQueued):
+			return &dto.OrgAlertRecomputeDTO{Queued: true, Deduped: true}, nil
+		default:
+			log.Printf("[STUDENT-ALERT] xếp task tính lại tổ chức %s lỗi: %v", orgID, err)
+			return nil, ErrOrgAlertQueueUnavailable
 		}
-		log.Printf("[STUDENT-ALERT] xếp task tính lại tổ chức %s lỗi, chạy đồng bộ: %v", orgID, err)
 	}
-	res, err := s.RunOrgAlertRecompute(ctx, orgID)
+	syncCtx, cancel := context.WithTimeout(ctx, orgRecomputeSyncTimeout)
+	defer cancel()
+	res, err := s.RunOrgAlertRecompute(syncCtx, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -106,8 +130,19 @@ func (s *StudentInsightService) RecomputeOrgAlerts(ctx context.Context, actorID,
 // RunOrgAlertRecompute: tính lại cảnh báo mọi lớp active của tổ chức (worker Asynq, hoặc đồng bộ khi không có hàng đợi). Duyệt
 // lớp theo trang khoá (id) studentAlertClassBatch lớp một trang; mỗi trang tra khoá phí sàn một lượt (lớp khoá - chỉ đọc - bỏ
 // qua) qua evaluateClasses; lớp lỗi được đếm (Errors) rồi đi tiếp, không bỏ dở cả tổ chức. Tổ chức không còn hoạt động: không làm gì.
+// Khoá Redis theo tổ chức (SET NX, TTL = timeout + dư, luôn nhả khi xong): hai lượt cùng tổ chức (task + lượt đồng bộ, hoặc task
+// chạy lại) không chạy chồng; lượt sau thấy khoá thì bỏ qua (Skipped).
 func (s *StudentInsightService) RunOrgAlertRecompute(ctx context.Context, orgID uuid.UUID) (StudentAlertSweepResult, error) {
 	var res StudentAlertSweepResult
+	release, ok, err := s.tryLock(ctx, "lock:student-alert-recompute-org:run:"+orgID.String(), StudentAlertOrgRecomputeTimeout+5*time.Minute)
+	if err != nil {
+		return res, err
+	}
+	if !ok {
+		res.Skipped = true
+		return res, nil
+	}
+	defer release()
 	if live, err := s.classRepo.OrganizationActive(ctx, orgID); err != nil {
 		return res, fmt.Errorf("verify organization: %w", err)
 	} else if !live {

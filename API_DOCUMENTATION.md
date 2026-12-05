@@ -3797,15 +3797,21 @@ ngoài tổ chức: `404`).
 | `GET\|PUT\|DELETE /organizations/:organization_id/alert-thresholds/classes/:classId` | như trên |
 | `GET\|PUT\|DELETE /organizations/:organization_id/alert-thresholds/classes/:classId/students/:studentId` | như trên |
 
-Tính lại toàn tổ chức giới hạn 1 lần/phút/tổ chức (`429 ERR_RATE_LIMITED`). Có hàng đợi Asynq: xếp task `student_alert_recompute_org`
-(duy nhất theo tổ chức trong 15 phút, timeout 15 phút, không retry; bấm lại khi task còn chờ / đang chạy vẫn nhận 202) và trả **`202`**
-`{ queued: true, errors: 0, classes: 0, opened: 0, updated: 0, closed: 0 }`; worker duyệt lớp theo lô 200, tra khoá phí sàn một lượt mỗi
-lô, lớp lỗi được đếm rồi đi tiếp. Môi trường không có Asynq (hoặc xếp task lỗi): chạy đồng bộ, trả `200` `{ queued: false, classes,
-opened, updated, closed, errors }` (`errors` = số lớp tính lỗi, bị bỏ qua).
+Tính lại toàn tổ chức giới hạn 1 lần/phút/tổ chức (`429 ERR_RATE_LIMITED`).
+
+- Có hàng đợi Asynq: xếp task `student_alert_recompute_org` (timeout 15 phút, không retry, duy nhất theo tổ chức trong 20 phút) và
+  trả **`202`** `{ queued: true, deduped, errors: 0, classes: 0, opened: 0, updated: 0, closed: 0 }`. `deduped: true` khi tổ chức đã
+  có task (không xếp thêm). **Cửa sổ 202 giả:** task lỗi / bị huỷ thì khoá duy nhất không được nhả, bấm lại trong phần còn lại của 20
+  phút vẫn nhận `202 deduped` mà không task nào chạy; sau đó bấm lại được, job 06:00 cũng bắt kịp. Worker giữ khoá Redis theo tổ
+  chức (hai lượt cùng tổ chức không chạy chồng), duyệt lớp theo lô 200, tra khoá phí sàn một lượt mỗi lô, lớp lỗi được đếm rồi đi tiếp.
+- Có hàng đợi nhưng xếp lỗi (Redis hỏng): **`503 ERR_QUEUE_UNAVAILABLE`**, không chạy đồng bộ thay.
+- Môi trường không cấu hình Asynq: chạy đồng bộ (tối đa 2 phút), trả `200` `{ queued: false, deduped: false, classes, opened,
+  updated, closed, errors }` (`errors` = số lớp tính lỗi, bị bỏ qua).
 
 **Nhật ký tổ chức.** `PUT .../alert-thresholds` (đích `organization`), `PUT|DELETE .../alert-thresholds/classes/:classId` (đích `class`),
-`PUT|DELETE .../alert-thresholds/classes/:classId/students/:studentId` (đích `user` = học viên) ghi `student_alert_threshold.update`;
-`POST .../student-alerts/recompute` ghi `student_alert.recompute` (đích `organization`). Cả hai gắn `organization_id` trên URL và có trong
+`PUT|DELETE .../alert-thresholds/classes/:classId/students/:studentId` (đích `user` = học viên, `metadata.class_id`) ghi
+`student_alert_threshold.update`; `POST .../student-alerts/recompute` ghi `student_alert.recompute` (đích `organization`,
+`metadata.queued` / `metadata.deduped`; 503 không ghi). Cả hai gắn `organization_id` trên URL và có trong
 ô lọc nhật ký tổ chức.
 
 **Ngưỡng 5 cấp** (cấp dưới thắng): học viên trong lớp > lớp > **tổ chức** > giảng viên chính của lớp > mặc định hệ thống. Cấp tổ chức

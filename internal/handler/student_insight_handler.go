@@ -7,6 +7,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/middleware"
 	"study.com/v1/internal/service"
 	"study.com/v1/internal/utils"
 )
@@ -142,8 +143,11 @@ func (h *StudentInsightHandler) RecomputeAlerts(c *fiber.Ctx) error {
 		// không có hàng đợi thì chạy đồng bộ -> 200 kèm bộ đếm.
 		if orgID, scoped := service.InsightOrgScopeOf(sctx); scoped {
 			out, rerr := h.svc.RecomputeOrgAlerts(c.Context(), userID, orgID)
-			if rerr == nil && out.Queued {
-				c.Status(fiber.StatusAccepted)
+			if rerr == nil {
+				middleware.SetAuditMeta(c, map[string]any{"queued": out.Queued, "deduped": out.Deduped})
+				if out.Queued {
+					c.Status(fiber.StatusAccepted)
+				}
 			}
 			return insightOK(c, out, rerr)
 		}
@@ -410,6 +414,7 @@ func (h *StudentInsightHandler) PutStudentThresholds(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
+	middleware.SetAuditMeta(c, map[string]any{"class_id": classID.String()})
 	out, err := h.svc.PutStudentThresholds(sctx, userID, classID, studentID, req)
 	return insightOK(c, out, err)
 }
@@ -423,6 +428,7 @@ func (h *StudentInsightHandler) DeleteStudentThresholds(c *fiber.Ctx) error {
 	if !ok {
 		return resp
 	}
+	middleware.SetAuditMeta(c, map[string]any{"class_id": classID.String()})
 	out, err := h.svc.DeleteStudentThresholds(sctx, userID, classID, studentID)
 	return insightOK(c, out, err)
 }

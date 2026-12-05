@@ -5,6 +5,8 @@ package router
 // chủ tổ chức B và chính chủ A khi đang chọn tổ chức khác đều 403; không token 401.
 
 import (
+	"context"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -27,6 +29,7 @@ type orgStudentRouteEnv struct {
 	classA  model.Class
 	classB  model.Class
 	audit   *auditSpyRouter
+	insight *service.StudentInsightService
 }
 
 func newOrgStudentRouteEnv(t *testing.T) *orgStudentRouteEnv {
@@ -64,6 +67,7 @@ func newOrgStudentRouteEnv(t *testing.T) *orgStudentRouteEnv {
 	uorRepo := repository.NewUserOrganizationRoleRepository(e.db)
 	pc := middleware.NewPermissionChecker(repository.NewUserSystemRoleRepository(e.db), repository.NewSystemRoleRepository(e.db), uorRepo, repository.NewRoleRepository(e.db))
 	insight := service.NewStudentInsightService(e.db, repository.NewClassRepository(e.db), repository.NewCourseRepository(e.db), pc, nil)
+	e.insight = insight
 	SetupOrgStudentRoutes(e.app.Group("/api"), e.cfg, handler.NewOrgStudentHandler(service.NewOrgStudentService(insight)), handler.NewStudentInsightHandler(insight), e.rdb, pc)
 	SetupOrgStudentAlertRoutes(e.app.Group("/api"), e.cfg, handler.NewStudentInsightHandler(insight), e.rdb, pc, e.audit)
 	return e
@@ -239,5 +243,45 @@ func TestOrgStudentRoutes_AlertsAndThresholds(t *testing.T) {
 	}
 	if status, raw := e.do(e.toks["owner"], "GET", base+"/alert-thresholds/classes/"+e.classA.ID.String(), ""); status != fiber.StatusOK || !strings.Contains(raw, `"absent_consecutive":3`) {
 		t.Errorf("ngưỡng lớp A kế thừa org=3: %d %s", status, raw)
+	}
+}
+
+// Tính lại toàn tổ chức khi có hàng đợi: 202 (queued / deduped ghi vào nhật ký), xếp lỗi 503 ERR_QUEUE_UNAVAILABLE (không ghi
+// nhật ký, không chạy đồng bộ). Nhật ký ngưỡng cấp học viên mang class_id.
+func TestOrgStudentRoutes_RecomputeQueueAndAuditMeta(t *testing.T) {
+	e := newOrgStudentRouteEnv(t)
+	base := "/api/organizations/" + e.orgA.ID.String()
+	var enqueueErr error
+	e.insight.SetOrgAlertRecomputeEnqueuer(func(context.Context, uuid.UUID) error { return enqueueErr })
+	e.audit.take()
+
+	// Service không gắn SweepLocker: không có hạn mức 1 lần/phút giữa các lượt.
+	for _, tc := range []struct {
+		err     error
+		deduped bool
+	}{{nil, false}, {service.ErrOrgAlertRecomputeQueued, true}} {
+		enqueueErr = tc.err
+		status, raw := e.do(e.toks["owner"], "POST", base+"/student-alerts/recompute", "")
+		if status != fiber.StatusAccepted || !strings.Contains(raw, `"queued":true`) {
+			t.Fatalf("có hàng đợi: %d %s, muốn 202 queued", status, raw)
+		}
+		got := e.audit.take()
+		if len(got) != 1 || got[0].Metadata["queued"] != true || got[0].Metadata["deduped"] != tc.deduped {
+			t.Errorf("nhật ký tính lại phải có queued/deduped=%v: %+v", tc.deduped, got)
+		}
+	}
+	enqueueErr = errors.New("redis down")
+	if status, raw := e.do(e.toks["owner"], "POST", base+"/student-alerts/recompute", ""); status != fiber.StatusServiceUnavailable || !strings.Contains(raw, "ERR_QUEUE_UNAVAILABLE") {
+		t.Errorf("xếp lỗi: %d %s, muốn 503 ERR_QUEUE_UNAVAILABLE", status, raw)
+	}
+	if got := e.audit.take(); len(got) != 0 {
+		t.Errorf("503 không ghi nhật ký: %+v", got)
+	}
+
+	if status, raw := e.do(e.toks["owner"], "PUT", base+"/alert-thresholds/classes/"+e.classA.ID.String()+"/students/"+e.student.ID.String(), `{"absent_consecutive":3}`); status != fiber.StatusOK {
+		t.Fatalf("sửa ngưỡng học viên: %d %s", status, raw)
+	}
+	if got := e.audit.take(); len(got) != 1 || got[0].TargetID != e.student.ID.String() || got[0].Metadata["class_id"] != e.classA.ID.String() {
+		t.Errorf("nhật ký ngưỡng học viên phải có class_id: %+v", got)
 	}
 }

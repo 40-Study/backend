@@ -95,7 +95,9 @@ type OrgStudentProfileDTO struct {
 // đếm bằng 0. Queued = false (môi trường không có hàng đợi): đã chạy đồng bộ, bộ đếm là tổng các lớp (bỏ lớp khoá phí sàn),
 // Errors = số lớp tính lỗi (bị bỏ qua, các lớp khác vẫn chạy).
 type OrgAlertRecomputeDTO struct {
-	Queued  bool `json:"queued"`
+	Queued bool `json:"queued"`
+	// Deduped: tổ chức đã có task tính lại đang chờ / đang chạy (hoặc khoá duy nhất chưa hết hạn), không xếp thêm.
+	Deduped bool `json:"deduped"`
 	Errors  int  `json:"errors"`
 	Classes int  `json:"classes"`
 	Opened  int  `json:"opened"`
