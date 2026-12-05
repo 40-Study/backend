@@ -456,27 +456,34 @@ func mapCommentToDTO(c *model.Discussion, userVote *string, present authorPresen
 	}
 }
 
-// buildCommentTree groups flat comments into nested tree (one level deep for now).
+// maxCommentTreeDepth chặn đệ quy khi dựng cây (dữ liệu lỗi có vòng parent_id). Web cho trả lời tới độ sâu 2.
+const maxCommentTreeDepth = 10
+
+// buildCommentTree dựng cây bình luận từ danh sách phẳng (mọi độ sâu) theo parent_id, bắt đầu từ bài gốc.
+// Trả lời có cha không nằm trong danh sách (cha bị kiểm duyệt ẩn với người xem thường) bị bỏ cùng nhánh đó, không
+// bị đẩy lên thành bình luận gốc. Thứ tự giữ theo danh sách vào (cũ trước).
 func buildCommentTree(comments []model.Discussion, postID uuid.UUID, voteMap map[uuid.UUID]string, present authorPresenter) []dto.ForumCommentResponseDTO {
-	roots := []dto.ForumCommentResponseDTO{}
-	childMap := map[uuid.UUID][]dto.ForumCommentResponseDTO{}
-
-	for _, c := range comments {
-		vote := voteFromMap(voteMap, c.ID)
-		dto := mapCommentToDTO(&c, vote, present)
-		if c.ParentID != nil && *c.ParentID != postID {
-			childMap[*c.ParentID] = append(childMap[*c.ParentID], *dto)
-		} else {
-			roots = append(roots, *dto)
+	childMap := map[uuid.UUID][]*model.Discussion{}
+	for i := range comments {
+		c := &comments[i]
+		if c.ParentID == nil {
+			continue
 		}
+		childMap[*c.ParentID] = append(childMap[*c.ParentID], c)
 	}
 
-	// Attach children
-	for i := range roots {
-		if children, ok := childMap[roots[i].ID]; ok {
-			roots[i].Replies = children
+	var attach func(parentID uuid.UUID, depth int) []dto.ForumCommentResponseDTO
+	attach = func(parentID uuid.UUID, depth int) []dto.ForumCommentResponseDTO {
+		out := []dto.ForumCommentResponseDTO{}
+		if depth > maxCommentTreeDepth {
+			return out
 		}
+		for _, c := range childMap[parentID] {
+			node := mapCommentToDTO(c, voteFromMap(voteMap, c.ID), present)
+			node.Replies = attach(c.ID, depth+1)
+			out = append(out, *node)
+		}
+		return out
 	}
-
-	return roots
+	return attach(postID, 1)
 }

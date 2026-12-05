@@ -133,11 +133,22 @@ func (r *DiscussionRepository) SlugExists(ctx context.Context, slug string) (boo
 	return count > 0, err
 }
 
+// commentTreeIDsSQL: id của mọi trả lời CÒN SỐNG thuộc bài `?`, ở mọi độ sâu (bình luận, trả lời bình luận, ...).
+// Đi xuống từng nhánh như DiscussionLiveReplyCountSQL nên trả lời nằm dưới một trả lời đã xoá mềm không được lấy,
+// khớp với reply_count. UNION (không phải UNION ALL) để một vòng parent_id lỗi dữ liệu không lặp vô hạn.
+const commentTreeIDsSQL = `WITH RECURSIVE comment_tree AS (
+		SELECT c.id FROM discussions c WHERE c.parent_id = ? AND c.lesson_id IS NULL AND c.deleted_at IS NULL
+		UNION
+		SELECT c.id FROM discussions c JOIN comment_tree t ON c.parent_id = t.id WHERE c.deleted_at IS NULL
+	) SELECT id FROM comment_tree`
+
+// GetCommentsByPostID trả danh sách PHẲNG mọi trả lời của bài (mọi độ sâu, cũ trước); service dựng cây theo parent_id.
+// Trước đây chỉ lấy `parent_id = bài` nên trả lời một bình luận lưu được nhưng không bao giờ hiện ra.
 func (r *DiscussionRepository) GetCommentsByPostID(ctx context.Context, postID uuid.UUID) ([]model.Discussion, error) {
 	var comments []model.Discussion
 	err := r.db.WithContext(ctx).
 		Preload("User").
-		Where("parent_id = ? AND lesson_id IS NULL", postID).
+		Where("id IN ("+commentTreeIDsSQL+")", postID).
 		Order("created_at ASC").
 		Find(&comments).Error
 	return comments, err
