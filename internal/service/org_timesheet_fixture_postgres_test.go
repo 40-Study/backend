@@ -46,6 +46,14 @@ func newOrgTimesheetEnv(t *testing.T) *orgTimesheetEnv {
 
 func (e *orgTimesheetEnv) actor(u model.User) OrgActor { return OrgActor{UserID: u.ID} }
 
+// member: người dùng mới là thành viên active của tổ chức org (vai ORG_TEACHER).
+func (e *orgTimesheetEnv) member(org model.Organization) model.User {
+	e.t.Helper()
+	u := e.user("member")
+	e.grantOrgRole(u, org, e.roleNamed(org, repository.OrgTeacherRoleName))
+	return u
+}
+
 // orgLockedGate: cổng phí sàn giả, chỉ trả lời "tổ chức đang khoá" (service nhận qua orgLockChecker).
 type orgLockedGate struct {
 	PartnerGate
