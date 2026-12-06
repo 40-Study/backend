@@ -133,18 +133,6 @@ func (s *Seeder) upsertDemoCodeContest(spec demoCodeContestSpec, teacherID, admi
 	return nil
 }
 
-// demoCodeHomeworkPlan: đề và hạn nộp (ngày so với hôm nay) của bài code về nhà. Có đủ trạng thái để thử: còn hạn, sắp
-// hết hạn, đã quá hạn nhưng cho nộp muộn, và một bài hẹn giờ công bố (is_published + start_time tương lai: cách app biểu
-// diễn trạng thái "scheduled").
-var demoCodeHomeworkPlan = []struct {
-	Slug      string
-	DueDays   int
-	Scheduled bool
-}{
-	{"fizzbuzz", 7, false}, {"so-nguyen-to", 3, false}, {"chuoi-doi-xung", 10, false}, {"ngoac-hop-le", 1, false},
-	{"tong-day-con-lon-nhat", 14, false}, {"gop-khoang", -2, false}, {"day-con-tang-dai-nhat", 21, false}, {"me-cung-bfs", 30, true},
-}
-
 // demoCodeHomeworkLanguages: mọi ngôn ngữ đều có trong CodeLanguageID nên máy chấm chạy được; học viên chọn trong editor.
 // Python đứng đầu vì editor nạp starter_code (viết bằng Python) làm code ban đầu.
 var demoCodeHomeworkLanguages = pq.StringArray{"python", "javascript", "cpp", "java", "go"}
@@ -164,12 +152,8 @@ func (s *Seeder) seedDemoCodeHomework(now time.Time) (int, error) {
 	}
 	count := 0
 	for _, class := range classes {
-		for _, plan := range demoCodeHomeworkPlan {
-			p, err := demoCodeProblemBySlug(plan.Slug)
-			if err != nil {
-				return count, err
-			}
-			if err := s.upsertDemoCodeHomework(class, p, plan.DueDays, plan.Scheduled, now); err != nil {
+		for _, slot := range demoCodeHomeworkFor(class.ID) {
+			if err := s.upsertDemoCodeHomework(class, slot.Problem, slot.DueDays, slot.Scheduled, now); err != nil {
 				return count, err
 			}
 			count++

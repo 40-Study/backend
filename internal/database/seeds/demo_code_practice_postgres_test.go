@@ -33,8 +33,10 @@ func TestSeedDemoCodePractice_Postgres_CuocThiVaBaiVeNhaIdempotent(t *testing.T)
 		t.Fatalf("seed lần 1: %v", err)
 	}
 	// Giáo viên sửa đề một bài về nhà: chạy seed lại không được đè.
+	plan := demoCodeHomeworkFor(active.ID)
+	editedTitle := "Luyện code: " + plan[0].Problem.Title
 	edited := "Đề giáo viên tự sửa"
-	if err := db.Model(&model.Assignment{}).Where("class_id = ? AND title = ?", active.ID, "Luyện code: FizzBuzz").
+	if err := db.Model(&model.Assignment{}).Where("class_id = ? AND title = ?", active.ID, editedTitle).
 		Update("description", edited).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -72,8 +74,14 @@ func TestSeedDemoCodePractice_Postgres_CuocThiVaBaiVeNhaIdempotent(t *testing.T)
 
 	var homework []model.Assignment
 	db.Where("class_id = ?", active.ID).Find(&homework)
-	if len(homework) != len(demoCodeHomeworkPlan) {
-		t.Fatalf("lớp active có %d bài code sau 2 lần seed, muốn %d", len(homework), len(demoCodeHomeworkPlan))
+	if len(homework) != len(plan) {
+		t.Fatalf("lớp active có %d bài code sau 2 lần seed, muốn %d", len(homework), len(plan))
+	}
+	wantScheduled := 0
+	for _, s := range plan {
+		if s.Scheduled {
+			wantScheduled++
+		}
 	}
 	for _, c := range []model.Class{draft, notStarted, realClass} {
 		var n int64
@@ -89,7 +97,7 @@ func TestSeedDemoCodePractice_Postgres_CuocThiVaBaiVeNhaIdempotent(t *testing.T)
 		if n == 0 || a.Type != "homework" || a.EndTime == nil {
 			t.Errorf("%q: %d test, type=%s, end_time=%v", a.Title, n, a.Type, a.EndTime)
 		}
-		if a.Title == "Luyện code: FizzBuzz" && a.Description != edited {
+		if a.Title == editedTitle && a.Description != edited {
 			t.Errorf("seed lại đã đè đề giáo viên sửa: %q", a.Description)
 		}
 		if !a.IsPublished {
@@ -99,7 +107,7 @@ func TestSeedDemoCodePractice_Postgres_CuocThiVaBaiVeNhaIdempotent(t *testing.T)
 			scheduled++
 		}
 	}
-	if scheduled != 1 {
-		t.Errorf("%d bài hẹn giờ công bố (is_published + start_time tương lai), muốn 1", scheduled)
+	if scheduled != wantScheduled {
+		t.Errorf("%d bài hẹn giờ công bố (is_published + start_time tương lai), muốn %d theo bộ bài của lớp", scheduled, wantScheduled)
 	}
 }

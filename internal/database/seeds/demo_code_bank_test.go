@@ -7,6 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"study.com/v1/internal/service"
 )
 
@@ -69,14 +70,51 @@ func TestDemoCodePractice_SpecTroDungDeVaNgonNguChamDuoc(t *testing.T) {
 			}
 		}
 	}
-	for _, h := range demoCodeHomeworkPlan {
-		if _, err := demoCodeProblemBySlug(h.Slug); err != nil {
-			t.Error(err)
-		}
-	}
 	for _, lang := range demoCodeHomeworkLanguages {
 		if _, ok := service.CodeLanguageID(lang); !ok {
 			t.Errorf("ngôn ngữ %q của bài về nhà không chấm được", lang)
 		}
+	}
+}
+
+// Bộ bài code về nhà theo lớp: 8 đề khác nhau mỗi lớp, cố định theo id lớp, các lớp lệch nhau, và chỉ một phần số lớp có bài
+// quá hạn / hẹn giờ (trước đây mọi lớp cùng 8 đề, học viên học 7 lớp thấy 7 bài "Quá hạn" giống hệt nhau).
+func TestDemoCodeHomeworkFor_MoiLopBoDeKhacNhauVaOnDinh(t *testing.T) {
+	const classes = 300
+	sets := map[string]bool{}
+	overdue, scheduled := 0, 0
+	for i := 0; i < classes; i++ {
+		id := uuid.New()
+		slots := demoCodeHomeworkFor(id)
+		if len(slots) != demoCodeHomeworkPerClass {
+			t.Fatalf("lớp %s có %d bài, muốn %d", id, len(slots), demoCodeHomeworkPerClass)
+		}
+		seen, key := map[string]bool{}, ""
+		for j, s := range slots {
+			if seen[s.Problem.Slug] {
+				t.Fatalf("lớp %s trùng đề %s", id, s.Problem.Slug)
+			}
+			seen[s.Problem.Slug] = true
+			key += s.Problem.Slug + ","
+			if again := demoCodeHomeworkFor(id)[j]; again.Problem.Slug != s.Problem.Slug || again.DueDays != s.DueDays || again.Scheduled != s.Scheduled {
+				t.Fatalf("lớp %s: bộ bài không ổn định giữa hai lần gọi", id)
+			}
+			if s.DueDays < 0 {
+				overdue++
+			}
+			if s.Scheduled {
+				scheduled++
+			}
+		}
+		sets[key] = true
+	}
+	if len(sets) < 20 {
+		t.Errorf("chỉ có %d bộ đề khác nhau cho %d lớp, các lớp phải lệch nhau", len(sets), classes)
+	}
+	if overdue == 0 || overdue > classes/2 {
+		t.Errorf("%d/%d lớp có bài quá hạn, muốn có nhưng không quá nửa", overdue, classes)
+	}
+	if scheduled == 0 || scheduled > classes*3/4 {
+		t.Errorf("%d/%d lớp có bài hẹn giờ, muốn có nhưng không phải mọi lớp", scheduled, classes)
 	}
 }
