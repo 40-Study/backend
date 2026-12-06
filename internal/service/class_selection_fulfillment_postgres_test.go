@@ -153,14 +153,17 @@ func TestFulfillment_RerunIsIdempotent_Postgres(t *testing.T) {
 	ctx := context.Background()
 	teacher, placed, bumped := f.user("teacher"), f.user("placed"), f.user("bumped")
 	course := f.course(teacher, "Khoá chạy lại", 499000)
-	open, tiny := f.class(course, "Còn chỗ"), f.class(course, "Một chỗ", withMax(1))
+	open := f.class(course, "Còn chỗ")
+	// Khoá của `bumped` chỉ có một lớp: không có lớp thay thế nên rơi vào nhánh "đầy, chờ giáo viên xếp".
+	tinyCourse := f.course(teacher, "Khoá một lớp", 499000)
+	tiny := f.class(tinyCourse, "Một chỗ", withMax(1))
 
 	// `placed` vào được lớp; `bumped` chọn lớp 1 chỗ rồi bị người khác chiếm trước khi thanh toán xong (nhánh đầy).
 	okOrder, err := f.buyNowWith(placed, course.ID, pick(course.ID, open.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	fullOrder, err := f.buyNowWith(bumped, course.ID, pick(course.ID, tiny.ID))
+	fullOrder, err := f.buyNowWith(bumped, tinyCourse.ID, pick(tinyCourse.ID, tiny.ID))
 	if err != nil {
 		t.Fatal(err)
 	}

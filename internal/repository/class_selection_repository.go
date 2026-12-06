@@ -57,12 +57,13 @@ func (r *ClassSelectionRepository) GetClass(ctx context.Context, classID uuid.UU
 	return &class, nil
 }
 
-// ListActiveClasses: lớp status=active của khoá chưa kết thúc (end_date rỗng hoặc >= today, "2006-01-02" giờ VN),
-// theo start_date (rỗng xếp cuối) rồi tên.
+// ListActiveClasses: lớp status=active của khoá chưa kết thúc (end_date rỗng hoặc >= today, "2006-01-02" giờ VN; lớp không có
+// end_date mà buổi cuối đã qua cũng coi là kết thúc, xem classEndedBySessionsSQL), theo start_date (rỗng xếp cuối) rồi tên.
 func (r *ClassSelectionRepository) ListActiveClasses(ctx context.Context, courseID uuid.UUID, today string) ([]model.Class, error) {
 	var classes []model.Class
 	err := r.db.WithContext(ctx).
-		Where("course_id = ? AND status = 'active' AND (end_date IS NULL OR end_date >= ?)", courseID, today).
+		Where("course_id = ? AND status = 'active' AND (end_date IS NULL OR end_date >= ?) AND NOT "+classEndedBySessionsSQL,
+			courseID, today, today, today).
 		Order("start_date ASC NULLS LAST, name ASC").
 		Find(&classes).Error
 	return classes, err
@@ -73,12 +74,14 @@ func (r *ClassSelectionRepository) ListActiveClasses(ctx context.Context, course
 func (r *ClassSelectionRepository) CourseHasActiveClass(ctx context.Context, courseID uuid.UUID, today string) (bool, error) {
 	var n int64
 	err := r.db.WithContext(ctx).Model(&model.Class{}).
-		Where("course_id = ? AND status = 'active' AND (end_date IS NULL OR end_date >= ?)", courseID, today).
+		Where("course_id = ? AND status = 'active' AND (end_date IS NULL OR end_date >= ?) AND NOT "+classEndedBySessionsSQL,
+			courseID, today, today, today).
 		Limit(1).Count(&n).Error
 	return n > 0, err
 }
 
-// StudentCounts: số dòng student_classes theo lớp — CÙNG phép đếm với EnrollStudentWithLock nên số chỗ hiển thị khớp số chỗ thật.
+// StudentCounts: số dòng student_classes ĐANG GIỮ CHỖ (StudentClassSeatCondition) theo lớp — CÙNG phép đếm với EnrollStudentWithLock nên
+// số chỗ hiển thị khớp số chỗ thật.
 func (r *ClassSelectionRepository) StudentCounts(ctx context.Context, classIDs []uuid.UUID) (map[uuid.UUID]int, error) {
 	out := map[uuid.UUID]int{}
 	if len(classIDs) == 0 {
@@ -89,7 +92,7 @@ func (r *ClassSelectionRepository) StudentCounts(ctx context.Context, classIDs [
 		N       int
 	}
 	err := r.db.WithContext(ctx).Model(&model.StudentClass{}).
-		Select("class_id, COUNT(*) AS n").Where("class_id IN ?", classIDs).Group("class_id").Scan(&rows).Error
+		Select("class_id, COUNT(*) AS n").Where("class_id IN ? AND "+StudentClassSeatCondition, classIDs).Group("class_id").Scan(&rows).Error
 	for _, row := range rows {
 		out[row.ClassID] = row.N
 	}
@@ -226,16 +229,6 @@ func (r *ClassSelectionRepository) NoticeExists(ctx context.Context, userID, ord
 // StudentClassExists), mới tham gia trước; bỏ lớp đã xoá mềm. Dùng cho "lớp của tôi trong khoá" và chống xếp vào lớp thứ hai.
 func (r *ClassSelectionRepository) MemberClassesInCourse(ctx context.Context, userID, courseID uuid.UUID) ([]model.Class, error) {
 	return memberClassesInCourse(r.db.WithContext(ctx), userID, courseID)
-}
-
-// ReactivateStudentClass: dòng student_classes cũ (status dropped/completed) của học viên trong lớp được bật lại thành
-// active. Dòng cũ vẫn nằm trong phép đếm chỗ (StudentCounts đếm mọi dòng) nên bật lại không đổi số chỗ. Trả false khi không có
-// dòng không-active nào để bật.
-func (r *ClassSelectionRepository) ReactivateStudentClass(ctx context.Context, classID, studentID uuid.UUID) (bool, error) {
-	res := r.db.WithContext(ctx).Model(&model.StudentClass{}).
-		Where("class_id = ? AND student_id = ? AND NOT (status = 'active' OR status = '' OR status IS NULL)", classID, studentID).
-		Update("status", "active")
-	return res.RowsAffected > 0, res.Error
 }
 
 // MarkOrderItemsClassAssigned đánh dấu bước xếp lớp của các mục đơn đã XONG (idempotent: giữ mốc đầu tiên).

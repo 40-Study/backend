@@ -94,9 +94,15 @@ type OrderItemResponse struct {
 	Price          decimal.Decimal `json:"price"`
 	DiscountAmount decimal.Decimal `json:"discount_amount"`
 	FinalPrice     decimal.Decimal `json:"final_price"`
-	// ClassID/ClassName: lớp đã chọn lúc mua; luôn có mặt, null khi không chọn.
+	// ClassID/ClassName: lớp đã chọn lúc mua; luôn có mặt, null khi không chọn. Ở GET /orders/:id của đơn đã hoàn tất, khi học viên đã
+	// có lớp thì đây là lớp họ ĐANG Ở (có thể khác lớp đã chọn, xem ClassPlacement).
 	ClassID   *uuid.UUID `json:"class_id"`
 	ClassName *string    `json:"class_name"`
+	// ClassPlacement (chỉ GET /orders/:id của đơn đã hoàn tất, ngoài ra null): "assigned" đã vào lớp đã chọn, "reassigned" lớp đã chọn
+	// không nhận được nên được xếp sang lớp khác của khoá, "pending" chưa có lớp (chờ giáo viên xếp). Null với khoá tự học.
+	ClassPlacement *string `json:"class_placement"`
+	// FirstSessionAt: buổi học sắp tới gần nhất của lớp đang ở (RFC3339, giờ VN); null khi chưa có lớp hoặc lớp chưa có lịch.
+	FirstSessionAt *time.Time `json:"first_session_at"`
 }
 
 type OrderListResponse struct {
