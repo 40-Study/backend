@@ -161,6 +161,7 @@ type Services struct {
 
 func InitServices(resources *Resources, repos *Repositories, notifier *socket.Notifier, permChecker *middleware.PermissionChecker) *Services {
 	transactionSvc := initTransactionService(resources.Config)
+	service.ConfigureBankTransferAccount(resources.Config.MBBankName, resources.Config.MBAccountNo, resources.Config.BankAccountName)
 	// voucherSvc khởi tạo SỚM (trước Order/Payment) vì item 24 (review web vòng 1) cần
 	// OrderService/PaymentService dùng voucherSvc.ValidateAndApplyVoucher/IncrementUsedCount/
 	// RecordUsageLog thay cho couponRepo — bảng coupons không còn route/handler nào tạo dữ

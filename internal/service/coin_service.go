@@ -789,7 +789,7 @@ func toCoinPackageResponse(p model.CoinPackage) dto.CoinPackageResponse {
 }
 
 func toCoinPurchaseResponse(p *model.CoinPurchase) *dto.CoinPurchaseResponse {
-	bankName, accountNumber, accountName := getBankTransferInfoFromEnv()
+	bankName, accountNumber, accountName := bankTransferAccountInfo()
 	content := ""
 	if p.PaymentReference != nil {
 		content = "40STUDY " + *p.PaymentReference

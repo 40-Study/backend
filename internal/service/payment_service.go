@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -389,7 +388,7 @@ func (s *PaymentService) buildPaymentIntentResponse(order *model.Order, paymentC
 	if paymentMethod == "qr_transfer" {
 		resp.QRContent = s.generateQRContent(order, paymentCode)
 	} else if paymentMethod == "bank_transfer" {
-		bankName, accountNumber, accountName := getBankTransferInfoFromEnv()
+		bankName, accountNumber, accountName := bankTransferAccountInfo()
 		resp.BankTransferInfo = &dto.BankTransferInfo{
 			BankName:      bankName,
 			AccountNumber: accountNumber,
@@ -827,7 +826,7 @@ func (s *PaymentService) generatePaymentCode() string {
 }
 
 func (s *PaymentService) generateQRContent(order *model.Order, paymentCode string) string {
-	bankName, accountNumber, _ := getBankTransferInfoFromEnv()
+	bankName, accountNumber, _ := bankTransferAccountInfo()
 
 	qrData := map[string]interface{}{
 		"bank":    bankName,
@@ -841,6 +840,3 @@ func (s *PaymentService) generateQRContent(order *model.Order, paymentCode strin
 	return string(data)
 }
 
-func getBankTransferInfoFromEnv() (bankName, accountNumber, accountName string) {
-	return strings.TrimSpace(os.Getenv("MB_BANK_NAME")), strings.TrimSpace(os.Getenv("MB_ACCOUNT_NO")), strings.TrimSpace(os.Getenv("BANK_ACCOUNT_NAME"))
-}
