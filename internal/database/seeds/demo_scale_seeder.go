@@ -71,6 +71,12 @@ func (s *Seeder) SeedDemoScale() error {
 		added += stats[name]
 		log.Printf("  %-32s +%d\n", name, stats[name])
 	}
+	// Lớp do seed scale vừa tạo cũng nhận bộ bài code về nhà (idempotent, lớp demo đã có thì bỏ qua).
+	if n, err := s.seedDemoCodeHomework(time.Now()); err != nil {
+		return fmt.Errorf("scale code homework: %w", err)
+	} else {
+		log.Printf("  %-32s %d (idempotent)\n", "code homework assignments", n)
+	}
 	log.Printf("=== Scale demo data done: %d new rows, %d derived rows re-synced, in %s ===\n", added, updated, time.Since(started).Round(time.Millisecond))
 	return nil
 }

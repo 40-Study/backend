@@ -89,6 +89,11 @@ func (s *Seeder) SeedDemoData() error {
 	if err := s.SeedDemoOrgMembers(); err != nil {
 		return fmt.Errorf("demo org members: %w", err)
 	}
+	// Cuộc thi CODING và bài code về nhà (đề + test sinh từ lời giải mẫu đã chạy trên Judge0) để thử editor và máy chấm.
+	// Chạy sau lớp học (SeedDemoClasses) vì bài về nhà gắn vào mọi lớp đang hoạt động.
+	if err := s.SeedDemoCodePractice(users); err != nil {
+		return fmt.Errorf("demo code practice: %w", err)
+	}
 	if s.demoTimestampRepair {
 		fixedUsers, fixedOrders, err := s.repairDemoTimestamps()
 		if err != nil {
