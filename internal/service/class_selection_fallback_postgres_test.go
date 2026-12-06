@@ -40,7 +40,7 @@ func (f *csFixture) orderItem(orderID, studentID uuid.UUID) (cls *uuid.UUID, nam
 	return it.ClassID, it.ClassName, it.ClassPlacement, it.FirstSessionAt
 }
 
-func deref(s *string) string {
+func strOrNil(s *string) string {
 	if s == nil {
 		return "<nil>"
 	}
@@ -80,8 +80,8 @@ func TestFallback_PickedClassFull_PlacesInEarliestOpenClassAndNotifies_Postgres(
 	}
 
 	cls, name, placement, first := f.orderItem(orderID, student.ID)
-	if cls == nil || *cls != earliest.ID || deref(name) != "Lớp sớm" || deref(placement) != ClassPlacementReassigned {
-		t.Errorf("đơn: class=%v name=%s placement=%s, muốn lớp sớm + reassigned", cls, deref(name), deref(placement))
+	if cls == nil || *cls != earliest.ID || strOrNil(name) != "Lớp sớm" || strOrNil(placement) != ClassPlacementReassigned {
+		t.Errorf("đơn: class=%v name=%s placement=%s, muốn lớp sớm + reassigned", cls, strOrNil(name), strOrNil(placement))
 	}
 	want := time.Date(dayVN(6).Year(), dayVN(6).Month(), dayVN(6).Day(), 19, 0, 0, 0, vnZone)
 	if first == nil || !first.Equal(want) {
@@ -156,8 +156,8 @@ func TestFallback_NoOtherOpenClass_StaysPendingAndNotifies_Postgres(t *testing.T
 		t.Errorf("giảng viên lớp nhận %d thông báo, muốn 1 (cần xếp lớp)", len(f.notices(classTeacher.ID)))
 	}
 	cls, name, placement, first := f.orderItem(orderID, student.ID)
-	if cls == nil || *cls != picked.ID || deref(name) != "Lớp duy nhất" || deref(placement) != ClassPlacementPending || first != nil {
-		t.Errorf("đơn: class=%v name=%s placement=%s first=%v, muốn lớp đã chọn + pending + không có buổi", cls, deref(name), deref(placement), first)
+	if cls == nil || *cls != picked.ID || strOrNil(name) != "Lớp duy nhất" || strOrNil(placement) != ClassPlacementPending || first != nil {
+		t.Errorf("đơn: class=%v name=%s placement=%s first=%v, muốn lớp đã chọn + pending + không có buổi", cls, strOrNil(name), strOrNil(placement), first)
 	}
 }
 
@@ -191,8 +191,8 @@ func TestFallback_RetryIsIdempotent_Postgres(t *testing.T) {
 	if f.classAssignedAt(orderID) == nil {
 		t.Error("lượt chạy lại phải đánh dấu xong")
 	}
-	if _, _, placement, _ := f.orderItem(orderID, student.ID); deref(placement) != ClassPlacementReassigned {
-		t.Errorf("placement = %s, muốn reassigned", deref(placement))
+	if _, _, placement, _ := f.orderItem(orderID, student.ID); strOrNil(placement) != ClassPlacementReassigned {
+		t.Errorf("placement = %s, muốn reassigned", strOrNil(placement))
 	}
 }
 
@@ -205,13 +205,13 @@ func TestOrderDetail_PlacedInPickedClass_Assigned_Postgres(t *testing.T) {
 
 	orderID := f.buyAndPay(student, course, class)
 	// Đơn chưa hoàn tất: chỉ có lớp đã chọn, chưa có kết quả xếp lớp.
-	if cls, name, placement, first := f.orderItem(orderID, student.ID); cls == nil || *cls != class.ID || deref(name) != "Lớp đúng" || placement != nil || first != nil {
-		t.Errorf("đơn chưa trả: class=%v name=%s placement=%v first=%v", cls, deref(name), placement, first)
+	if cls, name, placement, first := f.orderItem(orderID, student.ID); cls == nil || *cls != class.ID || strOrNil(name) != "Lớp đúng" || placement != nil || first != nil {
+		t.Errorf("đơn chưa trả: class=%v name=%s placement=%v first=%v", cls, strOrNil(name), placement, first)
 	}
 	f.pay(orderID)
 	cls, _, placement, first := f.orderItem(orderID, student.ID)
-	if cls == nil || *cls != class.ID || deref(placement) != ClassPlacementAssigned {
-		t.Errorf("đơn đã trả: class=%v placement=%s, muốn lớp đã chọn + assigned", cls, deref(placement))
+	if cls == nil || *cls != class.ID || strOrNil(placement) != ClassPlacementAssigned {
+		t.Errorf("đơn đã trả: class=%v placement=%s, muốn lớp đã chọn + assigned", cls, strOrNil(placement))
 	}
 	if first == nil || !first.After(time.Now()) {
 		t.Errorf("first_session_at = %v, muốn buổi sắp tới suy từ lịch lặp", first)
