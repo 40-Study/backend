@@ -31,6 +31,9 @@ type videoEvalInput struct {
 	StudyReport      *StudyReport
 	StudySummary     []string
 	RecentAvgScore   *float64
+	// SessionLabel: nhãn đã chốt của phiên (learning_sessions.label) — dùng lại để phiếu và cảnh báo phụ huynh cùng một
+	// nhãn (luật ôn bài cũ cần biết bài hoàn thành TRƯỚC phiên, chỉ LearningSessionService biết). nil thì tính lại.
+	SessionLabel *string
 }
 
 type liveEvalInput struct {
@@ -308,7 +311,10 @@ func computeVideoEvaluation(in videoEvalInput) computedSessionEvaluation {
 
 	// 1. Focus score (dùng công thức chuẩn learning_focus_rules.go; với phiên < 60s vẫn chấm điểm định lượng mềm từ activeRatio & switches).
 	fScoreVal := focusScore(tl)
-	labelStr := focusLabel(tl, fScoreVal, in.VideoDurationSec)
+	labelStr := focusLabel(tl, fScoreVal, in.VideoDurationSec, false)
+	if in.SessionLabel != nil && *in.SessionLabel != "" {
+		labelStr = *in.SessionLabel
+	}
 	focusLabelCopy := labelStr
 
 	// Video coverage %

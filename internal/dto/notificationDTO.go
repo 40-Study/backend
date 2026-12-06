@@ -50,6 +50,7 @@ type NotificationSettingsResponseDTO struct {
 	PushPromotions       bool `json:"push_promotions"`
 	PushAchievements     bool `json:"push_achievements"`
 	PushStreakReminders  bool `json:"push_streak_reminders"`
+	PushChildFocusAlerts bool `json:"push_child_focus_alerts"`
 }
 
 type UpdateNotificationSettingsDTO struct {
@@ -61,4 +62,5 @@ type UpdateNotificationSettingsDTO struct {
 	PushPromotions       *bool `json:"push_promotions,omitempty"`
 	PushAchievements     *bool `json:"push_achievements,omitempty"`
 	PushStreakReminders  *bool `json:"push_streak_reminders,omitempty"`
+	PushChildFocusAlerts *bool `json:"push_child_focus_alerts,omitempty"`
 }

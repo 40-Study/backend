@@ -114,23 +114,25 @@ func clockLabel(seconds float64) string {
 	return fmt.Sprintf("%02d:%02d", s/60, s%60)
 }
 
-// focusResult gom kết quả chốt phiên.
+// focusResult gom kết quả chốt phiên. timeline giữ số liệu thô (lần chuyển tab, thời gian rời màn hình) cho cảnh báo
+// phụ huynh — không lưu DB.
 type focusResult struct {
 	score         *int
 	label         *string
 	activeSeconds int
 	suggestions   []dto.LearningSuggestionDTO
+	timeline      focusTimeline
 }
 
 // evaluateFocus: phiên < 60 giây trả score/label null nhưng vẫn báo active_seconds (contract).
-func evaluateFocus(events []model.LearningSessionEvent, totalMs int64, videoDurationSeconds int) focusResult {
+func evaluateFocus(events []model.LearningSessionEvent, totalMs int64, videoDurationSeconds int, reviewing bool) focusResult {
 	t := buildFocusTimeline(events, totalMs)
-	res := focusResult{activeSeconds: int(t.activeMs / 1000), suggestions: []dto.LearningSuggestionDTO{}}
+	res := focusResult{activeSeconds: int(t.activeMs / 1000), suggestions: []dto.LearningSuggestionDTO{}, timeline: t}
 	if t.totalMs < focusMinSessionMs {
 		return res
 	}
 	score := focusScore(t)
-	label := focusLabel(t, score, videoDurationSeconds)
+	label := focusLabel(t, score, videoDurationSeconds, reviewing)
 	res.score, res.label = &score, &label
 	res.suggestions = buildSuggestions(t)
 	return res

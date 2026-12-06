@@ -174,14 +174,15 @@ func (r *NotificationRepository) UpsertSettings(settings *model.NotificationSett
 			return err
 		}
 		if err := tx.Model(settings).Updates(map[string]interface{}{
-			"email_course_updates":  prefs.EmailCourseUpdates,
-			"email_promotions":      prefs.EmailPromotions,
-			"email_recommendations": prefs.EmailRecommendations,
-			"push_course_updates":   prefs.PushCourseUpdates,
-			"push_quiz_reminders":   prefs.PushQuizReminders,
-			"push_promotions":       prefs.PushPromotions,
-			"push_achievements":     prefs.PushAchievements,
-			"push_streak_reminders": prefs.PushStreakReminders,
+			"email_course_updates":    prefs.EmailCourseUpdates,
+			"email_promotions":        prefs.EmailPromotions,
+			"email_recommendations":   prefs.EmailRecommendations,
+			"push_course_updates":     prefs.PushCourseUpdates,
+			"push_quiz_reminders":     prefs.PushQuizReminders,
+			"push_promotions":         prefs.PushPromotions,
+			"push_achievements":       prefs.PushAchievements,
+			"push_streak_reminders":   prefs.PushStreakReminders,
+			"push_child_focus_alerts": prefs.PushChildFocusAlerts,
 		}).Error; err != nil {
 			return err
 		}
