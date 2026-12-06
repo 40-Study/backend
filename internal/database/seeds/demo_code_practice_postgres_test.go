@@ -16,10 +16,14 @@ import (
 func TestSeedDemoCodePractice_Postgres_CuocThiVaBaiVeNhaIdempotent(t *testing.T) {
 	db := pgtest.IsolatedSchema(t, database.Migrate)
 	s := NewSeeder(db)
-	users := laneADemoUsers(t, db, "admin@demo.com", "teacher1@demo.com", "teacher2@demo.com")
-	active := model.Class{Name: "Lớp code đang học", Status: "active"}
-	draft := model.Class{Name: "Lớp nháp", Status: "draft"}
-	for _, c := range []*model.Class{&active, &draft} {
+	users := laneADemoUsers(t, db, "admin@demo.com", "teacher1@demo.com", "teacher2@demo.com", "giaovien@truongthat.vn")
+	demoTeacher, realTeacher := users["teacher1@demo.com"].ID, users["giaovien@truongthat.vn"].ID
+	future := time.Now().AddDate(0, 1, 0)
+	active := model.Class{Name: "Lớp code đang học", Status: "active", CreatedBy: &demoTeacher}
+	draft := model.Class{Name: "Lớp nháp", Status: "draft", CreatedBy: &demoTeacher}
+	notStarted := model.Class{Name: "Lớp demo chưa khai giảng", Status: "active", CreatedBy: &demoTeacher, StartDate: &future}
+	realClass := model.Class{Name: "Lớp của giáo viên thật", Status: "active", CreatedBy: &realTeacher}
+	for _, c := range []*model.Class{&active, &draft, &notStarted, &realClass} {
 		if err := db.Create(c).Error; err != nil {
 			t.Fatalf("tạo lớp: %v", err)
 		}
@@ -71,12 +75,14 @@ func TestSeedDemoCodePractice_Postgres_CuocThiVaBaiVeNhaIdempotent(t *testing.T)
 	if len(homework) != len(demoCodeHomeworkPlan) {
 		t.Fatalf("lớp active có %d bài code sau 2 lần seed, muốn %d", len(homework), len(demoCodeHomeworkPlan))
 	}
-	var draftCount int64
-	db.Model(&model.Assignment{}).Where("class_id = ?", draft.ID).Count(&draftCount)
-	if draftCount != 0 {
-		t.Errorf("lớp nháp không được nhận bài code, có %d", draftCount)
+	for _, c := range []model.Class{draft, notStarted, realClass} {
+		var n int64
+		db.Model(&model.Assignment{}).Where("class_id = ?", c.ID).Count(&n)
+		if n != 0 {
+			t.Errorf("%q không được nhận bài code (chỉ lớp demo active đã khai giảng), có %d", c.Name, n)
+		}
 	}
-	published := 0
+	scheduled := 0
 	for _, a := range homework {
 		var n int64
 		db.Model(&model.TestCase{}).Where("assignment_id = ?", a.ID).Count(&n)
@@ -86,11 +92,14 @@ func TestSeedDemoCodePractice_Postgres_CuocThiVaBaiVeNhaIdempotent(t *testing.T)
 		if a.Title == "Luyện code: FizzBuzz" && a.Description != edited {
 			t.Errorf("seed lại đã đè đề giáo viên sửa: %q", a.Description)
 		}
-		if a.IsPublished {
-			published++
+		if !a.IsPublished {
+			t.Errorf("%q phải is_published (app coi bài chưa publish là nháp)", a.Title)
+		}
+		if a.StartTime != nil && a.StartTime.After(now) {
+			scheduled++
 		}
 	}
-	if published != len(demoCodeHomeworkPlan)-1 {
-		t.Errorf("%d bài đã công bố, muốn %d (một bài hẹn giờ)", published, len(demoCodeHomeworkPlan)-1)
+	if scheduled != 1 {
+		t.Errorf("%d bài hẹn giờ công bố (is_published + start_time tương lai), muốn 1", scheduled)
 	}
 }

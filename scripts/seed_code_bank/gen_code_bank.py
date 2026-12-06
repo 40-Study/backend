@@ -2,7 +2,7 @@
 """Sinh internal/database/seeds/demo_code_bank_data.go từ ngân hàng đề (problems_*.py).
 
 Đầu ra mong đợi của mọi test được tạo bằng cách CHẠY lời giải mẫu, không viết tay. Thêm --judge0 URL để chạy lại
-từng lời giải trên Judge0 thật (Python 3.8, language_id 71) và dừng nếu có test nào không Accepted.
+từng lời giải trên Judge0 thật (Python 3.8, language_id 71, CPU 2 giây, stdin không thêm xuống dòng như backend gửi) và dừng nếu có test nào không Accepted.
 
     python3 gen_code_bank.py                          # chỉ chạy lời giải cục bộ rồi ghi file Go
     python3 gen_code_bank.py --judge0 http://localhost:2358
@@ -28,7 +28,7 @@ VISIBLE_TESTS = 2
 
 
 def run_local(src, stdin):
-    r = subprocess.run([sys.executable, "-I", "-c", src], input=stdin + "\n", capture_output=True, text=True, timeout=60)
+    r = subprocess.run([sys.executable, "-I", "-c", src], input=stdin, capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         raise RuntimeError(r.stderr)
     return r.stdout.rstrip()
@@ -36,9 +36,9 @@ def run_local(src, stdin):
 
 def run_judge0(url, src, stdin, expected):
     body = json.dumps({"language_id": 71, "source_code": base64.b64encode(src.encode()).decode(),
-                       "stdin": base64.b64encode((stdin + "\n").encode()).decode(),
+                       "stdin": base64.b64encode(stdin.encode()).decode(),
                        "expected_output": base64.b64encode(expected.encode()).decode(),
-                       "cpu_time_limit": 5, "memory_limit": 256000}).encode()
+                       "cpu_time_limit": 2, "memory_limit": 256000}).encode()
     req = urllib.request.Request(url.rstrip("/") + "/submissions?base64_encoded=true&wait=true", data=body,
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=120) as resp:

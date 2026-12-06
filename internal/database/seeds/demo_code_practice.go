@@ -76,9 +76,9 @@ var demoCodeContestSpecs = []demoCodeContestSpec{
 }
 
 // SeedDemoCodePractice seed bài code thật để thử editor và máy chấm: các cuộc thi CODING đang mở / sắp mở và bài tập
-// code về nhà cho mọi lớp đang hoạt động. Idempotent: cuộc thi theo slug, bài thi theo (cuộc thi, thứ tự), bài tập theo
-// (lớp, tiêu đề), test case theo (bài tập, thứ tự). Chạy lại chỉ dời lịch cho khớp hôm nay, không đè bài giáo viên đã sửa
-// và không đụng bài nộp.
+// code về nhà cho các lớp demo đang hoạt động. Idempotent: cuộc thi theo slug, bài thi theo (cuộc thi, thứ tự), bài tập
+// theo (lớp, tiêu đề), test case theo (bài tập, thứ tự). Đề, test và bài nộp chỉ tạo một lần, không bị ghi đè; riêng lịch
+// (hạn nộp, giờ công bố, giờ mở cuộc thi) tính lại theo hôm nay mỗi lần seed như các bài demo khác.
 func (s *Seeder) SeedDemoCodePractice(users map[string]model.User) error {
 	admin := users["admin@demo.com"]
 	now := time.Now()
@@ -134,26 +134,33 @@ func (s *Seeder) upsertDemoCodeContest(spec demoCodeContestSpec, teacherID, admi
 }
 
 // demoCodeHomeworkPlan: đề và hạn nộp (ngày so với hôm nay) của bài code về nhà. Có đủ trạng thái để thử: còn hạn, sắp
-// hết hạn, đã quá hạn nhưng cho nộp muộn, và một bài hẹn giờ chưa công bố.
+// hết hạn, đã quá hạn nhưng cho nộp muộn, và một bài hẹn giờ công bố (is_published + start_time tương lai: cách app biểu
+// diễn trạng thái "scheduled").
 var demoCodeHomeworkPlan = []struct {
 	Slug      string
 	DueDays   int
-	Published bool
+	Scheduled bool
 }{
-	{"fizzbuzz", 7, true}, {"so-nguyen-to", 3, true}, {"chuoi-doi-xung", 10, true}, {"ngoac-hop-le", 1, true},
-	{"tong-day-con-lon-nhat", 14, true}, {"gop-khoang", -2, true}, {"day-con-tang-dai-nhat", 21, true}, {"me-cung-bfs", 30, false},
+	{"fizzbuzz", 7, false}, {"so-nguyen-to", 3, false}, {"chuoi-doi-xung", 10, false}, {"ngoac-hop-le", 1, false},
+	{"tong-day-con-lon-nhat", 14, false}, {"gop-khoang", -2, false}, {"day-con-tang-dai-nhat", 21, false}, {"me-cung-bfs", 30, true},
 }
 
 // demoCodeHomeworkLanguages: mọi ngôn ngữ đều có trong CodeLanguageID nên máy chấm chạy được; học viên chọn trong editor.
+// Python đứng đầu vì editor nạp starter_code (viết bằng Python) làm code ban đầu.
 var demoCodeHomeworkLanguages = pq.StringArray{"python", "javascript", "cpp", "java", "go"}
 
 const demoCodeStarter = "import sys\n\ndata = sys.stdin.read().split()\n# TODO: đọc dữ liệu từ data và in kết quả ra màn hình\n"
 
-// seedDemoCodeHomework gắn bộ bài code về nhà vào mọi lớp active (lớp demo và lớp của seed scale nếu đã chạy).
+// seedDemoCodeHomework gắn bộ bài code về nhà vào lớp active do tài khoản @demo.com tạo (gồm lớp của seed scale) và đã
+// khai giảng. Không đụng lớp của người thật hay bộ dữ liệu khác trên DB dùng chung; lớp chưa khai giảng không nhận bài đã
+// quá hạn (bài quá hạn còn kích hoạt thông báo cho phụ huynh).
 func (s *Seeder) seedDemoCodeHomework(now time.Time) (int, error) {
 	var classes []model.Class
-	if err := s.db.Where("status = ?", "active").Find(&classes).Error; err != nil {
-		return 0, fmt.Errorf("list active classes: %w", err)
+	if err := s.db.Joins("JOIN users ON users.id = classes.created_by").
+		Where("classes.status = ? AND users.email LIKE ? AND (classes.start_date IS NULL OR classes.start_date <= ?)",
+			"active", "%@demo.com", demoToday()).
+		Find(&classes).Error; err != nil {
+		return 0, fmt.Errorf("list demo classes: %w", err)
 	}
 	count := 0
 	for _, class := range classes {
@@ -162,7 +169,7 @@ func (s *Seeder) seedDemoCodeHomework(now time.Time) (int, error) {
 			if err != nil {
 				return count, err
 			}
-			if err := s.upsertDemoCodeHomework(class, p, plan.DueDays, plan.Published, now); err != nil {
+			if err := s.upsertDemoCodeHomework(class, p, plan.DueDays, plan.Scheduled, now); err != nil {
 				return count, err
 			}
 			count++
@@ -171,21 +178,19 @@ func (s *Seeder) seedDemoCodeHomework(now time.Time) (int, error) {
 	return count, nil
 }
 
-func (s *Seeder) upsertDemoCodeHomework(class model.Class, p demoCodeProblem, dueDays int, published bool, now time.Time) error {
+func (s *Seeder) upsertDemoCodeHomework(class model.Class, p demoCodeProblem, dueDays int, scheduled bool, now time.Time) error {
 	title := "Luyện code: " + p.Title
 	due := demoWallClock(demoToday(), dueDays, 23, 59)
 	difficulty := map[string]model.AssignmentDifficulty{"EASY": "easy", "MEDIUM": "medium", "HARD": "hard"}[p.Difficulty]
 	a := model.Assignment{ClassID: &class.ID, Title: title, Description: p.fullStatement(), Difficulty: difficulty,
 		Language: demoCodeHomeworkLanguages, StarterCode: demoCodeStarter, TimeLimit: 2, MemoryLimit: 256,
-		IsPublished: published, EndTime: &due, AllowLateSubmission: true, Type: "homework"}
-	schedule := map[string]interface{}{"end_time": due}
-	if published {
-		a.PublishedAt = ptr(now.Add(-7 * demoCodeDay))
-		schedule["published_at"] = a.PublishedAt
-	} else {
+		IsPublished: true, EndTime: &due, AllowLateSubmission: true, Type: "homework"}
+	if scheduled {
 		a.StartTime = ptr(now.Add(2 * demoCodeDay)) // hẹn giờ công bố sau 2 ngày
-		schedule["start_time"] = a.StartTime
+	} else {
+		a.PublishedAt = ptr(now.Add(-7 * demoCodeDay))
 	}
+	schedule := map[string]interface{}{"end_time": due, "published_at": a.PublishedAt, "start_time": a.StartTime, "is_published": true}
 	if err := s.db.Where("class_id = ? AND title = ?", class.ID, title).Attrs(a).Assign(schedule).FirstOrCreate(&a).Error; err != nil {
 		return fmt.Errorf("seed code homework %q for class %s: %w", title, class.ID, err)
 	}

@@ -61,13 +61,13 @@ PROBLEMS = [
     dict(
         slug="so-nguyen-to", title="Kiểm tra số nguyên tố", difficulty="EASY", points=100,
         statement="Cho q số nguyên dương. Với mỗi số, in `YES` nếu là số nguyên tố, ngược lại in `NO`.",
-        input_format="Dòng 1: q (1 ≤ q ≤ 100). q dòng sau, mỗi dòng một số n (1 ≤ n ≤ 10^12).",
+        input_format="Dòng 1: q (1 ≤ q ≤ 50). q dòng sau, mỗi dòng một số n (1 ≤ n ≤ 2·10^9).",
         output_format="q dòng YES/NO.",
         solution="def p(n):\n    if n < 2:\n        return False\n    i = 2\n    while i * i <= n:\n"
                  "        if n % i == 0:\n            return False\n        i += 1\n    return True\n"
                  "for _ in range(int(input())):\n    print('YES' if p(int(input())) else 'NO')\n",
         tests=["3\n2\n9\n17", "2\n1\n4", "4\n97\n100\n7919\n1000000007",
-               "3\n999999000001\n999983\n1000000000039", "5\n2\n3\n5\n25\n49"],
+               "4\n999999937\n1000000007\n1999999973\n1999999999", "5\n2\n3\n5\n25\n49"],
     ),
     dict(
         slug="xep-loai-hoc-luc", title="Xếp loại học lực", difficulty="EASY", points=100,
