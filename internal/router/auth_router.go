@@ -49,6 +49,8 @@ func SetupAuthRoutes(api fiber.Router, cfg *config.Config, authHandler *handler.
 	// GET /auth/oauth/facebook/callback → Facebook redirect về đây
 	// Bắt đầu luồng ghi một key state 10 phút vào Redis mỗi lần gọi: giới hạn 30/phút/IP chặn lạm dụng làm đầy Redis
 	// mà vẫn đủ rộng cho nhiều máy chung IP (NAT trường học) bấm đăng nhập cùng lúc.
+	// GET /auth/oauth/providers → các provider đã cấu hình đủ (đăng ký TRƯỚC /oauth/:provider để không bị bắt nhầm).
+	auth.Get("/oauth/providers", oauthHandler.ListEnabledProviders)
 	auth.Get("/oauth/:provider", middleware.WideAuthRateLimiter(redis, "rate:oauth-start", 30, trustedProxies), oauthHandler.RedirectToProvider)
 	auth.Get("/oauth/:provider/callback", oauthHandler.ProviderCallback)
 	// App mobile đổi mã một lần (nhận qua deep link) + code_verifier lấy phiên đăng nhập. Mã 256 bit, dùng một lần,

@@ -280,6 +280,16 @@ func (h *OAuthHandler) redirectMobile(c *fiber.Ctx, redirectURI string, params u
 	return c.Redirect(u.String(), fiber.StatusTemporaryRedirect)
 }
 
+// ListEnabledProviders xử lý GET /auth/oauth/providers (public): tên các provider OAuth server đã cấu hình đủ.
+// Không trả client ID hay bất kỳ cấu hình nào khác.
+func (h *OAuthHandler) ListEnabledProviders(c *fiber.Ctx) error {
+	c.Set(fiber.HeaderCacheControl, "public, max-age=300")
+	return c.JSON(fiber.Map{
+		"message": "OAuth providers fetched successfully",
+		"data":    fiber.Map{"providers": h.oauthService.EnabledProviders()},
+	})
+}
+
 // ListLinkedAccounts xử lý GET /auth/linked-accounts
 // Trả về danh sách các OAuth provider đã liên kết với user hiện tại
 func (h *OAuthHandler) ListLinkedAccounts(c *fiber.Ctx) error {
