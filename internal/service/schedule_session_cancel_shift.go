@@ -257,17 +257,6 @@ func (s *ScheduleService) notifySessionCancelled(ctx context.Context, session *m
 	if s.sessionNotice == nil {
 		return
 	}
-	teachers, students, err := s.repo.ClassAudience(ctx, session.ClassID)
-	if err != nil {
-		log.Printf("[schedule] không lấy được người nhận thông báo huỷ buổi %s: %v", session.ID, err)
-		return
-	}
-	// Giảng viên dạy thay của buổi huỷ và của các buổi nhận bài mới cũng là người dạy buổi đó.
-	if subs, err := s.repo.SessionSubstitutes(ctx, touched); err != nil {
-		log.Printf("[schedule] không lấy được giảng viên dạy thay của buổi %s: %v", session.ID, err)
-	} else {
-		teachers = append(teachers, subs...)
-	}
 	className := session.Class.Name
 	if className == "" {
 		if c, err := s.classRepo.GetByID(ctx, session.ClassID); err == nil && c != nil {
@@ -282,6 +271,26 @@ func (s *ScheduleService) notifySessionCancelled(ctx context.Context, session *m
 	if makeup != nil {
 		content += fmt.Sprintf(" Bài học dồn sang buổi sau; thêm buổi bù ngày %s lúc %s.", makeup.Date.Format("02/01/2006"), makeup.StartTime.String())
 	}
+	s.notifyClassScheduleAudience(ctx, session.ClassID, session.ID, actorID, touched, "Buổi học đã huỷ", content)
+}
+
+// notifyClassScheduleAudience gửi một thông báo đổi lịch của lớp cho giảng viên lớp, giảng viên dạy thay của các buổi touched, học viên
+// đang học và phụ huynh đã liên kết của họ, trừ actorID. logID chỉ để ghi log. Lỗi chỉ log: thay đổi lịch đã lưu xong.
+func (s *ScheduleService) notifyClassScheduleAudience(ctx context.Context, classID, logID, actorID uuid.UUID, touched []uuid.UUID, title, content string) {
+	if s.sessionNotice == nil {
+		return
+	}
+	teachers, students, err := s.repo.ClassAudience(ctx, classID)
+	if err != nil {
+		log.Printf("[schedule] không lấy được người nhận thông báo %q của %s: %v", title, logID, err)
+		return
+	}
+	// Giảng viên dạy thay của các buổi bị đổi cũng là người dạy buổi đó.
+	if subs, err := s.repo.SessionSubstitutes(ctx, touched); err != nil {
+		log.Printf("[schedule] không lấy được giảng viên dạy thay của %s: %v", logID, err)
+	} else {
+		teachers = append(teachers, subs...)
+	}
 	send := func(users []uuid.UUID, refType string, refID uuid.UUID) {
 		seen := map[uuid.UUID]bool{actorID: true}
 		ids := make([]uuid.UUID, 0, len(users))
@@ -295,17 +304,17 @@ func (s *ScheduleService) notifySessionCancelled(ctx context.Context, session *m
 			return
 		}
 		ref, id := refType, refID
-		if err := s.sessionNotice.SendNotification(dto.CreateNotificationDTO{Title: "Buổi học đã huỷ", Content: content,
+		if err := s.sessionNotice.SendNotification(dto.CreateNotificationDTO{Title: title, Content: content,
 			NotificationType: "lesson_reminder", ReferenceType: &ref, ReferenceID: &id, UserIDs: ids}); err != nil {
-			log.Printf("[schedule] gửi thông báo huỷ buổi %s (%s) lỗi: %v", session.ID, refType, err)
+			log.Printf("[schedule] gửi thông báo %q của %s (%s) lỗi: %v", title, logID, refType, err)
 		}
 	}
-	send(teachers, "teacher_schedule", session.ClassID)
-	send(students, "student_schedule", session.ClassID)
+	send(teachers, "teacher_schedule", classID)
+	send(students, "student_schedule", classID)
 	// Phụ huynh đã liên kết: một thông báo theo từng con, mở lịch của con đó.
 	links, err := s.repo.ActiveParentsOf(ctx, students)
 	if err != nil {
-		log.Printf("[schedule] không lấy được phụ huynh của lớp %s: %v", session.ClassID, err)
+		log.Printf("[schedule] không lấy được phụ huynh của lớp %s: %v", classID, err)
 		return
 	}
 	byChild := map[uuid.UUID][]uuid.UUID{}
