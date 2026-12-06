@@ -307,8 +307,22 @@ func (r *EnrollmentRepository) SumWatchedSecondsByEnrollmentIDs(ctx context.Cont
 	return totals, nil
 }
 
+// Delete xoá mềm ghi danh và, cùng transaction, cho học viên rời mọi lớp của khoá (student_classes -> 'dropped', giữ lịch sử điểm
+// danh/điểm số). Dùng chung cho tự huỷ ghi danh và thu hồi khi hoàn tiền, nên hai đường không thể lệch nhau. Không có ghi danh = không làm gì.
 func (r *EnrollmentRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	return r.db.WithContext(ctx).Delete(&model.Enrollment{}, "id = ?", id).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var e model.Enrollment
+		if err := tx.Select("id", "user_id", "course_id").Where("id = ?", id).Take(&e).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if err := tx.Delete(&model.Enrollment{}, "id = ?", id).Error; err != nil {
+			return err
+		}
+		return DropCourseClassMemberships(tx, e.UserID, e.CourseID)
+	})
 }
 
 func (r *EnrollmentRepository) Update(ctx context.Context, enrollment *model.Enrollment) error {

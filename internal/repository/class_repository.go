@@ -529,12 +529,24 @@ func (r *ClassRepository) EnrollStudentWithLock(ctx context.Context, sc *model.S
 		// Check current student count
 		if maxStudents != nil {
 			var count int64
-			if err := tx.Model(&model.StudentClass{}).Where("class_id = ?", sc.ClassID).Count(&count).Error; err != nil {
+			if err := tx.Model(&model.StudentClass{}).Where("class_id = ? AND "+StudentClassSeatCondition, sc.ClassID).Count(&count).Error; err != nil {
 				return err
 			}
 			if count >= int64(*maxStudents) {
 				return ErrClassFull
 			}
+		}
+
+		// Dòng cũ của chính học viên trong lớp (đã rời lớp hoặc học xong): bật lại thay vì INSERT (unique học viên+lớp). Đã qua kiểm
+		// chỗ ở trên (dòng 'dropped' không giữ chỗ nên bật lại phải còn chỗ). Dòng đang active thì rơi xuống Create và nhận lỗi trùng.
+		res := tx.Model(&model.StudentClass{}).
+			Where("class_id = ? AND student_id = ? AND NOT "+StudentClassActiveCondition, sc.ClassID, sc.StudentID).
+			Update("status", "active")
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected > 0 {
+			return nil
 		}
 
 		// Enroll the student
@@ -552,7 +564,8 @@ func (r *ClassRepository) GetStudents(ctx context.Context, classID uuid.UUID, pa
 	var students []model.StudentClass
 	var total int64
 
-	query := r.db.WithContext(ctx).Model(&model.StudentClass{}).Where("class_id = ?", classID)
+	// Danh sách lớp chỉ gồm học viên còn trong lớp: người đã rời (dropped) không hiện.
+	query := r.db.WithContext(ctx).Model(&model.StudentClass{}).Where("class_id = ? AND "+StudentClassSeatCondition, classID)
 
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -560,7 +573,7 @@ func (r *ClassRepository) GetStudents(ctx context.Context, classID uuid.UUID, pa
 
 	err := r.db.WithContext(ctx).
 		Preload("Student").
-		Where("class_id = ?", classID).
+		Where("class_id = ? AND "+StudentClassSeatCondition, classID).
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Order("enrolled_at DESC").
@@ -571,7 +584,7 @@ func (r *ClassRepository) GetStudents(ctx context.Context, classID uuid.UUID, pa
 
 func (r *ClassRepository) GetStudentCount(ctx context.Context, classID uuid.UUID) (int64, error) {
 	var count int64
-	err := r.db.WithContext(ctx).Model(&model.StudentClass{}).Where("class_id = ?", classID).Count(&count).Error
+	err := r.db.WithContext(ctx).Model(&model.StudentClass{}).Where("class_id = ? AND "+StudentClassSeatCondition, classID).Count(&count).Error
 	return count, err
 }
 

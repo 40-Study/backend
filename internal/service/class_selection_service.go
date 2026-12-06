@@ -205,6 +205,11 @@ func (s *ClassSelectionService) ResolveClassPick(ctx context.Context, courseID, 
 		// Phí sàn: lớp của đối tác đang hết hạn không nhận ghi danh / mua.
 		return nil, notOpen("Lớp " + class.Name + " tạm ngừng nhận đăng ký")
 	}
+	if ended, err := s.classEnded(ctx, class); err != nil {
+		return nil, err
+	} else if ended {
+		return nil, notOpen("Lớp " + class.Name + " đã kết thúc")
+	}
 	fields["class_name"] = class.Name
 	if class.MaxStudents != nil {
 		counts, err := s.repo.StudentCounts(ctx, []uuid.UUID{classID})
