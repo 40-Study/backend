@@ -41,6 +41,10 @@ func (s *ParentChildService) GetChildAssignment(ctx context.Context, parentID, c
 		ID: a.ID.String(), Title: a.Title, Description: a.Description, DueDate: a.EndTime,
 		Attachments: []dto.ParentChildAssignmentAttachmentDto{}, ClassName: row.ClassName, Status: row.Status,
 	}
+	// Bài hẹn giờ chưa tới giờ bắt đầu: phụ huynh, như học viên, chỉ thấy tên bài và hạn, chưa có đề.
+	if AssignmentNotStarted(a, s.now()) {
+		out.Description = ""
+	}
 	if a.ClassID != nil {
 		out.ClassID = a.ClassID.String()
 		teachers, err := s.readRepo.PrimaryTeachers(ctx, []uuid.UUID{*a.ClassID})
