@@ -247,6 +247,10 @@ func (h *AssignmentHandler) GetByID(c *fiber.Ctx) error {
 	// giữ nguyên để chấm điểm; chỉ bản trả về bị gỡ. Sửa được bài thì sửa được cả starter_code nên thấy đáp án.
 	if !canEdit && !h.answerKeyAllowed(c, id, userID, isAdmin) {
 		assignment.StarterCode = service.RedactAnswerKey(assignment.StarterCode)
+		// Bài hẹn giờ chưa tới giờ bắt đầu: học viên/phụ huynh chỉ thấy tên bài và mốc giờ, chưa có đề và test.
+		if service.AssignmentNotStarted(assignment, time.Now()) {
+			service.HideAssignmentContentBeforeStart(assignment)
+		}
 	}
 
 	detail := assignmentDetailResponse{Assignment: assignment, CanWrite: canWrite, EffectiveEndTime: assignment.EndTime}
@@ -538,6 +542,16 @@ func (h *AssignmentHandler) GetTestCases(c *fiber.Ctx) error {
 	if err != nil {
 		return RespondServiceError(c, err, internalErrorMessage)
 	}
+	if !includeHidden && len(testCases) > 0 {
+		// Học viên chưa được xem test của bài hẹn giờ trước giờ bắt đầu: trả rỗng như bài chưa có test công khai.
+		assignment, err := h.svc.GetByID(c.Context(), id, false)
+		if err != nil {
+			return RespondServiceError(c, err, internalErrorMessage)
+		}
+		if service.AssignmentNotStarted(assignment, time.Now()) && !h.canSeeAnswerKey(c, id) {
+			testCases = []model.TestCase{}
+		}
+	}
 
 	return c.JSON(fiber.Map{"data": testCases})
 }
@@ -557,15 +571,31 @@ func (h *AssignmentHandler) GetSandbox(c *fiber.Ctx) error {
 	if ok, err := h.requireAssignmentViewer(c, id); !ok {
 		return err
 	}
-
 	result, err := h.svc.GetSandbox(c.Context(), id, userID)
 	if err != nil {
 		return RespondServiceError(c, err, internalErrorMessage)
 	}
+	if result == nil {
+		return c.JSON(result)
+	}
+	seeKey := h.canSeeAnswerKey(c, id)
+	// Màn làm bài của học viên chưa mở trước giờ bắt đầu (người quản lý bài vẫn mở để thử).
+	if !seeKey && sandboxNotStarted(result, time.Now()) {
+		return respondContestError(c, service.ErrAssignmentNotStarted)
+	}
 	// Sandbox là màn làm bài của học viên: gỡ đáp án trắc nghiệm trừ khi người gọi là chủ bài/admin/chủ tổ chức.
-	if result != nil && !h.canSeeAnswerKey(c, id) {
+	if !seeKey {
 		result.Assignment.StarterCode = service.RedactAnswerKey(result.Assignment.StarterCode)
 	}
 
 	return c.JSON(result)
+}
+
+// sandboxNotStarted: start_time (RFC3339) của bài trong sandbox còn ở tương lai.
+func sandboxNotStarted(r *dto.SandboxResponseDTO, now time.Time) bool {
+	if r.Assignment.StartTime == nil {
+		return false
+	}
+	start, err := time.Parse(time.RFC3339, *r.Assignment.StartTime)
+	return err == nil && start.After(now)
 }

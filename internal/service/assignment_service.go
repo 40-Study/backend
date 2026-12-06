@@ -927,6 +927,10 @@ func (s *AssignmentService) toResponseDTOsWithMySubmission(ctx context.Context, 
 		d := s.toResponseDTO(a)
 		if hideAnswerKey {
 			d.StarterCode = RedactAnswerKey(d.StarterCode)
+			// Người không quản lý bài (học viên, phụ huynh): bài hẹn giờ chưa tới giờ bắt đầu thì chưa có đề.
+			if AssignmentNotStarted(&a, time.Now()) {
+				hideAssignmentDTOContentBeforeStart(&d)
+			}
 		}
 		data = append(data, d)
 	}
