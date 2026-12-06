@@ -46,6 +46,12 @@ type ScheduleRepositoryInterface interface {
 	// HasOverlappingWeeklyOccurrence: buổi lặp tuần CHƯA sinh thành class_sessions (buổi "ma" mà thời khoá biểu vẫn vẽ) giao giờ.
 	HasOverlappingWeeklyOccurrence(ctx context.Context, classID uuid.UUID, date time.Time, start, end model.TimeOfDay) (bool, error)
 
+	// Lan truyền sửa/xoá lịch tuần sang các buổi đã sinh (schedule_repository_propagation.go).
+	SessionsOfScheduleForUpdate(ctx context.Context, scheduleID uuid.UUID) ([]model.ClassSession, error)
+	SessionIDsWithAttendance(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
+	SessionIDsWithLeaveOrAbsenceRequests(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error)
+	DeleteSessionsByIDs(ctx context.Context, ids []uuid.UUID) error
+
 	// Lịch theo khung chương trình (schedule_repository_plan.go).
 	RunInClassSessionLock(ctx context.Context, classID uuid.UUID, fn func(txCtx context.Context) error) error
 	CourseLessonsInOrder(ctx context.Context, courseID uuid.UUID) ([]CourseLessonRef, error)
@@ -79,8 +85,8 @@ type ScheduleRepositoryInterface interface {
 	// CountStudentAttendanceByStatus (QA5 Q5-PG-01): số bản ghi điểm danh của học sinh theo trạng thái, trên TOÀN BỘ
 	// bản ghi (không theo trang).
 	CountStudentAttendanceByStatus(ctx context.Context, studentID uuid.UUID) (map[model.AttendanceStatus]int, error)
-	// FindTeacherScheduleOverlaps (QA5 Q5-T14, contract C5): lịch tuần đang hoạt động của các lớp active KHÁC mà
-	// giảng viên của lớp này cũng dạy, trùng thứ + giờ + khoảng hiệu lực với sch.
+	// FindTeacherScheduleOverlaps: lịch tuần đang hoạt động của các lớp active KHÁC mà
+	// giảng viên của lớp này cũng dạy, trùng thứ + giờ + khoảng hiệu lực với sch. Tạo/sửa lịch bị chặn (409) khi có.
 	FindTeacherScheduleOverlaps(ctx context.Context, sch *model.ClassSchedule) ([]TeacherScheduleOverlap, error)
 	GetAttendanceBySessionAndStudent(ctx context.Context, sessionID, studentID uuid.UUID) (*model.SessionAttendance, error)
 	TeacherCanManageSession(ctx context.Context, sessionID, teacherID uuid.UUID) (bool, error)
@@ -160,11 +166,12 @@ func (r *ScheduleRepository) GetSchedulesByClassID(ctx context.Context, classID 
 }
 
 func (r *ScheduleRepository) UpdateSchedule(ctx context.Context, schedule *model.ClassSchedule) error {
-	return r.db.WithContext(ctx).Save(schedule).Error
+	// r.conn: chạy trong transaction của ctx nếu có (sửa lịch lan sang các buổi dưới khoá của lớp), không thì r.db.
+	return r.conn(ctx).Save(schedule).Error
 }
 
 func (r *ScheduleRepository) DeleteSchedule(ctx context.Context, id uuid.UUID) error {
-	return r.db.WithContext(ctx).Delete(&model.ClassSchedule{}, "id = ?", id).Error
+	return r.conn(ctx).Delete(&model.ClassSchedule{}, "id = ?", id).Error
 }
 
 // ============================================================================
@@ -481,7 +488,7 @@ type TeacherScheduleOverlap struct {
 }
 
 func (r *ScheduleRepository) FindTeacherScheduleOverlaps(ctx context.Context, sch *model.ClassSchedule) ([]TeacherScheduleOverlap, error) {
-	q := r.db.WithContext(ctx).
+	q := r.conn(ctx).
 		Table("class_schedules AS cs").
 		Select("cs.class_id AS class_id, c.name AS class_name, cs.day_of_week AS day_of_week, cs.start_time AS start_time, cs.end_time AS end_time").
 		Joins("JOIN classes c ON c.id = cs.class_id AND c.deleted_at IS NULL AND c.status = 'active'").

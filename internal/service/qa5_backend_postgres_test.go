@@ -1,17 +1,19 @@
 package service
 
 // QA5 backend lane (Postgres THẬT, schema tạm): C1 my_submission, C3 thống kê điểm danh toàn bộ, Q5-PG-02 lịch sắp
-// tới, Q5-PG-13 tách chờ chấm / cần làm lại, C5 cảnh báo trùng lịch giảng viên, Q5-T07 nhắc nhở giọng giảng viên,
+// tới, Q5-PG-13 tách chờ chấm / cần làm lại, C5 chặn trùng lịch giảng viên, Q5-T07 nhắc nhở giọng giảng viên,
 // C4 tra tên đối tượng nhật ký.
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
@@ -220,9 +222,9 @@ func TestQA5_AssignmentList_MySubmissionIgnoresSystemError(t *testing.T) {
 	}
 }
 
-// ---- C5 / Q5-T14: cảnh báo trùng lịch của giảng viên ----
+// ---- C5 / Q5-T14: trùng lịch của giảng viên bị chặn (409) ----
 
-func TestQA5_Schedule_OverlapWarningsForTeacherOtherActiveClasses(t *testing.T) {
+func TestQA5_Schedule_TeacherOverlapWithOtherActiveClassesBlocks(t *testing.T) {
 	e := newS4ClassEnv(t)
 	ctx := context.Background()
 	svc := newS5ScheduleSvc(e)
@@ -256,34 +258,31 @@ func TestQA5_Schedule_OverlapWarningsForTeacherOtherActiveClasses(t *testing.T) 
 	qa5Must(t, e.f.db.Create(&strangerClass).Error)
 	sched(strangerClass, 1, "18:00", "19:00", true, nil)
 
-	created, err := svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, dto.CreateClassScheduleDTO{
-		DayOfWeek: 1, StartTime: "18:00", EndTime: "19:00", EffectiveFrom: time.Now().Format("2006-01-02"),
-	})
-	if err != nil {
-		t.Fatalf("CreateSchedule: %v (cảnh báo không bao giờ chặn)", err)
+	// Chỉ "Lớp trùng" (cùng giảng viên, active, bật, còn hiệu lực, giao giờ) chặn; lớp liền kề/ngày khác/lưu trữ/lịch tắt/hết hạn/giảng viên khác thì không.
+	req := dto.CreateClassScheduleDTO{DayOfWeek: 1, StartTime: "18:00", EndTime: "19:00", EffectiveFrom: time.Now().Format("2006-01-02")}
+	_, err := svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, req)
+	var known *apperr.KnownError
+	if !errors.As(err, &known) || known.Status != 409 || known.Code != "SCHEDULE_TEACHER_OVERLAP" {
+		t.Fatalf("CreateSchedule trùng lịch giảng viên: err = %v, muốn 409 SCHEDULE_TEACHER_OVERLAP", err)
 	}
-	if len(created.Warnings) != 1 {
-		t.Fatalf("warnings = %+v, muốn đúng 1 (lớp trùng)", created.Warnings)
-	}
-	w := created.Warnings[0]
-	if w.ClassID != clash.ID || w.ClassName != clash.Name || w.Weekday != 1 || w.StartTime != "18:30" || w.EndTime != "19:30" {
-		t.Fatalf("warning = %+v", w)
+	conflicts, _ := known.Fields["conflicts"].([]dto.ScheduleOverlapWarningDTO)
+	if len(conflicts) != 1 || conflicts[0].ClassID != clash.ID || conflicts[0].ClassName != clash.Name || conflicts[0].Weekday != 1 ||
+		conflicts[0].StartTime != "18:30" || conflicts[0].EndTime != "19:30" {
+		t.Fatalf("conflicts = %+v, muốn đúng 1 (lớp trùng)", known.Fields["conflicts"])
 	}
 
-	// Sửa lịch sang giờ không trùng: warnings là mảng rỗng (không phải null).
-	start, end := "21:00", "22:00"
-	updated, err := svc.UpdateSchedule(ctx, created.ID, e.owner.ID, false, dto.UpdateClassScheduleDTO{StartTime: &start, EndTime: &end})
+	// Giờ trống: lưu được, warnings là mảng rỗng (không phải null).
+	req.StartTime, req.EndTime = "21:00", "22:00"
+	created, err := svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, req)
 	qa5Must(t, err)
-	if updated.Warnings == nil || len(updated.Warnings) != 0 {
-		t.Fatalf("sau khi sửa sang giờ trống: warnings = %#v, muốn mảng rỗng", updated.Warnings)
+	if created.Warnings == nil || len(created.Warnings) != 0 {
+		t.Fatalf("warnings = %#v, muốn mảng rỗng", created.Warnings)
 	}
-	// Sửa lại vào giờ trùng: cảnh báo trở lại, vẫn lưu.
-	start, end = "19:00", "19:45"
-	updated, err = svc.UpdateSchedule(ctx, created.ID, e.owner.ID, false, dto.UpdateClassScheduleDTO{StartTime: &start, EndTime: &end})
-	qa5Must(t, err)
-	if len(updated.Warnings) != 2 {
-		// 19:00-19:45 giao cả "Lớp trùng" (18:30-19:30) lẫn "Lớp liền kề" (19:00-20:00).
-		t.Fatalf("warnings = %+v, muốn 2 (Lớp trùng + Lớp liền kề)", updated.Warnings)
+	// Sửa vào giờ trùng: bị chặn, nêu cả hai lớp (19:00-19:45 giao "Lớp trùng" 18:30-19:30 và "Lớp liền kề" 19:00-20:00).
+	start, end := "19:00", "19:45"
+	_, err = svc.UpdateSchedule(ctx, created.ID, e.owner.ID, false, dto.UpdateClassScheduleDTO{StartTime: &start, EndTime: &end})
+	if !errors.As(err, &known) || known.Status != 409 || len(known.Fields["conflicts"].([]dto.ScheduleOverlapWarningDTO)) != 2 {
+		t.Fatalf("UpdateSchedule trùng lịch: err = %v fields = %+v, muốn 409 với 2 lớp", err, known.Fields)
 	}
 }
 
