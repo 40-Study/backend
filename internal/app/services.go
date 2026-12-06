@@ -14,7 +14,6 @@ import (
 	"study.com/v1/internal/service"
 	"study.com/v1/internal/socket"
 	"study.com/v1/internal/storage"
-	"study.com/v1/internal/thirdparty/oauth"
 )
 
 type Services struct {
@@ -305,26 +304,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	)
 
 	// ================= OAuth Providers =================
-	// Chỉ đăng ký provider nào có config (client ID không rỗng)
-	// Thêm provider mới: chỉ cần tạo file trong thirdparty/oauth/ và đăng ký ở đây
-	oauthProviders := make(map[string]oauth.OAuthProvider)
-	if resources.Config.GitHub.ClientID != "" {
-		oauthProviders["github"] = oauth.NewGitHubProvider(&resources.Config.GitHub, httpClient)
-	}
-	if resources.Config.Google.ClientID != "" {
-		oauthProviders["google"] = oauth.NewGoogleProvider(&oauth.GoogleOAuthConfig{
-			ClientID:     resources.Config.Google.ClientID,
-			ClientSecret: resources.Config.Google.ClientSecret,
-			RedirectURL:  resources.Config.Google.RedirectURL,
-		}, httpClient)
-	}
-	if resources.Config.Facebook.ClientID != "" {
-		oauthProviders["facebook"] = oauth.NewFacebookProvider(&oauth.FacebookOAuthConfig{
-			ClientID:     resources.Config.Facebook.ClientID,
-			ClientSecret: resources.Config.Facebook.ClientSecret,
-			RedirectURL:  resources.Config.Facebook.RedirectURL,
-		}, httpClient)
-	}
+	// Chỉ đăng ký provider nào có đủ client ID, secret và redirect URL (xem oauth_providers.go).
+	oauthProviders := buildOAuthProviders(resources.Config, httpClient)
 
 	// ================= Parent Invitation Service =================
 	parentInvitationSvc := service.NewParentInvitationService(
