@@ -69,6 +69,7 @@ func (s *ClassSelectionService) DescribeOrderPlacements(ctx context.Context, ord
 		if class == nil {
 			continue
 		}
+		// "reassigned" = lớp hiện tại khác lớp đã chọn, nên cũng hiện khi giáo viên đổi lớp cho học viên sau đó (chấp nhận, không tách nguyên nhân).
 		placement := ClassPlacementAssigned
 		if it.ClassID != nil && *it.ClassID != class.ID {
 			placement = ClassPlacementReassigned
