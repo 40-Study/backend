@@ -10,11 +10,22 @@ import (
 // luật dưới đây; công thức được chép nguyên vào API_DOCUMENTATION.md mục Learning sessions.
 //
 // Dòng thời gian: đi qua sự kiện theo at_ms, giữ 4 cờ trạng thái (tab ẩn, cửa sổ mất focus, idle, đang phát). Một khoảng
-// thời gian là ACTIVE khi tab hiện + cửa sổ có focus + không idle. Không đòi "đang phát": bài đọc/bài tập không có video,
-// còn ngồi nhìn video đã dừng quá lâu thì client tự bắn idle_start.
+// thời gian là ACTIVE khi tab hiện + cửa sổ có focus + không idle. Không đòi "đang phát": bài đọc/bài tập không có video.
 //
-// Ngưỡng phía web (lane A, contract C1 bổ sung 29/11): idle_start sau 60 giây không thao tác khi video chạy, interaction
-// tối đa 1 lần/10 giây. Idle tính từ at_ms của idle_start (60 giây chờ trước đó vẫn là active); interaction chỉ kết thúc idle.
+// Ngưỡng phía client (contract C1 bổ sung 29/11, web và mobile như nhau): idle_start sau 60 giây không thao tác khi video
+// chạy, interaction tối đa 1 lần/10 giây. Idle tính từ at_ms của idle_start; interaction chỉ kết thúc idle.
+//
+// Tinh chỉnh chống báo nhầm (bug Discord 1578982105466273852, cảnh báo phụ huynh child_distracted gửi mỗi phiên):
+//   - Ngồi xem bài giảng không chạm chuột/màn hình là BÌNH THƯỜNG: idle khi video đang phát được ân hạn thêm
+//     focusIdlePlayingGraceMs (tổng 5 phút không thao tác), quá ân hạn chỉ trừ một nửa (focusIdlePlayingWeight). Không
+//     chạm là tín hiệu YẾU (chăm chú xem và bỏ đi trông như nhau), nên một mình nó không kéo được phiên xuống distracted
+//     (A ≥ 0.5 → điểm ≥ 70 khi không có tín hiệu khác); phải kèm tín hiệu mạnh như chuyển tab. Server ân hạn, không đổi
+//     ngưỡng client, nên client cũ và mobile dùng chung một luật.
+//   - Rời tab/cửa sổ dưới focusMinSwitchMs (alt-tab nhầm, liếc thông báo) không đếm là một lần chuyển.
+//   - Đã dừng video RỒI MỚI rời tab/cửa sổ là nghỉ giải lao chứ không phải mất tập trung: khoảng đó bỏ khỏi cả tổng thời gian
+//     lẫn active và không đếm lần chuyển (gồm cả đoạn cuối "xem xong, dừng, sang tab khác rồi mới đóng"). Chỉ áp dụng khi
+//     phiên đã có play — bài không video thì rời tab vẫn tính như cũ.
+//   - Ôn lại bài đã hoàn thành TRƯỚC phiên: tua nhanh để tìm đoạn là hợp lý, không gắn nhãn superficial.
 
 const (
 	// focusMinSessionMs: phiên dưới 60 giây trả focus_score/label = null (contract) — quá ít dữ liệu để chấm.
@@ -47,11 +58,21 @@ const (
 	abandonedNoVideoActiveSec = 120
 	// distractedBelowScore: điểm < 60 (mức "trung bình" quen thuộc của thang 100) gắn nhãn distracted.
 	distractedBelowScore = 60
+
+	// focusIdlePlayingGraceMs: ân hạn thêm cho idle khi video đang phát. Client bắn idle_start sau 60 giây không thao tác,
+	// cộng 4 phút ở đây = 5 phút ngồi xem không chạm gì vẫn là active (một đoạn giảng liền mạch thường 3–5 phút).
+	focusIdlePlayingGraceMs = 4 * 60_000
+	// focusIdlePlayingWeight: phần idle-khi-phát vượt ân hạn vẫn được tính 50% là active (xem chú thích đầu file).
+	focusIdlePlayingWeight = 0.5
+	// focusMinSwitchMs: rời tab/cửa sổ ngắn hơn 5 giây không đếm là chuyển tab.
+	focusMinSwitchMs = 5_000
 )
 
 // focusTimeline: số liệu dựng từ dòng sự kiện — đầu vào cho điểm, nhãn và gợi ý.
 type focusTimeline struct {
+	// totalMs: thời gian học tính điểm = độ dài phiên trừ các khoảng nghỉ (đã dừng video rồi rời tab). breakMs: phần bị trừ.
 	totalMs, activeMs, playMs int64
+	breakMs                   int64
 	rateWeighted              float64 // Σ(rate × thời gian phát), để lấy tốc độ trung bình theo thời gian
 	switches, forwardSeeks    int
 	idlePeriodsMs             []int64
@@ -68,19 +89,31 @@ func (t focusTimeline) avgRate() float64 {
 	return t.rateWeighted / float64(t.playMs)
 }
 
-// buildFocusTimeline: events PHẢI đã sắp theo at_ms. totalMs là độ dài phiên phía server; sự kiện muộn hơn thì kéo dài.
-func buildFocusTimeline(events []model.LearningSessionEvent, totalMs int64) focusTimeline {
+// buildFocusTimeline: events PHẢI đã sắp theo at_ms. sessionMs là độ dài phiên phía server; sự kiện muộn hơn thì kéo dài.
+func buildFocusTimeline(events []model.LearningSessionEvent, sessionMs int64) focusTimeline {
 	t := focusTimeline{}
-	hidden, blurred, idle, playing := false, false, false, false
+	hidden, blurred, idle, playing, hasPlayed := false, false, false, false, false
 	rate := 1.0
-	var prevAt, idleStartAt int64
+	var prevAt, idleStartAt, awayStartAt int64
+	// awayIsBreak: lần rời hiện tại là nghỉ giải lao — chốt LÚC RỜI (đã có play và video đang dừng). Rời khi video đang
+	// phát rồi player tự dừng sau đó (app mobile vào nền) vẫn là mất tập trung.
+	awayIsBreak := false
+	away := func() bool { return hidden || blurred }
 	advance := func(to int64) {
 		if to <= prevAt {
 			return
 		}
 		dt := to - prevAt
-		if !hidden && !blurred && !idle {
+		switch {
+		case away() && awayIsBreak:
+			t.breakMs += dt
+		case away():
+		case !idle:
 			t.activeMs += dt
+		case playing:
+			// Idle khi video đang phát: phần trong ân hạn là active, phần sau ân hạn tính một nửa.
+			graceEnd := max(prevAt, min(to, idleStartAt+focusIdlePlayingGraceMs))
+			t.activeMs += graceEnd - prevAt + int64(float64(to-graceEnd)*focusIdlePlayingWeight)
 		}
 		if playing {
 			t.playMs += dt
@@ -94,22 +127,22 @@ func buildFocusTimeline(events []model.LearningSessionEvent, totalMs int64) focu
 			idle = false
 		}
 	}
+	endAway := func(at int64) {
+		if !awayIsBreak && at-awayStartAt >= focusMinSwitchMs {
+			t.switches++
+		}
+		awayIsBreak = false
+	}
 	for _, e := range events {
 		advance(e.AtMs)
 		t.trackPosition(e)
+		wasAway := away()
 		switch e.EventType {
 		case model.LearningEventTabHidden:
-			// Ẩn tab thường kéo theo window_blur: chỉ đếm 1 lần chuyển khi rời từ trạng thái đang nhìn bài.
-			if !hidden && !blurred {
-				t.switches++
-			}
 			hidden = true
 		case model.LearningEventTabVisible:
 			hidden = false
 		case model.LearningEventWindowBlur:
-			if !hidden && !blurred {
-				t.switches++
-			}
 			blurred = true
 		case model.LearningEventWindowFocus:
 			blurred = false
@@ -120,7 +153,7 @@ func buildFocusTimeline(events []model.LearningSessionEvent, totalMs int64) focu
 		case model.LearningEventIdleEnd, model.LearningEventInteraction:
 			endIdle(e.AtMs)
 		case model.LearningEventPlay:
-			playing = true
+			playing, hasPlayed = true, true
 			if e.Rate != nil && *e.Rate > 0 {
 				rate = *e.Rate
 			}
@@ -133,13 +166,23 @@ func buildFocusTimeline(events []model.LearningSessionEvent, totalMs int64) focu
 		case model.LearningEventSeek:
 			t.trackSeek(e)
 		}
+		// Ẩn tab thường kéo theo window_blur: chỉ một lần rời khi đi từ trạng thái đang nhìn bài, đếm lúc quay lại.
+		switch nowAway := away(); {
+		case !wasAway && nowAway:
+			awayStartAt, awayIsBreak = e.AtMs, hasPlayed && !playing
+		case wasAway && !nowAway:
+			endAway(e.AtMs)
+		}
 	}
-	if prevAt > totalMs {
-		totalMs = prevAt
+	if prevAt > sessionMs {
+		sessionMs = prevAt
 	}
-	advance(totalMs)
-	endIdle(totalMs)
-	t.totalMs = totalMs
+	advance(sessionMs)
+	endIdle(sessionMs)
+	if away() {
+		endAway(sessionMs)
+	}
+	t.totalMs = sessionMs - t.breakMs
 	return t
 }
 
@@ -185,8 +228,9 @@ func paceRateFactor(rate float64) float64 {
 	return math.Max(0, (focusRateZero-rate)/(focusRateZero-focusRateNoPenalty))
 }
 
-// focusLabel theo thứ tự ưu tiên: abandoned > superficial > distracted > effective.
-func focusLabel(t focusTimeline, score int, videoDurationSeconds int) string {
+// focusLabel theo thứ tự ưu tiên: abandoned > superficial > distracted > effective. reviewing: bài đã hoàn thành trước
+// phiên (ôn lại) thì tua nhanh không bị coi là học qua loa.
+func focusLabel(t focusTimeline, score int, videoDurationSeconds int, reviewing bool) string {
 	if t.totalMs < abandonedMaxSessionMs {
 		if videoDurationSeconds > 0 && t.maxPositionSeconds < abandonedCoverageRatio*float64(videoDurationSeconds) {
 			return model.LearningLabelAbandoned
@@ -195,7 +239,7 @@ func focusLabel(t focusTimeline, score int, videoDurationSeconds int) string {
 			return model.LearningLabelAbandoned
 		}
 	}
-	if t.avgRate() > superficialRate && t.forwardSeeks >= superficialForwardSeeks {
+	if !reviewing && t.avgRate() > superficialRate && t.forwardSeeks >= superficialForwardSeeks {
 		return model.LearningLabelSuperficial
 	}
 	if score < distractedBelowScore {

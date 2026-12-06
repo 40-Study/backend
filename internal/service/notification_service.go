@@ -150,6 +150,7 @@ func defaultNotificationSettings(userID uuid.UUID) *model.NotificationSettings {
 		PushPromotions:       false,
 		PushAchievements:     true,
 		PushStreakReminders:  true,
+		PushChildFocusAlerts: true,
 	}
 }
 
@@ -197,6 +198,9 @@ func (s *NotificationService) UpdateSettings(userID uuid.UUID, req dto.UpdateNot
 	if req.PushStreakReminders != nil {
 		settings.PushStreakReminders = *req.PushStreakReminders
 	}
+	if req.PushChildFocusAlerts != nil {
+		settings.PushChildFocusAlerts = *req.PushChildFocusAlerts
+	}
 	if err := s.repo.UpsertSettings(settings); err != nil {
 		return nil, err
 	}
@@ -213,6 +217,7 @@ func mapSettingsToDTO(s *model.NotificationSettings) *dto.NotificationSettingsRe
 		PushPromotions:       s.PushPromotions,
 		PushAchievements:     s.PushAchievements,
 		PushStreakReminders:  s.PushStreakReminders,
+		PushChildFocusAlerts: s.PushChildFocusAlerts,
 	}
 }
 

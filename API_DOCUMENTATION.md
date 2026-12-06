@@ -1616,8 +1616,9 @@ bản ghi in-app **vẫn được lưu** (không mất thông tin như khoá h�
 | `push_promotions` (mặc định `false`) | `promotion` (broadcast khuyến mãi còn lọc hẳn người nhận theo cột này như trước) |
 | `push_achievements` | `achievement`, `certificate_earned`, `point_earned` |
 | `push_streak_reminders` | `streak` |
+| `push_child_focus_alerts` (2026-12-06) | `child_distracted` (phụ huynh: con mất tập trung khi học video) |
 
-Mọi loại khác (`system`, `payment_*`, `friend_*`, `group_added`, `parent_invitation_*`, `absence_request_*`, `child_*`,
+Mọi loại khác (`system`, `payment_*`, `friend_*`, `group_added`, `parent_invitation_*`, `absence_request_*`, `child_*` trừ `child_distracted`,
 `lesson_reminder`, `event_reminder`) là thông báo tài khoản/giao dịch/bảo mật hoặc nhắc lịch: luôn được đẩy. Các cột
 `email_*` được lưu nhưng chưa có nơi gửi email tương ứng. Người chưa từng lưu cài đặt dùng giá trị mặc định.
 Sửa kèm: `PUT /api/notifications/settings` lần **đầu tiên** với giá trị `false` (ví dụ `push_course_updates: false`)
@@ -3196,16 +3197,27 @@ Mọi kết quả chấm điểm đều **rule-based** (không AI), field `sourc
   `active_seconds`) giữ nguyên nên series/báo cáo phụ huynh không đổi; heatmap tua lại chỉ phản ánh khoảng giữ sự kiện.
 - Phiên bỏ treo (mở, 30 phút không có sự kiện) được chốt hộ, `ended_at` = lần hoạt động cuối: khi học viên mở phiên mới và
   khi phụ huynh đọc series/báo cáo.
-- Ngưỡng phía web (lane A): `idle_start` sau 60 giây không thao tác khi video đang chạy, `idle_end`/`interaction` khi thao tác
-  lại; `interaction` gửi tối đa 1 lần/10 giây. Backend tính idle từ `at_ms` của `idle_start` (60 giây chờ trước đó vẫn là active)
-  và mọi ngưỡng bên dưới dựa trên tín hiệu đó; `interaction` chỉ dùng để kết thúc idle, không cộng điểm.
+- Ngưỡng phía client (web và mobile như nhau): `idle_start` sau 60 giây không thao tác khi video đang chạy, `idle_end`/`interaction`
+  khi thao tác lại; `interaction` gửi tối đa 1 lần/10 giây. Backend tính idle từ `at_ms` của `idle_start` (60 giây chờ trước đó vẫn
+  là active); `interaction` chỉ dùng để kết thúc idle, không cộng điểm. Mobile: app vào nền = `tab_hidden`, không có `window_*`.
 
 **Công thức điểm tập trung** (`internal/service/learning_focus_rules.go`). Dòng thời gian đi theo `at_ms`; một khoảng là
-*active* khi tab hiện + cửa sổ có focus + không idle. Độ dài phiên T = giờ server lúc end − lúc tạo (sự kiện muộn hơn thì kéo dài).
+*active* khi tab hiện + cửa sổ có focus + không idle. Độ dài phiên = giờ server lúc end − lúc tạo (sự kiện muộn hơn thì kéo dài);
+T = độ dài phiên − thời gian nghỉ giải lao.
+
+Tinh chỉnh chống báo nhầm (2026-12-06, đi kèm cảnh báo `child_distracted`):
+- **Idle khi video đang phát** được ân hạn thêm 4 phút (tổng 5 phút không thao tác vẫn active); quá ân hạn chỉ trừ **một nửa**.
+  Không chạm là tín hiệu yếu (chăm chú xem và bỏ đi trông như nhau) nên một mình nó không kéo phiên xuống `distracted`
+  (A ≥ 0.5 → điểm ≥ 70); idle khi không phát (bài không video) vẫn trừ đủ.
+- **Nghỉ giải lao**: đã có `play`, video đang dừng **rồi mới** rời tab/cửa sổ → khoảng rời bỏ khỏi T và khỏi active, không đếm lần
+  chuyển (gồm cả "xem xong, dừng, sang tab khác rồi mới đóng"). Rời khi video **đang phát** rồi player tự dừng (app mobile vào nền)
+  vẫn là mất tập trung. Bài không video: rời tab tính như cũ.
+- **Rời dưới 5 giây** (alt-tab nhầm, liếc thông báo) không đếm là chuyển tab; lần rời được đếm lúc quay lại (hoặc lúc hết phiên).
+- **Ôn bài**: bài đã `completed` trước lúc tạo phiên thì không gắn `superficial`.
 - `focus_score = round(100 × (0.6·A + 0.25·D + 0.15·P))`, kẹp 0..100.
 - `A` = thời gian active / T (tín hiệu chính, 0.6).
 - `D` = 1 − min(1, số lần chuyển tab-cửa sổ mỗi 10 phút / 6) (0.25). Một lần rời = `tab_hidden` hoặc `window_blur` khi đang
-  nhìn bài (ẩn tab kéo theo blur chỉ tính 1). 6 lần/10 phút = mất tập trung hoàn toàn.
+  nhìn bài (ẩn tab kéo theo blur chỉ tính 1), kéo dài ≥ 5 giây, không phải nghỉ giải lao. 6 lần/10 phút = mất tập trung hoàn toàn.
 - `P` = max(0, hệ số tốc độ − 0.1 × số lần tua tới ≥ 10 giây) (0.15); hệ số tốc độ = 1 khi tốc độ phát trung bình (theo thời
   gian phát) ≤ 1.25x, giảm tuyến tính về 0 ở 2x.
 - `label` theo thứ tự: `abandoned` (rời trong 10 phút đầu và xem < 25% video; bài không có video: active < 2 phút) >
@@ -3213,6 +3225,15 @@ Mọi kết quả chấm điểm đều **rule-based** (không AI), field `sourc
 - `suggestions`: `take_break` khi active > 45 phút, hoặc ≥ 3 lần idle mà 3 lần cuối dài dần và lần cuối ≥ 1 phút;
   `rewatch` cho đoạn 10 giây bị các lần tua lùi trong phiên phủ qua ≥ 2 lần (gộp đoạn liền nhau, tối đa 3 đoạn). Lần tua lùi
   dài hơn 5 phút (phát lại từ đầu) bị bỏ qua.
+
+**Cảnh báo phụ huynh `child_distracted`** (`internal/service/learning_focus_alert.go`, 2026-12-06). Khi một phiên chốt **lần
+đầu** (không tính lần tính lại do lô muộn) với `label` = `distracted` hoặc `superficial`, T ≥ 3 phút và chốt chưa quá 6 giờ sau
+`ended_at` (phiên treo chốt muộn không báo), backend gửi tới mọi phụ huynh liên kết active có `can_view_progress`. **Mỗi phiên một
+thông báo, không giới hạn số lần.** `abandoned` không báo. `reference_type = user`, `reference_id` = id con, `data = { child_id,
+child_name, learning_session_id, lesson_id, session_title, focus_score, focus_label, tab_switches, away_minutes }`; nội dung ghi lý
+do (ví dụ "An mất tập trung khi học "Đệ quy" (43/100 điểm tập trung): chuyển tab/ứng dụng 8 lần, rời màn hình khoảng 5 phút.").
+Tắt bằng `push_child_focus_alerts: false` (vẫn lưu hộp thông báo, chỉ không đẩy realtime/FCM). Phiếu đánh giá UC-G8 dùng lại
+`label` đã chốt của phiên nên cùng nhãn với cảnh báo.
 
 **Phụ huynh** (liên kết + quyền như mục trên: `403 ERR_CHILD_NOT_LINKED`, `403 ERR_CHILD_PERMISSION_DENIED` khi tắt
 `can_view_progress`, `400 ERR_INVALID_PERIOD`; kỳ giống `/insights`):

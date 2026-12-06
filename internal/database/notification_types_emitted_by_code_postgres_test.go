@@ -46,6 +46,7 @@ var notificationTypesEmittedByCode = map[string]string{
 	model.NotificationTypeSessionSubstituteChanged:     "teacher_leave_review_notify_students.go",
 	model.NotificationTypeChildSubstituteChanged:       "teacher_leave_review_notify_students.go",
 	model.NotificationTypeChildInactive:                "learning_inactivity_reminder.go",
+	model.NotificationTypeChildDistracted:              "learning_focus_alert.go",
 	model.NotificationTypeAssignmentReminder:           "assignment_manage_actions.go",
 	model.NotificationTypeAssignmentDeadlineChanged:    "assignment_manage_actions.go",
 	model.NotificationTypeAssignmentExtensionDecided:   "assignment_manage_extension.go",

@@ -14,6 +14,7 @@ import (
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/repository"
+	"study.com/v1/internal/utils"
 )
 
 const (
@@ -61,7 +62,19 @@ type LearningSessionService struct {
 	duration       lessonDurationResolver
 	parent         *ParentChildService // series focus + ai-report dùng chung kiểm liên kết PH–con và insight
 	onSessionEnded func(sessionID uuid.UUID)
+	focusAlerts    focusAlertNotifier // nil = không báo phụ huynh khi con mất tập trung
+	goAsync        func(fn func())    // chạy nền việc phụ sau khi chốt phiên; test thay bằng chạy đồng bộ
 	now            func() time.Time
+}
+
+// focusAlertNotifier: phần ParentActivityNotifier dùng để báo phụ huynh con mất tập trung (child_distracted).
+type focusAlertNotifier interface {
+	NotifyFocusAlert(ctx context.Context, childID uuid.UUID, a focusAlert)
+}
+
+// SetFocusAlertNotifier bật cảnh báo phụ huynh khi một phiên vừa chốt bị chấm distracted/superficial.
+func (s *LearningSessionService) SetFocusAlertNotifier(n focusAlertNotifier) {
+	s.focusAlerts = n
 }
 
 // SetOnSessionEnded đăng ký callback chạy một lần khi một phiên học video vừa chốt (UC-G8).
@@ -73,7 +86,7 @@ func NewLearningSessionService(repo *repository.LearningSessionRepository, lesso
 	enrollmentRepo repository.EnrollmentRepositoryInterface, courseRepo repository.CourseRepositoryInterface,
 	duration *EnrollmentService, parent *ParentChildService) *LearningSessionService {
 	svc := &LearningSessionService{repo: repo, lessonRepo: lessonRepo, enrollmentRepo: enrollmentRepo, courseRepo: courseRepo,
-		parent: parent, now: time.Now}
+		parent: parent, now: time.Now, goAsync: utils.SafeGo}
 	if duration != nil { // tránh interface chứa con trỏ nil (gọi method sẽ panic)
 		svc.duration = duration
 	}
@@ -243,7 +256,11 @@ func (s *LearningSessionService) finalize(ctx context.Context, sess *model.Learn
 			return err
 		}
 	}
-	res := evaluateFocus(events, endAt.Sub(sess.CreatedAt).Milliseconds(), videoSeconds)
+	reviewing, err := s.lessonCompletedBefore(ctx, sess)
+	if err != nil {
+		return err
+	}
+	res := evaluateFocus(events, endAt.Sub(sess.CreatedAt).Milliseconds(), videoSeconds, reviewing)
 	raw, err := json.Marshal(res.suggestions)
 	if err != nil {
 		return err
@@ -254,10 +271,46 @@ func (s *LearningSessionService) finalize(ctx context.Context, sess *model.Learn
 		return s.repo.Refinalize(ctx, sess)
 	}
 	finalized, err := s.repo.Finalize(ctx, sess)
-	if err == nil && finalized && s.onSessionEnded != nil {
-		s.onSessionEnded(sess.ID)
+	if err == nil && finalized {
+		if s.onSessionEnded != nil {
+			s.onSessionEnded(sess.ID)
+		}
+		s.alertParentsIfDistracted(sess, res)
 	}
 	return err
+}
+
+// lessonCompletedBefore: bài đã hoàn thành TRƯỚC khi mở phiên này (học viên ôn lại) — luật nhãn superficial bỏ qua phiên ôn.
+func (s *LearningSessionService) lessonCompletedBefore(ctx context.Context, sess *model.LearningSession) (bool, error) {
+	if s.enrollmentRepo == nil {
+		return false, nil
+	}
+	lp, err := s.enrollmentRepo.GetLessonProgress(ctx, sess.UserID, sess.LessonID)
+	if err != nil || lp == nil {
+		return false, err
+	}
+	return lp.CompletedAt != nil && lp.CompletedAt.Before(sess.CreatedAt), nil
+}
+
+// alertParentsIfDistracted chạy nền (không chặn response /end): báo phụ huynh khi phiên vừa chốt lần đầu đạt điều kiện
+// decideFocusAlert. Phiên tính lại do lô sự kiện tới muộn (Refinalize) không báo lần nữa.
+func (s *LearningSessionService) alertParentsIfDistracted(sess *model.LearningSession, res focusResult) {
+	if s.focusAlerts == nil {
+		return
+	}
+	alert, ok := decideFocusAlert(sess, res, s.now())
+	if !ok {
+		return
+	}
+	childID := sess.UserID
+	s.goAsync(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if lesson, err := s.lessonRepo.GetByID(ctx, alert.LessonID); err == nil && lesson != nil {
+			alert.LessonTitle = lesson.Title
+		}
+		s.focusAlerts.NotifyFocusAlert(ctx, childID, alert)
+	})
 }
 
 func toLearningResultDTO(sess *model.LearningSession) *dto.LearningSessionResultDTO {

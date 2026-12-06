@@ -26,6 +26,8 @@ func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *R
 		handler.NewQuizQuestionStatsHandler(quizStats, permChecker), res.Redis)
 
 	parentNotice := newParentActivityNotifier(res, services)
+	// Cảnh báo phụ huynh khi con mất tập trung lúc học video (child_distracted, service/learning_focus_alert.go).
+	svc.SetFocusAlertNotifier(parentNotice)
 	services.Schedule.WithParentNotifier(parentNotice)
 	// Huỷ buổi / buổi bù: báo in-app cho giảng viên và học viên của lớp.
 	services.Schedule.WithSessionNotifier(services.Notification)

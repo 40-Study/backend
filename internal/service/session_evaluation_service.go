@@ -216,6 +216,7 @@ func (s *SessionEvaluationService) EvaluateVideoSession(ctx context.Context, ses
 		StudyReport:      studyRep,
 		StudySummary:     studySummary,
 		RecentAvgScore:   recentAvg,
+		SessionLabel:     sess.Label,
 	})
 
 	payload := sessionEvalPromptPayload{
