@@ -571,7 +571,7 @@ func platformFeeDaysLeft(paidUntil, now time.Time) int {
 }
 
 func platformFeeInvoiceResponse(inv *model.PlatformFeeInvoice) *dto.PlatformFeeInvoiceResponse {
-	bankName, accountNumber, accountName := getBankTransferInfoFromEnv()
+	bankName, accountNumber, accountName := bankTransferAccountInfo()
 	return &dto.PlatformFeeInvoiceResponse{ID: inv.ID, SubscriptionID: inv.SubscriptionID, OwnerType: inv.OwnerType, OwnerID: inv.OwnerID,
 		TierID: inv.TierID, TierName: inv.TierName, Period: inv.Period, Months: inv.Months, Amount: inv.Amount, Currency: inv.Currency,
 		Status: inv.Status, PaymentCode: inv.PaymentCode,

@@ -93,7 +93,7 @@ func TestBankDetailsNeverInventAccount(t *testing.T) {
 	t.Setenv("MB_BANK_NAME", "")
 	t.Setenv("MB_ACCOUNT_NO", "")
 	t.Setenv("BANK_ACCOUNT_NAME", "")
-	b, a, n := getBankTransferInfoFromEnv()
+	b, a, n := bankTransferAccountInfo()
 	if b != "" || a != "" || n != "" {
 		t.Fatal("invented bank account")
 	}

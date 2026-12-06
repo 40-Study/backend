@@ -143,6 +143,13 @@ type Config struct {
 	// xem ResolvedTrustedProxies() để biết vì sao cần field này.
 	TrustedProxies string `mapstructure:"TRUSTED_PROXIES"`
 
+	// Tài khoản nhận chuyển khoản hiện trong hộp thanh toán (QR VietQR, ngân hàng, số TK, chủ TK) của
+	// đơn khoá học, mua xu và phí sàn. Đọc qua viper để khoá trong file cấu hình có tác dụng cả khi chạy
+	// `go run` (trước đây đọc bằng os.Getenv nên chỉ thấy biến đã export ra môi trường tiến trình).
+	MBBankName      string `mapstructure:"MB_BANK_NAME"`
+	MBAccountNo     string `mapstructure:"MB_ACCOUNT_NO"`
+	BankAccountName string `mapstructure:"BANK_ACCOUNT_NAME"`
+
 	// Transaction Service (MBBank gRPC)
 	TransactionServiceHost string `mapstructure:"TRANSACTION_SERVICE_HOST"`
 	TransactionServicePort string `mapstructure:"TRANSACTION_SERVICE_PORT"`
