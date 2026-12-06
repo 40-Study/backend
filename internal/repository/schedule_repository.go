@@ -24,6 +24,8 @@ type ScheduleRepositoryInterface interface {
 	GetSchedulesByClassID(ctx context.Context, classID uuid.UUID) ([]model.ClassSchedule, error)
 	UpdateSchedule(ctx context.Context, schedule *model.ClassSchedule) error
 	DeleteSchedule(ctx context.Context, id uuid.UUID) error
+	// LockScheduleForUpdate: đọc lại và khoá dòng lịch trong transaction của ctx (sửa/xoá lịch lan sang buổi); nil khi không có.
+	LockScheduleForUpdate(ctx context.Context, id uuid.UUID) (*model.ClassSchedule, error)
 
 	// ClassSession
 	CreateSession(ctx context.Context, session *model.ClassSession) error
@@ -167,7 +169,19 @@ func (r *ScheduleRepository) GetSchedulesByClassID(ctx context.Context, classID 
 
 func (r *ScheduleRepository) UpdateSchedule(ctx context.Context, schedule *model.ClassSchedule) error {
 	// r.conn: chạy trong transaction của ctx nếu có (sửa lịch lan sang các buổi dưới khoá của lớp), không thì r.db.
-	return r.conn(ctx).Save(schedule).Error
+	return r.conn(ctx).Omit(clause.Associations).Save(schedule).Error
+}
+
+// LockScheduleForUpdate đọc lại dòng lịch tuần và khoá nó (SELECT ... FOR UPDATE) trong transaction của ctx. nil khi không có.
+func (r *ScheduleRepository) LockScheduleForUpdate(ctx context.Context, id uuid.UUID) (*model.ClassSchedule, error) {
+	var schedules []model.ClassSchedule
+	if err := r.conn(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Limit(1).Find(&schedules).Error; err != nil {
+		return nil, err
+	}
+	if len(schedules) == 0 {
+		return nil, nil
+	}
+	return &schedules[0], nil
 }
 
 func (r *ScheduleRepository) DeleteSchedule(ctx context.Context, id uuid.UUID) error {

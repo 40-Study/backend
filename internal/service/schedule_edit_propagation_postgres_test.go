@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -267,5 +268,35 @@ func TestCreateSchedule_BlocksOverlapWithTeacherOtherClassWith409(t *testing.T) 
 	e.f.db.First(&sch, "id = ?", created.ID)
 	if sch.StartTime != "19:30" {
 		t.Fatalf("lịch phải giữ giờ cũ: %s", sch.StartTime)
+	}
+}
+
+// Hai lần sửa đồng thời: luật cũ được đọc lại dưới khoá nên lần sau lan truyền từ luật mà lần trước vừa ghi; kết quả cuối cùng mọi
+// buổi vẫn khớp đúng luật cuối của lịch (đọc luật cũ trước khoá thì buổi đã dời của lần trước không còn khớp và bị bỏ lại).
+func TestUpdateSchedule_ConcurrentEditsLeaveSessionsMatchingFinalRule(t *testing.T) {
+	e := newPropagationEnv(t)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for _, d := range []int{3, 4} {
+		wg.Add(1)
+		go func(day int) {
+			defer wg.Done()
+			<-start
+			if _, err := e.update(dto.UpdateClassScheduleDTO{DayOfWeek: &day}); err != nil {
+				t.Errorf("sửa sang thứ %d: %v", day, err)
+			}
+		}(d)
+	}
+	close(start)
+	wg.Wait()
+
+	var sch model.ClassSchedule
+	if err := e.f.db.First(&sch, "id = ?", e.schedule.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range e.sessions {
+		if got := e.reload(t, s.ID); int(dateOnly(got.Date).Weekday()) != sch.DayOfWeek {
+			t.Fatalf("buổi %d rơi vào thứ %d, lịch cuối là thứ %d", got.SessionNumber, int(dateOnly(got.Date).Weekday()), sch.DayOfWeek)
+		}
 	}
 }
