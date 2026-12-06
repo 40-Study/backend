@@ -183,7 +183,10 @@ func TestSubstitute_StartsOwnLivestreamWithinStartWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.substituteSession(t, sub, ictDateOffset(0), "00:00", "23:59", &unscheduledSoon)
-	f.substituteSession(t, sub, ictDateOffset(1), "00:00", "01:00", &unscheduledLater) // cửa sổ mở từ hôm nay nhưng chưa tới giờ
+	// Buổi bắt đầu sau 3 giờ: cửa sổ truy cập 24 giờ đã mở nhưng chưa tới khung vào sớm 15 phút. Tính từ giờ hiện tại
+	// (không cố định "00:00 ngày mai") để test không đổi kết quả khi chạy gần nửa đêm giờ VN.
+	laterDay, laterStart, laterEnd := ictSlotFromNow(3 * time.Hour)
+	f.substituteSession(t, sub, laterDay, laterStart, laterEnd, &unscheduledLater)
 	if _, err := f.svc.Start(ctx, sub.ID, false, unscheduledLater.ID); !errors.Is(err, ErrLivestreamStateConflict) {
 		t.Errorf("phiên không giờ hẹn, buổi ngày mai: err=%v, muốn ErrLivestreamStateConflict", err)
 	}
@@ -254,4 +257,16 @@ func (f *liveRoomFixture) substituteSession(t *testing.T, sub model.User, day ti
 		Status: model.SessionScheduled, SubstituteTeacherID: &sub.ID, LivestreamSessionID: &ls.ID}
 	mustCreate(t, f.db, &cs)
 	return cs
+}
+
+// ictSlotFromNow trả ngày (UTC 00:00 như ictDateOffset) và giờ bắt đầu/kết thúc "HH:MM" theo giờ VN của một buổi bắt
+// đầu sau `in` kể từ bây giờ, dài tối đa 30 phút và không vượt quá 23:59 của ngày đó.
+func ictSlotFromNow(in time.Duration) (time.Time, string, string) {
+	start := time.Now().In(sessionDayZone).Add(in)
+	end := start.Add(30 * time.Minute)
+	if end.Day() != start.Day() {
+		end = time.Date(start.Year(), start.Month(), start.Day(), 23, 59, 0, 0, sessionDayZone)
+	}
+	day := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
+	return day, start.Format("15:04"), end.Format("15:04")
 }
