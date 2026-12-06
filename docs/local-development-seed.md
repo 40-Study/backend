@@ -76,6 +76,28 @@ slug, code trước khi tạo).
 Dữ liệu sinh ra: 6 user, 2 tổ chức, 6 danh mục, 21 tag, 5 khoá học kèm chương +
 bài học + nội dung bài học, 4 lượt ghi danh kèm tiến độ, 3 voucher.
 
+### Bài code để thử editor và máy chấm
+
+`SeedDemoCodePractice` lấy đề từ ngân hàng đề `internal/database/seeds/demo_code_bank_data.go`
+(29 đề stdin/stdout: 10 dễ, 10 trung bình, 9 khó, 159 test, test đầu công khai, có test ẩn) và tạo:
+
+- 5 cuộc thi CODING công khai: 4 đang mở (cơ bản, chuỗi & mảng, giải thuật nâng cao, sprint 60 phút)
+  và 1 sắp mở. Lịch tính lại theo lúc seed nên chạy lại seed là cuộc thi lại đang mở.
+- 8 bài code về nhà cho mỗi lớp **active, đã khai giảng, do tài khoản `@demo.com` tạo** (gồm lớp của `-mode=scale`;
+  lớp của người khác trên DB dùng chung không bị đụng): còn hạn, sắp hết hạn, quá hạn nhưng cho nộp muộn (sẽ kích hoạt
+  thông báo quá hạn cho phụ huynh), và một bài hẹn giờ công bố. Ngôn ngữ: Python, JavaScript, C++, Java, Go.
+- Đề và test chỉ được tạo một lần: sửa ngân hàng đề không cập nhật DB đã seed (xoá bài/cuộc thi cũ rồi seed lại). Lịch
+  (hạn nộp, giờ mở cuộc thi) thì tính lại theo hôm nay mỗi lần seed.
+
+Đầu ra mong đợi không viết tay. Sửa hoặc thêm đề trong `scripts/seed_code_bank/problems_*.py` rồi sinh lại:
+
+```bash
+python3 scripts/seed_code_bank/gen_code_bank.py --judge0 http://localhost:2358
+```
+
+Script chạy lời giải mẫu của từng đề để sinh output, chạy lại trên Judge0 (Python 3.8, CPU 2 giây như lúc chấm thật) và dừng nếu có test
+không Accepted, rồi ghi lại file Go. Bỏ `--judge0` nếu không có máy chấm (chỉ chạy cục bộ).
+
 ## 4. Chạy server
 
 ```bash
