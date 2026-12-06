@@ -7,10 +7,50 @@ on:
     branches: [ main, be ]
 
 jobs:
-  go-backend:
+  go-build:
     name: Build Go Backend
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install dependencies
+        run: go mod download
+
+      # Entrypoint là ./cmd/api (không có ./cmd/main.go — bước cũ fail từ 05/2026)
+      - name: Build
+        run: go build -v -o study-be ./cmd/api
+
+      - name: Vet
+        run: go vet ./...
+
+  # Test chạy song song trên nhiều runner (mỗi runner một Postgres/RabbitMQ riêng): gói nặng
+  # (service ~13 phút, router/database ~5 phút khi chạy liền) được chia theo tên test, phần còn
+  # lại gom vào "rest". Danh sách gói chia nhỏ phải khớp SHARDED_PKGS trong scripts/ci/go-test-shard.sh.
+  go-test:
+    name: Go tests (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: service 1/4, args: ./internal/service 4 1 }
+          - { name: service 2/4, args: ./internal/service 4 2 }
+          - { name: service 3/4, args: ./internal/service 4 3 }
+          - { name: service 4/4, args: ./internal/service 4 4 }
+          - { name: router 1/2, args: ./internal/router 2 1 }
+          - { name: router 2/2, args: ./internal/router 2 2 }
+          - { name: database 1/2, args: ./internal/database 2 1 }
+          - { name: database 2/2, args: ./internal/database 2 2 }
+          - { name: rest, args: rest }
     # Test tích hợp chạy trên Postgres THẬT (khoá dòng, CHECK constraint, window function...).
     # CI=true: pgtest.Open/IsolatedSchema FAIL thay vì SKIP khi không kết nối được DB.
     services:
@@ -67,16 +107,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install dependencies
-        run: go mod download
-
-      # Entrypoint là ./cmd/api (không có ./cmd/main.go — bước cũ fail từ 05/2026)
-      - name: Build
-        run: go build -v -o study-be ./cmd/api
-
-      - name: Vet
-        run: go vet ./...
-
       # Tạo schema public (AutoMigrate + roles/permissions) cho các test tích hợp tự ROLLBACK.
       # Test cần COMMIT dữ liệu tự tạo schema tạm riêng (pgtest.IsolatedSchema). LoadConfig
       # (viper.Unmarshal) chỉ thấy key có trong file cấu hình/default, không thấy biến chỉ nằm
@@ -88,24 +118,28 @@ jobs:
 
       - name: Test
         shell: bash
-        run: |
-          set +e
-          # Gói internal/service đã chạm ~597s trên timeout mặc định 10 phút của go test (L3 thêm vài test Postgres là vượt,
-          # CI đỏ với 'panic: test timed out after 10m0s'): đặt timeout tường minh thay vì để may rủi.
-          go test -count=1 -timeout 25m -v ./... > go-test.log 2>&1
-          rc=$?
-          grep -E '^(ok|FAIL|panic)|--- FAIL' go-test.log
-          if [ "$rc" -ne 0 ]; then grep -B2 -A20 -- '--- FAIL' go-test.log | head -200; fi
-          exit $rc
+        run: scripts/ci/go-test-shard.sh ${{ matrix.args }}
 
-      # Bằng chứng test Postgres đã CHẠY thật: in kết quả các test tích hợp, và chặn mọi SKIP
-      # (trong repo chỉ pgtest mới Skip, tức là lọt mất DB).
+      # Bằng chứng test Postgres đã CHẠY thật: in kết quả các test tích hợp của phần này, và chặn
+      # mọi SKIP (trong repo chỉ pgtest mới Skip, tức là lọt mất DB).
       - name: Postgres tests ran (no SKIP)
         shell: bash
         run: |
-          # Phase 4 (rút tiền) + Phase 3 (duyệt giảng viên/khoá học, *_PG_*) + test Postgres có sẵn.
-          grep -E -- '--- (PASS|FAIL|SKIP): Test(Withdrawal|RefundOrder_Waits|TeacherEarnings_Fee|BuildCheckConstraintSQL_Postgres|IsolatedSchema|CheckAndProcessPayment_Chot|ListByCourse_LocTheoSection|RevokeActiveAssignment|AdminListUsers_Keyword|\w+_PG_)' go-test.log
+          grep -E -- '--- (PASS|FAIL|SKIP): Test(Withdrawal|RefundOrder_Waits|TeacherEarnings_Fee|BuildCheckConstraintSQL_Postgres|IsolatedSchema|CheckAndProcessPayment_Chot|ListByCourse_LocTheoSection|RevokeActiveAssignment|AdminListUsers_Keyword|\w+_PG_)' go-test.log || true
+          if ! grep -q -- '--- PASS' go-test.log; then echo "::error::Phần này không chạy test nào"; exit 1; fi
           if grep -q -- '--- SKIP' go-test.log; then echo "::error::Có test bị SKIP (mất kết nối Postgres?)"; exit 1; fi
+
+  # Một check duy nhất "Go tests" tổng hợp mọi phần, để xem nhanh và để đặt required check nếu cần.
+  go-test-result:
+    name: Go tests
+    if: always()
+    needs: [go-build, go-test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All shards passed
+        run: |
+          echo "build=${{ needs.go-build.result }} test=${{ needs.go-test.result }}"
+          [ "${{ needs.go-build.result }}" = success ] && [ "${{ needs.go-test.result }}" = success ]
 
   python-transaction-api:
     name: Build Python Transaction API
