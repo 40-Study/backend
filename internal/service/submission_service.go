@@ -296,6 +296,9 @@ func (s *SubmissionService) Submit(ctx context.Context, isAdmin bool, req dto.Cr
 	if assignment == nil {
 		return nil, ErrAssignmentNotFound
 	}
+	if err := s.requireStarted(ctx, assignment, userID, isAdmin); err != nil {
+		return nil, err
+	}
 
 	// W3-BE: lớp đã lưu trữ chỉ đọc, học viên không nộp bài mới (quyền xem xét trước ở requireViewable).
 	if g, ok := s.assignmentSvc.(interface {
@@ -723,6 +726,9 @@ func (s *SubmissionService) RunCode(ctx context.Context, requesterID uuid.UUID, 
 	if assignment == nil {
 		return nil, errors.New("assignment not found")
 	}
+	if err := s.requireStarted(ctx, assignment, requesterID, isAdmin); err != nil {
+		return nil, err
+	}
 
 	testCases, err := s.testCaseRepo.GetNonHiddenByAssignment(ctx, assignmentID)
 	if err != nil {
@@ -872,6 +878,9 @@ func (s *SubmissionService) RunCustomCode(ctx context.Context, requesterID uuid.
 	}
 	if assignment == nil {
 		return nil, errors.New("assignment not found")
+	}
+	if err := s.requireStarted(ctx, assignment, requesterID, isAdmin); err != nil {
+		return nil, err
 	}
 
 	if !assignmentAllowsLanguage([]string(assignment.Language), req.Language) { // QA6 review M3: kiểm trước ngôn ngữ-không-hỗ-trợ
