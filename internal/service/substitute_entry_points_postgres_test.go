@@ -183,7 +183,8 @@ func TestSubstitute_StartsOwnLivestreamWithinStartWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.substituteSession(t, sub, ictDateOffset(0), "00:00", "23:59", &unscheduledSoon)
-	f.substituteSession(t, sub, ictDateOffset(1), "00:00", "01:00", &unscheduledLater) // cửa sổ mở từ hôm nay nhưng chưa tới giờ
+	// Buổi 23:00 ngày mai luôn còn hơn 23 giờ nữa mới tới (00:00 ngày mai lọt vào khung vào sớm khi chạy gần nửa đêm giờ VN).
+	f.substituteSession(t, sub, ictDateOffset(1), "23:00", "23:59", &unscheduledLater)
 	if _, err := f.svc.Start(ctx, sub.ID, false, unscheduledLater.ID); !errors.Is(err, ErrLivestreamStateConflict) {
 		t.Errorf("phiên không giờ hẹn, buổi ngày mai: err=%v, muốn ErrLivestreamStateConflict", err)
 	}
