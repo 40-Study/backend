@@ -10,7 +10,11 @@ khác của thư viện đã gửi headers_default, chỉ hàm này thiếu.
 import logging
 
 import requests
-from mbbank import main as _mb_main
+
+try:
+    from mbbank import main as _mb_main
+except ImportError:  # mbbank-lib chưa cài hoặc bị thay bằng bản giả (test): không có gì để vá.
+    _mb_main = None
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +38,9 @@ def _get_wasm_file(self):
 
 def apply():
     """Thay MBBank._get_wasm_file nếu thư viện còn có hàm này (bản mới đổi cấu trúc thì để nguyên, ghi cảnh báo)."""
+    if _mb_main is None:
+        logger.warning("mbbank_compat: không import được mbbank.main, không vá _get_wasm_file")
+        return
     cls = getattr(_mb_main, "MBBank", None)
     if cls is None or not hasattr(cls, "_get_wasm_file") or not hasattr(_mb_main, "headers_default"):
         logger.warning("mbbank_compat: mbbank-lib khác cấu trúc mong đợi, không vá _get_wasm_file")
