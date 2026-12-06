@@ -157,4 +157,3 @@ func TestParentChild_AssignmentDetail_ScheduledHidesDescriptionUntilStart(t *tes
 		}
 	}
 }
-
