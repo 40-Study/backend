@@ -613,6 +613,7 @@ func (h *ClassHandler) RemoveTeacherFromClass(c *fiber.Ctx) error {
 		})
 	}
 
+	h.auditClassByID(c, classID, actorUserID, map[string]any{"teacher_id": teacherID.String()})
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Teacher removed successfully",
 	})
@@ -737,6 +738,7 @@ func (h *ClassHandler) RemoveStudentFromClass(c *fiber.Ctx) error {
 		})
 	}
 
+	h.auditClassByID(c, classID, actorUserID, map[string]any{"student_id": studentID.String()})
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Student removed successfully",
 	})
