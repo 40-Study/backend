@@ -132,3 +132,28 @@ func TestParentChild_AssignmentDetail_UnsubmittedAndGradeFlag(t *testing.T) {
 		t.Fatalf("tắt quyền xem điểm vẫn lộ điểm: %+v %v", got.Submission, err)
 	}
 }
+
+// Bài hẹn giờ (đã công bố, start_time ở tương lai): phụ huynh thấy bài trong chi tiết nhưng chưa có đề; tới giờ thì có.
+func TestParentChild_AssignmentDetail_ScheduledHidesDescriptionUntilStart(t *testing.T) {
+	w := newParentChildWorld(t)
+	w.link(false, true)
+	ctx := context.Background()
+	c := w.class("Lớp", "active", nil)
+	for _, tc := range []struct {
+		name   string
+		start  time.Time
+		hidden bool
+	}{{"chưa tới giờ", parentChildNow.Add(2 * time.Hour), true}, {"đã tới giờ", parentChildNow.Add(-time.Hour), false}} {
+		a := w.assignment(c, "Hẹn giờ "+tc.name, nil, true)
+		if err := w.db.Model(&a).Updates(map[string]interface{}{"start_time": tc.start, "description": "Đề bí mật"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		got, err := w.svc.GetChildAssignment(ctx, w.parent.ID, w.child.ID, a.ID)
+		if err != nil || got == nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if (got.Description == "") != tc.hidden || got.Title == "" {
+			t.Fatalf("%s: description=%q, muốn ẩn=%v", tc.name, got.Description, tc.hidden)
+		}
+	}
+}
