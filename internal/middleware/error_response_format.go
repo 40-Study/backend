@@ -63,7 +63,21 @@ func JSONErrorHandler(c *fiber.Ctx, err error) error {
 }
 
 // normalizeErrorResponse viết lại body lỗi JSON của response hiện tại về dạng chuẩn (xem normalizeErrorBody).
+// keepErrorBodyKey: xem KeepErrorBody.
+const keepErrorBodyKey = "keep_error_body"
+
+// KeepErrorBody: route theo chuẩn ngoài có hình dạng lỗi riêng bắt buộc (OAuth 2.1 RFC 6749 {error, error_description},
+// JSON-RPC của MCP) gọi hàm này để ErrorResponseFormat không viết lại thân lỗi. Handler của các route đó tự bảo đảm thân
+// lỗi không chứa chi tiết nội bộ.
+func KeepErrorBody(c *fiber.Ctx) error {
+	c.Locals(keepErrorBodyKey, true)
+	return c.Next()
+}
+
 func normalizeErrorResponse(c *fiber.Ctx) {
+	if keep, _ := c.Locals(keepErrorBodyKey).(bool); keep {
+		return
+	}
 	resp := c.Response()
 	status := resp.StatusCode()
 	if status < fiber.StatusBadRequest || resp.IsBodyStream() {

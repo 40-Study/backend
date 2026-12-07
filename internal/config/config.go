@@ -173,6 +173,9 @@ type Config struct {
 
 	// Frontend URL for OAuth redirect
 	FrontendURL string `mapstructure:"FRONTEND_URL"`
+	// MCPPublicURL: gốc URL công khai của backend cho máy chủ MCP và OAuth của nó (vd https://api.fortex.ai.vn).
+	// Endpoint MCP = MCPPublicURL + "/api/mcp"; đây cũng là issuer OAuth. Rỗng = suy từ request (chỉ hợp cho dev).
+	MCPPublicURL string `mapstructure:"MCP_PUBLIC_URL"`
 	// MobileOAuthRedirectURIs (04/12/2026): danh sách redirect_uri của app mobile (cách nhau bằng dấu phẩy) mà
 	// GET /auth/oauth/:provider chấp nhận. So khớp CHÍNH XÁC từng chuỗi, không so tiền tố/host: backend chỉ được
 	// redirect về địa chỉ đã đăng ký trước, không bao giờ về URI do client tự khai (chống open redirect,
@@ -341,6 +344,7 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("GITHUB_TOKEN_URL", "https://github.com/login/oauth/access_token")
 	viper.SetDefault("GITHUB_SCOPES", []string{"user:email"})
 	viper.SetDefault("FRONTEND_URL", "http://localhost:3000")
+	viper.SetDefault("MCP_PUBLIC_URL", "")
 	viper.SetDefault("WITHDRAWAL_MIN_AMOUNT", DefaultWithdrawalMinAmount)
 	// Q9-PG-01: default rỗng chỉ để Unmarshal thấy biến môi trường; parse + mặc định thật ở parseParentInvitationDailyLimit.
 	viper.SetDefault("PARENT_INVITATION_DAILY_LIMIT", "")
