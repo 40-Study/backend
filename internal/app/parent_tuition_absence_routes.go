@@ -21,11 +21,17 @@ func registerParentTuitionAbsenceRoutes(fiberApp *fiber.App, res *Resources, rep
 
 	absence := service.NewAbsenceRequestService(res.DB, repos.ParentStudent, repos.Schedule, repos.Class, repos.Course, permChecker, services.Notification)
 	router.SetupAbsenceRequestRoutes(fiberApp.Group("/api"), res.Config, handler.NewAbsenceRequestHandler(absence, permChecker), res.Redis)
+	if services.MCPActions != nil {
+		services.MCPActions.Absences = absence
+	}
 
 	// Đơn xin nghỉ của giảng viên (GET/POST /me/leave-requests).
 	leaveRepo := repository.NewTeacherLeaveRequestRepository(res.DB)
 	leave := service.NewTeacherLeaveRequestService(leaveRepo, repos.Schedule, repos.Class, repos.Teacher)
 	router.SetupTeacherLeaveRequestRoutes(fiberApp.Group("/api"), res.Config, handler.NewTeacherLeaveRequestHandler(leave), res.Redis)
+	if services.MCPActions != nil {
+		services.MCPActions.Leaves = leave
+	}
 	// Duyệt/từ chối đơn xin nghỉ (GET /leave-requests, POST /leave-requests/:requestId/approve|reject).
 	leaveReview := service.NewTeacherLeaveReviewService(leaveRepo, repos.Class, repos.Course, repos.Teacher, permChecker, services.Notification)
 	router.SetupTeacherLeaveReviewRoutes(fiberApp.Group("/api"), res.Config, handler.NewTeacherLeaveReviewHandler(leaveReview, permChecker), res.Redis, services.AuditLog)

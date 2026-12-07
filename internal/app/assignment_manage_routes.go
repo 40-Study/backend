@@ -38,6 +38,9 @@ func registerAssignmentManageRoutes(fiberApp *fiber.App, res *Resources, service
 		assignmentHandler.SetExtensionReader(svc) // hạn riêng đã duyệt trong GET /assignments/:id
 	}
 	services.Submission.SetExtensionLookup(svc)
+	if services.MCPActions != nil {
+		services.MCPActions.AssignmentEdit = svc // dời hạn qua MCP theo đúng luật sửa bài của PUT /assignments/:id
+	}
 	router.SetupAssignmentManageRoutes(fiberApp.Group("/api"), res.Config, handler.NewAssignmentManageHandler(svc, permChecker), res.Redis)
 	if res.Queue == nil {
 		return

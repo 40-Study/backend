@@ -47,7 +47,9 @@ func registerAIRoutes(fiberApp *fiber.App, res *Resources, services *Services, p
 	svc.SetChatHistory(repository.NewAIChatTurnRepository(res.DB)) // lịch sử chat do server giữ, nạp lại phiên cho harness
 	router.SetupAIPlatformToolRoutes(fiberApp.Group("/api"), handler.NewAIPlatformToolHandler(tools))
 	router.SetupAIRoutes(fiberApp.Group("/api"), res.Config, handler.NewAIHandler(svc, permChecker), res.Redis, permChecker)
-	registerMCPRoutes(fiberApp, res, tools)
+	services.MCPActions = &service.MCPActionServices{Conversations: services.Conversation, Sessions: services.Schedule,
+		Assignments: services.Assignment, Events: services.PersonalEvent}
+	registerMCPRoutes(fiberApp, res, tools, services.MCPActions)
 	return closeAI
 }
 

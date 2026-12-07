@@ -15,6 +15,16 @@ func TestMCPToolScopesMatchPlatformContract(t *testing.T) {
 	mapped := map[string]bool{}
 	for role, tools := range mcpToolScopes {
 		for name, scope := range tools {
+			if mcpIsWriteTool(name) {
+				if _, ok := mcpWriteTools[name]; !ok {
+					t.Errorf("%s/%s: tool ghi không có cách dựng thao tác", role, name)
+				}
+				if !mcpScopeText[scope].write {
+					t.Errorf("%s/%s: tool ghi phải dùng phạm vi ghi, gặp %q", role, name, scope)
+				}
+				mapped[name] = true
+				continue
+			}
 			spec, ok := aiPlatformTools[name]
 			if !ok {
 				t.Errorf("%s/%s: không có trong aiPlatformTools", role, name)
@@ -29,14 +39,14 @@ func TestMCPToolScopesMatchPlatformContract(t *testing.T) {
 			if _, ok := mcpScopeText[scope]; !ok {
 				t.Errorf("%s/%s: phạm vi lạ %q", role, name, scope)
 			}
-			if !strings.HasSuffix(scope, ":read") {
-				t.Errorf("%s: mọi phạm vi hiện tại phải chỉ đọc, gặp %q", name, scope)
+			if !strings.HasSuffix(scope, ":read") || mcpScopeText[scope].write {
+				t.Errorf("%s: tool đọc phải dùng phạm vi chỉ đọc, gặp %q", name, scope)
 			}
 			mapped[name] = true
 		}
 	}
 	for name := range mcpToolDefs {
-		if !mapped[name] {
+		if !mapped[name] && name != mcpConfirmTool {
 			t.Errorf("%s có mô tả MCP nhưng không mở cho vai trò nào", name)
 		}
 	}

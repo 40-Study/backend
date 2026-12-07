@@ -1,8 +1,10 @@
 # Kết nối AI agent qua MCP
 
 Người dùng (học sinh, phụ huynh, giáo viên) nối trợ lý AI của chính mình (Claude, ChatGPT, Cursor, VS Code...) với
-nền tảng qua [Model Context Protocol](https://modelcontextprotocol.io). AI chỉ **đọc** dữ liệu trong phạm vi được cho
-phép; mọi tool dùng lại `AIPlatformToolService` (cùng kiểm quyền với trợ lý AI trên web).
+nền tảng qua [Model Context Protocol](https://modelcontextprotocol.io). Mặc định AI chỉ **đọc** dữ liệu trong phạm vi được
+cho phép; tool đọc dùng lại `AIPlatformToolService` (cùng kiểm quyền với trợ lý AI trên web). Nếu người dùng tự bật phạm vi
+ghi, AI được **chuẩn bị** thao tác (gửi tin, duyệt đơn nghỉ, sửa lịch dạy...) và chỉ thực hiện sau khi người dùng đồng ý,
+xem [Thao tác ghi](#thao-tác-ghi).
 
 ## Endpoint
 
@@ -38,10 +40,36 @@ Một lời gọi tool chỉ chạy khi đủ **cả bốn** lớp:
 4. Service nghiệp vụ kiểm như trên web: con đã liên kết và con cho phép xem điểm/chuyên cần/học phí, đã ghi danh, lớp mình
    phụ trách...
 
-Phạm vi (đều chỉ đọc): `courses:read` (mọi vai trò), `learning:read` (học sinh), `children:read` (phụ huynh),
+Phạm vi đọc: `courses:read` (mọi vai trò), `learning:read` (học sinh), `children:read` (phụ huynh),
 `teaching:read` (giáo viên), `tuition:read` (học sinh, phụ huynh; nhạy cảm), `finance:read` (giáo viên; nhạy cảm).
-Phạm vi chỉ **thu hẹp** quyền, không bao giờ vượt quyền của chính tài khoản. ADMIN và vai trò tổ chức không tạo được token.
+Phạm vi ghi xem mục dưới. Phạm vi chỉ **thu hẹp** quyền, không bao giờ vượt quyền của chính tài khoản. ADMIN và vai trò tổ chức không tạo được token.
 Danh tính luôn lấy từ token, không từ tham số agent gửi.
+
+## Thao tác ghi
+
+Phạm vi ghi (không bao giờ chọn sẵn, kể cả khi ứng dụng OAuth xin):
+
+| Phạm vi | Vai trò | Tool |
+|---|---|---|
+| `messages:send` | mọi vai trò | `send_message` (người nhận theo đúng luật nhắn tin trên web: phụ huynh -> con hoặc giảng viên của con; học sinh -> giảng viên của mình; giảng viên -> học sinh, phụ huynh lớp mình dạy) |
+| `calendar:write` | mọi vai trò | `create_personal_event` |
+| `children:write` | phụ huynh | `add_evaluation_note` |
+| `teaching:write` | giáo viên | `review_absence_request`, `extend_assignment_deadline` |
+| `schedule:write` | giáo viên | `create_class_session`, `reschedule_class_session`, `cancel_class_session`, `create_leave_request` |
+
+Luồng hai bước (`internal/service/mcp_write_*.go`):
+
+1. Tool thao tác chỉ **chuẩn bị**: kiểm quyền và dựng lại thao tác bằng đúng bộ kiểm thẻ hành động của trợ lý AI web
+   (`validateAction`), lưu bản nháp vào Redis 10 phút (gắn token + người dùng + vai trò), trả bản xem trước (`summary`, `details`)
+   và `confirmation_id`. Không ghi gì vào DB.
+2. `confirm_action {confirmation_id}` (khai báo `destructiveHint: true` để client hỏi người dùng): lấy-và-xoá bản nháp (dùng
+   một lần; token khác hay người khác dùng thì như không tồn tại), token phải **còn** phạm vi của tool, kiểm quyền **lại** với
+   đúng tham số đã lưu và bản xem trước phải không đổi (buổi đã bị huỷ, đơn đã duyệt... thì không làm gì), rồi gọi đúng service
+   mà API web gọi (`MCPActionServices`, `isAdmin` luôn false) nên thông báo, nhật ký và luật nghiệp vụ vẫn chạy.
+
+Giới hạn 30 thao tác thực hiện mỗi giờ mỗi người (mọi token cộng lại; Redis lỗi thì từ chối). Nhật ký ghi lần chuẩn bị theo
+tên tool và lần thực hiện là `confirm_action:<tool>`. Không có Redis thì tool ghi bị ẩn. Không mở qua MCP: thanh toán, nộp bài,
+"Dạy ngay" (mở phòng học trực tuyến).
 
 ## Token
 
@@ -50,7 +78,7 @@ Danh tính luôn lấy từ token, không từ tham số agent gửi.
 - OAuth: mã 60 giây một lần dùng (Redis); token truy cập `fxm_` 1 giờ gắn với grant; refresh token `fxr_` 30 ngày, xoay vòng
   một lần dùng; grant tối đa 90 ngày. Gửi lại mã hoặc refresh token đã dùng thì thu hồi cả grant.
 - Trang đồng ý chỉ cho **thu hẹp**: ứng dụng xin phạm vi cụ thể thì chỉ chọn trong số đó; không xin gì thì mọi phạm vi của vai
-  trò (chọn sẵn phạm vi không nhạy cảm). Vai trò trang đã hiện phải trùng vai trò đang hoạt động lúc bấm Cho phép.
+  trò (chọn sẵn phạm vi không nhạy cảm và không phải phạm vi ghi). Vai trò trang đã hiện phải trùng vai trò đang hoạt động lúc bấm Cho phép.
 - Trang `/oauth/*` gửi `X-Frame-Options: DENY` và `frame-ancestors 'none'`, và không vẽ nút khi bị nhúng khung (chống clickjacking).
   `POST /api/oauth/authorize/decision` đi qua `SameOriginRequired` (chống CSRF với cookie SameSite=None).
 - Tối đa 20 ứng dụng OAuth đang kết nối mỗi người (vượt thì ngắt ứng dụng cũ nhất); token truy cập OAuth hết hạn bị xoá khi refresh.
@@ -61,7 +89,7 @@ Danh tính luôn lấy từ token, không từ tham số agent gửi.
 - Giới hạn: 300 request/phút/IP và 120 lời gọi/phút/token ở `/api/mcp`; đăng ký client 20/giờ/IP; token 60/phút/IP; tạo token 20/giờ/người.
 - Nhật ký `mcp_tool_call_logs`: tên tool, ok/mã lỗi, thời điểm; **không** lưu tham số hay dữ liệu trả về; giữ 90 ngày.
 - `search_courses` với `for_child_id` cần thêm `children:read` (kết quả có tên, tuổi, khoá đang học của con).
-- Tool khai báo `readOnlyHint: true`, `destructiveHint: false`. Lỗi nghiệp vụ trả `isError: true` với câu tiếng Việt an toàn.
+- Tool đọc khai báo `readOnlyHint: true`; tool chuẩn bị thao tác `readOnlyHint: false`; `confirm_action` `destructiveHint: true`. Lỗi nghiệp vụ trả `isError: true` với câu tiếng Việt an toàn.
 - Lỗi OAuth và JSON-RPC giữ đúng hình dạng chuẩn (`middleware.KeepErrorBody`).
 
 Bảng: `mcp_oauth_clients`, `mcp_oauth_grants`, `mcp_access_tokens`, `mcp_tool_call_logs` (AutoMigrate).

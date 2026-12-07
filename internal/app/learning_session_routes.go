@@ -42,6 +42,9 @@ func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *R
 		services.Livestream.SetOnSessionEnded(evalSvc.TriggerLiveSessionAsync)
 	}
 	router.SetupSessionEvaluationRoutes(fiberApp.Group("/api"), res.Config, handler.NewSessionEvaluationHandler(evalSvc, permChecker), res.Redis)
+	if services.MCPActions != nil {
+		services.MCPActions.Evaluations = evalSvc
+	}
 	if res.Queue != nil {
 		// Tạo bù phiếu cho phiên bị lỡ hook (backend khởi động lại giữa chừng) — xem SessionEvaluationService.SweepMissing.
 		if err := res.Queue.Schedule("session_evaluation_sweep", asynq_queue.EveryInterval(5*time.Minute), func(ctx context.Context, _ []byte) error {

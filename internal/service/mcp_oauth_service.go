@@ -185,7 +185,8 @@ func (s *MCPOAuthService) validateAuthorize(ctx context.Context, req MCPAuthoriz
 }
 
 // consentScopes: các phạm vi trang đồng ý được hiện và được chọn. Ứng dụng xin cụ thể (tham số scope) thì chỉ trong số đó
-// (người dùng chỉ thu hẹp được); không xin gì thì mọi phạm vi của vai trò, chọn sẵn các phạm vi không nhạy cảm.
+// (người dùng chỉ thu hẹp được); không xin gì thì mọi phạm vi của vai trò, chọn sẵn các phạm vi không nhạy cảm. Phạm vi ghi
+// không bao giờ chọn sẵn, kể cả khi ứng dụng xin: người dùng phải tự tick.
 func consentScopes(role, scopeParam string) (offered []MCPScopeInfo, preselected []string) {
 	all := MCPScopesForRole(role)
 	asked := map[string]bool{}
@@ -195,13 +196,15 @@ func consentScopes(role, scopeParam string) (offered []MCPScopeInfo, preselected
 	for _, sc := range all {
 		if asked[sc.ID] {
 			offered = append(offered, sc)
-			preselected = append(preselected, sc.ID)
+			if !sc.Write {
+				preselected = append(preselected, sc.ID)
+			}
 		}
 	}
 	if len(offered) == 0 {
 		offered = all
 		for _, sc := range all {
-			if !sc.Sensitive {
+			if !sc.Sensitive && !sc.Write {
 				preselected = append(preselected, sc.ID)
 			}
 		}
