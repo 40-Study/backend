@@ -268,14 +268,11 @@ func (s *ClassSelectionService) scheduleLine(ctx context.Context, class *model.C
 	if err != nil {
 		return ""
 	}
-	next, err := s.repo.NextSessions(ctx, ids, now.Format(dateLayout), now.Format("15:04"))
+	next, err := s.nextSessionsFor(ctx, []*model.Class{class}, map[uuid.UUID][]model.ClassSchedule{class.ID: schedules}, now)
 	if err != nil {
 		return ""
 	}
-	if se, ok := next[class.ID]; ok {
-		return fmt.Sprintf("Buổi học tiếp theo: %s, %s-%s.", se.Date.Format("02/01/2006"), se.StartTime, se.EndTime)
-	}
-	if n := nextSessionFromSchedules(class, schedules, now); n != nil {
+	if n := next[class.ID]; n != nil {
 		return fmt.Sprintf("Buổi học tiếp theo: %s-%s ngày %s.", n.StartTime, n.EndTime, vnDate(n.Date))
 	}
 	parts := make([]string, 0, len(schedules))
