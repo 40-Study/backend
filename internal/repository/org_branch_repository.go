@@ -180,6 +180,7 @@ func (r *OrgBranchRepository) GetRoom(ctx context.Context, orgID, id uuid.UUID) 
 // RoomAssignable: phòng (chưa xoá, của tổ chức nào) và chi nhánh của nó còn hoạt động. Dùng khi gắn phòng vào lớp/buổi.
 type RoomAssignable struct {
 	RoomID         uuid.UUID
+	RoomName       string
 	OrganizationID uuid.UUID
 	RoomStatus     string
 	BranchStatus   string
@@ -207,7 +208,7 @@ func (r *OrgBranchRepository) RunInTx(ctx context.Context, fn func(txCtx context
 func (r *OrgBranchRepository) FindRoomForAssign(ctx context.Context, id uuid.UUID) (*RoomAssignable, error) {
 	var out []RoomAssignable
 	err := r.conn(ctx).Raw(`
-		SELECT r.id AS room_id, r.organization_id, r.status AS room_status, b.status AS branch_status,
+		SELECT r.id AS room_id, r.name AS room_name, r.organization_id, r.status AS room_status, b.status AS branch_status,
 			(b.deleted_at IS NOT NULL) AS branch_deleted
 		FROM org_rooms r JOIN org_branches b ON b.id = r.branch_id
 		WHERE r.id = ? AND r.deleted_at IS NULL
@@ -458,6 +459,28 @@ func (r *OrgBranchRepository) SessionTeachers(ctx context.Context, sessionIDs []
 		JOIN users u ON u.id = st.teacher_id
 		LEFT JOIN teacher_classes tc ON tc.class_id = cs.class_id AND tc.teacher_id = st.teacher_id
 		ORDER BY st.session_id, CASE WHEN tc.role = 'primary' THEN 0 ELSE 1 END, name`,
+		map[string]any{"ids": uuidArray(sessionIDs)}).Scan(&out).Error
+	return out, err
+}
+
+// OrgScheduleLeave: giảng viên đã được duyệt nghỉ buổi này và buổi chưa có người dạy thay.
+type OrgScheduleLeave struct {
+	SessionID uuid.UUID
+	TeacherID uuid.UUID
+}
+
+// UncoveredApprovedLeaves: đơn nghỉ đã duyệt của các buổi chưa có người dạy thay (substitute_teacher_id rỗng). Buổi đã có người
+// dạy thay thì không còn "trống người dạy" nên không trả.
+func (r *OrgBranchRepository) UncoveredApprovedLeaves(ctx context.Context, sessionIDs []uuid.UUID) ([]OrgScheduleLeave, error) {
+	if len(sessionIDs) == 0 {
+		return nil, nil
+	}
+	var out []OrgScheduleLeave
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT l.session_id, l.teacher_id
+		FROM teacher_leave_requests l
+		JOIN class_sessions cs ON cs.id = l.session_id
+		WHERE l.status = 'approved' AND cs.substitute_teacher_id IS NULL AND l.session_id = ANY(CAST(@ids AS uuid[]))`,
 		map[string]any{"ids": uuidArray(sessionIDs)}).Scan(&out).Error
 	return out, err
 }

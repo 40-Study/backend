@@ -18,7 +18,7 @@ func TestSchedule_GioHHMM_TaoVaDocLai(t *testing.T) {
 	svc := newS5ScheduleSvc(e)
 
 	sch, err := svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, dto.CreateClassScheduleDTO{
-		DayOfWeek: 2, StartTime: "14:00", EndTime: "15:30:00", EffectiveFrom: "2030-01-01"})
+		DayOfWeek: intPtr(2), StartTime: "14:00", EndTime: "15:30:00", EffectiveFrom: "2030-01-01"})
 	if err != nil {
 		t.Fatalf("CreateSchedule 14:00: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestSchedule_GioSaiDinhDangBiTuChoi(t *testing.T) {
 
 	for _, bad := range []string{"2026-01-01T08:00:00Z", "25:00", ""} {
 		if _, err := svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, dto.CreateClassScheduleDTO{
-			DayOfWeek: 1, StartTime: bad, EndTime: "09:00", EffectiveFrom: "2030-01-01"}); err == nil {
+			DayOfWeek: intPtr(1), StartTime: bad, EndTime: "09:00", EffectiveFrom: "2030-01-01"}); err == nil {
 			t.Errorf("CreateSchedule start_time=%q phải lỗi", bad)
 		}
 		if _, err := svc.CreateSession(ctx, e.class.ID, e.owner.ID, false, dto.CreateClassSessionDTO{

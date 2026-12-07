@@ -34,6 +34,7 @@ type OrgScheduleStore interface {
 	SessionTeachers(ctx context.Context, sessionIDs []uuid.UUID) ([]repository.OrgScheduleTeacher, error)
 	TeacherConflicts(ctx context.Context, sessionIDs []uuid.UUID) ([]repository.OrgScheduleTeacherConflict, error)
 	RoomConflicts(ctx context.Context, sessionIDs []uuid.UUID) ([]repository.OrgScheduleRoomConflict, error)
+	UncoveredApprovedLeaves(ctx context.Context, sessionIDs []uuid.UUID) ([]repository.OrgScheduleLeave, error)
 }
 
 type OrgScheduleService struct {
@@ -77,9 +78,22 @@ func (s *OrgScheduleService) Overview(ctx context.Context, orgID uuid.UUID, q dt
 		return nil, err
 	}
 
+	leaves, err := s.repo.UncoveredApprovedLeaves(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	type sessionTeacher struct{ session, teacher uuid.UUID }
+	onLeave := map[sessionTeacher]bool{}
+	for _, l := range leaves {
+		onLeave[sessionTeacher{l.SessionID, l.TeacherID}] = true
+	}
+
 	teachersOf := map[uuid.UUID][]dto.OrgScheduleTeacherDTO{}
+	absentSession := map[uuid.UUID]bool{}
 	for _, t := range teachers {
-		teachersOf[t.SessionID] = append(teachersOf[t.SessionID], dto.OrgScheduleTeacherDTO{ID: t.TeacherID, Name: t.Name, Role: t.Role})
+		absent := onLeave[sessionTeacher{t.SessionID, t.TeacherID}]
+		absentSession[t.SessionID] = absentSession[t.SessionID] || absent
+		teachersOf[t.SessionID] = append(teachersOf[t.SessionID], dto.OrgScheduleTeacherDTO{ID: t.TeacherID, Name: t.Name, Role: t.Role, Absent: absent})
 	}
 	type key struct{ session, teacher uuid.UUID }
 	teacherConf := map[key]*dto.OrgScheduleTeacherConflictDTO{}
@@ -113,7 +127,7 @@ func (s *OrgScheduleService) Overview(ctx context.Context, orgID uuid.UUID, q dt
 			SessionID: r.SessionID, ClassID: r.ClassID, ClassName: r.ClassName, CourseName: r.CourseName,
 			SessionNumber: r.SessionNumber, Date: r.Date.Format("2006-01-02"), DayOfWeek: int(r.Date.Weekday()),
 			StartTime: r.StartTime, EndTime: r.EndTime, Topic: r.Topic, SubstituteTeacherID: r.SubstituteTeacherID,
-			Teachers:  teachersOf[r.SessionID],
+			Teachers: teachersOf[r.SessionID], TeacherAbsent: absentSession[r.SessionID],
 			Conflicts: dto.OrgScheduleConflictsDTO{Room: roomConf[r.SessionID], Teacher: []dto.OrgScheduleTeacherConflictDTO{}},
 		}
 		e.Status = string(effectiveSessionStatus(&model.ClassSession{

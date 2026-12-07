@@ -71,8 +71,20 @@ func validateRoomForOrg(ctx context.Context, rooms OrgRoomLookup, orgID *uuid.UU
 	return nil
 }
 
-func roomBusy(roomID, conflictID uuid.UUID) error {
-	return ErrRoomBusy.WithFields(map[string]any{"room_id": roomID, "conflict_session_id": conflictID})
+// roomBusy: ERR_ROOM_BUSY nêu tên phòng bận ("Phòng P.101 đã có buổi khác trùng giờ") để người dùng biết đổi phòng nào. Không tra
+// được tên (phòng vừa xoá, lỗi đọc) thì giữ câu chung.
+func roomBusy(ctx context.Context, rooms OrgRoomLookup, roomID, conflictID uuid.UUID) error {
+	fields := map[string]any{"room_id": roomID, "conflict_session_id": conflictID}
+	known := ErrRoomBusy
+	if rooms != nil {
+		if r, err := rooms.FindRoomForAssign(ctx, roomID); err == nil && r != nil && r.RoomName != "" {
+			fields["room_name"] = r.RoomName
+			cp := *ErrRoomBusy
+			cp.Message = "Phòng " + r.RoomName + " đã có buổi khác trùng giờ"
+			known = &cp
+		}
+	}
+	return known.WithFields(fields)
 }
 
 // effectiveRoom: phòng riêng của buổi, không có thì phòng của lớp.
@@ -109,7 +121,7 @@ func guardSessionRoom(txCtx context.Context, rooms OrgRoomLookup, class *model.C
 		return err
 	}
 	if other != uuid.Nil {
-		return roomBusy(*room, other)
+		return roomBusy(txCtx, rooms, *room, other)
 	}
 	return nil
 }
@@ -212,7 +224,7 @@ func (s *ClassService) applyClassRoom(ctx context.Context, class *model.Class, r
 				return err
 			}
 			if other != uuid.Nil {
-				return roomBusy(roomID, other)
+				return roomBusy(txCtx, s.rooms, roomID, other)
 			}
 			return s.rooms.SetClassRoom(txCtx, class.ID, &roomID)
 		})

@@ -259,7 +259,7 @@ func TestQA5_Schedule_TeacherOverlapWithOtherActiveClassesBlocks(t *testing.T) {
 	sched(strangerClass, 1, "18:00", "19:00", true, nil)
 
 	// Chỉ "Lớp trùng" (cùng giảng viên, active, bật, còn hiệu lực, giao giờ) chặn; lớp liền kề/ngày khác/lưu trữ/lịch tắt/hết hạn/giảng viên khác thì không.
-	req := dto.CreateClassScheduleDTO{DayOfWeek: 1, StartTime: "18:00", EndTime: "19:00", EffectiveFrom: time.Now().Format("2006-01-02")}
+	req := dto.CreateClassScheduleDTO{DayOfWeek: intPtr(1), StartTime: "18:00", EndTime: "19:00", EffectiveFrom: time.Now().Format("2006-01-02")}
 	_, err := svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, req)
 	var known *apperr.KnownError
 	if !errors.As(err, &known) || known.Status != 409 || known.Code != "SCHEDULE_TEACHER_OVERLAP" {

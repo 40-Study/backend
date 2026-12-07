@@ -242,7 +242,7 @@ func TestCreateSchedule_BlocksOverlapWithTeacherOtherClassWith409(t *testing.T) 
 	mustCreate(t, e.f.db, &model.ClassSchedule{ClassID: other.ID, DayOfWeek: 2, StartTime: "18:30", EndTime: "19:30", IsActive: true, EffectiveFrom: ictDateOffset(-30)})
 
 	ctx := context.Background()
-	req := dto.CreateClassScheduleDTO{DayOfWeek: 2, StartTime: "18:00", EndTime: "19:00", EffectiveFrom: ymd(ictDateOffset(0))}
+	req := dto.CreateClassScheduleDTO{DayOfWeek: intPtr(2), StartTime: "18:00", EndTime: "19:00", EffectiveFrom: ymd(ictDateOffset(0))}
 	_, err := e.svc.CreateSchedule(ctx, e.class.ID, e.coTeacher.ID, false, req)
 	known := knownError(t, err, 409, "SCHEDULE_TEACHER_OVERLAP")
 	if !strings.Contains(known.Message, other.Name) || !strings.Contains(known.Message, "Thứ ba 18:30-19:30") {

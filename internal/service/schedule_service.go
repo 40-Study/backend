@@ -329,9 +329,13 @@ func (s *ScheduleService) CreateSchedule(ctx context.Context, classID, actorID u
 		return nil, ErrSessionTimeOrder
 	}
 
+	if req.DayOfWeek == nil || *req.DayOfWeek < 0 || *req.DayOfWeek > 6 {
+		return nil, apperr.BadRequestCode("INVALID_DAY_OF_WEEK", "Thứ trong tuần phải từ 0 (Chủ nhật) đến 6 (Thứ bảy).")
+	}
+
 	schedule := &model.ClassSchedule{
 		ClassID:       classID,
-		DayOfWeek:     req.DayOfWeek,
+		DayOfWeek:     *req.DayOfWeek,
 		StartTime:     startTime,
 		EndTime:       endTime,
 		IsActive:      true,
