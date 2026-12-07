@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"time"
 
@@ -149,32 +148,4 @@ func (s *StreakService) GetMine(ctx context.Context, userID uuid.UUID) (*dto.Str
 		FreezeCount:      st.FreezeCount,
 		FreezePriceCoins: s.freezeCost,
 	}, nil
-}
-
-// PurchaseFreeze: trừ freezeCost xu (SPEND_STREAK_FREEZE) và +1 freeze trong MỘT transaction; thiếu xu -> 409
-// INSUFFICIENT_COINS, không đổi gì.
-func (s *StreakService) PurchaseFreeze(ctx context.Context, userID uuid.UUID) (*dto.StreakFreezePurchaseResponse, error) {
-	var out dto.StreakFreezePurchaseResponse
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Khoá ví trước rồi tới streak — cùng thứ tự với mọi nhánh khác dùng hai dòng này, tránh deadlock.
-		balance, err := spendCoinsTx(tx, userID, s.freezeCost, model.CoinTxSpendStreakFreeze, "streak_freeze", nil,
-			fmt.Sprintf("Mua 1 lượt đóng băng chuỗi học (%d xu)", s.freezeCost))
-		if err != nil {
-			return err
-		}
-		st, err := lockStreakTx(tx, userID)
-		if err != nil {
-			return err
-		}
-		if err := tx.Model(&model.UserStreak{}).Where("id = ?", st.ID).
-			Updates(map[string]interface{}{"freeze_count": gorm.Expr("freeze_count + 1"), "updated_at": s.now()}).Error; err != nil {
-			return err
-		}
-		out = dto.StreakFreezePurchaseResponse{FreezeCount: st.FreezeCount + 1, CoinBalance: balance}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
 }

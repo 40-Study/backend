@@ -3150,14 +3150,12 @@ Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message
   `RECORDING_EXTERNAL_MAX_PER_SESSION`. Thiếu cấu hình thì
   khởi động API ghi log `[RECORDING] Egress chưa cấu hình` và chỉ các route ghi hình trả 503.
 
-**Chuỗi ngày học + đóng băng.** Cần đăng nhập; phụ huynh bị chặn ở route mua (`403 COIN_WALLET_NOT_FOR_PARENT`).
-- `GET /api/gamification/streak/me` -> `{ current_streak, longest_streak, freeze_count, freeze_price_coins }`.
-  `current_streak` là chuỗi còn hiệu lực hôm nay (đã đứt thì `0` dù DB còn số cũ).
-- `POST /api/gamification/streak/freeze/purchase` (header `Idempotency-Key` khuyến nghị) -> `{ freeze_count, coin_balance }`.
-  Trừ `STREAK_FREEZE_PRICE_COINS` xu (mặc định 50), ledger `SPEND_STREAK_FREEZE`. Thiếu xu `409 INSUFFICIENT_COINS`.
-- Luật chuỗi (ngày theo **giờ Việt Nam**): một ngày có học = lưu tiến độ một bài ở trạng thái `completed`. Ngày kế tiếp
-  +1; lỡ **đúng 1 ngày** mà còn freeze thì tự tiêu 1 freeze và chuỗi tiếp tục; lỡ 1 ngày hết freeze hoặc lỡ >= 2 ngày thì
-  bắt đầu lại từ 1. Cùng ngày nhiều bài chỉ tính 1.
+**Chuỗi ngày học.** Cần đăng nhập.
+- `GET /api/gamification/streak/me` -> `{ current_streak, longest_streak, freeze_count, freeze_price_coins }`. `current_streak` và
+  `longest_streak` đọc từ hoạt động học (cùng nguồn với `GET /api/student/learning-streak` và `stats.current_streak` của hồ sơ công
+  khai, ngày giờ Việt Nam). `freeze_count`/`freeze_price_coins` chỉ còn để tương thích, không ảnh hưởng con số hiển thị.
+- `POST /api/gamification/streak/freeze/purchase` đã ngừng bán: luôn trả `410 STREAK_FREEZE_DISCONTINUED`, không trừ xu. Thẻ đã mua
+  trước đây giữ nguyên trong `user_streaks.freeze_count`.
 
 **Đổi xu lấy voucher.** Cần đăng nhập, phụ huynh `403 COIN_WALLET_NOT_FOR_PARENT`.
 - `GET /api/coins/rewards` -> `[ { id, voucher_id, title, description, coin_cost, stock|null, is_active } ]` (đang bật nên `is_active` luôn `true`, rẻ trước;
@@ -3840,7 +3838,7 @@ với `signal_disabled`; cảnh báo không còn đạt ngưỡng mới đóng v
 `lesson_progress.completed_at`, mở trình phát `learning_sessions`), nộp bài tập (`submissions`), tham gia buổi học (vào phòng
 live `participants.joined_at`, hoặc điểm danh có mặt/đi muộn `session_attendances`). Không tính làm quiz riêng lẻ, không có
 đóng băng chuỗi. Chuỗi hiện tại = số ngày liên tiếp kết thúc ở hôm nay hoặc hôm qua (hôm nay chưa học thì chuỗi còn tới hết
-ngày). Chuỗi này độc lập với chuỗi gamification `/api/gamification/streak/me` (chỉ tăng khi hoàn thành bài, có freeze mua xu).
+ngày). `/api/gamification/streak/me` và hồ sơ công khai đọc cùng nguồn này.
 
 `GET /api/student/learning-streak` (vai đang hoạt động là học sinh; khác → `403 NOT_STUDENT`) → `{ current_streak,
 longest_streak (trong 400 ngày), last_active_date, inactive_days, active_today, at_risk (còn chuỗi nhưng hôm nay chưa học),

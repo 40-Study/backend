@@ -52,12 +52,6 @@ type StreakMeResponse struct {
 	FreezePriceCoins int64 `json:"freeze_price_coins"`
 }
 
-// StreakFreezePurchaseResponse: POST /api/gamification/streak/freeze/purchase.
-type StreakFreezePurchaseResponse struct {
-	FreezeCount int   `json:"freeze_count"`
-	CoinBalance int64 `json:"coin_balance"`
-}
-
 // CoinRewardResponse: một món của GET /api/coins/rewards (và kết quả admin CRUD).
 type CoinRewardResponse struct {
 	ID          uuid.UUID `json:"id"`
