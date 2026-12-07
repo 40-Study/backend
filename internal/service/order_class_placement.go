@@ -52,10 +52,6 @@ func (s *ClassSelectionService) DescribeOrderPlacements(ctx context.Context, ord
 			out[i].ClassPlacement = &pending
 		}
 	}
-	next, err := s.repo.NextSessions(ctx, classIDs, now.Format(dateLayout), now.Format("15:04"))
-	if err != nil {
-		return err
-	}
 	schedules, err := s.repo.ActiveSchedules(ctx, classIDs)
 	if err != nil {
 		return err
@@ -63,6 +59,16 @@ func (s *ClassSelectionService) DescribeOrderPlacements(ctx context.Context, ord
 	schedulesBy := map[uuid.UUID][]model.ClassSchedule{}
 	for _, sc := range schedules {
 		schedulesBy[sc.ClassID] = append(schedulesBy[sc.ClassID], sc)
+	}
+	var placed []*model.Class
+	for _, c := range actual {
+		if c != nil {
+			placed = append(placed, c)
+		}
+	}
+	next, err := s.nextSessionsFor(ctx, placed, schedulesBy, now)
+	if err != nil {
+		return err
 	}
 	for i, it := range items {
 		class := actual[i]
@@ -75,11 +81,7 @@ func (s *ClassSelectionService) DescribeOrderPlacements(ctx context.Context, ord
 			placement = ClassPlacementReassigned
 		}
 		out[i].ClassID, out[i].ClassName, out[i].ClassPlacement = &class.ID, &class.Name, &placement
-		if se, ok := next[class.ID]; ok {
-			if at, err := se.StartTime.On(se.Date, vnZone); err == nil {
-				out[i].FirstSessionAt = &at
-			}
-		} else if n := nextSessionFromSchedules(class, schedulesBy[class.ID], now); n != nil {
+		if n := next[class.ID]; n != nil {
 			if day, err := time.Parse(dateLayout, n.Date); err == nil {
 				if at, err := model.TimeOfDay(n.StartTime).On(day, vnZone); err == nil {
 					out[i].FirstSessionAt = &at

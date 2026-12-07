@@ -593,6 +593,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	// Tin nhắn mới cho người nhận offline vào danh sách thông báo (new_message, gộp theo hội thoại).
 	s.Conversation.SetMessageNoticeStore(repos.Notification)
 	s.UserStats.SetFriendshipChecker(s.Friendship)
+	// Chuỗi ngày học ở hồ sơ công khai/tổng quan con của phụ huynh đọc cùng nguồn hoạt động với /student/learning-streak.
+	repos.UserStats.SetLearningStreak(service.NewLearningStreakLookup(resources.DB, time.Now))
 	// Tác giả bài diễn đàn/bình luận/đánh giá hiện tên theo leaderboard_display (cùng luật bảng xếp hạng).
 	s.Discussion.SetAuthorDisplayReader(repos.UserPreference)
 	s.Review.SetAuthorDisplayReader(repos.UserPreference)

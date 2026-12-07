@@ -154,6 +154,22 @@ func (r *ClassSelectionRepository) NextSessions(ctx context.Context, classIDs []
 	return out, err
 }
 
+// SessionSlots: mọi buổi thật chưa xoá (kể cả đã huỷ) từ today trở đi của từng lớp, chỉ các cột định danh ô lịch (ngày, giờ,
+// schedule_id). Dùng để biết ô lịch lặp nào đã có buổi thật (hoặc đã bị huỷ) và không suy thêm.
+func (r *ClassSelectionRepository) SessionSlots(ctx context.Context, classIDs []uuid.UUID, today string) (map[uuid.UUID][]model.ClassSession, error) {
+	out := map[uuid.UUID][]model.ClassSession{}
+	if len(classIDs) == 0 {
+		return out, nil
+	}
+	var rows []model.ClassSession
+	err := r.db.WithContext(ctx).Select("class_id", "schedule_id", "date", "start_time").
+		Where("class_id IN ? AND date >= ?::date", classIDs, today).Find(&rows).Error
+	for _, se := range rows {
+		out[se.ClassID] = append(out[se.ClassID], se)
+	}
+	return out, err
+}
+
 // OrganizationNames: tên các tổ chức chưa xoá, theo id.
 func (r *ClassSelectionRepository) OrganizationNames(ctx context.Context, orgIDs []uuid.UUID) (map[uuid.UUID]string, error) {
 	out := map[uuid.UUID]string{}

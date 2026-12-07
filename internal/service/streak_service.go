@@ -78,20 +78,6 @@ func nextStreak(current, freezes int, last, today string) (newCurrent, newFreeze
 	}
 }
 
-// effectiveCurrent: chuỗi hiển thị khi chưa có hoạt động mới. Cột current_streak chỉ được ghi khi có hoạt động, nên
-// người nghỉ 5 ngày vẫn còn số cũ trong DB; ở đây tính chuỗi đã đứt chưa (đọc, không ghi).
-func effectiveCurrent(st *model.UserStreak, today string) int {
-	last := lastDay(st)
-	if last == "" {
-		return 0
-	}
-	gap := daysBetween(last, today)
-	if gap <= 1 || (gap == 2 && st.FreezeCount > 0) {
-		return st.CurrentStreak
-	}
-	return 0
-}
-
 // lockStreakTx tạo (nếu chưa có) rồi khoá FOR UPDATE dòng user_streaks của user, để hai hoạt động/hai lần mua song
 // song không đọc cùng số cũ rồi ghi đè nhau.
 func lockStreakTx(tx *gorm.DB, userID uuid.UUID) (*model.UserStreak, error) {
@@ -152,9 +138,14 @@ func (s *StreakService) GetMine(ctx context.Context, userID uuid.UUID) (*dto.Str
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
+	// Số chuỗi hiển thị đọc từ hoạt động học (cùng nguồn với /student/learning-streak); user_streaks chỉ giữ freeze.
+	learned, _, _, err := loadLearningStreak(ctx, s.db, userID, s.now())
+	if err != nil {
+		return nil, err
+	}
 	return &dto.StreakMeResponse{
-		CurrentStreak:    effectiveCurrent(&st, vnDay(s.now())),
-		LongestStreak:    st.LongestStreak,
+		CurrentStreak:    learned.current,
+		LongestStreak:    learned.longest,
 		FreezeCount:      st.FreezeCount,
 		FreezePriceCoins: s.freezeCost,
 	}, nil

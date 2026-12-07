@@ -109,9 +109,9 @@ func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewe
 	if err != nil {
 		return nil, err
 	}
-	nextSessions, err := s.repo.NextSessions(ctx, ids, today, now.Format("15:04"))
-	if err != nil {
-		return nil, err
+	classPtrs := make([]*model.Class, len(classes))
+	for i := range classes {
+		classPtrs[i] = &classes[i]
 	}
 	orgNames, err := s.repo.OrganizationNames(ctx, orgIDs)
 	if err != nil {
@@ -131,6 +131,10 @@ func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewe
 	schedulesBy := map[uuid.UUID][]model.ClassSchedule{}
 	for _, sc := range schedules {
 		schedulesBy[sc.ClassID] = append(schedulesBy[sc.ClassID], sc)
+	}
+	nextSessions, err := s.nextSessionsFor(ctx, classPtrs, schedulesBy, now)
+	if err != nil {
+		return nil, err
 	}
 	for _, c := range classes {
 		d := dto.OpenClassDTO{
@@ -159,11 +163,7 @@ func (s *ClassSelectionService) OpenClasses(ctx context.Context, courseID, viewe
 				EffectiveFrom: dateString(&sc.EffectiveFrom), EffectiveUntil: dateString(sc.EffectiveUntil),
 			})
 		}
-		if se, ok := nextSessions[c.ID]; ok {
-			d.NextSession = &dto.OpenClassNextSession{Date: se.Date.Format(dateLayout), StartTime: string(se.StartTime), EndTime: string(se.EndTime)}
-		} else {
-			d.NextSession = nextSessionFromSchedules(&c, schedulesBy[c.ID], now)
-		}
+		d.NextSession = nextSessions[c.ID]
 		out = append(out, d)
 	}
 	return out, nil

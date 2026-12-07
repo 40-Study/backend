@@ -1238,6 +1238,13 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 			existing.Role = role
 			_ = s.participantRepo.Update(ctx, existing)
 		}
+		// Đã rời (POST /leave) rồi vào lại: đang có mặt trở lại, xoá mốc rời cũ.
+		if existing.LeftAt != nil || !existing.IsActive {
+			if err := s.participantRepo.SetRejoined(ctx, existing.ID); err != nil {
+				return nil, err
+			}
+			existing.IsActive, existing.LeftAt = true, nil
+		}
 		res := s.toParticipantResponseDTO(existing)
 		res.UserName = displayName
 		res.HostID = session.HostID

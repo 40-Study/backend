@@ -262,6 +262,13 @@ func (r *LeaderboardRepository) GetUserRank(ctx context.Context, userID uuid.UUI
 
 type UserStatsRepository struct {
 	db *gorm.DB
+	// learningStreak: nguồn chuỗi ngày học (hoạt động thật). Nil = giữ số của user_streaks (test của repo).
+	learningStreak func(ctx context.Context, userID uuid.UUID) (current, longest int, err error)
+}
+
+// SetLearningStreak gắn nguồn chuỗi ngày học dùng chung cho hồ sơ công khai và tổng quan con của phụ huynh.
+func (r *UserStatsRepository) SetLearningStreak(f func(ctx context.Context, userID uuid.UUID) (current, longest int, err error)) {
+	r.learningStreak = f
 }
 
 func NewUserStatsRepository(db *gorm.DB) *UserStatsRepository {
@@ -352,6 +359,11 @@ func (r *UserStatsRepository) GetPublicProfile(ctx context.Context, userID uuid.
 	}
 	if row.UserID == uuid.Nil {
 		return nil, nil
+	}
+	if r.learningStreak != nil {
+		if row.CurrentStreak, row.LongestStreak, err = r.learningStreak(ctx, userID); err != nil {
+			return nil, err
+		}
 	}
 	return &row, nil
 }

@@ -24,9 +24,9 @@ import (
 // Đã chốt với chủ sản phẩm (04/12): "học" = tiến độ bài/video, nộp bài tập, tham gia buổi học; KHÔNG tính làm quiz riêng lẻ,
 // KHÔNG có đóng băng chuỗi.
 //
-// Chuỗi này khác chuỗi gamification (/gamification/streak/me, bảng user_streaks): chuỗi gamification chỉ tăng khi HOÀN
-// THÀNH bài và có lượt đóng băng mua bằng xu; chuỗi ở đây đọc thẳng từ hoạt động nên phản ánh mọi kiểu học (kể cả lớp
-// học trực tiếp) và không bị "đóng băng".
+// Đây là NGUỒN DUY NHẤT của con số chuỗi ngày học: /student/learning-streak, /gamification/streak/me, hồ sơ công khai
+// (stats.current_streak/longest_streak, cũng là nguồn của tổng quan con trong màn phụ huynh) đều đọc từ đây. Bảng
+// user_streaks chỉ còn giữ lượt đóng băng (freeze_count) và mốc thưởng, không còn là nguồn của con số hiển thị.
 
 // learningActivities: nhãn các hoạt động được tính (trả cho client giải thích).
 var learningActivities = []string{"lesson_progress", "learning_session", "submission", "live_session_join", "class_attendance"}
@@ -175,13 +175,32 @@ func learningStreakDTO(st learningStreak, days []string, today string) dto.Learn
 	return out
 }
 
+// loadLearningStreak đọc ngày học của một học viên và tính chuỗi theo ngày VN của `now`. Trả cả danh sách ngày và "hôm
+// nay" để người gọi dựng 7 ngày gần nhất.
+func loadLearningStreak(ctx context.Context, db *gorm.DB, studentID uuid.UUID, now time.Time) (st learningStreak, days []string, today string, err error) {
+	today = learningDayOf(now)
+	byStudent, err := learningActivityDays(ctx, db, []uuid.UUID{studentID}, today, learningStreakLookbackDays)
+	if err != nil {
+		return learningStreak{}, nil, today, err
+	}
+	return streakFromDays(byStudent[studentID], today), byStudent[studentID], today, nil
+}
+
+// NewLearningStreakLookup: hàm tra (chuỗi hiện tại, chuỗi dài nhất) từ nguồn hoạt động học, để lớp repository (hồ sơ công
+// khai) dùng chung nguồn mà không phải import service.
+func NewLearningStreakLookup(db *gorm.DB, now func() time.Time) func(ctx context.Context, userID uuid.UUID) (int, int, error) {
+	return func(ctx context.Context, userID uuid.UUID) (int, int, error) {
+		st, _, _, err := loadLearningStreak(ctx, db, userID, now())
+		return st.current, st.longest, err
+	}
+}
+
 // GetMyLearningStreak: GET /student/learning-streak — chuỗi ngày học của chính học viên.
 func (s *StudentInsightService) GetMyLearningStreak(ctx context.Context, studentID uuid.UUID) (*dto.LearningStreakDTO, error) {
-	today := learningDayOf(s.now())
-	days, err := learningActivityDays(ctx, s.db, []uuid.UUID{studentID}, today, learningStreakLookbackDays)
+	st, days, today, err := loadLearningStreak(ctx, s.db, studentID, s.now())
 	if err != nil {
 		return nil, err
 	}
-	out := learningStreakDTO(streakFromDays(days[studentID], today), days[studentID], today)
+	out := learningStreakDTO(st, days, today)
 	return &out, nil
 }
