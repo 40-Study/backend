@@ -171,3 +171,11 @@ func TestLiveGame_ClassArchivedMessagePerRoute(t *testing.T) {
 		}
 	}
 }
+
+// Thẻ đóng băng chuỗi đã ngừng bán: client cũ nhận 410 và không có gì bị trừ (handler không chạm service/DB).
+func TestPurchaseStreakFreeze_Discontinued(t *testing.T) {
+	status, body := liveGameCall(t, (&LiveGameHandler{}).PurchaseStreakFreeze, "POST")
+	if status != 410 || body["code"] != "STREAK_FREEZE_DISCONTINUED" {
+		t.Fatalf("status/body = %d/%v, muốn 410 STREAK_FREEZE_DISCONTINUED", status, body)
+	}
+}

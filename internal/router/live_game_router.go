@@ -55,7 +55,7 @@ func SetupLiveGameRoutes(api fiber.Router, cfg *config.Config, h *handler.LiveGa
 
 	// Chuỗi ngày học + đóng băng chuỗi (trừ xu nên cũng chặn phụ huynh như ví xu).
 	api.Get("/gamification/streak/me", auth, h.GetMyStreak)
-	api.Post("/gamification/streak/freeze/purchase", auth, noParent, liveGameIdempotency(rdb, "idem:streak-freeze"), h.PurchaseStreakFreeze)
+	api.Post("/gamification/streak/freeze/purchase", auth, noParent, h.PurchaseStreakFreeze)
 
 	// Cửa hàng đổi xu lấy voucher.
 	api.Get("/coins/rewards", auth, noParent, h.ListRewards)

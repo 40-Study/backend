@@ -159,17 +159,10 @@ func (h *LiveGameHandler) GetMyStreak(c *fiber.Ctx) error {
 	return liveGameOK(c, res)
 }
 
-// PurchaseStreakFreeze handles POST /api/gamification/streak/freeze/purchase (Idempotency-Key ở router)
+// PurchaseStreakFreeze: POST /api/gamification/streak/freeze/purchase đã ngừng bán (chuỗi ngày học nay tính từ hoạt động
+// học, không có đóng băng). Trả 410 để client cũ không trừ xu vào món không còn tác dụng.
 func (h *LiveGameHandler) PurchaseStreakFreeze(c *fiber.Ctx) error {
-	userID, ok := liveGameUser(c)
-	if !ok {
-		return nil
-	}
-	res, err := h.streaks.PurchaseFreeze(c.Context(), userID)
-	if err != nil {
-		return respondLiveGameError(c, err)
-	}
-	return liveGameOK(c, res)
+	return liveGameFail(c, fiber.StatusGone, "STREAK_FREEZE_DISCONTINUED", "Thẻ bảo vệ chuỗi đã ngừng bán.")
 }
 
 // ListRewards handles GET /api/coins/rewards

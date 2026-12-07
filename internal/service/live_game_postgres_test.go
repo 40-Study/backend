@@ -34,29 +34,15 @@ func liveGameBalance(t *testing.T, db *gorm.DB, userID uuid.UUID) int64 {
 	return w.Balance
 }
 
-func TestStreakFreeze_Postgres_PurchaseAndAutoUse(t *testing.T) {
+func TestStreakFreeze_Postgres_OwnedFreezeAutoUse(t *testing.T) {
 	f := newContestFixture(t)
 	ctx := context.Background()
 	user := f.user("streak-freeze")
 	svc := NewStreakService(f.db, 50)
 
-	// Thiếu xu: 409, không trừ gì, không có freeze.
-	liveGameTopUp(t, f.db, user, 30)
-	if _, err := svc.PurchaseFreeze(ctx, user); !errors.Is(err, ErrInsufficientCoins) {
-		t.Fatalf("thiếu xu: %v, muốn ErrInsufficientCoins", err)
-	}
-	if got := liveGameBalance(t, f.db, user); got != 30 {
-		t.Fatalf("số dư sau lần thiếu xu = %d, muốn 30", got)
-	}
-	f.db.Model(&model.UserCoinWallet{}).Where("user_id = ?", user).Update("balance", 120)
-
-	res, err := svc.PurchaseFreeze(ctx, user)
-	if err != nil || res.FreezeCount != 1 || res.CoinBalance != 70 {
-		t.Fatalf("mua freeze: %+v %v", res, err)
-	}
-	var tx model.CoinTransaction
-	if err := f.db.Where("user_id = ? AND type = ?", user, model.CoinTxSpendStreakFreeze).Take(&tx).Error; err != nil || tx.Amount != -50 || tx.BalanceAfter != 70 {
-		t.Fatalf("ledger SPEND_STREAK_FREEZE: %+v %v", tx, err)
+	// Người dùng còn thẻ từ trước khi ngừng bán: luật tự dùng khi lỡ đúng 1 ngày vẫn chạy.
+	if err := f.db.Create(&model.UserStreak{UserID: user, FreezeCount: 1}).Error; err != nil {
+		t.Fatal(err)
 	}
 
 	// Học 27/11 và 28/11 (giờ VN), lỡ 29/11, học lại 30/11 lúc 00:10 giờ VN (= 29/11 17:10 UTC): freeze được tiêu.
