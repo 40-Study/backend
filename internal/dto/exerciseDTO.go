@@ -14,7 +14,9 @@ type CreateExerciseDTO struct {
 	Title          string   `json:"title" validate:"required,min=3,max=255"`
 	Description    string   `json:"description" validate:"required"`
 	Difficulty     string   `json:"difficulty" validate:"omitempty,oneof=easy medium hard"`
-	Language       []string `json:"language" validate:"required,min=1"`
+	// Language: bắt buộc có mặt trong body (thiếu = 400) nhưng được rỗng: bài tự luận không có ngôn ngữ lập trình, và danh sách
+	// rỗng nghĩa là không giới hạn ngôn ngữ (lesson_code_service coi len == 0 là cho phép mọi ngôn ngữ).
+	Language       []string `json:"language" validate:"required"`
 	StarterCode    string   `json:"starter_code,omitempty"`
 	TimeLimit      int      `json:"time_limit,omitempty" validate:"omitempty,min=1,max=20"`
 	MemoryLimit    int      `json:"memory_limit,omitempty" validate:"omitempty,min=64,max=1500"`
