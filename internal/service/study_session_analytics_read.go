@@ -91,13 +91,14 @@ func studyPercent(part, whole float64) float64 {
 	return round1(math.Min(100, 100*part/whole))
 }
 
-// cameraSeconds is the time the camera produced gaze data: gaze aligned, taking notes, looking away and face absent
-// partition camera-on time. The AI coach uses the same definition, so the KPI and the report agree.
+// cameraSeconds is the time the camera produced gaze data: gaze aligned, taking notes, looking away, face absent and
+// drowsy partition camera-on time (the web attention-bins cameraSeconds sums the same five). The AI coach uses the same
+// definition, so the KPI and the report agree. Leaving drowsy out would inflate the gaze-aligned percentage.
 func cameraSeconds(b AnalyticsBin) float64 {
 	if b.CameraMode != "on" {
 		return 0
 	}
-	return b.GazeAlignedSecondsValue() + b.TakingNotesSeconds + b.LookAwaySeconds + b.FaceAbsentSeconds
+	return b.GazeAlignedSecondsValue() + b.TakingNotesSeconds + b.LookAwaySeconds + b.FaceAbsentSeconds + b.DrowsySeconds
 }
 
 // GazeAlignedSecondsValue is the gaze seconds, 0 when the camera was off (the field is null then).

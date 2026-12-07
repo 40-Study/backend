@@ -61,6 +61,9 @@ type LearningSession struct {
 	// RecomputePending: có lô sự kiện tới TRONG ân hạn sau end (web gửi events bằng sendBeacon và end bằng fetch keepalive,
 	// hai request có thể đảo thứ tự). Lần đọc kết quả kế tiếp tính lại một lần rồi xoá cờ.
 	RecomputePending bool `gorm:"not null;default:false" json:"-"`
+	// FocusAlertedAt: lúc đã giành quyền báo phụ huynh (child_distracted) cho phiên này. Chốt lần đầu và tính lại do lô tới
+	// muộn đều có thể ra distracted/superficial; cột này bảo đảm mỗi phiên chỉ báo MỘT lần (xem ClaimFocusAlert).
+	FocusAlertedAt *time.Time `json:"-"`
 
 	User   User   `gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE" json:"-"`
 	Lesson Lesson `gorm:"foreignKey:LessonID;constraint:OnDelete:CASCADE" json:"-"`

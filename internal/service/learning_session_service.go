@@ -268,7 +268,12 @@ func (s *LearningSessionService) finalize(ctx context.Context, sess *model.Learn
 	sess.EndedAt, sess.FocusScore, sess.Label = &endAt, res.score, res.label
 	sess.ActiveSeconds, sess.Suggestions = res.activeSeconds, datatypes.JSON(raw)
 	if alreadyEnded {
-		return s.repo.Refinalize(ctx, sess)
+		if err := s.repo.Refinalize(ctx, sess); err != nil {
+			return err
+		}
+		// Lô cuối tới sau lệnh end có thể đổi nhãn thành distracted/superficial; ClaimFocusAlert chặn báo trùng.
+		s.alertParentsIfDistracted(sess, res)
+		return nil
 	}
 	finalized, err := s.repo.Finalize(ctx, sess)
 	if err == nil && finalized {
@@ -292,8 +297,8 @@ func (s *LearningSessionService) lessonCompletedBefore(ctx context.Context, sess
 	return lp.CompletedAt != nil && lp.CompletedAt.Before(sess.CreatedAt), nil
 }
 
-// alertParentsIfDistracted chạy nền (không chặn response /end): báo phụ huynh khi phiên vừa chốt lần đầu đạt điều kiện
-// decideFocusAlert. Phiên tính lại do lô sự kiện tới muộn (Refinalize) không báo lần nữa.
+// alertParentsIfDistracted chạy nền (không chặn response /end): báo phụ huynh khi phiên vừa chốt (lần đầu hoặc tính lại do
+// lô sự kiện tới muộn) đạt điều kiện decideFocusAlert. Mỗi phiên báo tối đa một lần nhờ ClaimFocusAlert.
 func (s *LearningSessionService) alertParentsIfDistracted(sess *model.LearningSession, res focusResult) {
 	if s.focusAlerts == nil {
 		return
@@ -306,6 +311,9 @@ func (s *LearningSessionService) alertParentsIfDistracted(sess *model.LearningSe
 	s.goAsync(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if claimed, err := s.repo.ClaimFocusAlert(ctx, alert.LearningSessionID, s.now()); err != nil || !claimed {
+			return
+		}
 		if lesson, err := s.lessonRepo.GetByID(ctx, alert.LessonID); err == nil && lesson != nil {
 			alert.LessonTitle = lesson.Title
 		}

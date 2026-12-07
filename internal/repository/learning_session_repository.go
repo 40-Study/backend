@@ -76,6 +76,14 @@ func (r *LearningSessionRepository) Refinalize(ctx context.Context, s *model.Lea
 			"suggestions": s.Suggestions, "recompute_pending": false}).Error
 }
 
+// ClaimFocusAlert giành quyền báo phụ huynh cho phiên: chỉ MỘT lời gọi thấy focus_alerted_at còn NULL và ghi được (true),
+// các lời gọi sau/song song nhận false — chốt lần đầu và Refinalize không báo trùng.
+func (r *LearningSessionRepository) ClaimFocusAlert(ctx context.Context, sessionID uuid.UUID, at time.Time) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.LearningSession{}).Where("id = ? AND focus_alerted_at IS NULL", sessionID).
+		Update("focus_alerted_at", at)
+	return res.RowsAffected == 1, res.Error
+}
+
 // ListPendingRecompute: phiên đã chốt của user trong [from, to) còn lô sự kiện tới muộn chưa tính.
 func (r *LearningSessionRepository) ListPendingRecompute(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]model.LearningSession, error) {
 	var out []model.LearningSession
