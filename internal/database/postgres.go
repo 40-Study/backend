@@ -294,6 +294,12 @@ func Migrate(db *gorm.DB) error {
 		// Lịch sử chat AI do server ghi (nạp lại phiên cho harness); chỉ phụ thuộc user_id, không FK.
 		&model.AIChatTurn{},
 
+		// ===== 31. Kết nối AI agent qua MCP (phụ thuộc User): client OAuth -> grant -> token -> nhật ký gọi tool =====
+		&model.MCPOAuthClient{},
+		&model.MCPOAuthGrant{},
+		&model.MCPAccessToken{},
+		&model.MCPToolCallLog{},
+
 		// ===== 31. Student AI Portfolio / CV (phụ thuộc User) =====
 		&model.StudentPortfolio{},
 
