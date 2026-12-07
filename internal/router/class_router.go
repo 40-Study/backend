@@ -36,13 +36,13 @@ func SetupClassRoutes(
 		// Teacher-Class
 		classes.Post("/:id/teachers", middleware.Audit(auditRec, model.AuditActionClassTeacherAssign, "class", "id"), classHandler.AssignTeacherToClass)
 		classes.Put("/:id/teachers/:teacherId", middleware.Audit(auditRec, model.AuditActionClassTeacherChange, "class", "id"), classHandler.ChangeTeacherRole)
-		classes.Delete("/:id/teachers/:teacherId", classHandler.RemoveTeacherFromClass)
+		classes.Delete("/:id/teachers/:teacherId", middleware.Audit(auditRec, model.AuditActionClassTeacherRemove, "class", "id"), classHandler.RemoveTeacherFromClass)
 		classes.Get("/:id/teachers", classHandler.GetTeachersByClass)
 		classes.Get("/:id/assignable-teachers", classHandler.SearchAssignableTeachers)
 
 		// Student-Class
 		classes.Post("/:id/students", middleware.Audit(auditRec, model.AuditActionClassStudentEnroll, "class", "id"), classHandler.EnrollStudentToClass)
-		classes.Delete("/:id/students/:studentId", classHandler.RemoveStudentFromClass)
+		classes.Delete("/:id/students/:studentId", middleware.Audit(auditRec, model.AuditActionClassStudentRemove, "class", "id"), classHandler.RemoveStudentFromClass)
 		classes.Get("/:id/students", classHandler.GetStudentsByClass)
 		classes.Get("/:id/enrollable-students", classHandler.SearchEnrollableStudents)
 

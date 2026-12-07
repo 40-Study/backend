@@ -115,6 +115,8 @@ const (
 	AuditActionClassStudentEnroll = "class.student_enroll"
 	AuditActionClassTeacherAssign = "class.teacher_assign"
 	AuditActionClassTeacherChange = "class.teacher_change"
+	AuditActionClassTeacherRemove = "class.teacher_remove"
+	AuditActionClassStudentRemove = "class.student_remove"
 )
 
 // GD1 B1d: chi nhánh / phòng học của tổ chức (route /organizations/:organization_id/branches, /rooms; ghi kèm tổ chức).
@@ -165,6 +167,7 @@ var AuditActions = []string{
 	// Lớp của tổ chức
 	AuditActionClassCreate, AuditActionClassActivate, AuditActionClassStudentEnroll,
 	AuditActionClassTeacherAssign, AuditActionClassTeacherChange,
+	AuditActionClassTeacherRemove, AuditActionClassStudentRemove,
 }
 
 // OrgAuditActions: mã hành động mà nhật ký TỔ CHỨC (GET /organizations/:organization_id/audit-logs) liệt kê và nhận làm
@@ -187,6 +190,7 @@ var OrgAuditActions = []string{
 	// Lớp của tổ chức
 	AuditActionClassCreate, AuditActionClassActivate, AuditActionClassStudentEnroll,
 	AuditActionClassTeacherAssign, AuditActionClassTeacherChange,
+	AuditActionClassTeacherRemove, AuditActionClassStudentRemove,
 }
 
 // AuditLog là một dòng nhật ký hoạt động quản trị. Chỉ-thêm (append-only): không có đường update

@@ -154,6 +154,8 @@ var auditRoutes = []auditRoute{
 	{"POST", "/api/classes/:id/teachers", model.AuditActionClassTeacherAssign, "class", "id"},
 	{"PUT", "/api/classes/:id/teachers/:teacherId", model.AuditActionClassTeacherChange, "class", "id"},
 	{"POST", "/api/classes/:id/students", model.AuditActionClassStudentEnroll, "class", "id"},
+	{"DELETE", "/api/classes/:id/teachers/:teacherId", model.AuditActionClassTeacherRemove, "class", "id"},
+	{"DELETE", "/api/classes/:id/students/:studentId", model.AuditActionClassStudentRemove, "class", "id"},
 }
 
 // auditRoutesNotInTable: action do HANDLER đặt (SetAuditAction), cùng route với một dòng bảng.
