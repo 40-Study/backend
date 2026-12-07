@@ -107,9 +107,24 @@ func TestContestCodeGradingPersistenceAndAccess(t *testing.T) {
 	if _, err := s.CodeSession(ctx, created.ID, &ContestActor{UserID: stranger, ActiveRole: "STUDENT"}); !errors.Is(err, ErrContestNotJoined) {
 		t.Fatalf("stranger: %v", err)
 	}
+	// Đã đăng ký, cuộc thi đang mở nhưng chưa bấm bắt đầu (đồng hồ chưa chạy): chưa được đọc đề, chỉ biết số bài và tổng điểm.
+	preStart, err := s.CodeSession(ctx, created.ID, pupil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeRaw, _ := json.Marshal(preStart)
+	if len(preStart.Problems) != 0 || preStart.ProblemCount != 1 || preStart.TotalPoints != 100 || strings.Contains(string(beforeRaw), "Read two integers") {
+		t.Fatalf("chưa bắt đầu mà đã lộ đề: %s", beforeRaw)
+	}
+	if view, err := s.CodeSession(ctx, created.ID, teacher); err != nil || len(view.Problems) != 1 {
+		t.Fatalf("giảng viên quản lý vẫn phải xem được đề: %+v %v", view, err)
+	}
 	session, err := s.StartCode(ctx, created.ID, pupil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(session.Problems) != 1 || session.ProblemCount != 1 {
+		t.Fatalf("bắt đầu xong phải thấy đề: %+v", session)
 	}
 	raw, _ := json.Marshal(session)
 	if strings.Contains(string(raw), "hidden-input") || strings.Contains(string(raw), "hidden-answer") {

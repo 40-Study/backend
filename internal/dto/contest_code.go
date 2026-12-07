@@ -69,7 +69,9 @@ type ContestCodeResult struct {
 	IsPassed       *bool `json:"is_passed,omitempty"`
 }
 type ContestCodeSession struct {
-	Problems    []ContestCodeProblemDTO `json:"problems"`
+	// Problems: rỗng với thí sinh chưa bấm bắt đầu (đề chỉ lộ khi đồng hồ làm bài chạy); ProblemCount luôn là số bài thật.
+	Problems     []ContestCodeProblemDTO `json:"problems"`
+	ProblemCount int                     `json:"problem_count"`
 	Submissions []ContestCodeResult     `json:"submissions"`
 	StartedAt   *time.Time              `json:"started_at"`
 	DeadlineAt  *time.Time              `json:"deadline_at"`
