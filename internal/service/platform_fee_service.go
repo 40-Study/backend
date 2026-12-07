@@ -357,7 +357,19 @@ func (s *PlatformFeeService) ListInvoicesAdmin(ctx context.Context, subID *uuid.
 	if err != nil {
 		return nil, err
 	}
-	return platformFeeInvoiceList(invs, total, page, pageSize), nil
+	out := platformFeeInvoiceList(invs, total, page, pageSize)
+	// Admin cần biết hoá đơn của ai; một đối tác thường có nhiều hoá đơn trong trang nên tra tên một lần cho mỗi đối tác.
+	names := map[uuid.UUID]string{}
+	for i := range out.Items {
+		owner := out.Items[i].OwnerID
+		name, ok := names[owner]
+		if !ok {
+			name = s.ownerName(ctx, out.Items[i].OwnerType, owner)
+			names[owner] = name
+		}
+		out.Items[i].OwnerName = name
+	}
+	return out, nil
 }
 
 // ===== Đối tác =====

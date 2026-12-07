@@ -106,7 +106,9 @@ type PlatformFeeInvoiceResponse struct {
 	SubscriptionID   uuid.UUID         `json:"subscription_id"`
 	OwnerType        string            `json:"owner_type"`
 	OwnerID          uuid.UUID         `json:"owner_id"`
-	TierID           uuid.UUID         `json:"tier_id"`
+	// OwnerName: tên giảng viên / trung tâm; chỉ có ở danh sách hoá đơn của quản trị viên (đối tác tự xem thì đã biết).
+	OwnerName string `json:"owner_name,omitempty"`
+	TierID    uuid.UUID `json:"tier_id"`
 	TierName         string            `json:"tier_name"`
 	Period           string            `json:"period"`
 	Months           int               `json:"months"`

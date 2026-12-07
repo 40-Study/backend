@@ -578,3 +578,36 @@ func TestPlatformFee_PinnedUTCClockAroundVietnamMidnight(t *testing.T) {
 		})
 	}
 }
+
+// Danh sách hoá đơn của quản trị viên nêu tên đối tác (giảng viên), không chỉ loại đối tác.
+func TestPlatformFee_AdminInvoiceListNamesTheOwner(t *testing.T) {
+	f := newPFFixture(t)
+	ctx := context.Background()
+	teacher := f.user("pf-admin-list-teacher")
+	owner := PlatformFeeOwner{Type: model.PlatformFeeTargetTeacher, ID: teacher.ID}
+	tier := f.tier(model.PlatformFeeTargetTeacher)
+	f.assign(model.PlatformFeeTargetTeacher, teacher.ID, tier.ID, nil)
+	if _, err := f.svc.CreateInvoice(ctx, owner, teacher.ID, model.PlatformFeePeriodMonthly); err != nil {
+		t.Fatalf("hoá đơn tháng: %v", err)
+	}
+
+	list, err := f.svc.ListInvoicesAdmin(ctx, nil, "", 1, 20)
+	if err != nil || len(list.Items) == 0 {
+		t.Fatalf("danh sách hoá đơn admin: %+v err=%v", list, err)
+	}
+	// Giảng viên chưa có họ tên thì hiện tên đăng nhập, không bao giờ để trống.
+	want := teacher.UserName
+	found := false
+	for _, it := range list.Items {
+		if it.OwnerID != teacher.ID {
+			continue
+		}
+		found = true
+		if it.OwnerName != want {
+			t.Fatalf("owner_name = %q, muốn %q", it.OwnerName, want)
+		}
+	}
+	if !found {
+		t.Fatal("danh sách admin không có hoá đơn của đối tác vừa tạo")
+	}
+}
