@@ -148,6 +148,12 @@ var auditRoutes = []auditRoute{
 	{"PUT", "/api/organizations/:organization_id/alert-thresholds/classes/:classId/students/:studentId", model.AuditActionStudentAlertThresholdUpdate, "user", "studentId"},
 	{"DELETE", "/api/organizations/:organization_id/alert-thresholds/classes/:classId/students/:studentId", model.AuditActionStudentAlertThresholdUpdate, "user", "studentId"},
 	{"POST", "/api/organizations/:organization_id/student-alerts/recompute", model.AuditActionStudentAlertRecompute, "organization", "organization_id"},
+	// Lớp của tổ chức: tổ chức do handler gắn từ lớp (lớp cá nhân thì handler bỏ qua); route test phủ phần middleware.
+	{"POST", "/api/classes/", model.AuditActionClassCreate, "class", ""},
+	{"PUT", "/api/classes/:id", model.AuditActionClassActivate, "class", "id"},
+	{"POST", "/api/classes/:id/teachers", model.AuditActionClassTeacherAssign, "class", "id"},
+	{"PUT", "/api/classes/:id/teachers/:teacherId", model.AuditActionClassTeacherChange, "class", "id"},
+	{"POST", "/api/classes/:id/students", model.AuditActionClassStudentEnroll, "class", "id"},
 }
 
 // auditRoutesNotInTable: action do HANDLER đặt (SetAuditAction), cùng route với một dòng bảng.

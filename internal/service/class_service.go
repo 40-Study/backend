@@ -194,6 +194,23 @@ var ErrNotOrgMember = errors.New("forbidden: not an active member of this organi
 // giảng viên hai trường hợp xử lý như nhau (học viên phải mua/gia hạn khoá trước), nên web không cần thêm câu mới.
 var ErrStudentNotEnrolledInCourse = errors.New("student is not enrolled in the course of this class or the enrollment has expired")
 
+// orgEnrollNeedsMembership: lớp tổ chức không gắn khoá thì không có điều kiện mua khoá nào ràng buộc học viên, nên phải là thành viên.
+func orgEnrollNeedsMembership(class *model.Class) bool {
+	return class.OrganizationID != nil && class.CourseID == nil
+}
+
+// enrollableOrgScope: tổ chức để lọc ô chọn học viên (cùng điều kiện orgEnrollNeedsMembership); nil = không lọc theo tổ chức.
+func enrollableOrgScope(class *model.Class) *uuid.UUID {
+	if orgEnrollNeedsMembership(class) {
+		return class.OrganizationID
+	}
+	return nil
+}
+
+// ErrStudentNotOrgMember: ghi danh vào lớp tổ chức không gắn khoá một học viên không phải thành viên tổ chức. 400 STUDENT_NOT_ORG_MEMBER.
+var ErrStudentNotOrgMember = apperr.BadRequestCode("STUDENT_NOT_ORG_MEMBER",
+	"Học viên chưa là thành viên của tổ chức. Hãy thêm học viên vào tổ chức trước khi ghi danh vào lớp.")
+
 // ErrNotTeacher (S4): tạo lớp cá nhân không gắn khoá mà người gọi không phải giảng viên (và không phải admin).
 // Handler: 403 NOT_TEACHER.
 var ErrNotTeacher = errors.New("forbidden: only teachers can create classes")
@@ -565,7 +582,7 @@ func (s *ClassService) SearchEnrollableStudents(ctx context.Context, classID, ac
 	if class == nil {
 		return nil, ErrClassNotFound
 	}
-	students, err := s.studentRepo.SearchEnrollable(ctx, classID, class.CourseID, strings.TrimSpace(keyword), maxEnrollableResults)
+	students, err := s.studentRepo.SearchEnrollable(ctx, classID, class.CourseID, enrollableOrgScope(class), strings.TrimSpace(keyword), maxEnrollableResults)
 	if err != nil {
 		return nil, err
 	}
@@ -1057,6 +1074,19 @@ func (s *ClassService) EnrollStudentToClass(ctx context.Context, classID, actorU
 	}
 	if !exists {
 		return nil, errors.New("student not found")
+	}
+
+	// Lớp của tổ chức KHÔNG gắn khoá chỉ nhận thành viên của tổ chức (giữ ít nhất một vai tổ chức đang hoạt động, cùng điều kiện
+	// với giảng viên: requireOrgMemberTeacher). Lớp gắn khoá giữ luật B2C của QA-B-10 bên dưới: người mua khoá của tổ chức
+	// (chưa là thành viên) vẫn vào được lớp. Áp cho mọi người gọi kể cả admin.
+	if orgEnrollNeedsMembership(class) {
+		member, err := s.classRepo.ActiveOrgMemberExists(ctx, req.StudentID, *class.OrganizationID)
+		if err != nil {
+			return nil, err
+		}
+		if !member {
+			return nil, ErrStudentNotOrgMember
+		}
 	}
 
 	// QA-B-10: lớp gắn khoá chỉ nhận người đã có ghi danh khoá (mua hoặc khoá miễn phí) — áp cho mọi người gọi, kể cả

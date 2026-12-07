@@ -72,7 +72,7 @@ func TestW2A_GanGiangVien_ChiThanhVienToChuc_Postgres(t *testing.T) {
 	if _, err := e.classes.AssignTeacherToClass(ctx, personal.ID, e.instructor.ID, false, dto.AssignTeacherDTO{TeacherID: e.coTeacher.ID}); err != nil {
 		t.Errorf("lớp cá nhân bị giới hạn nhầm: %v", err)
 	}
-	// Ghi danh học viên vẫn chọn bất kỳ học viên (B2C), kể cả người không thuộc tổ chức — miễn đã ghi danh khoá (QA-B-10).
+	// Lớp gắn khoá giữ luật B2C: ghi danh người không thuộc tổ chức được, miễn đã ghi danh khoá (QA-B-10). Lớp không gắn khoá: chỉ thành viên (org_class_enroll_membership_postgres_test.go).
 	e.enrollInClassCourse(t, class, e.newStudent)
 	if _, err := e.classes.EnrollStudentToClass(ctx, class.ID, e.ownerA.ID, false, dto.EnrollStudentDTO{StudentID: e.newStudent.ID}); err != nil {
 		t.Errorf("ghi danh học viên ngoài tổ chức bị chặn: %v", err)

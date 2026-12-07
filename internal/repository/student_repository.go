@@ -15,7 +15,9 @@ type StudentRepositoryInterface interface {
 	// TÊN (không theo email: route này phục vụ ô chọn học viên, không được dùng để dò email). Tối đa limit dòng.
 	// QA-B-10: courseID khác nil (lớp gắn khoá) thì chỉ trả người đang có ghi danh khoá đó, cùng luật với
 	// IsEnrolledInCourse, để ô chọn không gợi ý người mà API ghi danh sẽ từ chối.
-	SearchEnrollable(ctx context.Context, classID uuid.UUID, courseID *uuid.UUID, keyword string, limit int) ([]model.User, error)
+	// orgID khác nil (lớp của tổ chức không gắn khoá) thì chỉ trả thành viên ACTIVE của tổ chức đó (cùng điều kiện ClassRepository.ActiveOrgMemberExists
+	// mà EnrollStudentToClass kiểm), để chủ tổ chức không thấy học viên ngoài tổ chức và ô chọn không gợi ý người sẽ bị từ chối.
+	SearchEnrollable(ctx context.Context, classID uuid.UUID, courseID, orgID *uuid.UUID, keyword string, limit int) ([]model.User, error)
 	// IsEnrolledInCourse (QA-B-10): học viên có ghi danh khoá CÒN HẠN (enrollments chưa xoá mềm, expires_at NULL hoặc chưa
 	// qua, xem enrollmentNotExpiredCondition) hay không. Ghi danh chỉ được tạo
 	// sau khi mua (hoặc khoá miễn phí), nên đây là điều kiện "đã mua hoặc đã ghi danh khoá".
@@ -47,7 +49,7 @@ func (r *StudentRepository) Exists(ctx context.Context, id uuid.UUID) (bool, err
 	return count > 0, err
 }
 
-func (r *StudentRepository) SearchEnrollable(ctx context.Context, classID uuid.UUID, courseID *uuid.UUID, keyword string, limit int) ([]model.User, error) {
+func (r *StudentRepository) SearchEnrollable(ctx context.Context, classID uuid.UUID, courseID, orgID *uuid.UUID, keyword string, limit int) ([]model.User, error) {
 	var students []model.User
 	query := r.studentQuery(ctx).
 		Where("users.is_active = ?", true).
@@ -55,6 +57,11 @@ func (r *StudentRepository) SearchEnrollable(ctx context.Context, classID uuid.U
 	if courseID != nil {
 		query = query.Where("EXISTS (SELECT 1 FROM enrollments e WHERE e.user_id = users.id AND e.course_id = ? AND e.deleted_at IS NULL AND "+
 			enrollmentNotExpiredCondition("e")+")", *courseID)
+	}
+	if orgID != nil {
+		query = query.Where(`users.id IN (SELECT uor.user_id FROM user_organization_roles uor
+			JOIN organizations o ON o.id = uor.organization_id AND o.deleted_at IS NULL
+			WHERE uor.organization_id = ? AND uor.status = ?)`, *orgID, model.UserOrgRoleStatusActive)
 	}
 	query = utils.ApplyKeywordSearch(query, keyword, "users.user_name", "users.full_name")
 	err := query.Select("users.*").Order("users.full_name ASC, users.user_name ASC").Limit(limit).Find(&students).Error

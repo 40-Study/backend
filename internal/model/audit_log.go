@@ -108,6 +108,15 @@ const (
 	AuditActionStudentAlertRecompute       = "student_alert.recompute"
 )
 
+// Thao tác trên lớp của tổ chức (route /classes, /courses/:course_id/classes; tổ chức do handler gắn từ lớp, lớp cá nhân thì
+// handler bỏ qua nhật ký). class.activate chỉ ghi khi PUT đưa lớp sang trạng thái active.
+const (
+	AuditActionClassActivate      = "class.activate"
+	AuditActionClassStudentEnroll = "class.student_enroll"
+	AuditActionClassTeacherAssign = "class.teacher_assign"
+	AuditActionClassTeacherChange = "class.teacher_change"
+)
+
 // GD1 B1d: chi nhánh / phòng học của tổ chức (route /organizations/:organization_id/branches, /rooms; ghi kèm tổ chức).
 const (
 	AuditActionOrgBranchCreate = "org_branch.create"
@@ -153,6 +162,9 @@ var AuditActions = []string{
 	// GD2 2.3
 	AuditActionStudentAlertThresholdUpdate, AuditActionStudentAlertRecompute,
 	AuditActionTimesheetSubmit, AuditActionTimesheetApprove,
+	// Lớp của tổ chức
+	AuditActionClassCreate, AuditActionClassActivate, AuditActionClassStudentEnroll,
+	AuditActionClassTeacherAssign, AuditActionClassTeacherChange,
 }
 
 // OrgAuditActions: mã hành động mà nhật ký TỔ CHỨC (GET /organizations/:organization_id/audit-logs) liệt kê và nhận làm
@@ -172,6 +184,9 @@ var OrgAuditActions = []string{
 	// GD2 2.3
 	AuditActionStudentAlertThresholdUpdate, AuditActionStudentAlertRecompute,
 	AuditActionTimesheetSubmit, AuditActionTimesheetApprove,
+	// Lớp của tổ chức
+	AuditActionClassCreate, AuditActionClassActivate, AuditActionClassStudentEnroll,
+	AuditActionClassTeacherAssign, AuditActionClassTeacherChange,
 }
 
 // AuditLog là một dòng nhật ký hoạt động quản trị. Chỉ-thêm (append-only): không có đường update

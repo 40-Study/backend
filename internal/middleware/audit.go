@@ -249,6 +249,12 @@ func SetAuditTarget(c *fiber.Ctx, id string) {
 	}
 }
 
+// AuditRecording: route này có gắn middleware Audit/AuditOrg, tức handler có thể chỉnh dòng nhật ký (SetAudit*). Handler dùng để
+// chỉ tra thêm dữ liệu cho nhật ký khi thật sự có nhật ký để ghi.
+func AuditRecording(c *fiber.Ctx) bool {
+	return auditStateOf(c) != nil
+}
+
 // SetAuditOrganization gắn tổ chức cho dòng nhật ký khi handler biết tổ chức từ chính đối tượng (vd role.OrganizationID,
 // organization_id trong body đã được service đối chiếu). Chỉ gọi SAU khi thao tác đã được phân quyền trong tổ chức đó.
 // uuid.Nil bị bỏ qua. No-op khi route không gắn middleware Audit/AuditOrg.
