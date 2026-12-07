@@ -22,7 +22,7 @@ func TestW2B_Schedule_RejectsEndNotAfterStart(t *testing.T) {
 	svc := newS5ScheduleSvc(e)
 	create := func(start, end string) (*dto.ClassScheduleResponseDTO, error) {
 		return svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, dto.CreateClassScheduleDTO{
-			DayOfWeek: 1, StartTime: start, EndTime: end, EffectiveFrom: "2031-01-01"})
+			DayOfWeek: intPtr(1), StartTime: start, EndTime: end, EffectiveFrom: "2031-01-01"})
 	}
 
 	if _, err := create("21:00", "19:00"); !errors.Is(err, ErrSessionTimeOrder) {
@@ -143,7 +143,7 @@ func TestW2B_Timetable_ReportsCancelledGeneratedSessions(t *testing.T) {
 	ctx := context.Background()
 	svc := newS5ScheduleSvc(e)
 	sch, err := svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, dto.CreateClassScheduleDTO{
-		DayOfWeek: 1, StartTime: "19:00", EndTime: "21:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"})
+		DayOfWeek: intPtr(1), StartTime: "19:00", EndTime: "21:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestW2B_GenerateSessions_SkipsOverlapAndIsIdempotent(t *testing.T) {
 	}
 	// Lịch lặp tạo SAU các buổi tay: buổi lẻ không được tạo trùng giờ một buổi lặp tuần chưa sinh.
 	if _, err := svc.CreateSchedule(ctx, e.class.ID, e.owner.ID, false, dto.CreateClassScheduleDTO{
-		DayOfWeek: 1, StartTime: "19:00", EndTime: "21:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"}); err != nil {
+		DayOfWeek: intPtr(1), StartTime: "19:00", EndTime: "21:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"}); err != nil {
 		t.Fatal(err)
 	}
 

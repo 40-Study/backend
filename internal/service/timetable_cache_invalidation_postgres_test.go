@@ -75,7 +75,7 @@ func TestTimetableCache_ThayDoiLopXoaCacheNgay_Postgres(t *testing.T) {
 
 	// Đổi lịch lớp: học viên thấy lịch mới ngay.
 	if _, err := schedule.CreateSchedule(ctx, class.ID, e.ownerA.ID, false, dto.CreateClassScheduleDTO{
-		DayOfWeek: 4, StartTime: "14:00", EndTime: "15:30", EffectiveFrom: (*dayVN(-1)).Format("2006-01-02")}); err != nil {
+		DayOfWeek: intPtr(4), StartTime: "14:00", EndTime: "15:30", EffectiveFrom: (*dayVN(-1)).Format("2006-01-02")}); err != nil {
 		t.Fatal(err)
 	}
 	if n, _ := weekly(e.student); n != 3 {

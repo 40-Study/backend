@@ -39,6 +39,8 @@ var (
 		"Lớp đã có lịch tuần hoặc buổi học sắp tới. Hãy sửa ở tab Lịch thay vì xác nhận lịch mới.")
 	// ErrScheduleStartInPast: ngày bắt đầu (hoặc một buổi) trước hôm nay (giờ Việt Nam). 400.
 	ErrScheduleStartInPast = apperr.BadRequestCode("SCHEDULE_DATE_IN_PAST", "Ngày học không được trước hôm nay.")
+	// ErrScheduleTimeInPast: buổi diễn ra hôm nay nhưng giờ bắt đầu đã qua (giờ Việt Nam). 400.
+	ErrScheduleTimeInPast = apperr.BadRequestCode("SCHEDULE_TIME_IN_PAST", "Giờ bắt đầu của buổi học hôm nay đã qua, hãy chọn giờ muộn hơn bây giờ hoặc ngày khác.")
 	// ErrSessionLessonNotInCourse: bài gắn vào buổi không thuộc khoá của lớp. 400.
 	ErrSessionLessonNotInCourse = apperr.BadRequestCode("LESSON_NOT_IN_COURSE", "Bài học không thuộc khoá của lớp.")
 	// ErrWeeklySlotsOverlap: hai khung giờ cùng thứ giao nhau. 400.
@@ -100,12 +102,18 @@ type slotOccurrence struct {
 	slot weeklySlot
 }
 
-// proposalDates: count buổi đầu tiên của lịch tuần kể từ start (gồm cả start), theo thứ tự thời gian.
-func proposalDates(start time.Time, slots []weeklySlot, count int) []slotOccurrence {
+// clockPassedToday: buổi diễn ra vào date với giờ bắt đầu start đã qua lúc now (chỉ có nghĩa khi date là hôm nay giờ Việt Nam).
+func clockPassedToday(date time.Time, start model.TimeOfDay, now time.Time) bool {
+	return date.Equal(ictToday(now)) && start <= model.TimeOfDay(now.In(sessionDayZone).Format("15:04"))
+}
+
+// proposalDates: count buổi đầu tiên của lịch tuần kể từ start (gồm cả start), theo thứ tự thời gian. Khung giờ hôm nay đã qua
+// lúc now bị bỏ qua: backend không đề xuất buổi mà bước xác nhận chắc chắn từ chối.
+func proposalDates(start time.Time, slots []weeklySlot, count int, now time.Time) []slotOccurrence {
 	out := make([]slotOccurrence, 0, count)
 	for d := start; len(out) < count; d = d.AddDate(0, 0, 1) {
 		for _, sl := range slots { // slots đã theo giờ bắt đầu trong ngày
-			if sl.day == int(d.Weekday()) && len(out) < count {
+			if sl.day == int(d.Weekday()) && len(out) < count && !clockPassedToday(d, sl.start, now) {
 				out = append(out, slotOccurrence{d, sl})
 			}
 		}
@@ -188,7 +196,7 @@ func (s *ScheduleService) ProposeSchedule(ctx context.Context, actorID uuid.UUID
 	for _, sl := range slots {
 		out.Slots = append(out.Slots, dto.WeeklySlotDTO{DayOfWeek: sl.day, StartTime: sl.start.String(), EndTime: sl.end.String(), Room: sl.room})
 	}
-	for i, at := range proposalDates(start, slots, count) {
+	for i, at := range proposalDates(start, slots, count, time.Now()) {
 		chunk := lessons[i*per : min((i+1)*per, len(lessons))]
 		first := chunk[0]
 		item := dto.ProposedSessionDTO{SessionNumber: i + 1, Date: at.date.Format(dateLayout), DayOfWeek: at.slot.day,

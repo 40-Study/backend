@@ -85,6 +85,8 @@ type OrgScheduleTeacherDTO struct {
 	Name string    `json:"name"`
 	// Role: primary | assistant | substitute.
 	Role string `json:"role"`
+	// Absent: giảng viên đã được duyệt nghỉ buổi này và buổi chưa có người dạy thay (đơn duyệt "không cần người dạy thay").
+	Absent bool `json:"absent"`
 }
 
 // OrgScheduleTeacherConflictDTO: các buổi khác trùng giờ có chung giảng viên này. SessionIDs: buổi của CHÍNH tổ chức (xem
@@ -116,8 +118,10 @@ type OrgScheduleEntryDTO struct {
 	SubstituteTeacherID *uuid.UUID              `json:"substitute_teacher_id,omitempty"`
 	Room                *OrgScheduleRoomDTO     `json:"room"`
 	Teachers            []OrgScheduleTeacherDTO `json:"teachers"`
-	HasConflict         bool                    `json:"has_conflict"`
-	Conflicts           OrgScheduleConflictsDTO `json:"conflicts"`
+	// TeacherAbsent: có giảng viên của buổi đã được duyệt nghỉ mà chưa có người dạy thay (xem Teachers[].Absent).
+	TeacherAbsent bool                    `json:"teacher_absent"`
+	HasConflict   bool                    `json:"has_conflict"`
+	Conflicts     OrgScheduleConflictsDTO `json:"conflicts"`
 }
 
 type OrgScheduleResponseDTO struct {

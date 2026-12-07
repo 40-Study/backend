@@ -41,7 +41,7 @@ func newTimetableOrgEnv(t *testing.T) *timetableOrgEnv {
 	ctx := context.Background()
 	for i, classID := range []uuid.UUID{e.class.ID, e.orgClass.ID} {
 		if _, err := e.svc.CreateSchedule(ctx, classID, e.coTeacher.ID, false, dto.CreateClassScheduleDTO{
-			DayOfWeek: 1 + i, StartTime: "19:00", EndTime: "21:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"}); err != nil {
+			DayOfWeek: intPtr(1 + i), StartTime: "19:00", EndTime: "21:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"}); err != nil {
 			t.Fatal(err)
 		}
 	}

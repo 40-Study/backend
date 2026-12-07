@@ -114,7 +114,7 @@ func TestW3BE_LopLuuTru_ChiDoc_Postgres(t *testing.T) {
 			return err
 		}},
 		{"tạo lịch", false, func(a model.User) error {
-			_, err := e.schedule.CreateSchedule(ctx, class.ID, a.ID, false, dto.CreateClassScheduleDTO{DayOfWeek: 2, StartTime: "10:00", EndTime: "11:00", EffectiveFrom: "2031-01-01"})
+			_, err := e.schedule.CreateSchedule(ctx, class.ID, a.ID, false, dto.CreateClassScheduleDTO{DayOfWeek: intPtr(2), StartTime: "10:00", EndTime: "11:00", EffectiveFrom: "2031-01-01"})
 			return err
 		}},
 		{"sửa lịch", false, func(a model.User) error {
@@ -480,7 +480,7 @@ func TestW3BE_GenerateSessions_KhongSinhLaiBuoiDaHuy_Postgres(t *testing.T) {
 	ctx := context.Background()
 	class := e.classInOrgA(t)
 	if _, err := e.schedule.CreateSchedule(ctx, class.ID, e.ownerA.ID, false, dto.CreateClassScheduleDTO{
-		DayOfWeek: 1, StartTime: "19:00", EndTime: "21:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"}); err != nil {
+		DayOfWeek: intPtr(1), StartTime: "19:00", EndTime: "21:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"}); err != nil {
 		t.Fatal(err)
 	}
 	out, _, err := e.schedule.GenerateSessions(ctx, class.ID, e.ownerA.ID, false, dto.GenerateSessionsDTO{StartDate: "2031-03-03", EndDate: "2031-03-17"})

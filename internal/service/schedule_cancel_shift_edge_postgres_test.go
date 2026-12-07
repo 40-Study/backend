@@ -217,7 +217,7 @@ func TestConfirmSchedulePlan_RowErrorsAndExpiredSchedule(t *testing.T) {
 		want  error
 		index int
 	}{
-		{"hôm nay đã qua giờ", today, []dto.ConfirmSessionDTO{row(mon, "08:00", "10:00", nil), row(today, "00:00", "00:01", nil)}, ErrScheduleStartInPast, 1},
+		{"hôm nay đã qua giờ", today, []dto.ConfirmSessionDTO{row(mon, "08:00", "10:00", nil), row(today, "00:00", "00:01", nil)}, ErrScheduleTimeInPast, 1},
 		{"một bài hai buổi", mon, []dto.ConfirmSessionDTO{row(mon, "08:00", "10:00", &e.lessons[0].ID), row(mon.AddDate(0, 0, 7), "08:00", "10:00", &e.lessons[0].ID)}, ErrDuplicateSessionLesson, 1},
 		{"bài khoá khác", mon, []dto.ConfirmSessionDTO{row(mon, "08:00", "10:00", &e.lessons[0].ID), row(mon.AddDate(0, 0, 7), "08:00", "10:00", &foreign.ID)}, ErrSessionLessonNotInCourse, 1},
 		{"hai buổi trùng giờ", mon, []dto.ConfirmSessionDTO{row(mon, "08:00", "10:00", nil), row(mon.AddDate(0, 0, 7), "08:00", "10:00", nil), row(mon, "09:00", "11:00", nil)}, ErrSessionOverlap, 2},

@@ -24,7 +24,7 @@ func TestTimetableEntriesAlwaysCarryClassName_Postgres(t *testing.T) {
 	mustCreate(t, db, &gone)
 	mustCreate(t, db, &model.TeacherClass{TeacherID: e.coTeacher.ID, ClassID: gone.ID, Role: "primary"})
 	if _, err := e.svc.CreateSchedule(ctx, gone.ID, e.coTeacher.ID, false, dto.CreateClassScheduleDTO{
-		DayOfWeek: 3, StartTime: "10:00", EndTime: "11:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"}); err != nil {
+		DayOfWeek: intPtr(3), StartTime: "10:00", EndTime: "11:00", EffectiveFrom: "2031-01-01", EffectiveUntil: "2031-12-31"}); err != nil {
 		t.Fatal(err)
 	}
 	mustCreate(t, db, &model.ClassSession{ClassID: gone.ID, SessionNumber: 1, Date: day, StartTime: "10:00", EndTime: "11:00", Status: model.SessionScheduled})

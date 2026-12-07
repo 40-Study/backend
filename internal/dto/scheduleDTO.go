@@ -11,7 +11,8 @@ import (
 // ============================================================================
 
 type CreateClassScheduleDTO struct {
-	DayOfWeek      int    `json:"day_of_week" validate:"required,min=0,max=6"`
+	// DayOfWeek là con trỏ: với int, `required` coi 0 (Chủ nhật) là rỗng và chặn nhầm. Con trỏ chỉ `required` khi vắng hẳn.
+	DayOfWeek      *int   `json:"day_of_week" validate:"required,min=0,max=6"`
 	StartTime      string `json:"start_time" validate:"required"`
 	EndTime        string `json:"end_time" validate:"required"`
 	Room           string `json:"room,omitempty"`

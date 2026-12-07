@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,6 +130,9 @@ func TestOrgRoom_RoomBusyAndInUse_Postgres(t *testing.T) {
 	// Lớp khác, giảng viên khác, cùng phòng, trùng giờ: 409 ERR_ROOM_BUSY.
 	_, err = e.schedule.CreateSession(ctx, c2.ID, e.systemAdmin.ID, true, dto.CreateClassSessionDTO{Date: e.day, StartTime: "09:00", EndTime: "10:00", RoomID: &room.ID})
 	wantRoomCode(t, "trùng phòng", err, ErrRoomBusyCode)
+	if !strings.Contains(err.Error(), "A201") {
+		t.Fatalf("câu báo trùng phòng phải nêu tên phòng A201: %q", err.Error())
+	}
 	// Nối tiếp (09:30) không trùng.
 	s2, err := e.schedule.CreateSession(ctx, c2.ID, e.systemAdmin.ID, true, dto.CreateClassSessionDTO{Date: e.day, StartTime: "09:30", EndTime: "10:30", RoomID: &room.ID})
 	if err != nil {
@@ -323,5 +327,44 @@ func TestOrgBranch_CRUD_NameUnique_Postgres(t *testing.T) {
 	list, err := e.branches.ListBranches(ctx, e.orgA.ID, "", "")
 	if err != nil || len(list) != 1 || list[0].RoomCount != 1 {
 		t.Fatalf("danh sách chi nhánh A: %+v %v", list, err)
+	}
+}
+
+// Đơn nghỉ đã duyệt "không cần người dạy thay": buổi vẫn ở lịch tổng nhưng gắn cờ giảng viên vắng; có người dạy thay thì hết cờ.
+func TestOrgSchedule_FlagsApprovedLeaveWithoutSubstitute_Postgres(t *testing.T) {
+	e := newOrgRoomEnv(t)
+	ctx := context.Background()
+	teacher, sub := e.user("gv-nghi"), e.user("gv-day-thay")
+	class := e.orgAClassTaughtBy(t, teacher)
+	day, _ := time.Parse("2006-01-02", e.day)
+	mk := func(num int, start string) model.ClassSession {
+		s := model.ClassSession{ClassID: class.ID, SessionNumber: num, Date: day, StartTime: model.TimeOfDay(start),
+			EndTime: model.TimeOfDay("10:00"), Status: model.SessionScheduled}
+		mustCreate(t, e.db, &s)
+		return s
+	}
+	absent, covered, normal := mk(1, "08:00"), mk(2, "09:00"), mk(3, "09:30")
+	mustCreate(t, e.db, &model.TeacherLeaveRequest{TeacherID: teacher.ID, SessionID: absent.ID, Reason: "bận", Status: model.TeacherLeaveApproved})
+	mustCreate(t, e.db, &model.TeacherLeaveRequest{TeacherID: teacher.ID, SessionID: covered.ID, Reason: "bận", Status: model.TeacherLeaveApproved})
+	if err := e.db.Model(&model.ClassSession{}).Where("id = ?", covered.ID).Update("substitute_teacher_id", sub.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := e.overview.Overview(ctx, e.orgA.ID, dto.OrgScheduleQuery{From: e.day, To: e.day})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[uuid.UUID]dto.OrgScheduleEntryDTO{}
+	for _, en := range got.Entries {
+		byID[en.SessionID] = en
+	}
+	if a := byID[absent.ID]; !a.TeacherAbsent || len(a.Teachers) != 1 || !a.Teachers[0].Absent || a.Teachers[0].ID != teacher.ID {
+		t.Fatalf("buổi nghỉ chưa có người dạy thay phải gắn cờ vắng: %+v", a)
+	}
+	if c := byID[covered.ID]; c.TeacherAbsent || len(c.Teachers) != 1 || c.Teachers[0].ID != sub.ID || c.Teachers[0].Absent {
+		t.Fatalf("buổi đã có người dạy thay không gắn cờ: %+v", c)
+	}
+	if n := byID[normal.ID]; n.TeacherAbsent {
+		t.Fatalf("buổi thường không gắn cờ: %+v", n)
 	}
 }

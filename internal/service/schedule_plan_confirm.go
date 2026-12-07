@@ -61,7 +61,6 @@ type plannedSession struct {
 // bắt đầu), không cho một bài gắn hai buổi và không cho hai buổi trong bản xác nhận trùng giờ nhau. Trả theo thứ tự thời gian.
 func parsePlannedSessions(in []dto.ConfirmSessionDTO, start, now time.Time) ([]plannedSession, error) {
 	today := ictToday(now)
-	nowClock := model.TimeOfDay(now.In(sessionDayZone).Format("15:04"))
 	out := make([]plannedSession, 0, len(in))
 	lessonAt := map[uuid.UUID]bool{}
 	for i, raw := range in {
@@ -77,8 +76,11 @@ func parsePlannedSessions(in []dto.ConfirmSessionDTO, start, now time.Time) ([]p
 		if err != nil {
 			return nil, rowFailure(i, err)
 		}
-		if date.Before(today) || date.Before(start) || (date.Equal(today) && st <= nowClock) {
+		if date.Before(today) || date.Before(start) {
 			return nil, rowFailure(i, ErrScheduleStartInPast)
+		}
+		if clockPassedToday(date, st, now) {
+			return nil, rowFailure(i, ErrScheduleTimeInPast)
 		}
 		if en <= st {
 			return nil, rowFailure(i, ErrSessionTimeOrder)
@@ -196,7 +198,7 @@ func (s *ScheduleService) ConfirmSchedulePlan(ctx context.Context, classID, acto
 				return rowFailure(p.index, err)
 			}
 			if other := firstBusySlot(busyRoom, p.date, p.start, p.end); other != uuid.Nil {
-				return rowFailure(p.index, roomBusy(*roomCls.RoomID, other))
+				return rowFailure(p.index, roomBusy(txCtx, s.rooms, *roomCls.RoomID, other))
 			}
 			sess := model.ClassSession{ClassID: classID, Date: p.date, StartTime: p.start, EndTime: p.end, Status: model.SessionScheduled}
 			for j := range schedules { // buổi đúng khung của lịch tuần thì thuộc lịch đó
