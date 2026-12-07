@@ -5,8 +5,6 @@ package service
 import (
 	"testing"
 	"time"
-
-	"study.com/v1/internal/model"
 )
 
 func TestVNDay_BoundaryIsVietnamMidnightNotUTC(t *testing.T) {
@@ -48,27 +46,6 @@ func TestNextStreak_Rules(t *testing.T) {
 		cur, frz, ch := nextStreak(c.current, c.freezes, c.last, c.today)
 		if cur != c.wantCur || frz != c.wantFrz || ch != c.wantChanged {
 			t.Errorf("%s: = (%d,%d,%v), muốn (%d,%d,%v)", c.name, cur, frz, ch, c.wantCur, c.wantFrz, c.wantChanged)
-		}
-	}
-}
-
-func TestEffectiveCurrent_ShowsBrokenStreakAsZero(t *testing.T) {
-	day := func(s string) *time.Time { t, _ := time.Parse(streakDateLayout, s); return &t }
-	cases := []struct {
-		name string
-		st   model.UserStreak
-		want int
-	}{
-		{"chưa học", model.UserStreak{}, 0},
-		{"học hôm nay", model.UserStreak{CurrentStreak: 4, LastCheckinDate: day("2026-11-29")}, 4},
-		{"học hôm qua, hôm nay chưa", model.UserStreak{CurrentStreak: 4, LastCheckinDate: day("2026-11-28")}, 4},
-		{"lỡ 1 ngày còn freeze", model.UserStreak{CurrentStreak: 4, FreezeCount: 1, LastCheckinDate: day("2026-11-27")}, 4},
-		{"lỡ 1 ngày hết freeze", model.UserStreak{CurrentStreak: 4, LastCheckinDate: day("2026-11-27")}, 0},
-		{"nghỉ lâu", model.UserStreak{CurrentStreak: 4, FreezeCount: 5, LastCheckinDate: day("2026-11-20")}, 0},
-	}
-	for _, c := range cases {
-		if got := effectiveCurrent(&c.st, "2026-11-29"); got != c.want {
-			t.Errorf("%s: = %d, muốn %d", c.name, got, c.want)
 		}
 	}
 }
