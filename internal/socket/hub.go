@@ -255,6 +255,19 @@ func (h *Hub) IsUserOnline(userID uuid.UUID) bool {
 	return ok && len(clients) > 0
 }
 
+// IsUserInChannel: userID có ít nhất một kết nối đang đăng ký kênh channel (ví dụ đang mở màn hình hội thoại).
+func (h *Hub) IsUserInChannel(userID uuid.UUID, channel string) bool {
+	h.channelsMu.RLock()
+	defer h.channelsMu.RUnlock()
+
+	for client := range h.channels[channel] {
+		if client.UserID == userID {
+			return true
+		}
+	}
+	return false
+}
+
 // GetOnlineUsers returns a list of all online user IDs
 func (h *Hub) GetOnlineUsers() []uuid.UUID {
 	h.clientsMu.RLock()
