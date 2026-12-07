@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -191,10 +193,18 @@ func classSessionHost(tx *gorm.DB, cs *model.ClassSession) (*uuid.UUID, error) {
 	return &ids[0], nil
 }
 
-// classSessionRoomTitle: "Buổi N: chủ đề" (không có chủ đề thì "Buổi N · tên lớp").
+// classSessionNumberPrefix: chủ đề đã mở đầu bằng "Buổi N" (dữ liệu nhập tay hoặc seed) thì không thêm tiền tố lần nữa.
+var classSessionNumberPrefix = regexp.MustCompile(`(?i)^\s*buổi\s+\d+`)
+
+// classSessionRoomTitle: "Buổi N: chủ đề" (không có chủ đề thì "Buổi N · tên lớp"). Chủ đề đã có "Buổi N" ở đầu thì
+// giữ nguyên, tránh "Buổi N: Buổi N: ...".
 func classSessionRoomTitle(cs *model.ClassSession) string {
-	if cs.Topic != nil && *cs.Topic != "" {
-		return fmt.Sprintf("Buổi %d: %s", cs.SessionNumber, *cs.Topic)
+	if cs.Topic != nil && strings.TrimSpace(*cs.Topic) != "" {
+		topic := strings.TrimSpace(*cs.Topic)
+		if classSessionNumberPrefix.MatchString(topic) {
+			return topic
+		}
+		return fmt.Sprintf("Buổi %d: %s", cs.SessionNumber, topic)
 	}
 	return fmt.Sprintf("Buổi %d · %s", cs.SessionNumber, cs.Class.Name)
 }

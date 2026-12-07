@@ -624,6 +624,11 @@ func RunPostMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Tiêu đề phòng live "Buổi N: Buổi N: ..." -> "Buổi N: ...", xem class_session_room_title_prefix_backfill.go.
+	if err := runClassSessionRoomTitlePrefixBackfill(db); err != nil {
+		return err
+	}
+
 	logNotValidCheckConstraints(db)
 
 	log.Printf("Post-migrations applied: %d statement group(s)\n", len(statements))

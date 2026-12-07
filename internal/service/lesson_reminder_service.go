@@ -236,6 +236,12 @@ func (s *LessonReminderService) dueOccurrences(ctx context.Context, now time.Tim
   WHERE l.deleted_at IS NULL AND c.deleted_at IS NULL AND c.status = 'active'
    AND l.status IN ('scheduled','live') AND l.scheduled_at BETWEEN @from AND @to
    AND NOT EXISTS (SELECT 1 FROM class_sessions lcs WHERE lcs.livestream_session_id = l.id AND lcs.deleted_at IS NULL)
+   -- Phiên tạo tay trùng giờ một buổi của lớp (chưa gắn, sẽ được buổi nhận làm phòng lúc T-15, xem attachLivestream)
+   -- được nhắc qua chính buổi đó, không nhắc lần hai bằng tiêu đề của phiên.
+   AND NOT EXISTS (SELECT 1 FROM class_sessions ocs WHERE ocs.class_id = l.class_id AND ocs.deleted_at IS NULL
+    AND ocs.livestream_session_id IS NULL AND ocs.status IN ('scheduled','in_progress')
+    AND (ocs.date + ocs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh' < COALESCE(l.scheduled_end_at, l.scheduled_at + interval '1 hour')
+    AND (ocs.date + ocs.end_time) AT TIME ZONE 'Asia/Ho_Chi_Minh' > l.scheduled_at)
   UNION ALL
   SELECT cs.id, cs.class_id, cs.substitute_teacher_id, coalesce(cs.topic, c.name),
    (cs.date + cs.start_time) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'class_session', cs.status
