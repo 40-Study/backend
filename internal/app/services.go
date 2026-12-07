@@ -154,6 +154,10 @@ type Services struct {
 	// ===== Personal Event =====
 	PersonalEvent *service.PersonalEventService
 
+	// MCPActions: service ghi mà tool thao tác MCP gọi. Dựng ở registerAIRoutes; các service dựng muộn hơn (đơn xin nghỉ,
+	// ghi chú đánh giá, luật sửa bài) tự gán vào khi được dựng.
+	MCPActions *service.MCPActionServices
+
 	// ===== Friends =====
 	Friendship *service.FriendshipService
 }

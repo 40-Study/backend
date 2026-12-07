@@ -25,8 +25,10 @@ const (
 	rpcInternalError  = -32603
 )
 
-const mcpInstructions = "Máy chủ MCP của nền tảng học tập ForteX. Mọi công cụ chỉ ĐỌC dữ liệu của chính chủ token " +
+const mcpInstructions = "Máy chủ MCP của nền tảng học tập ForteX. Các công cụ đọc dữ liệu của chính chủ token " +
 	"(học sinh: việc học của mình; phụ huynh: việc học của các con đã liên kết, theo quyền con cho phép; giáo viên: các lớp mình dạy). " +
+	"Nếu token có quyền thao tác, các công cụ thao tác (gửi tin, duyệt đơn, sửa lịch...) chỉ CHUẨN BỊ và trả bản xem trước kèm " +
+	"confirmation_id; phải đọc bản xem trước cho người dùng và chỉ gọi confirm_action khi họ đồng ý rõ ràng. " +
 	"Mã (id) như child_id, class_id lấy từ các công cụ liệt kê (list_my_children, get_my_classes). Khi công cụ trả lỗi quyền, " +
 	"hãy nói lại nguyên văn thông báo cho người dùng thay vì đoán dữ liệu. Ngày giờ theo giờ Việt Nam."
 
@@ -43,6 +45,15 @@ type MCPCallLogger interface {
 type MCPServer struct {
 	tools  MCPToolCaller
 	logger MCPCallLogger
+	writes *MCPWriteService // nil = không có thao tác ghi (tool ghi bị ẩn)
+}
+
+// WithWrites bật các tool thao tác (mcp_write_service.go).
+func (m *MCPServer) WithWrites(w *MCPWriteService) *MCPServer {
+	if w.enabled() {
+		m.writes = w
+	}
+	return m
 }
 
 func NewMCPServer(tools MCPToolCaller, logger MCPCallLogger) *MCPServer {
@@ -159,10 +170,10 @@ var mcpReadOnlyAnnotations = map[string]interface{}{
 
 // visibleMCPTools: tool mà token thấy được = có mô tả MCP, mở cho vai trò của token, token có phạm vi tương ứng, và
 // hợp đồng tool nền tảng cho vai trò đó gọi.
-func visibleMCPTools(p *MCPPrincipal) []string {
+func (m *MCPServer) visibleMCPTools(p *MCPPrincipal) []string {
 	var out []string
 	for _, name := range mcpToolNamesSorted() {
-		if mcpToolCallable(p, name) == "" {
+		if m.mcpToolCallable(p, name) == "" {
 			out = append(out, name)
 		}
 	}
@@ -171,9 +182,28 @@ func visibleMCPTools(p *MCPPrincipal) []string {
 
 // mcpToolCallable trả "" nếu token gọi được tool, ngược lại lý do: "unknown" (không có/không mở cho vai trò) hoặc tên
 // phạm vi còn thiếu.
-func mcpToolCallable(p *MCPPrincipal, name string) string {
+func (m *MCPServer) mcpToolCallable(p *MCPPrincipal, name string) string {
 	if _, ok := mcpToolDefs[name]; !ok {
 		return "unknown"
+	}
+	if mcpIsWriteTool(name) {
+		if m.writes == nil {
+			return "unknown"
+		}
+		if name == mcpConfirmTool {
+			if !mcpHasWriteScope(p) {
+				return "unknown"
+			}
+			return ""
+		}
+		scope := mcpToolScope(p.Role, name)
+		if scope == "" {
+			return "unknown"
+		}
+		if !p.HasScope(scope) {
+			return scope
+		}
+		return ""
 	}
 	spec, ok := aiPlatformTools[name]
 	if !ok || !aiToolRoleAllowed(spec, p.Role) {
@@ -190,13 +220,20 @@ func mcpToolCallable(p *MCPPrincipal, name string) string {
 }
 
 func (m *MCPServer) listTools(p *MCPPrincipal) []map[string]interface{} {
-	names := visibleMCPTools(p)
+	names := m.visibleMCPTools(p)
 	out := make([]map[string]interface{}, 0, len(names))
 	for _, name := range names {
 		def := mcpToolDefs[name]
+		annotations := mcpReadOnlyAnnotations
+		switch {
+		case name == mcpConfirmTool:
+			annotations = mcpConfirmAnnotations
+		case mcpIsWriteTool(name):
+			annotations = mcpWriteAnnotations
+		}
 		out = append(out, map[string]interface{}{
 			"name": name, "title": def.title, "description": def.description,
-			"inputSchema": mcpInputSchema(def), "annotations": mcpReadOnlyAnnotations,
+			"inputSchema": mcpInputSchema(def), "annotations": annotations,
 		})
 	}
 	return out
@@ -222,7 +259,7 @@ func (m *MCPServer) callTool(ctx context.Context, p *MCPPrincipal, req rpcReques
 		label := mcpScopeText[scope].label
 		return rpcOK(req.ID, mcpToolText("Token này chưa được cấp quyền \""+label+"\" ("+scope+"). Chủ tài khoản có thể cấp thêm quyền này trong Cài đặt > Kết nối AI (tạo token mới, hoặc ngắt rồi kết nối lại ứng dụng và chọn quyền này).", true))
 	}
-	switch reason := mcpToolCallable(p, params.Name); reason {
+	switch reason := m.mcpToolCallable(p, params.Name); reason {
 	case "":
 	case "unknown":
 		return rpcErr(req.ID, rpcInvalidParams, "unknown tool: "+params.Name)
@@ -234,6 +271,9 @@ func (m *MCPServer) callTool(ctx context.Context, p *MCPPrincipal, req rpcReques
 		if json.Unmarshal(params.Arguments, &args) != nil || args == nil {
 			return rpcErr(req.ID, rpcInvalidParams, "arguments must be an object")
 		}
+	}
+	if mcpIsWriteTool(params.Name) {
+		return m.callWriteTool(ctx, p, req.ID, params.Name, args)
 	}
 	// search_courses nhận for_child_id: kết quả kèm tên, tuổi và khoá con đang học, tức dữ liệu của con. Token chỉ có
 	// courses:read (không có children:read) không được dùng tham số này.
@@ -261,4 +301,23 @@ func (m *MCPServer) log(ctx context.Context, p *MCPPrincipal, tool string, ok bo
 	if m.logger != nil {
 		m.logger.LogCall(ctx, p, tool, ok, code)
 	}
+}
+
+// callWriteTool: chuẩn bị (tool thao tác) hoặc thực hiện (confirm_action). Nhật ký ghi "confirm_action:<tool>" cho lần thực
+// hiện để chủ token thấy agent đã LÀM gì, khác với lần chỉ chuẩn bị.
+func (m *MCPServer) callWriteTool(ctx context.Context, p *MCPPrincipal, id json.RawMessage, name string, args map[string]interface{}) MCPReply {
+	var res mcpWriteResult
+	logName := name
+	if name == mcpConfirmTool {
+		confirmationID, _ := args["confirmation_id"].(string)
+		var tool string
+		tool, res = m.writes.Confirm(ctx, p, confirmationID)
+		if tool != "" {
+			logName = mcpConfirmTool + ":" + tool
+		}
+	} else {
+		res = m.writes.Prepare(ctx, p, name, args)
+	}
+	m.log(ctx, p, logName, !res.isError, res.code)
+	return rpcOK(id, mcpToolText(res.text, res.isError))
 }

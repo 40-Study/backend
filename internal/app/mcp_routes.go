@@ -12,7 +12,7 @@ import (
 
 // registerMCPRoutes: máy chủ MCP cho AI agent của người dùng dùng lại đúng AIPlatformToolService của trợ lý AI (cùng
 // kiểm quyền), thêm token có phạm vi (cá nhân hoặc OAuth) và nhật ký gọi tool.
-func registerMCPRoutes(fiberApp *fiber.App, res *Resources, tools *service.AIPlatformToolService) {
+func registerMCPRoutes(fiberApp *fiber.App, res *Resources, tools *service.AIPlatformToolService, actions *service.MCPActionServices) {
 	tokens := service.NewMCPAccessTokenService(res.DB)
 	oauth := service.NewMCPOAuthService(res.DB, res.Redis, tokens)
 	configured := strings.TrimRight(strings.TrimSpace(res.Config.MCPPublicURL), "/")
@@ -31,7 +31,7 @@ func registerMCPRoutes(fiberApp *fiber.App, res *Resources, tools *service.AIPla
 		Frontend: res.Config.FrontendURL,
 	}
 	router.SetupMCPRoutes(fiberApp, res.Config, res.Redis,
-		handler.NewMCPHandler(tokens, service.NewMCPServer(tools, tokens), urls.ResourceMetadata),
+		handler.NewMCPHandler(tokens, service.NewMCPServer(tools, tokens).WithWrites(service.NewMCPWriteService(tools, actions, res.Redis)), urls.ResourceMetadata),
 		handler.NewMCPOAuthHandler(oauth, urls),
 		handler.NewMCPTokenHandler(tokens, oauth, urls.Resource))
 }
