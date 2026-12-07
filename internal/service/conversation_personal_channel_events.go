@@ -65,11 +65,21 @@ func (s *ConversationService) publishConversationCreated(conv *model.Conversatio
 	}
 }
 
-// recordNewMessageNotice ghi thông báo new_message (gộp theo hội thoại) cho người nhận KHÔNG online và không tắt tiếng hội thoại.
-// Trước đây tin nhắn chỉ có sự kiện realtime nên người đang tắt app không thấy gì trong danh sách thông báo (Discord bug-report).
-// Người đang online đã nhận conversation_new_message nên không ghi thêm. Lỗi chỉ log: tin đã gửi xong.
+// recordNewMessageNotice báo tin mới cho một người nhận (DM và nhóm đều đi qua đây), trừ khi họ tắt tiếng hội thoại hoặc
+// đang mở chính hội thoại này (kênh conversation:<id>) và đã thấy tin realtime.
+//   - Push thiết bị: gửi cho mọi người còn lại, kể cả người đang có kết nối WebSocket nhưng không mở hội thoại (tab
+//     nền, đang ở màn hình khác, app thu nhỏ mà socket chưa đứt). Trước đây chỉ push khi hoàn toàn offline nên các
+//     trường hợp này không nhận push nào. Tin nhắn không có cờ push_* riêng: tắt tiếng hội thoại là cách tắt duy nhất.
+//   - Thông báo new_message trong hộp thông báo (gộp theo hội thoại): chỉ cho người KHÔNG online; người online đã nhận
+//     conversation_new_message nên không ghi thêm (Discord bug-report). Ghi lỗi không được chặn push.
+//
+// Chat livestream (ChatService, đi qua LiveKit data channel) không push: người nhận đều đang ở trong phòng.
+// Lỗi chỉ log: tin đã gửi xong.
 func (s *ConversationService) recordNewMessageNotice(p repository.ParticipantRecipient, msg dto.MessageResponse, preview string) {
-	if s.messageNotices == nil || p.IsMuted || (s.notifier != nil && s.notifier.IsUserOnline(p.UserID)) {
+	if p.IsMuted || s.notifier == nil {
+		return
+	}
+	if s.notifier.IsUserInChannel(p.UserID, "conversation:"+msg.ConversationID.String()) {
 		return
 	}
 	sender := msg.SenderName
@@ -93,11 +103,12 @@ func (s *ConversationService) recordNewMessageNotice(p repository.ParticipantRec
 		return
 	}
 	title := "Tin nhắn mới từ " + sender
-	if err := s.messageNotices.UpsertConversationMessageNotice(p.UserID, msg.ConversationID, title, content, data); err != nil {
-		log.Printf("[conversation] không ghi được thông báo tin nhắn mới cho %s: %v", p.UserID, err)
-		return
+	if s.messageNotices != nil && !s.notifier.IsUserOnline(p.UserID) {
+		if err := s.messageNotices.UpsertConversationMessageNotice(p.UserID, msg.ConversationID, title, content, data); err != nil {
+			log.Printf("[conversation] không ghi được thông báo tin nhắn mới cho %s: %v", p.UserID, err)
+		}
 	}
-	// Người nhận đang offline nên không có sự kiện WebSocket: chỉ đẩy push ra thiết bị (nếu có FCM).
+	// Không phát sự kiện "notification" qua WebSocket (client đã có conversation_new_message): chỉ đẩy push ra thiết bị.
 	refType, convID := "conversation", msg.ConversationID
 	s.notifier.PushOnly(p.UserID, socket.NotificationPayload{Title: title, Content: content,
 		NotificationType: model.NotificationTypeNewMessage, ReferenceType: &refType, ReferenceID: &convID,

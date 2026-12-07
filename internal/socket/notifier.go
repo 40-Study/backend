@@ -150,6 +150,11 @@ func (n *Notifier) IsUserOnline(userID uuid.UUID) bool {
 	return n.hub.IsUserOnline(userID)
 }
 
+// IsUserInChannel: người dùng đang đăng ký kênh channel trên ít nhất một kết nối.
+func (n *Notifier) IsUserInChannel(userID uuid.UUID, channel string) bool {
+	return n.hub.IsUserInChannel(userID, channel)
+}
+
 // GetOnlineUsers returns all online user IDs
 func (n *Notifier) GetOnlineUsers() []uuid.UUID {
 	return n.hub.GetOnlineUsers()
