@@ -19,6 +19,7 @@ type ParticipantRepositoryInterface interface {
 	Update(ctx context.Context, participant *model.Participant) error
 	UpdateRole(ctx context.Context, id uuid.UUID, role model.ParticipantRole) error
 	SetLeft(ctx context.Context, id uuid.UUID) error
+	SetRejoined(ctx context.Context, id uuid.UUID) error
 	MarkKicked(ctx context.Context, id uuid.UUID) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	CountBySession(ctx context.Context, sessionID uuid.UUID) (int64, error)
@@ -110,6 +111,15 @@ func (r *ParticipantRepository) SetLeft(ctx context.Context, id uuid.UUID) error
 			"is_active": false,
 			"left_at":   gorm.Expr("CURRENT_TIMESTAMP"),
 		}).Error
+}
+
+// SetRejoined: người đã rời (left_at) vào lại phòng thì quay về trạng thái đang có mặt; thời lượng có mặt của buổi tính
+// từ joined_at tới lần rời cuối, nên left_at phải được xoá để lần rời sau ghi lại mốc mới.
+func (r *ParticipantRepository) SetRejoined(ctx context.Context, id uuid.UUID) error {
+	return r.db.WithContext(ctx).
+		Model(&model.Participant{}).
+		Where("id = ? AND is_kicked = false", id).
+		Updates(map[string]interface{}{"is_active": true, "left_at": nil}).Error
 }
 
 // MarkKicked (F-5, issue #58 review vòng 2): ghi bền trạng thái "đã bị kick" — trước đây kick chỉ
