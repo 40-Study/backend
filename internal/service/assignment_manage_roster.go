@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"math"
+	"regexp"
 	"time"
 
 	"github.com/google/uuid"
@@ -128,7 +129,7 @@ func toRosterRowDTO(r repository.RosterRow, state string, now time.Time) dto.Ros
 
 // assignmentRef: thông tin bài cho phần đầu của roster/thống kê.
 func (s *AssignmentManageService) assignmentRef(ctx context.Context, a *model.Assignment, classID uuid.UUID, now time.Time) dto.TeacherAssignmentRef {
-	ref := dto.TeacherAssignmentRef{ID: a.ID, Title: a.Title, Type: a.Type, Kind: assignmentKind(a.Language), ClassID: &classID,
+	ref := dto.TeacherAssignmentRef{ID: a.ID, Title: a.Title, Type: a.Type, Kind: assignmentKind(a.Language, a.StarterCode), ClassID: &classID,
 		SessionID: a.SessionID, StartTime: utcPtr(a.StartTime), EndTime: utcPtr(a.EndTime), ClosedAt: utcPtr(a.ClosedAt),
 		Status: assignmentStatus(a, now)}
 	if name, err := s.repo.ClassName(ctx, classID); err == nil && name != "" {
@@ -137,20 +138,32 @@ func (s *AssignmentManageService) assignmentRef(ctx context.Context, a *model.As
 	return ref
 }
 
-// assignmentKind: code | multiple_choice | essay (cùng luật với cột kind của bảng gộp).
-func assignmentKind(languages []string) string {
+// assignmentKind: code | multiple_choice | essay (cùng luật với cột kind của bảng gộp): `language` "json" / "text" của bài
+// cũ, hoặc loại bài khai trong starter_code JSON (bài tạo ở phòng live / trang Bài tập có `language` rỗng).
+func assignmentKind(languages []string, starterCode string) string {
 	for _, l := range languages {
 		if normalizeSubmissionLanguage(l) == "json" {
 			return "multiple_choice"
 		}
+	}
+	if starterTypeMultipleChoiceRE.MatchString(starterCode) {
+		return "multiple_choice"
 	}
 	for _, l := range languages {
 		if normalizeSubmissionLanguage(l) == "text" {
 			return "essay"
 		}
 	}
+	if starterTypeEssayRE.MatchString(starterCode) {
+		return "essay"
+	}
 	return "code"
 }
+
+var (
+	starterTypeMultipleChoiceRE = regexp.MustCompile("(?i)" + repository.StarterTypeMultipleChoicePattern)
+	starterTypeEssayRE          = regexp.MustCompile("(?i)" + repository.StarterTypeEssayPattern)
+)
 
 // assignmentStatus: draft | scheduled | closed | past_due | open (cùng luật với cột status của bảng gộp).
 func assignmentStatus(a *model.Assignment, now time.Time) string {
