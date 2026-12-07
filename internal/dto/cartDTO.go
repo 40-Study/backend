@@ -24,6 +24,9 @@ type CartItemResponseDTO struct {
 	// ClassID/ClassName: lớp đã chọn cho mục này; luôn có mặt, null khi chưa chọn.
 	ClassID   *uuid.UUID `json:"class_id"`
 	ClassName *string    `json:"class_name"`
+	// AlreadyEnrolled: người dùng đã có ghi danh còn hạn ở khoá này (thêm vào giỏ trước khi được ghi danh, hoặc ghi danh
+	// qua lớp/lời mời). Không mua lại được: web đánh dấu và không tính vào tổng, thanh toán sẽ bị 409.
+	AlreadyEnrolled bool `json:"already_enrolled"`
 
 	// Course info
 	Course *CartCourseInfoDTO `json:"course,omitempty"`

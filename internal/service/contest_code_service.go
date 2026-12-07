@@ -140,9 +140,13 @@ func (s *ContestService) CodeSession(ctx context.Context, id uuid.UUID, a *Conte
 	if err != nil {
 		return nil, err
 	}
-	out := &dto.ContestCodeSession{Problems: []dto.ContestCodeProblemDTO{}, Submissions: []dto.ContestCodeResult{}, ServerTime: now}
+	out := &dto.ContestCodeSession{Problems: []dto.ContestCodeProblemDTO{}, Submissions: []dto.ContestCodeResult{}, ServerTime: now, ProblemCount: len(problems)}
+	// Thí sinh chưa bấm bắt đầu thì chưa được đọc đề: nếu không, đồng hồ chưa chạy mà vẫn xem trước được toàn bộ đề.
+	hideStatements := !manage && (p == nil || p.StartedAt == nil)
 	for _, problem := range problems {
-		out.Problems = append(out.Problems, codeProblemDTO(problem, manage))
+		if !hideStatements {
+			out.Problems = append(out.Problems, codeProblemDTO(problem, manage))
+		}
 		out.TotalPoints += problem.Points
 	}
 	if p != nil {

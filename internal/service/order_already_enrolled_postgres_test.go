@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
+	"study.com/v1/internal/apperr"
 	"study.com/v1/internal/dto"
 	"study.com/v1/internal/model"
 )
@@ -25,6 +26,57 @@ func wantAlreadyEnrolled(t *testing.T, err error) {
 	}
 	if !strings.Contains(err.Error(), "Bạn đã học") {
 		t.Errorf("học viên tự mua phải thấy câu \"Bạn đã học...\", nhận %q", err.Error())
+	}
+}
+
+// Câu 409 phải nêu tên khoá (kèm course_title) để người dùng biết phải bỏ khoá nào khỏi giỏ.
+func TestCreateOrder_LoiDaHocNeuTenKhoa_Postgres(t *testing.T) {
+	f := newCSFixture(t)
+	teacher, student := f.user("teacher"), f.user("student")
+	owned := f.course(teacher, "Khoá Docker thực chiến", 300000)
+	mustCreate(t, f.db, &model.Enrollment{UserID: student.ID, CourseID: owned.ID})
+
+	_, err := f.buyNowWith(student, owned.ID)
+	wantKnown(t, err, 409, ChildAlreadyEnrolledCode)
+	var known *apperr.KnownError
+	if !errors.As(err, &known) {
+		t.Fatalf("muốn KnownError, nhận %v", err)
+	}
+	if want := "Bạn đã học khoá học \"Khoá Docker thực chiến\" rồi."; known.Message != want {
+		t.Errorf("message = %q, muốn %q", known.Message, want)
+	}
+	if known.Fields["course_title"] != "Khoá Docker thực chiến" || known.Fields["course_id"] != owned.ID {
+		t.Errorf("fields = %v, muốn course_id và course_title của khoá đã học", known.Fields)
+	}
+}
+
+// GET /cart đánh dấu khoá đã học (ghi danh còn hạn) và không tính vào tổng; ghi danh hết hạn thì vẫn mua lại được.
+func TestGetCart_DanhDauKhoaDaHoc_Postgres(t *testing.T) {
+	f := newCSFixture(t)
+	teacher, student := f.user("teacher"), f.user("student")
+	owned := f.course(teacher, "Khoá đã học", 300000)
+	fresh := f.course(teacher, "Khoá chưa học", 200000)
+	expired := f.course(teacher, "Khoá hết hạn", 100000)
+	past := time.Now().Add(-time.Hour)
+	for _, c := range []model.Course{owned, fresh, expired} {
+		mustCreate(t, f.db, &model.CartItem{UserID: student.ID, CourseID: c.ID})
+	}
+	mustCreate(t, f.db, &model.Enrollment{UserID: student.ID, CourseID: owned.ID})
+	mustCreate(t, f.db, &model.Enrollment{UserID: student.ID, CourseID: expired.ID, ExpiresAt: &past})
+
+	cart, err := f.cart.GetCart(context.Background(), student.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := map[uuid.UUID]bool{}
+	for _, it := range cart.Items {
+		flags[it.CourseID] = it.AlreadyEnrolled
+	}
+	if len(flags) != 3 || !flags[owned.ID] || flags[fresh.ID] || flags[expired.ID] {
+		t.Errorf("already_enrolled = %v, muốn chỉ khoá đã học (còn hạn) được đánh dấu", flags)
+	}
+	if cart.Total != 300000 {
+		t.Errorf("total = %v, muốn 300000 (khoá chưa học + khoá hết hạn, bỏ khoá đã học)", cart.Total)
 	}
 }
 

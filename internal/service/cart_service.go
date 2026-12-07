@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/apperr"
@@ -137,8 +138,17 @@ func (s *CartService) GetCart(ctx context.Context, userID uuid.UUID) (*dto.CartL
 		}
 
 		itemDTO := s.toCartItemResponseDTO(&items[i], course)
+		enrolled, err := s.hasActiveEnrollment(ctx, userID, items[i].CourseID)
+		if err != nil {
+			return nil, err
+		}
+		itemDTO.AlreadyEnrolled = enrolled
 		responseItems = append(responseItems, *itemDTO)
 
+		// Khoá đã học không mua lại được (đơn bị 409) nên không tính vào tổng giỏ hàng.
+		if enrolled {
+			continue
+		}
 		// Tổng giỏ hàng theo giá hiệu lực — CÙNG quy tắc với order_service (Course.EffectivePrice)
 		totalPrice += course.EffectivePrice().InexactFloat64()
 	}
@@ -148,6 +158,22 @@ func (s *CartService) GetCart(ctx context.Context, userID uuid.UUID) (*dto.CartL
 		Total:     totalPrice,
 		TotalItem: len(responseItems),
 	}, nil
+}
+
+// hasActiveEnrollment: ghi danh chưa xoá và chưa hết hạn, cùng điều kiện đơn hàng dùng để chặn mua lại
+// (rejectEnrolledCourses); ghi danh hết hạn thì mua lại (gia hạn) được.
+func (s *CartService) hasActiveEnrollment(ctx context.Context, userID, courseID uuid.UUID) (bool, error) {
+	enrollment, err := s.enrollmentRepo.GetByUserAndCourse(ctx, userID, courseID)
+	if err != nil {
+		if err.Error() == "record not found" {
+			return false, nil
+		}
+		return false, err
+	}
+	if enrollment == nil {
+		return false, nil
+	}
+	return enrollment.ExpiresAt == nil || enrollment.ExpiresAt.After(time.Now()), nil
 }
 
 // SetCartClass: PUT /cart/:courseID/class. Mục giỏ phải tồn tại (404); classID nil bỏ chọn; ngược lại kiểm lớp như AddToCart.

@@ -65,15 +65,23 @@ func (s *OrderService) CancelOrderAsPurchaser(ctx context.Context, parentID, chi
 	return s.cancelLoadedOrder(ctx, order, orderID, reason)
 }
 
-// enrolledError: 409 ERR_ALREADY_ENROLLED kèm course_id, đồng thời errors.Is(err, ErrAlreadyEnrolled). Câu thông báo
-// theo người đặt: phụ huynh mua cho con thấy "Con đã học...", học viên tự mua thấy "Bạn đã học...".
-func enrolledError(courseID uuid.UUID, forChild bool) error {
-	msg := "Bạn đã học khoá học này rồi."
+// enrolledError: 409 ERR_ALREADY_ENROLLED kèm course_id (và course_title khi biết), đồng thời errors.Is(err,
+// ErrAlreadyEnrolled). Câu thông báo theo người đặt và nêu tên khoá để người dùng biết phải bỏ khoá nào khỏi giỏ:
+// phụ huynh mua cho con thấy "Con đã học...", học viên tự mua thấy "Bạn đã học...".
+func enrolledError(courseID uuid.UUID, courseTitle string, forChild bool) error {
+	subject := "Bạn"
 	if forChild {
-		msg = "Con đã học khoá học này rồi."
+		subject = "Con"
+	}
+	msg := subject + " đã học khoá học này rồi."
+	if courseTitle != "" {
+		msg = fmt.Sprintf("%s đã học khoá học \"%s\" rồi.", subject, courseTitle)
 	}
 	known := apperr.ConflictCode(ChildAlreadyEnrolledCode, msg)
 	known.Fields = map[string]any{"course_id": courseID}
+	if courseTitle != "" {
+		known.Fields["course_title"] = courseTitle
+	}
 	return fmt.Errorf("%w%w", known, ErrAlreadyEnrolled)
 }
 
@@ -108,7 +116,14 @@ func rejectEnrolledCourses(db *gorm.DB, userID uuid.UUID, courseIDs []uuid.UUID,
 		return fmt.Errorf("check enrollment: %w", err)
 	}
 	if len(enrolled) > 0 {
-		return enrolledError(enrolled[0], forChild)
+		var titles []string
+		// Không có tên (khoá bị xoá mềm...) thì vẫn chặn, chỉ thiếu tên trong câu thông báo.
+		_ = db.Model(&model.Course{}).Where("id = ?", enrolled[0]).Limit(1).Pluck("title", &titles).Error
+		title := ""
+		if len(titles) > 0 {
+			title = titles[0]
+		}
+		return enrolledError(enrolled[0], title, forChild)
 	}
 	return nil
 }

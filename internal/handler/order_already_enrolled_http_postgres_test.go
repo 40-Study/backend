@@ -75,8 +75,8 @@ func TestCreateOrder_DaHocKhoaTra409ErrAlreadyEnrolled_HTTP_Postgres(t *testing.
 	} {
 		status, out := call(body)
 		if status != http.StatusConflict || out["code"] != "ERR_ALREADY_ENROLLED" || out["course_id"] != course.ID.String() ||
-			out["message"] != "Bạn đã học khoá học này rồi." {
-			t.Errorf("%v: %d %v, muốn 409 ERR_ALREADY_ENROLLED kèm course_id", body["source"], status, out)
+			out["course_title"] != "Khoá đã học" || out["message"] != "Bạn đã học khoá học \"Khoá đã học\" rồi." {
+			t.Errorf("%v: %d %v, muốn 409 ERR_ALREADY_ENROLLED kèm course_id và tên khoá", body["source"], status, out)
 		}
 	}
 	var orders int64
