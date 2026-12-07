@@ -51,18 +51,18 @@ func SetupCourseRoutes(
 		classes := courses.Group("/:course_id/classes", auth)
 		{
 			classes.Get("/", classHandler.GetClassesByCourseID)
-			classes.Post("/", classHandler.CreateClassForCourse)
+			classes.Post("/", middleware.Audit(auditRec, model.AuditActionClassCreate, "class", ""), classHandler.CreateClassForCourse)
 			classes.Get("/:id", classHandler.GetClassByID)
-			classes.Put("/:id", classHandler.UpdateClass)
+			classes.Put("/:id", middleware.Audit(auditRec, model.AuditActionClassActivate, "class", "id"), classHandler.UpdateClass)
 			classes.Delete("/:id", classHandler.DeleteClass)
 
 			// Teacher-Class
-			classes.Post("/:id/teachers", classHandler.AssignTeacherToClass)
+			classes.Post("/:id/teachers", middleware.Audit(auditRec, model.AuditActionClassTeacherAssign, "class", "id"), classHandler.AssignTeacherToClass)
 			classes.Delete("/:id/teachers/:teacherId", classHandler.RemoveTeacherFromClass)
 			classes.Get("/:id/teachers", classHandler.GetTeachersByClass)
 
 			// Student-Class
-			classes.Post("/:id/students", classHandler.EnrollStudentToClass)
+			classes.Post("/:id/students", middleware.Audit(auditRec, model.AuditActionClassStudentEnroll, "class", "id"), classHandler.EnrollStudentToClass)
 			classes.Delete("/:id/students/:studentId", classHandler.RemoveStudentFromClass)
 			classes.Get("/:id/students", classHandler.GetStudentsByClass)
 

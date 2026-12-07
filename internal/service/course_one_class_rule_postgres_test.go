@@ -53,6 +53,7 @@ func TestOneClassPerCourse_GiaoVienThemTayBiChan_Postgres(t *testing.T) {
 	// Lớp không gắn khoá và lớp của khoá khác không bị ràng buộc.
 	free := model.Class{Name: "lớp không khoá", Status: "active", OrganizationID: &e.orgA.ID}
 	mustCreate(t, e.db, &free)
+	e.grant(e.student, e.orgA, e.orgRole(e.orgA, "THANH_VIEN")) // lớp tổ chức không gắn khoá chỉ nhận thành viên
 	if err := enroll(free, e.student); err != nil {
 		t.Fatalf("lớp không gắn khoá bị chặn nhầm: %v", err)
 	}

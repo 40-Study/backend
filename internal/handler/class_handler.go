@@ -222,6 +222,7 @@ func (h *ClassHandler) CreateClass(c *fiber.Ctx) error {
 		})
 	}
 
+	auditClassResult(c, class, nil)
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"message": "Class created successfully",
 		"data":    class,
@@ -265,6 +266,7 @@ func (h *ClassHandler) CreateClassForCourse(c *fiber.Ctx) error {
 		})
 	}
 
+	auditClassResult(c, class, nil)
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"message": "Class created successfully",
 		"data":    class,
@@ -467,6 +469,7 @@ func (h *ClassHandler) UpdateClass(c *fiber.Ctx) error {
 	}
 
 	isAdmin := isAdminActor(c, h.permChecker, actorUserID)
+	activating := h.isActivation(c, id, actorUserID, req)
 	class, err := h.service.UpdateClass(c.Context(), id, actorUserID, isAdmin, req)
 	if err != nil {
 		if status := classErrorStatus(err); status != 0 {
@@ -482,6 +485,11 @@ func (h *ClassHandler) UpdateClass(c *fiber.Ctx) error {
 		})
 	}
 
+	if activating {
+		auditClassResult(c, class, nil)
+	} else {
+		middleware.SkipAudit(c) // PUT chỉ ghi nhật ký khi kích hoạt lớp (class.activate)
+	}
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"message": "Class updated successfully",
 		"data":    class,
@@ -562,6 +570,7 @@ func (h *ClassHandler) AssignTeacherToClass(c *fiber.Ctx) error {
 		})
 	}
 
+	h.auditClassByID(c, classID, actorUserID, map[string]any{"teacher_id": req.TeacherID.String(), "role": tc.Role})
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"message": "Teacher assigned successfully",
 		"data":    tc,
@@ -685,6 +694,7 @@ func (h *ClassHandler) EnrollStudentToClass(c *fiber.Ctx) error {
 		})
 	}
 
+	h.auditClassByID(c, classID, actorUserID, map[string]any{"student_id": req.StudentID.String()})
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"message": "Student enrolled successfully",
 		"data":    sc,

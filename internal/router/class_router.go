@@ -6,6 +6,7 @@ import (
 	"study.com/v1/internal/config"
 	"study.com/v1/internal/handler"
 	"study.com/v1/internal/middleware"
+	"study.com/v1/internal/model"
 )
 
 func SetupClassRoutes(
@@ -15,6 +16,7 @@ func SetupClassRoutes(
 	attendanceHandler *handler.AttendanceHandler,
 	redis *redis.Client,
 	permChecker *middleware.PermissionChecker,
+	auditRec middleware.AuditRecorder,
 ) {
 	// B-02: danh sách lớp của một tổ chức. GD0 B0b: ORG_CLASSES_VIEW hoặc ORG_CLASSES_MANAGE (cùng tập quyền đọc lớp
 	// orgClassReadPerms ở service/org_access.go); active_org_id phải khớp tổ chức trên URL.
@@ -23,22 +25,23 @@ func SetupClassRoutes(
 
 	classes := api.Group("/classes", middleware.AuthMiddleware(cfg, redis))
 	{
-		classes.Post("/", classHandler.CreateClass)
+		// Nhật ký tổ chức: tạo / kích hoạt lớp, gán giảng viên, đổi vai, ghi danh. Handler gắn tổ chức của lớp (lớp cá nhân: bỏ qua).
+		classes.Post("/", middleware.Audit(auditRec, model.AuditActionClassCreate, "class", ""), classHandler.CreateClass)
 		classes.Get("/", classHandler.GetAllClasses)
 		classes.Get("/me", classHandler.GetMyClasses)
 		classes.Get("/:id", classHandler.GetClassByID)
-		classes.Put("/:id", classHandler.UpdateClass)
+		classes.Put("/:id", middleware.Audit(auditRec, model.AuditActionClassActivate, "class", "id"), classHandler.UpdateClass)
 		classes.Delete("/:id", classHandler.DeleteClass)
 
 		// Teacher-Class
-		classes.Post("/:id/teachers", classHandler.AssignTeacherToClass)
-		classes.Put("/:id/teachers/:teacherId", classHandler.ChangeTeacherRole)
+		classes.Post("/:id/teachers", middleware.Audit(auditRec, model.AuditActionClassTeacherAssign, "class", "id"), classHandler.AssignTeacherToClass)
+		classes.Put("/:id/teachers/:teacherId", middleware.Audit(auditRec, model.AuditActionClassTeacherChange, "class", "id"), classHandler.ChangeTeacherRole)
 		classes.Delete("/:id/teachers/:teacherId", classHandler.RemoveTeacherFromClass)
 		classes.Get("/:id/teachers", classHandler.GetTeachersByClass)
 		classes.Get("/:id/assignable-teachers", classHandler.SearchAssignableTeachers)
 
 		// Student-Class
-		classes.Post("/:id/students", classHandler.EnrollStudentToClass)
+		classes.Post("/:id/students", middleware.Audit(auditRec, model.AuditActionClassStudentEnroll, "class", "id"), classHandler.EnrollStudentToClass)
 		classes.Delete("/:id/students/:studentId", classHandler.RemoveStudentFromClass)
 		classes.Get("/:id/students", classHandler.GetStudentsByClass)
 		classes.Get("/:id/enrollable-students", classHandler.SearchEnrollableStudents)

@@ -36,5 +36,6 @@ func (h *ClassHandler) ChangeTeacherRole(c *fiber.Ctx) error {
 		}
 		return RespondServiceError(c, err, internalErrorMessage)
 	}
+	h.auditClassByID(c, classID, actorUserID, map[string]any{"teacher_id": teacherID.String(), "role": req.Role})
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"message": "Teacher role updated successfully", "data": out})
 }

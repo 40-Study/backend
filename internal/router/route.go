@@ -102,7 +102,7 @@ func SetupAllRoutes(
 	// Phase 3: PHẢI trước SetupTeacherProfileRoutes — "/teacher-profiles/me" tĩnh phải thắng "/:id".
 	SetupApprovalRoutes(api, cfg, approvalHandler, redis, permChecker, auditRec)
 	SetupTeacherProfileRoutes(api, cfg, teacherProfileHandler, redis)
-	SetupClassRoutes(api, cfg, classHandler, attendanceHandler, redis, permChecker)
+	SetupClassRoutes(api, cfg, classHandler, attendanceHandler, redis, permChecker, auditRec)
 	SetupCategoryRoutes(api, cfg, categoryHandler, tagHandler, redis, permChecker, auditRec)
 	SetupCartRoutes(api, cfg, cartHandler, redis)
 	SetupCourseRoutes(api, cfg, courseHandler, sectionHandler, lessonHandler, lessonContentHandler, lessonPreviewHandler, classHandler, classLessonContentHandler, attendanceHandler, redis, auditRec)
