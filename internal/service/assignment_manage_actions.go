@@ -228,7 +228,7 @@ func (s *AssignmentManageService) reloadRef(ctx context.Context, id uuid.UUID) (
 		return nil, nil, errManageAssignmentNotFound
 	}
 	now := s.now()
-	ref := dto.TeacherAssignmentRef{ID: a.ID, Title: a.Title, Type: a.Type, Kind: assignmentKind(a.Language), Status: assignmentStatus(a, now),
+	ref := dto.TeacherAssignmentRef{ID: a.ID, Title: a.Title, Type: a.Type, Kind: assignmentKind(a.Language, a.StarterCode), Status: assignmentStatus(a, now),
 		ClassID: a.ClassID, SessionID: a.SessionID, StartTime: utcPtr(a.StartTime), EndTime: utcPtr(a.EndTime), ClosedAt: utcPtr(a.ClosedAt)}
 	if classID, err := s.repo.AssignmentClassID(ctx, a.ID); err == nil && classID != nil {
 		ref.ClassID = classID

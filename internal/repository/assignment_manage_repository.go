@@ -26,6 +26,14 @@ import (
 	"study.com/v1/internal/model"
 )
 
+// Bài trắc nghiệm / tự luận tạo ở phòng live và ở trang Bài tập lưu loại bài trong starter_code dạng JSON
+// {"type":"multiple_choice"|"essay", ...} và để `language` rỗng. Cột kind đọc cả hai nguồn (language "json"/"text" của bài
+// cũ, và JSON này); service dùng cùng hai mẫu để nhận ra loại bài của một bản ghi đã tải.
+const (
+	StarterTypeMultipleChoicePattern = `^\s*\{\s*"type"\s*:\s*"multiple_choice"`
+	StarterTypeEssayPattern          = `^\s*\{\s*"type"\s*:\s*"essay"`
+)
+
 // ErrExtensionRequestExists: học viên đã có một yêu cầu gia hạn đang chờ cho bài này.
 var ErrExtensionRequestExists = errors.New("extension request already pending")
 
@@ -114,8 +122,10 @@ WITH managed AS (
          a.is_published, a.start_time, a.end_time, a.closed_at, a.grace_period_minutes, a.created_at,
          COALESCE(a.allow_late_submission, false) AS allow_late_submission, COALESCE(a.max_late_days, 0) AS max_late_days,
          ` + canWrite + ` AS can_write,
-         CASE WHEN EXISTS (SELECT 1 FROM unnest(a.language) l WHERE lower(trim(l)) = 'json') THEN 'multiple_choice'
-              WHEN EXISTS (SELECT 1 FROM unnest(a.language) l WHERE lower(trim(l)) = 'text') THEN 'essay'
+         CASE WHEN EXISTS (SELECT 1 FROM unnest(a.language) l WHERE lower(trim(l)) = 'json')
+                   OR a.starter_code ~* '` + StarterTypeMultipleChoicePattern + `' THEN 'multiple_choice'
+              WHEN EXISTS (SELECT 1 FROM unnest(a.language) l WHERE lower(trim(l)) = 'text')
+                   OR a.starter_code ~* '` + StarterTypeEssayPattern + `' THEN 'essay'
               ELSE 'code' END AS kind
   FROM assignments a` + owner + `
 ),
