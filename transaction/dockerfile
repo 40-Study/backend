@@ -22,7 +22,7 @@ COPY --from=builder /app/transaction_pb2.py /app/transaction_pb2_grpc.py ./
 
 # api.py = REST (:8000), grpc_server.py = gRPC (:50051, backend Go gọi ở đây), run_services.py chạy cả hai,
 # healthcheck.py là healthcheck của compose (image slim không có curl).
-COPY transaction/api.py transaction/service_token.py transaction/grpc_server.py transaction/statement_cache.py transaction/run_services.py transaction/healthcheck.py ./
+COPY transaction/api.py transaction/mbbank_compat.py transaction/service_token.py transaction/grpc_server.py transaction/statement_cache.py transaction/run_services.py transaction/healthcheck.py ./
 
 ENV PATH=/root/.local/bin:$PATH \
     MB_USERNAME="" \

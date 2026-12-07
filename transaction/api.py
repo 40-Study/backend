@@ -1,5 +1,6 @@
 import hmac
 import mbbank
+import mbbank_compat  # noqa: F401 - vá tải main.wasm (thiếu header trình duyệt -> MB treo kết nối)
 import datetime
 import os
 from contextlib import asynccontextmanager

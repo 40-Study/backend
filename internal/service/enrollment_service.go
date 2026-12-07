@@ -88,6 +88,8 @@ type EnrollmentService struct {
 	videoUploadRepo repository.VideoUploadRepositoryInterface
 	// onLessonCompleted (lane BE-LIVE-GAME, C3): xem SetLessonCompletedHook (enrollment_lesson_completed_hook.go).
 	onLessonCompleted LessonCompletedHook
+	// openNotifier: báo người chờ khai giảng khi huỷ ghi danh nhả chỗ trong lớp (nil = không báo). Xem SetOpenNotifier.
+	openNotifier ClassOpenedNotifier
 	// cohortGate: chặn ghi danh khoá học theo lớp chưa có lớp mở còn chỗ (nil = không chặn). Xem SetCohortGate.
 	cohortGate CohortPurchaseGate
 	// cartRepo: gỡ khoá khỏi giỏ sau khi ghi danh miễn phí (nil = không dọn). Xem SetCartRepo (enrollment_cart_cleanup.go).
@@ -95,6 +97,9 @@ type EnrollmentService struct {
 	// points: điểm thưởng hoàn thành bài/khoá, nối bằng SetPointAwards. nil = không cộng.
 	points *PointAwardService
 }
+
+// SetOpenNotifier nối bộ báo khai giảng cho Unenroll (học viên rời lớp nhả chỗ cho người đang chờ).
+func (s *EnrollmentService) SetOpenNotifier(n ClassOpenedNotifier) { s.openNotifier = n }
 
 // SetCohortGate nối chặn ghi danh miễn phí khoá học theo lớp khi chưa có lớp mở còn chỗ (409 COURSE_NO_OPEN_CLASS).
 func (s *EnrollmentService) SetCohortGate(g CohortPurchaseGate) { s.cohortGate = g }
@@ -239,7 +244,15 @@ func (s *EnrollmentService) Unenroll(ctx context.Context, userID, courseID uuid.
 	if err := s.enrollmentRepo.Delete(ctx, enrollment.ID); err != nil {
 		return err
 	}
-	return s.courseRepo.IncrementTotalStudents(ctx, courseID, -1)
+	if err := s.courseRepo.IncrementTotalStudents(ctx, courseID, -1); err != nil {
+		return err
+	}
+	// Delete đã cho học viên rời mọi lớp của khoá (nhả chỗ): báo người chờ khai giảng nếu khoá giờ có lớp còn chỗ.
+	// Không trả lỗi, idempotent; chạy sau khi đã ghi xong.
+	if s.openNotifier != nil {
+		s.openNotifier.NotifyIfCourseOpen(ctx, courseID)
+	}
+	return nil
 }
 
 // GetMyEnrollments: ghi danh của người dùng, mới nhất trước. status: "" (tất cả), "active" hoặc "completed"

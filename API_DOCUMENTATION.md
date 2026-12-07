@@ -1110,6 +1110,9 @@ Học viên xem lớp + lịch học của khoá TRƯỚC khi mua và chọn l�
 - `POST /api/courses/:courseId/enroll` (khoá miễn phí) nhận body tuỳ chọn `{"class_id": uuid}`; body rỗng vẫn hợp lệ. Khoá được kiểm TRƯỚC lớp: khoá chưa xuất bản trả 404, khoá ngừng bán 409 `COURSE_NOT_FOR_SALE` (không lộ tên lớp/chỗ).
 - Lỗi (cart, order, enroll; body `{code, message, course_id, class_id, class_name, course_title}`): **400 `CLASS_NOT_OPEN`** (lớp không thuộc khoá, không `active` hoặc đã kết thúc) và **409 `CLASS_FULL`**. Chỗ chỉ được giữ khi xếp lớp thật (không giữ chỗ lúc vào giỏ/đặt đơn): kiểm lúc tạo đơn (fail fast) và kiểm lại dưới khoá hàng lúc hoàn tất đơn.
 - Sau khi đơn hoàn tất (trả tiền, 0đ, đối soát) hoặc ghi danh miễn phí, học viên được xếp vào lớp đã chọn. Lỗi lớp (đầy, đóng, sai khoá) KHÔNG làm hỏng đơn: học viên vẫn ở trong khoá, chưa có lớp, được log và báo học viên + giảng viên. Không chọn lớp mà khoá có lớp `active`: báo giảng viên chủ khoá cần xếp lớp. Thông báo dùng loại `course_update`, `reference_type` `class` (hoặc `course`), `reference_id` tương ứng, `data` `{course_id, class_id, kind, order_id?}`. Giáo viên/tổ chức thêm tay (`POST /classes/:id/students`) cũng báo học viên. Luật một học viên một lớp mỗi khoá (mã `ERR_ALREADY_IN_COURSE_CLASS`, 409, kèm `class_id`/`class_name` của lớp đang học và `course_id`): chặn ở `POST /classes/:id/students`, khi chọn lớp lúc thêm giỏ (`POST /cart`, `PUT /cart/:courseID/class`), tạo đơn (`class_selections`, gồm phụ huynh mua cho con) và ghi danh miễn phí (`class_id`), và khi đổi `course_id` của lớp (`PUT /classes/:id`) làm một học viên của lớp học hai lớp của khoá đích (kèm `student_id`). Chọn đúng lớp đang học không phải xung đột. Dữ liệu cũ đã học hai lớp cùng khoá giữ nguyên, chỉ không thêm được nữa. Xếp lớp: học viên đã ở một lớp khác của cùng khoá (giáo viên xếp tay) thì không xếp thêm lớp thứ hai (chỉ log, không thông báo); dòng `student_classes` cũ (dropped/completed) của đúng lớp đó được bật lại thành active và báo "đã được xếp lớp". "Cần xếp lớp" chỉ gửi khi khoá còn lớp `active` CHƯA kết thúc. Thêm tay vào lớp không gắn khoá vẫn báo học viên (câu không nhắc khoá).
+- Xếp thay thế: lớp đã chọn không nhận được lúc xếp lớp (đầy, không còn `active`, đã kết thúc, bị xoá) thì học viên được xếp vào lớp mở khác của CÙNG khoá theo luật `open-classes` (còn chỗ, chưa kết thúc, không bị khoá phí sàn), ưu tiên `start_date` sớm nhất (rỗng xếp cuối), rồi nhiều chỗ trống nhất, dưới cùng khoá lớp với xếp thường. Báo học viên "Lớp X đã đủ chỗ, bạn được xếp vào lớp Y của khoá Z." (`data.kind` = `class_reassigned`, `reference` = lớp mới). Không có lớp nào thì giữ hành vi cũ (báo học viên + giảng viên, chờ xếp tay). Chạy lại (đối soát, webhook) không xếp thêm hay báo thêm.
+- `GET /api/orders/:id` (chủ đơn hoặc admin): mỗi mục đơn trả thêm `class_placement` ("assigned" = đang ở lớp đã chọn; "reassigned" = lớp đã chọn không nhận được nên được xếp sang lớp khác; "pending" = chưa có lớp, chờ giáo viên xếp; `null` với đơn chưa hoàn tất và khoá tự học) và `first_session_at` (RFC3339 giờ VN của buổi học sắp tới gần nhất của lớp đang ở, `null` khi chưa có lớp/lịch). Với đơn đã hoàn tất mà học viên đã có lớp, `class_id`/`class_name` là lớp họ ĐANG Ở (có thể khác lớp đã chọn); còn `pending` thì giữ lớp đã chọn.
+- Rời lớp: huỷ ghi danh (`DELETE /courses/:id/enroll`) và hoàn tiền đơn (thu hồi ghi danh) đặt `student_classes.status` = `dropped` cho mọi lớp của khoá (không xoá dòng, giữ điểm danh/điểm). Dòng `dropped` không giữ chỗ (số chỗ, `GET /classes/:id/students` và `student_count` bỏ qua) và được bật lại khi học viên được xếp lại vào đúng lớp còn chỗ. Lớp không có `end_date` mà đã có buổi học, mọi buổi (chưa huỷ) đều trước hôm nay và không còn lịch lặp sắp tới thì coi là đã kết thúc: không hiện ở `open-classes`, không chọn/mua được.
 - Chữa bước xếp lớp dở: `order_items.class_assigned_at` (nullable) được ghi khi bước xếp lớp của mục XONG (xếp được, hoặc thất bại dứt khoát đã báo). Mục có `class_id` mà `class_assigned_at` NULL trên đơn `completed` (tiến trình chết giữa commit và xếp lớp) được chạy lại, idempotent: ở kiểm tra thanh toán / `payment-status` của đơn đã hoàn tất, và ở job đối soát định kỳ (sau 30 giây kể từ lúc hoàn tất, để không chạy chồng lượt vừa commit). Đơn 0đ xếp lớp TRƯỚC khi dọn giỏ; dọn giỏ lỗi chỉ được log, không chặn xếp lớp.
 
 ### Hình thức học (`delivery_mode`) và đăng ký báo khai giảng
@@ -1616,8 +1619,9 @@ bản ghi in-app **vẫn được lưu** (không mất thông tin như khoá h�
 | `push_promotions` (mặc định `false`) | `promotion` (broadcast khuyến mãi còn lọc hẳn người nhận theo cột này như trước) |
 | `push_achievements` | `achievement`, `certificate_earned`, `point_earned` |
 | `push_streak_reminders` | `streak` |
+| `push_child_focus_alerts` (2026-12-06) | `child_distracted` (phụ huynh: con mất tập trung khi học video) |
 
-Mọi loại khác (`system`, `payment_*`, `friend_*`, `group_added`, `parent_invitation_*`, `absence_request_*`, `child_*`,
+Mọi loại khác (`system`, `payment_*`, `friend_*`, `group_added`, `parent_invitation_*`, `absence_request_*`, `child_*` trừ `child_distracted`,
 `lesson_reminder`, `event_reminder`) là thông báo tài khoản/giao dịch/bảo mật hoặc nhắc lịch: luôn được đẩy. Các cột
 `email_*` được lưu nhưng chưa có nơi gửi email tương ứng. Người chưa từng lưu cài đặt dùng giá trị mặc định.
 Sửa kèm: `PUT /api/notifications/settings` lần **đầu tiên** với giá trị `false` (ví dụ `push_course_updates: false`)
@@ -2715,7 +2719,8 @@ Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự
 - **C3** `GET /api/parent/children/:id/attendance`: `stats` tính trên toàn bộ bản ghi của con; `records` vẫn phân trang (`total`, `page`, `page_size`).
 - `GET /api/parent/children/:id/schedule`: `upcoming_sessions` sắp theo ngày + giờ, tối đa 20. `GET /api/parent/children/:id/assignments`: `stats` thêm `pending_review` (bài nộp tốt nhất còn `pending`) và `needs_retry` (đã nộp chưa đạt); `pending_review + needs_retry = in_progress`.
 - **C4** Dòng nhật ký admin: `metadata.target_name` (tên đối tượng, kể cả đã xoá) với user, course, contest, voucher, category, tag, system_role, org_role, permission, organization, order, report. Loại chưa có tên (withdrawal, setting, broadcast) không có khoá này.
-- **C5** `POST /api/classes/:id/schedules`, `PUT .../:scheduleId`: phản hồi có `data.warnings` (và bản sao `warnings` ở cấp ngoài): `[{ class_id, class_name, weekday, start_time, end_time }]` cho lịch tuần đang hoạt động của lớp active khác mà giảng viên của lớp cũng dạy, trùng thứ + giờ + khoảng hiệu lực; mảng rỗng khi không trùng; không bao giờ chặn.
+- **C5** `POST /api/classes/:id/schedules`, `PUT .../:scheduleId`: lịch tuần trùng thứ + giờ + khoảng hiệu lực với lịch tuần đang hoạt động của lớp active khác mà giảng viên của lớp cũng dạy thì bị chặn: `409 { code: "SCHEDULE_TEACHER_OVERLAP", message, conflicts: [{ class_id, class_name, weekday, start_time, end_time }] }`, không lưu gì. Phản hồi thành công vẫn có `data.warnings` (và bản sao `warnings` ở cấp ngoài) luôn là mảng rỗng, giữ để client cũ không vỡ.
+- **Sửa/xoá lịch tuần lan sang buổi** `PUT`/`DELETE .../schedules/:scheduleId`: các buổi sinh từ lịch (`schedule_id`) còn `scheduled`, chưa tới giờ bắt đầu, chưa điểm danh, không phải buổi bù và vẫn đúng thứ/giờ của luật cũ (chưa sửa riêng) được dời sang thứ/giờ mới trong cùng tuần (giữ nguyên số buổi, bài, giảng viên dạy thay); buổi có ngày mới ngoài `effective_from`..`effective_until` (hoặc lịch bị xoá) bị xoá mềm; tuần mới được luật phủ tới (vd. kéo `effective_from` về trước) giữa buổi đầu và buổi cuối đã sinh thì sinh thêm buổi. Tất cả trong một transaction; buổi dời/sinh trùng giờ (lớp, giảng viên, phòng) thì `409 { code: "SCHEDULE_CHANGE_CONFLICT", message, conflict_dates: ["YYYY-MM-DD"] }` và không gì đổi. Chỉ đổi `room` không đụng buổi. Tắt lịch (`is_active=false`) không đụng buổi đã sinh. Giảng viên, giảng viên dạy thay, học viên và phụ huynh nhận thông báo "Lịch học đã thay đổi".
 
 ### QA5 round 2 contract notes (backend-r2)
 
@@ -3197,16 +3202,27 @@ Mọi kết quả chấm điểm đều **rule-based** (không AI), field `sourc
   `active_seconds`) giữ nguyên nên series/báo cáo phụ huynh không đổi; heatmap tua lại chỉ phản ánh khoảng giữ sự kiện.
 - Phiên bỏ treo (mở, 30 phút không có sự kiện) được chốt hộ, `ended_at` = lần hoạt động cuối: khi học viên mở phiên mới và
   khi phụ huynh đọc series/báo cáo.
-- Ngưỡng phía web (lane A): `idle_start` sau 60 giây không thao tác khi video đang chạy, `idle_end`/`interaction` khi thao tác
-  lại; `interaction` gửi tối đa 1 lần/10 giây. Backend tính idle từ `at_ms` của `idle_start` (60 giây chờ trước đó vẫn là active)
-  và mọi ngưỡng bên dưới dựa trên tín hiệu đó; `interaction` chỉ dùng để kết thúc idle, không cộng điểm.
+- Ngưỡng phía client (web và mobile như nhau): `idle_start` sau 60 giây không thao tác khi video đang chạy, `idle_end`/`interaction`
+  khi thao tác lại; `interaction` gửi tối đa 1 lần/10 giây. Backend tính idle từ `at_ms` của `idle_start` (60 giây chờ trước đó vẫn
+  là active); `interaction` chỉ dùng để kết thúc idle, không cộng điểm. Mobile: app vào nền = `tab_hidden`, không có `window_*`.
 
 **Công thức điểm tập trung** (`internal/service/learning_focus_rules.go`). Dòng thời gian đi theo `at_ms`; một khoảng là
-*active* khi tab hiện + cửa sổ có focus + không idle. Độ dài phiên T = giờ server lúc end − lúc tạo (sự kiện muộn hơn thì kéo dài).
+*active* khi tab hiện + cửa sổ có focus + không idle. Độ dài phiên = giờ server lúc end − lúc tạo (sự kiện muộn hơn thì kéo dài);
+T = độ dài phiên − thời gian nghỉ giải lao.
+
+Tinh chỉnh chống báo nhầm (2026-12-06, đi kèm cảnh báo `child_distracted`):
+- **Idle khi video đang phát** được ân hạn thêm 4 phút (tổng 5 phút không thao tác vẫn active); quá ân hạn chỉ trừ **một nửa**.
+  Không chạm là tín hiệu yếu (chăm chú xem và bỏ đi trông như nhau) nên một mình nó không kéo phiên xuống `distracted`
+  (A ≥ 0.5 → điểm ≥ 70); idle khi không phát (bài không video) vẫn trừ đủ.
+- **Nghỉ giải lao**: đã có `play`, video đang dừng **rồi mới** rời tab/cửa sổ → khoảng rời bỏ khỏi T và khỏi active, không đếm lần
+  chuyển (gồm cả "xem xong, dừng, sang tab khác rồi mới đóng"). Rời khi video **đang phát** rồi player tự dừng (app mobile vào nền)
+  vẫn là mất tập trung. Bài không video: rời tab tính như cũ.
+- **Rời dưới 5 giây** (alt-tab nhầm, liếc thông báo) không đếm là chuyển tab; lần rời được đếm lúc quay lại (hoặc lúc hết phiên).
+- **Ôn bài**: bài đã `completed` trước lúc tạo phiên thì không gắn `superficial`.
 - `focus_score = round(100 × (0.6·A + 0.25·D + 0.15·P))`, kẹp 0..100.
 - `A` = thời gian active / T (tín hiệu chính, 0.6).
 - `D` = 1 − min(1, số lần chuyển tab-cửa sổ mỗi 10 phút / 6) (0.25). Một lần rời = `tab_hidden` hoặc `window_blur` khi đang
-  nhìn bài (ẩn tab kéo theo blur chỉ tính 1). 6 lần/10 phút = mất tập trung hoàn toàn.
+  nhìn bài (ẩn tab kéo theo blur chỉ tính 1), kéo dài ≥ 5 giây, không phải nghỉ giải lao. 6 lần/10 phút = mất tập trung hoàn toàn.
 - `P` = max(0, hệ số tốc độ − 0.1 × số lần tua tới ≥ 10 giây) (0.15); hệ số tốc độ = 1 khi tốc độ phát trung bình (theo thời
   gian phát) ≤ 1.25x, giảm tuyến tính về 0 ở 2x.
 - `label` theo thứ tự: `abandoned` (rời trong 10 phút đầu và xem < 25% video; bài không có video: active < 2 phút) >
@@ -3214,6 +3230,15 @@ Mọi kết quả chấm điểm đều **rule-based** (không AI), field `sourc
 - `suggestions`: `take_break` khi active > 45 phút, hoặc ≥ 3 lần idle mà 3 lần cuối dài dần và lần cuối ≥ 1 phút;
   `rewatch` cho đoạn 10 giây bị các lần tua lùi trong phiên phủ qua ≥ 2 lần (gộp đoạn liền nhau, tối đa 3 đoạn). Lần tua lùi
   dài hơn 5 phút (phát lại từ đầu) bị bỏ qua.
+
+**Cảnh báo phụ huynh `child_distracted`** (`internal/service/learning_focus_alert.go`, 2026-12-06). Khi một phiên chốt **lần
+đầu** (không tính lần tính lại do lô muộn) với `label` = `distracted` hoặc `superficial`, T ≥ 3 phút và chốt chưa quá 6 giờ sau
+`ended_at` (phiên treo chốt muộn không báo), backend gửi tới mọi phụ huynh liên kết active có `can_view_progress`. **Mỗi phiên một
+thông báo, không giới hạn số lần.** `abandoned` không báo. `reference_type = user`, `reference_id` = id con, `data = { child_id,
+child_name, learning_session_id, lesson_id, session_title, focus_score, focus_label, tab_switches, away_minutes }`; nội dung ghi lý
+do (ví dụ "An mất tập trung khi học "Đệ quy" (43/100 điểm tập trung): chuyển tab/ứng dụng 8 lần, rời màn hình khoảng 5 phút.").
+Tắt bằng `push_child_focus_alerts: false` (vẫn lưu hộp thông báo, chỉ không đẩy realtime/FCM). Phiếu đánh giá UC-G8 dùng lại
+`label` đã chốt của phiên nên cùng nhãn với cảnh báo.
 
 **Phụ huynh** (liên kết + quyền như mục trên: `403 ERR_CHILD_NOT_LINKED`, `403 ERR_CHILD_PERMISSION_DENIED` khi tắt
 `can_view_progress`, `400 ERR_INVALID_PERIOD`; kỳ giống `/insights`):

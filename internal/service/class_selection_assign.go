@@ -159,6 +159,11 @@ func (s *ClassSelectionService) assign(ctx context.Context, userID, courseID uui
 		log.Printf("[CLASS-SELECTION-INFO] order=%s user=%s course=%s class=%s bỏ qua: học viên đã ở một lớp khác của khoá", orderID, userID, courseID, classID)
 	default:
 		log.Printf("[CLASS-SELECTION-WARN] order=%s user=%s course=%s class=%s không xếp được vào lớp (outcome=%d): %v", orderID, userID, courseID, classID, outcome, err)
+		if outcome == classFull || outcome == classClosed {
+			if s.placeInFallbackClass(ctx, userID, course, orderID, *classID, className, outcome == classFull) {
+				return true
+			}
+		}
 		studentMsg := fmt.Sprintf("Lớp %s đã đủ chỗ, giáo viên sẽ xếp lớp cho bạn.", className)
 		staffMsg := fmt.Sprintf("Học viên %s đã đăng ký khoá %s nhưng lớp %s đã đầy, cần xếp lớp.", studentName, course.Title, className)
 		if outcome != classFull {
@@ -176,7 +181,7 @@ func (s *ClassSelectionService) assign(ctx context.Context, userID, courseID uui
 }
 
 // tryPlace thử thêm userID vào lớp; classFull/classClosed/placeFailed kèm lỗi gốc để log.
-// Thứ tự: đã ở lớp này (kể cả lớp đã đóng) -> đã ở lớp khác của khoá -> lớp còn mở -> bật lại dòng cũ -> thêm mới dưới khoá lớp.
+// Thứ tự: đã ở lớp này (kể cả lớp đã đóng) -> đã ở lớp khác của khoá -> lớp còn mở -> thêm mới/bật lại dòng cũ dưới khoá lớp.
 func (s *ClassSelectionService) tryPlace(ctx context.Context, userID, courseID, classID uuid.UUID) (*model.Class, placeOutcome, error) {
 	class, err := s.repo.GetClass(ctx, classID)
 	if err != nil {
@@ -197,17 +202,16 @@ func (s *ClassSelectionService) tryPlace(ctx context.Context, userID, courseID, 
 	if len(memberOf) > 0 {
 		return class, alreadyInOtherClass, nil
 	}
-	if class.Status != "active" || isClassEnded(class, s.now()) {
+	if class.Status != "active" {
 		return class, classClosed, fmt.Errorf("lớp không mở (status=%s)", class.Status)
 	}
-	// Dòng student_classes cũ (dropped/completed) vẫn chiếm chỗ trong phép đếm và chặn INSERT mới (unique student+class):
-	// bật lại thành active thay vì coi như "đã là thành viên" rồi im lặng.
-	if reactivated, err := s.repo.ReactivateStudentClass(ctx, classID, userID); err != nil {
+	if ended, err := s.classEnded(ctx, class); err != nil {
 		return class, placeFailed, err
-	} else if reactivated {
-		invalidateUserTimetables(ctx, s.timetableCache, class.OrganizationID, userID)
-		return class, placedNow, nil
+	} else if ended {
+		return class, classClosed, errors.New("lớp đã kết thúc")
 	}
+	// Dòng student_classes cũ (dropped/completed) của chính học viên trong lớp được EnrollStudentWithLock bật lại dưới khoá lớp
+	// (có kiểm chỗ), thay vì INSERT trùng unique học viên+lớp.
 	sc := &model.StudentClass{ID: uuid.New(), StudentID: userID, ClassID: classID, Status: "active"}
 	switch err := s.classRepo.EnrollStudentWithLock(ctx, sc, class.MaxStudents); {
 	case err == nil:
@@ -217,13 +221,7 @@ func (s *ClassSelectionService) tryPlace(ctx context.Context, userID, courseID, 
 		return class, classFull, err
 	case isStudentInOtherCourseClass(err): // đua với một lượt xếp khác vào lớp thứ hai của khoá
 		return class, alreadyInOtherClass, nil
-	case errors.Is(err, gorm.ErrDuplicatedKey): // đua với một lượt xếp khác: dòng vừa được tạo (active) hoặc cần bật lại
-		if reactivated, rerr := s.repo.ReactivateStudentClass(ctx, classID, userID); rerr != nil {
-			return class, placeFailed, rerr
-		} else if reactivated {
-			invalidateUserTimetables(ctx, s.timetableCache, class.OrganizationID, userID)
-			return class, placedNow, nil
-		}
+	case errors.Is(err, gorm.ErrDuplicatedKey): // đua với một lượt xếp khác: dòng active vừa được tạo
 		return class, alreadyMember, nil
 	default:
 		return class, placeFailed, err

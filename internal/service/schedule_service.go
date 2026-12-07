@@ -351,14 +351,18 @@ func (s *ScheduleService) CreateSchedule(ctx context.Context, classID, actorID u
 
 	// Dưới khoá tạo buổi của lớp như "Xác nhận lịch": lịch tuần tạo tay và lịch của bản xác nhận không chen nhau (bản xác nhận kiểm
 	// lớp chưa có lịch trong cùng khoá).
+	// Trùng lịch tuần của lớp khác cùng giảng viên thì chặn (409), như buổi học trùng giờ; không còn là cảnh báo.
 	if err := s.repo.RunInClassSessionLock(ctx, classID, func(txCtx context.Context) error {
+		if err := s.ensureNoTeacherOverlap(txCtx, schedule); err != nil {
+			return err
+		}
 		return s.repo.CreateScheduleInTx(txCtx, schedule)
 	}); err != nil {
 		return nil, err
 	}
 
 	s.invalidateScheduleCache(ctx, classID)
-	return s.scheduleDTOWithWarnings(ctx, schedule), nil
+	return s.mapScheduleToDTO(schedule), nil
 }
 
 func (s *ScheduleService) GetSchedulesByClass(ctx context.Context, classID, actorID uuid.UUID, isAdmin bool) ([]dto.ClassScheduleResponseDTO, error) {
@@ -417,22 +421,69 @@ func (s *ScheduleService) UpdateSchedule(ctx context.Context, id, actorID uuid.U
 		return nil, err
 	}
 
+	// Mọi thứ nằm trong một transaction dưới khoá tạo buổi của lớp, và dòng lịch được khoá + đọc lại ở đây: "luật cũ" lấy từ dòng
+	// mới nhất, nên hai lần sửa đồng thời không lan truyền dựa trên một bản cũ.
+	var (
+		saved *model.ClassSchedule
+		cur   scheduleRule
+		res   *schedulePropagation
+	)
+	err = s.repo.RunInClassSessionLock(ctx, schedule.ClassID, func(txCtx context.Context) error {
+		fresh, err := s.repo.LockScheduleForUpdate(txCtx, id)
+		if err != nil {
+			return err
+		}
+		if fresh == nil {
+			return ErrScheduleNotFound
+		}
+		old := ruleOf(fresh)
+		if err := applyScheduleUpdate(fresh, req); err != nil {
+			return err
+		}
+		saved, cur = fresh, ruleOf(fresh)
+		// Chỉ đổi phòng thì buổi đã sinh không đổi (buổi đọc phòng từ lịch). Đổi thứ/giờ/hiệu lực/bật-tắt thì phải kiểm trùng lịch
+		// giảng viên và lan sang các buổi sắp tới (schedule_edit_propagation.go).
+		timingChanged := !cur.sameOccurrences(old)
+		if timingChanged && cur.active {
+			if err := s.ensureNoTeacherOverlap(txCtx, fresh); err != nil {
+				return err
+			}
+		}
+		if err := s.repo.UpdateSchedule(txCtx, fresh); err != nil {
+			return err
+		}
+		if !timingChanged || !cur.active { // tắt lịch: các buổi đã sinh giữ nguyên, chỉ ngừng sinh thêm
+			return nil
+		}
+		res, err = s.propagateScheduleEdit(txCtx, fresh, old, false, time.Now())
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.afterSchedulePropagation(ctx, saved, &cur, actorID, res)
+	return s.mapScheduleToDTO(saved), nil
+}
+
+// applyScheduleUpdate áp các trường có trong request lên lịch; kiểm giờ trên giá trị SAU khi áp.
+func applyScheduleUpdate(schedule *model.ClassSchedule, req dto.UpdateClassScheduleDTO) error {
+	var err error
 	if req.DayOfWeek != nil {
 		schedule.DayOfWeek = *req.DayOfWeek
 	}
 	if req.StartTime != nil {
 		if schedule.StartTime, err = parseClockField("start_time", *req.StartTime); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if req.EndTime != nil {
 		if schedule.EndTime, err = parseClockField("end_time", *req.EndTime); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	// Kiểm trên giá trị SAU khi áp thay đổi: chỉ sửa một đầu giờ cũng không được làm lịch end<=start.
+	// Chỉ sửa một đầu giờ cũng không được làm lịch end<=start.
 	if schedule.EndTime <= schedule.StartTime {
-		return nil, ErrSessionTimeOrder
+		return ErrSessionTimeOrder
 	}
 	if req.Room != nil {
 		schedule.Room = req.Room
@@ -443,46 +494,18 @@ func (s *ScheduleService) UpdateSchedule(ctx context.Context, id, actorID uuid.U
 	if req.EffectiveFrom != nil {
 		t, err := time.Parse("2006-01-02", *req.EffectiveFrom)
 		if err != nil {
-			return nil, errors.New("invalid effective_from date format")
+			return errors.New("invalid effective_from date format")
 		}
 		schedule.EffectiveFrom = t
 	}
 	if req.EffectiveUntil != nil {
 		t, err := time.Parse("2006-01-02", *req.EffectiveUntil)
 		if err != nil {
-			return nil, errors.New("invalid effective_until date format")
+			return errors.New("invalid effective_until date format")
 		}
 		schedule.EffectiveUntil = &t
 	}
-
-	if err := s.repo.UpdateSchedule(ctx, schedule); err != nil {
-		return nil, err
-	}
-
-	s.invalidateScheduleCache(ctx, schedule.ClassID)
-	return s.scheduleDTOWithWarnings(ctx, schedule), nil
-}
-
-// scheduleDTOWithWarnings (QA5 Q5-T14, contract C5) gắn cảnh báo trùng giờ với lịch tuần của các lớp active khác mà
-// giảng viên cũng dạy. Chỉ cảnh báo, không bao giờ chặn: lịch đã lưu rồi. Tra cứu lỗi chỉ log lớn tiếng (cảnh báo
-// là thông tin phụ, không được biến một thao tác đã commit thành lỗi).
-func (s *ScheduleService) scheduleDTOWithWarnings(ctx context.Context, sch *model.ClassSchedule) *dto.ClassScheduleResponseDTO {
-	out := s.mapScheduleToDTO(sch)
-	if !sch.IsActive {
-		return out
-	}
-	overlaps, err := s.repo.FindTeacherScheduleOverlaps(ctx, sch)
-	if err != nil {
-		log.Printf("[Schedule] KHÔNG tra được lịch trùng của lịch %s (lớp %s): %v", sch.ID, sch.ClassID, err)
-		return out
-	}
-	for _, o := range overlaps {
-		out.Warnings = append(out.Warnings, dto.ScheduleOverlapWarningDTO{
-			ClassID: o.ClassID, ClassName: o.ClassName, Weekday: o.DayOfWeek,
-			StartTime: o.StartTime.String(), EndTime: o.EndTime.String(),
-		})
-	}
-	return out
+	return nil
 }
 
 func (s *ScheduleService) DeleteSchedule(ctx context.Context, id, actorID uuid.UUID, isAdmin bool) error {
@@ -494,11 +517,25 @@ func (s *ScheduleService) DeleteSchedule(ctx context.Context, id, actorID uuid.U
 		return err
 	}
 
-	if err := s.repo.DeleteSchedule(ctx, id); err != nil {
+	// Xoá lịch xoá luôn các buổi sắp tới còn nguyên theo lịch (chưa điểm danh, chưa sửa riêng); buổi đã qua/đã sửa giữ lại.
+	var res *schedulePropagation
+	err = s.repo.RunInClassSessionLock(ctx, schedule.ClassID, func(txCtx context.Context) error {
+		fresh, err := s.repo.LockScheduleForUpdate(txCtx, id)
+		if err != nil {
+			return err
+		}
+		if fresh == nil { // đã bị xoá đồng thời
+			return ErrScheduleNotFound
+		}
+		if res, err = s.propagateScheduleEdit(txCtx, fresh, ruleOf(fresh), true, time.Now()); err != nil {
+			return err
+		}
+		return s.repo.DeleteSchedule(txCtx, id)
+	})
+	if err != nil {
 		return err
 	}
-
-	s.invalidateScheduleCache(ctx, schedule.ClassID)
+	s.afterSchedulePropagation(ctx, schedule, nil, actorID, res)
 	return nil
 }
 

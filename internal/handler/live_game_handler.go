@@ -72,7 +72,12 @@ func (h *LiveGameHandler) ListRecordings(c *fiber.Ctx) error {
 		return respondLiveGameError(c, err)
 	}
 	// can_manage cạnh data (không đổi kiểu của data): người gọi thêm / lưu / xoá bản ghi của phiên này được không.
-	return c.JSON(fiber.Map{"message": "success", "data": items, "can_manage": h.recordings.CanManage(c.Context(), userID, isAdmin, sessionID)})
+	body := fiber.Map{"message": "success", "data": items, "can_manage": h.recordings.CanManage(c.Context(), userID, isAdmin, sessionID)}
+	// recording_available chỉ có với người quản lý phiên: máy chủ có ghi hình trong phòng (Egress) được không.
+	if available := h.recordings.LiveRecordingAvailable(c.Context(), userID, isAdmin, sessionID); available != nil {
+		body["recording_available"] = *available
+	}
+	return c.JSON(body)
 }
 
 // AddExternalRecording handles POST /api/livestream/:id/recordings/external

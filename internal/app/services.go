@@ -14,7 +14,6 @@ import (
 	"study.com/v1/internal/service"
 	"study.com/v1/internal/socket"
 	"study.com/v1/internal/storage"
-	"study.com/v1/internal/thirdparty/oauth"
 )
 
 type Services struct {
@@ -305,26 +304,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	)
 
 	// ================= OAuth Providers =================
-	// Chỉ đăng ký provider nào có config (client ID không rỗng)
-	// Thêm provider mới: chỉ cần tạo file trong thirdparty/oauth/ và đăng ký ở đây
-	oauthProviders := make(map[string]oauth.OAuthProvider)
-	if resources.Config.GitHub.ClientID != "" {
-		oauthProviders["github"] = oauth.NewGitHubProvider(&resources.Config.GitHub, httpClient)
-	}
-	if resources.Config.Google.ClientID != "" {
-		oauthProviders["google"] = oauth.NewGoogleProvider(&oauth.GoogleOAuthConfig{
-			ClientID:     resources.Config.Google.ClientID,
-			ClientSecret: resources.Config.Google.ClientSecret,
-			RedirectURL:  resources.Config.Google.RedirectURL,
-		}, httpClient)
-	}
-	if resources.Config.Facebook.ClientID != "" {
-		oauthProviders["facebook"] = oauth.NewFacebookProvider(&oauth.FacebookOAuthConfig{
-			ClientID:     resources.Config.Facebook.ClientID,
-			ClientSecret: resources.Config.Facebook.ClientSecret,
-			RedirectURL:  resources.Config.Facebook.RedirectURL,
-		}, httpClient)
-	}
+	// Chỉ đăng ký provider nào có đủ client ID, secret và redirect URL (xem oauth_providers.go).
+	oauthProviders := buildOAuthProviders(resources.Config, httpClient)
 
 	// ================= Parent Invitation Service =================
 	parentInvitationSvc := service.NewParentInvitationService(
@@ -471,7 +452,7 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		Section:       service.NewSectionService(repos.Section, repos.Course, repos.Enrollment),
 		Lesson:        service.NewLessonService(repos.Lesson, repos.Section, repos.Course, repos.Enrollment).WithUploadOwnership(uploadSvc),
 		LessonContent: service.NewLessonContentService(repos.Lesson, repos.Section, repos.Course, repos.Enrollment, uploadSvc),
-		Enrollment:    newEnrollmentService(repos, classSelectionSvc),
+		Enrollment:    newEnrollmentService(repos, classSelectionSvc, courseIntakeSvc),
 
 		// ===== Upload & Video =====
 		Upload:          service.NewUploadService(resources.MinioClient, resources.Config),
@@ -504,6 +485,7 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 				repos.Course,
 			)
 			adminOrderSvc.SetCertificateCache(resources.Redis)
+			adminOrderSvc.SetOpenNotifier(courseIntakeSvc) // hoàn tiền nhả chỗ lớp: báo người chờ khai giảng
 			return adminOrderSvc
 		}(),
 		PlatformSetting: service.NewPlatformSettingService(repos.PlatformSetting),
@@ -706,9 +688,10 @@ func wireClassSelection(s *Services) {
 }
 
 // newEnrollmentService dựng EnrollmentService kèm chặn ghi danh khoá học theo lớp chưa có lớp mở còn chỗ và dọn giỏ sau ghi danh.
-func newEnrollmentService(repos *Repositories, gate service.CohortPurchaseGate) *service.EnrollmentService {
+func newEnrollmentService(repos *Repositories, gate service.CohortPurchaseGate, open service.ClassOpenedNotifier) *service.EnrollmentService {
 	svc := service.NewEnrollmentService(repos.Enrollment, repos.Course, repos.Lesson, repos.VideoUpload)
 	svc.SetCohortGate(gate)
 	svc.SetCartRepo(repos.CartItem)
+	svc.SetOpenNotifier(open) // huỷ ghi danh nhả chỗ lớp: báo người chờ khai giảng
 	return svc
 }

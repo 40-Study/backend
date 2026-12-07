@@ -59,6 +59,8 @@ type OAuthServiceInterface interface {
 	ListLinkedAccounts(ctx context.Context, userID uuid.UUID) ([]dto.LinkedAccountDTO, error)
 	// DisconnectProvider ngắt liên kết một provider khỏi user
 	DisconnectProvider(ctx context.Context, userID uuid.UUID, providerName string) error
+	// EnabledProviders trả về tên các provider đã cấu hình đủ (client ID, secret, redirect URL).
+	EnabledProviders() []string
 }
 
 func NewOAuthService(

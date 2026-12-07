@@ -14,7 +14,7 @@ import (
 // (ví dụ thông báo khoá học bị gỡ). Riêng push_promotions còn chặn hẳn ở bước chọn người nhận broadcast (đồng ý
 // nhận quảng cáo, xem BroadcastAudienceRepository). Các cột email_* chưa có nơi gửi email tương ứng nên chưa có tác dụng.
 //
-// Loại không có trong bảng dưới (system, payment_*, friend_*, group_added, parent_*, absence_*, child_*,
+// Loại không có trong bảng dưới (system, payment_*, friend_*, group_added, parent_*, absence_*, child_* trừ child_distracted,
 // lesson_reminder, event_reminder...) là thông báo tài khoản/bảo mật/giao dịch hoặc nhắc lịch (có cài đặt riêng ở
 // reminder_settings): luôn được đẩy, không cài đặt nào tắt được.
 var notificationPushSetting = map[string]func(*model.NotificationSettings) bool{
@@ -26,6 +26,8 @@ var notificationPushSetting = map[string]func(*model.NotificationSettings) bool{
 	"certificate_earned": func(s *model.NotificationSettings) bool { return s.PushAchievements },
 	"point_earned":       func(s *model.NotificationSettings) bool { return s.PushAchievements },
 	"streak":             func(s *model.NotificationSettings) bool { return s.PushStreakReminders },
+	// Riêng child_distracted là loại child_* duy nhất tắt được: gửi mỗi phiên mất tập trung nên phụ huynh cần quyền tắt.
+	model.NotificationTypeChildDistracted: func(s *model.NotificationSettings) bool { return s.PushChildFocusAlerts },
 }
 
 // pushMutedUsers trả tập user (trong userIDs) đã tắt đẩy realtime cho notificationType. Người chưa lưu cài đặt dùng

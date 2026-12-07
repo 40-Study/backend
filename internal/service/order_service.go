@@ -762,6 +762,12 @@ func (s *OrderService) GetOrderByID(ctx context.Context, orderID, actorUserID uu
 	if !isAdmin {
 		hideInternalRefundFields(resp)
 	}
+	if s.classSelection != nil {
+		// Không đọc được lớp thì vẫn trả đơn (các trường xếp lớp để null), chỉ log.
+		if err := s.classSelection.DescribeOrderPlacements(ctx, order, items, resp.Items); err != nil {
+			log.Printf("[Order] %s: không đọc được kết quả xếp lớp: %v", order.ID, err)
+		}
+	}
 	// Đơn vẫn tồn tại khi đọc người mua lỗi (vd user bị xoá cứng): ghi log, để Buyer trống, không biến thành 404.
 	if buyer, err := orderBuyerOf(ctx, s.orderRepo.TxDB(), order.UserID); err != nil {
 		log.Printf("[Order] %s: không đọc được người mua %s: %v", order.ID, order.UserID, err)

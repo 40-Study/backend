@@ -45,6 +45,8 @@ type AdminOrderService struct {
 	orderItemRepo  repository.OrderItemRepositoryInterface
 	enrollmentRepo repository.EnrollmentRepositoryInterface
 	courseRepo     repository.CourseRepositoryInterface
+	// openNotifier: báo người chờ khai giảng khi hoàn tiền nhả chỗ trong lớp (nil = không báo). Xem SetOpenNotifier.
+	openNotifier ClassOpenedNotifier
 	// redis: chỉ để xoá cache tra cứu chứng chỉ vừa thu hồi khi hoàn tiền (SetCertificateCache).
 	redis *redis.Client
 }
@@ -52,6 +54,9 @@ type AdminOrderService struct {
 // SetCertificateCache gắn Redis dùng cho cache tra cứu chứng chỉ công khai, để hoàn tiền xoá cache
 // của chứng chỉ vừa thu hồi. Không gắn (nil) thì bỏ qua bước xoá cache.
 func (s *AdminOrderService) SetCertificateCache(rdb *redis.Client) { s.redis = rdb }
+
+// SetOpenNotifier nối bộ báo khai giảng cho hoàn tiền (thu hồi ghi danh cho học viên rời lớp, nhả chỗ cho người đang chờ).
+func (s *AdminOrderService) SetOpenNotifier(n ClassOpenedNotifier) { s.openNotifier = n }
 
 func NewAdminOrderService(
 	orderRepo repository.OrderRepositoryInterface,
@@ -149,6 +154,7 @@ func (s *AdminOrderService) ListOrders(ctx context.Context, filter repository.Ad
 func (s *AdminOrderService) RefundOrder(ctx context.Context, actorID, orderID uuid.UUID, reason, refundMethod, transactionRef string) (*dto.RefundOrderResponse, error) {
 	var result *dto.RefundOrderResponse
 	var revokedCertificates []string
+	var releasedCourses []uuid.UUID
 
 	err := s.orderRepo.WithTransaction(func(txRepo *repository.OrderRepository) error {
 		txDB := txRepo.TxDB()
@@ -201,7 +207,7 @@ func (s *AdminOrderService) RefundOrder(ctx context.Context, actorID, orderID uu
 		}
 
 		var revokeErr error
-		if revokedCertificates, revokeErr = s.revokeEnrollmentsForRefund(ctx, txDB, order); revokeErr != nil {
+		if revokedCertificates, releasedCourses, revokeErr = s.revokeEnrollmentsForRefund(ctx, txDB, order); revokeErr != nil {
 			return revokeErr
 		}
 
@@ -214,6 +220,12 @@ func (s *AdminOrderService) RefundOrder(ctx context.Context, actorID, orderID uu
 	}
 	// Sau khi commit: trang tra cứu công khai không được báo "hợp lệ" từ cache cho chứng chỉ đã thu hồi.
 	InvalidateCertificateVerifyCache(ctx, s.redis, revokedCertificates)
+	// Ghi danh bị thu hồi cho học viên rời lớp (nhả chỗ): báo người chờ khai giảng của các khoá đó, sau commit.
+	if s.openNotifier != nil {
+		for _, courseID := range releasedCourses {
+			s.openNotifier.NotifyIfCourseOpen(ctx, courseID)
+		}
+	}
 	return result, nil
 }
 
@@ -344,12 +356,13 @@ func lateRefundDTO(s lateRefundSummary) *dto.LateRefundSummary {
 // certificates) của (user, course) bị đánh dấu thu hồi trong CÙNG transaction — không thì học viên
 // đã được hoàn tiền vẫn giữ chứng chỉ và trang tra cứu vẫn báo hợp lệ. Trả về các số chứng chỉ vừa
 // thu hồi để caller xoá cache tra cứu sau khi commit.
-func (s *AdminOrderService) revokeEnrollmentsForRefund(ctx context.Context, txDB *gorm.DB, order *model.Order) ([]string, error) {
+func (s *AdminOrderService) revokeEnrollmentsForRefund(ctx context.Context, txDB *gorm.DB, order *model.Order) ([]string, []uuid.UUID, error) {
 	items, err := repository.NewOrderItemRepository(txDB).GetByOrderID(order.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var revoked []string
+	var released []uuid.UUID // khoá có ghi danh thực sự bị gỡ (học viên rời lớp, nhả chỗ)
 
 	enrollmentRepoTx := repository.NewEnrollmentRepository(txDB)
 	courseRepoTx := repository.NewCourseRepository(txDB)
@@ -361,7 +374,7 @@ func (s *AdminOrderService) revokeEnrollmentsForRefund(ctx context.Context, txDB
 			Where("orders.user_id = ? AND oi.course_id = ? AND orders.status = 'completed' AND orders.id <> ?",
 				order.UserID, item.CourseID, order.ID).
 			Count(&otherCompleted).Error; err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if otherCompleted > 0 {
 			continue // course còn "sống" nhờ đơn hoàn tất KHÁC — không đụng enrollment (item 24/26 tinh thần).
@@ -371,25 +384,26 @@ func (s *AdminOrderService) revokeEnrollmentsForRefund(ctx context.Context, txDB
 		// (học viên tự huỷ ghi danh trước khi được hoàn tiền), nên không được `continue` bỏ qua nó.
 		numbers, err := repository.RevokeCertificates(ctx, txDB, order.UserID, item.CourseID, time.Now())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		revoked = append(revoked, numbers...)
 
 		enrollment, err := enrollmentRepoTx.GetByUserAndCourse(ctx, order.UserID, item.CourseID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if enrollment == nil {
 			continue // chưa/không còn enrollment active — không có gì để thu hồi.
 		}
 		if err := enrollmentRepoTx.Delete(ctx, enrollment.ID); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := courseRepoTx.IncrementTotalStudents(ctx, item.CourseID, -1); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		released = append(released, item.CourseID)
 	}
-	return revoked, nil
+	return revoked, released, nil
 }
 
 // GetRevenueReport - GET /api/admin/reports/revenue. Đọc trực tiếp (không mở transaction — thao

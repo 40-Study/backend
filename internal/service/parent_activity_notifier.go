@@ -71,6 +71,13 @@ type childNoticeData struct {
 	GradeID      *uuid.UUID `json:"grade_id,omitempty"`
 	AssignmentID *uuid.UUID `json:"assignment_id,omitempty"`
 	GradeTitle   string     `json:"grade_title,omitempty"`
+	// Con mất tập trung khi học video (child_distracted, learning_focus_alert.go).
+	LearningSessionID *uuid.UUID `json:"learning_session_id,omitempty"`
+	LessonID          *uuid.UUID `json:"lesson_id,omitempty"`
+	FocusScore        *int       `json:"focus_score,omitempty"`
+	FocusLabel        string     `json:"focus_label,omitempty"`
+	TabSwitches       *int       `json:"tab_switches,omitempty"`
+	AwayMinutes       *int       `json:"away_minutes,omitempty"`
 }
 
 // NotifyAttendance gọi SAU khi ghi điểm danh một buổi; chỉ absent/late phát thông báo.
