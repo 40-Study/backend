@@ -141,3 +141,72 @@ func TestFocusAlert_ReviewingCompletedLessonIsNotSuperficial_Postgres(t *testing
 		t.Fatalf("ôn bài không được báo phụ huynh: %+v", n)
 	}
 }
+
+// Lô sự kiện cuối tới SAU lệnh /end (sendBeacon và fetch keepalive chạy song song): lần chốt đầu còn effective nên chưa báo,
+// lần tính lại thấy distracted thì báo đúng một lần; đọc kết quả lần nữa không báo trùng.
+func TestFocusAlert_LateBatchAfterEndAlertsParentOnce_Postgres(t *testing.T) {
+	w := newLearningWorld(t)
+	w.link(false, false)
+	w.withFocusAlerts()
+	ctx := context.Background()
+	_, l1, _ := w.courseLessons(w.teacher, "published", false, true)
+
+	id := w.start(l1)
+	w.must(w.ls.AddEvents(ctx, id, w.child.ID, dto.LearningEventsDTO{Events: []dto.LearningEventDTO{{Type: model.LearningEventPlay, AtMs: at(0)}}}))
+	w.must(w.db.Exec("UPDATE learning_sessions SET created_at = ? WHERE id = ?", time.Now().Add(-10*time.Minute), id).Error)
+	first, err := w.ls.End(ctx, id, w.child.ID)
+	w.must(err)
+	if first.Label == nil || *first.Label == model.LearningLabelDistracted {
+		t.Fatalf("lần chốt đầu (chưa có lô chuyển tab) không được là distracted: %+v", first)
+	}
+	if n := w.noticesOf(w.parent.ID); len(n) != 0 {
+		t.Fatalf("chưa distracted thì chưa báo: %+v", n)
+	}
+
+	events := []dto.LearningEventDTO{}
+	for i := int64(0); i < 8; i++ {
+		start := 20 + i*70
+		events = append(events, dto.LearningEventDTO{Type: model.LearningEventTabHidden, AtMs: at(start)},
+			dto.LearningEventDTO{Type: model.LearningEventTabVisible, AtMs: at(start + 40)})
+	}
+	w.must(w.ls.AddEvents(ctx, id, w.child.ID, dto.LearningEventsDTO{Events: events}))
+	second, err := w.ls.End(ctx, id, w.child.ID)
+	w.must(err)
+	if second.Label == nil || *second.Label != model.LearningLabelDistracted {
+		t.Fatalf("tính lại với lô tới muộn phải ra distracted: %+v", second)
+	}
+	got := w.noticesOf(w.parent.ID)
+	if len(got) != 1 || got[0].NotificationType != model.NotificationTypeChildDistracted {
+		t.Fatalf("lô tới muộn đổi nhãn thành distracted phải báo phụ huynh 1 lần, nhận %+v", got)
+	}
+
+	// Đánh cờ tính lại lần nữa (lô muộn thứ hai): vẫn chỉ một thông báo cho phiên này.
+	w.must(w.db.Model(&model.LearningSession{}).Where("id = ?", id).Update("recompute_pending", true).Error)
+	if _, err := w.ls.End(ctx, id, w.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.noticesOf(w.parent.ID); len(n) != 1 {
+		t.Fatalf("tính lại lần hai không được báo trùng, nhận %d", len(n))
+	}
+}
+
+// Phiên đã báo lúc chốt đầu rồi nhận lô muộn: tính lại không báo thêm.
+func TestFocusAlert_RefinalizeAfterAlertedSessionDoesNotAlertAgain_Postgres(t *testing.T) {
+	w := newLearningWorld(t)
+	w.link(false, false)
+	w.withFocusAlerts()
+	ctx := context.Background()
+	_, l1, _ := w.courseLessons(w.teacher, "published", false, true)
+
+	res := w.distractedSession(l1)
+	if n := w.noticesOf(w.parent.ID); len(n) != 1 {
+		t.Fatalf("chốt đầu phải báo 1 lần, nhận %d", len(n))
+	}
+	w.must(w.db.Model(&model.LearningSession{}).Where("id = ?", res.SessionID).Update("recompute_pending", true).Error)
+	if _, err := w.ls.End(ctx, res.SessionID, w.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.noticesOf(w.parent.ID); len(n) != 1 {
+		t.Fatalf("tính lại không được báo thêm, nhận %d", len(n))
+	}
+}
