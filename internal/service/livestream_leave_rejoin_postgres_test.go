@@ -17,11 +17,15 @@ func TestLivestreamLeave_RecordsLeftAtAndRejoinClearsIt_Postgres(t *testing.T) {
 	ctx := context.Background()
 	s := f.session(model.LivestreamStatusLive, -time.Minute, 1, false)
 	row := func() model.Participant {
-		var p model.Participant
-		if err := f.db.Where("session_id = ? AND user_id = ?", s.ID, f.student).First(&p).Error; err != nil {
+		// Đúng một dòng cho mỗi (phiên, người): rời rồi vào lại dùng lại dòng cũ, không tạo thêm dòng.
+		var rows []model.Participant
+		if err := f.db.Where("session_id = ? AND user_id = ?", s.ID, f.student).Find(&rows).Error; err != nil {
 			t.Fatal(err)
 		}
-		return p
+		if len(rows) != 1 {
+			t.Fatalf("muốn đúng 1 dòng participants, có %d: %+v", len(rows), rows)
+		}
+		return rows[0]
 	}
 
 	if _, err := f.svc.Join(ctx, s.ID, f.student, false, dto.JoinLivestreamDTO{}); err != nil {

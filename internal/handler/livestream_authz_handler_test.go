@@ -5,6 +5,7 @@ package handler
 // 403 chu khong phai 500. Hai kich ban lap cho tung handler da doi: nguoi la -> 403, host -> 200.
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -160,6 +161,16 @@ func TestLivestreamLeave_KhongCanBody(t *testing.T) {
 	}
 	if svc.gotLeaveUserID != caller {
 		t.Errorf("userID = %s, muon %s", svc.gotLeaveUserID, caller)
+	}
+}
+
+// Rời phòng khi không còn có mặt (đã bị kick/đã rời; trang gửi leave lúc đóng tab) là 404, không phải 500.
+func TestLivestreamLeave_ParticipantNotFound_Is404(t *testing.T) {
+	svc := &stubLivestreamService{authzErr: fmt.Errorf("leave: %w", service.ErrParticipantNotFound)}
+	h := NewLivestreamHandler(svc, nil)
+	app := mountWithCaller("POST", "/livestream/:id/leave", uuid.New(), h.Leave)
+	if status := doJSON(t, app, "POST", "/livestream/"+uuid.New().String()+"/leave", ``); status != fiber.StatusNotFound {
+		t.Fatalf("status = %d, muon 404", status)
 	}
 }
 

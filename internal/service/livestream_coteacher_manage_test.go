@@ -39,7 +39,7 @@ func coTeacherFixture(livekitSvc *fakeLivekitSvcJoin, isTeacher bool) (svc *Live
 		fakeClassRepoJoin: fakeClassRepoJoin{class: &model.Class{BaseModel: model.BaseModel{ID: session.ClassID}}, isTeacher: isTeacher, isStudent: true},
 		teacherID:         actorID,
 	}
-	participantRepo := &fakeParticipantRepoJoin{existing: &model.Participant{BaseModel: model.BaseModel{ID: uuid.New()}, SessionID: sessionID, UserID: targetID}}
+	participantRepo := &fakeParticipantRepoJoin{existing: &model.Participant{BaseModel: model.BaseModel{ID: uuid.New()}, SessionID: sessionID, UserID: targetID, IsActive: true}}
 	svc = newLivestreamServiceForJoin(classRepo, &fakeCourseRepoJoin{}, &fakeLivestreamRepoJoin{session: session}, participantRepo, livekitSvc)
 	return
 }
