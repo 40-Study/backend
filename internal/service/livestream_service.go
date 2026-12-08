@@ -146,6 +146,10 @@ var ErrCannotKickHost = apperr.ForbiddenCode("CANNOT_KICK_HOST", "forbidden: can
 // nen resolveJoinRole van cho qua va cap token moi.
 var ErrParticipantKicked = apperr.ForbiddenCode("KICKED", "forbidden: kicked from this session")
 
+// ErrParticipantNotFound: người này không có mặt trong phiên (chưa vào, đã rời hoặc đã bị kick) nên không rời/tắt mic được.
+// Handler trả 404 thay vì 500 (vd trang gửi leave khi đóng tab sau khi bị kick).
+var ErrParticipantNotFound = errors.New("participant not found")
+
 // ErrSessionNotFound (S4): EnsureSessionMember trả sentinel này khi phiên không tồn tại, để nơi gọi
 // (AssignmentService.isSessionMember) phân biệt bằng errors.Is thay vì so chuỗi thông điệp — đổi câu
 // chữ lỗi trước đây làm học viên nhận 500 thay vì 404. Giữ nguyên thông điệp "session not found".
@@ -1251,15 +1255,27 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		}
 	}
 	if !isNew {
-		// Update role nếu cần (e.g. host re-join)
+		// Đổi vai (vd host vào lại): chỉ ghi cột role và chỉ khi chưa bị kick. Không ghi lại cả dòng đã đọc, vì như vậy một
+		// lệnh kick xen vào giữa lần đọc và lần ghi này sẽ bị xoá mất.
 		if existing.Role != role {
-			existing.Role = role
-			_ = s.participantRepo.Update(ctx, existing)
-		}
-		// Đã rời (POST /leave) rồi vào lại: đang có mặt trở lại, xoá mốc rời cũ.
-		if existing.LeftAt != nil || !existing.IsActive {
-			if err := s.participantRepo.SetRejoined(ctx, existing.ID); err != nil {
+			applied, err := s.participantRepo.UpdateRole(ctx, existing.ID, role)
+			if err != nil {
 				return nil, err
+			}
+			if !applied {
+				return nil, ErrParticipantKicked
+			}
+			existing.Role = role
+		}
+		// Đã rời (POST /leave) rồi vào lại: đang có mặt trở lại, xoá mốc rời cũ. Không dòng nào được cập nhật nghĩa là dòng
+		// vừa bị kick sau lần đọc ở trên: từ chối thay vì cấp token cho người đã bị kick.
+		if existing.LeftAt != nil || !existing.IsActive {
+			applied, err := s.participantRepo.SetRejoined(ctx, existing.ID)
+			if err != nil {
+				return nil, err
+			}
+			if !applied {
+				return nil, ErrParticipantKicked
 			}
 			existing.IsActive, existing.LeftAt = true, nil
 		}
@@ -1312,7 +1328,7 @@ func (s *LivestreamService) Leave(ctx context.Context, sessionID, userID uuid.UU
 	}
 	// Chỉ người đang có mặt mới rời được: người đã rời/bị kick không được dời mốc left_at hay xoá dấu kick.
 	if participant == nil || !participant.IsActive {
-		return errors.New("participant not found")
+		return ErrParticipantNotFound
 	}
 
 	return s.participantRepo.SetLeft(ctx, participant.ID)
@@ -1356,14 +1372,14 @@ func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UU
 		return err
 	}
 	if participant == nil {
-		return errors.New("participant not found")
+		return ErrParticipantNotFound
 	}
 
 	if participant.IsKicked {
 		return ErrParticipantKicked
 	}
 	if !participant.IsActive {
-		return errors.New("participant not found") // đã rời phòng: không còn track nào để tắt
+		return ErrParticipantNotFound // đã rời phòng: không còn track nào để tắt
 	}
 	role, err := s.resolveJoinRole(ctx, targetID, session)
 	if err != nil {
@@ -1397,25 +1413,52 @@ func (s *LivestreamService) KickParticipant(ctx context.Context, actorID uuid.UU
 		return ErrCannotKickHost
 	}
 
-	if err := s.livekitSvc.RemoveParticipant(ctx, session.RoomName, targetID.String()); err != nil {
-		return livekitCallFailure(s.cfg, "mời người tham gia ra khỏi phòng", session.RoomName, err)
-	}
-
 	// F-5 (issue #58 review vong 2): ghi BEN trang thai bi kick — truoc day chi goi
 	// RemoveParticipant (ngat ket noi realtime), khong doi gi trong DB, nen nguoi bi kick goi lai
 	// POST /:id/join la vao lai duoc ngay (resolveJoinRole van thay dung quan he lop).
+	// Ghi DB TRƯỚC khi ngắt LiveKit: ngược lại người bị đá khỏi phòng nhưng chưa có dấu kick sẽ gọi Join lại ngay và nhận
+	// token mới trong khoảng hở giữa hai bước. Ngắt LiveKit lỗi thì kick vẫn còn hiệu lực và gọi lại sẽ ngắt tiếp.
+	if err := s.markParticipantKicked(ctx, sessionID, targetID); err != nil {
+		return err
+	}
+	if err := s.livekitSvc.RemoveParticipant(ctx, session.RoomName, targetID.String()); err != nil {
+		return livekitCallFailure(s.cfg, "mời người tham gia ra khỏi phòng", session.RoomName, err)
+	}
+	return nil
+}
+
+// markParticipantKicked ghi dấu kick bền cho (phiên, người). Dòng của người đã rời (is_active=false) vẫn phải được đánh
+// dấu, không thì họ vào lại được; đã kick rồi thì giữ nguyên kicked_at/left_at đầu tiên. Người chưa từng vào (chưa có dòng)
+// cũng bị chặn: chèn sẵn một dòng đã kick (vai học sinh, đúng vai họ sẽ có khi vào), nên Join sau đó thấy dòng và từ chối.
+// CreateIfAbsent thua (Join đồng thời vừa tạo dòng) thì đánh dấu dòng của bên thắng.
+func (s *LivestreamService) markParticipantKicked(ctx context.Context, sessionID, targetID uuid.UUID) error {
 	participant, err := s.participantRepo.GetBySessionAndUser(ctx, sessionID, targetID)
 	if err != nil {
 		return err
 	}
-	// Dòng của người đã rời (is_active=false) vẫn phải được đánh dấu kick, không thì họ vào lại được. Đã kick rồi thì giữ
-	// nguyên kicked_at/left_at đầu tiên.
-	if participant != nil && !participant.IsKicked {
-		if err := s.participantRepo.MarkKicked(ctx, participant.ID); err != nil {
+	inserted := false
+	if participant == nil {
+		now := time.Now()
+		candidate := &model.Participant{
+			SessionID: sessionID, UserID: targetID, Role: model.ParticipantRoleStudent,
+			JoinedAt: now, LeftAt: &now, IsKicked: true, KickedAt: &now,
+		}
+		created, err := s.participantRepo.CreateIfAbsent(ctx, candidate)
+		if err != nil {
 			return err
 		}
+		if created {
+			participant, inserted = candidate, true
+		} else if participant, err = s.participantRepo.GetBySessionAndUser(ctx, sessionID, targetID); err != nil {
+			return err
+		} else if participant == nil {
+			return errors.New("participant row vanished after concurrent kick")
+		}
 	}
-
+	// is_active có default true nên INSERT với false vẫn ra true: MarkKicked đưa dòng vừa chèn về đúng trạng thái đã rời.
+	if inserted || !participant.IsKicked {
+		return s.participantRepo.MarkKicked(ctx, participant.ID)
+	}
 	return nil
 }
 

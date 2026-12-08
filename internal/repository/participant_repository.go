@@ -19,9 +19,9 @@ type ParticipantRepositoryInterface interface {
 	GetBySession(ctx context.Context, sessionID uuid.UUID, page, pageSize int) ([]model.Participant, int64, error)
 	GetActiveBySession(ctx context.Context, sessionID uuid.UUID) ([]model.Participant, error)
 	Update(ctx context.Context, participant *model.Participant) error
-	UpdateRole(ctx context.Context, id uuid.UUID, role model.ParticipantRole) error
+	UpdateRole(ctx context.Context, id uuid.UUID, role model.ParticipantRole) (bool, error)
 	SetLeft(ctx context.Context, id uuid.UUID) error
-	SetRejoined(ctx context.Context, id uuid.UUID) error
+	SetRejoined(ctx context.Context, id uuid.UUID) (bool, error)
 	MarkKicked(ctx context.Context, id uuid.UUID) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	CountBySession(ctx context.Context, sessionID uuid.UUID) (int64, error)
@@ -73,7 +73,8 @@ func (r *ParticipantRepository) GetByID(ctx context.Context, id uuid.UUID) (*mod
 // kick (MarkKicked) đều có is_active=false, nên lọc theo is_active làm "đã bị kick" và "đã từng vào" biến mất — người bị
 // kick vào lại được, người đã rời bị tạo thêm dòng thứ hai. Nơi cần "đang có mặt" tự kiểm IsActive trên dòng trả về.
 // unique index giữ mỗi (phiên, người) một dòng; dữ liệu cũ còn trùng thì ưu tiên dòng đã kick, rồi dòng mới nhất, để kết quả
-// xác định.
+// xác định. ORDER BY chỉ là phương án dự phòng khi unique index uq_participants_session_user chưa có (migration chạy lúc
+// khởi động tạo nó); khi index có mặt thì tối đa một dòng khớp và thứ tự không còn ý nghĩa.
 func (r *ParticipantRepository) GetBySessionAndUser(ctx context.Context, sessionID, userID uuid.UUID) (*model.Participant, error) {
 	var participant model.Participant
 	err := r.db.WithContext(ctx).
@@ -119,11 +120,14 @@ func (r *ParticipantRepository) Update(ctx context.Context, participant *model.P
 	return r.db.WithContext(ctx).Save(participant).Error
 }
 
-func (r *ParticipantRepository) UpdateRole(ctx context.Context, id uuid.UUID, role model.ParticipantRole) error {
-	return r.db.WithContext(ctx).
+// UpdateRole chỉ ghi cột role (không ghi đè cả dòng như Save) và chỉ khi dòng chưa bị kick: một lệnh kick xen vào giữa lúc
+// Join đọc dòng và lúc ghi vai không bị xoá mất. Trả false khi không dòng nào được cập nhật (đã bị kick hoặc dòng không còn).
+func (r *ParticipantRepository) UpdateRole(ctx context.Context, id uuid.UUID, role model.ParticipantRole) (bool, error) {
+	res := r.db.WithContext(ctx).
 		Model(&model.Participant{}).
-		Where("id = ?", id).
-		Update("role", role).Error
+		Where("id = ? AND is_kicked = false", id).
+		Update("role", role)
+	return res.RowsAffected == 1, res.Error
 }
 
 func (r *ParticipantRepository) SetLeft(ctx context.Context, id uuid.UUID) error {
@@ -137,12 +141,14 @@ func (r *ParticipantRepository) SetLeft(ctx context.Context, id uuid.UUID) error
 }
 
 // SetRejoined: người đã rời (left_at) vào lại phòng thì quay về trạng thái đang có mặt; thời lượng có mặt của buổi tính
-// từ joined_at tới lần rời cuối, nên left_at phải được xoá để lần rời sau ghi lại mốc mới.
-func (r *ParticipantRepository) SetRejoined(ctx context.Context, id uuid.UUID) error {
-	return r.db.WithContext(ctx).
+// từ joined_at tới lần rời cuối, nên left_at phải được xoá để lần rời sau ghi lại mốc mới. Không đụng dòng đã bị kick; trả
+// false khi không dòng nào được cập nhật (đã bị kick, kể cả lúc xen giữa lần đọc và lần ghi này) để Join từ chối cấp token.
+func (r *ParticipantRepository) SetRejoined(ctx context.Context, id uuid.UUID) (bool, error) {
+	res := r.db.WithContext(ctx).
 		Model(&model.Participant{}).
 		Where("id = ? AND is_kicked = false", id).
-		Updates(map[string]interface{}{"is_active": true, "left_at": nil}).Error
+		Updates(map[string]interface{}{"is_active": true, "left_at": nil})
+	return res.RowsAffected == 1, res.Error
 }
 
 // MarkKicked (F-5, issue #58 review vòng 2): ghi bền trạng thái "đã bị kick" — trước đây kick chỉ

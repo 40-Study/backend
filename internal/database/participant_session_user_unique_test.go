@@ -112,8 +112,8 @@ func TestParticipantSessionUserUnique_MergesDuplicatesThenIndexes_Idempotent(t *
 		}
 
 		k := liveParticipantRows(t, db, session.ID, kickedUser)[0]
-		if !k.IsKicked || k.IsActive || k.KickedAt == nil || !sameInstant(*k.KickedAt, at(31)) || k.LeftAt == nil || !sameInstant(*k.LeftAt, at(30)) || !sameInstant(k.JoinedAt, at(0)) {
-			t.Errorf("lần %d, kicked: kick phải thắng (is_active=false), joined sớm nhất, left muộn nhất: %+v", run, k)
+		if !k.IsKicked || k.IsActive || k.KickedAt == nil || !sameInstant(*k.KickedAt, at(31)) || k.LeftAt == nil || !sameInstant(*k.LeftAt, at(31)) || !sameInstant(k.JoinedAt, at(0)) {
+			t.Errorf("lần %d, kicked: kick phải thắng (is_active=false), joined sớm nhất, left_at không sớm hơn kicked_at (30 < 31 nên lấy 31): %+v", run, k)
 		}
 		r := liveParticipantRows(t, db, session.ID, rejoinUser)[0]
 		if r.IsKicked || !r.IsActive || r.LeftAt != nil || !sameInstant(r.JoinedAt, at(1)) || r.Role != "student" {
@@ -141,5 +141,90 @@ func TestParticipantSessionUserUnique_MergesDuplicatesThenIndexes_Idempotent(t *
 	err := db.Exec(`INSERT INTO participants (id, session_id, user_id, role) VALUES (?, ?, ?, 'student')`, uuid.New(), session.ID, soloUser).Error
 	if !errors.As(err, &pgErr) || pgErr.Code != "23505" || pgErr.ConstraintName != participantSessionUserUniqueIndex {
 		t.Fatalf("dòng thứ hai cho cùng (phiên, người): err=%v, muốn 23505 trên %s", err, participantSessionUserUniqueIndex)
+	}
+}
+
+func participantIndexExists(t *testing.T, db *gorm.DB) bool {
+	t.Helper()
+	var exists bool
+	if err := db.Raw(`SELECT to_regclass(current_schema() || '.' || ?) IS NOT NULL`, participantSessionUserUniqueIndex).Scan(&exists).Error; err != nil {
+		t.Fatal(err)
+	}
+	return exists
+}
+
+// holdParticipantsLock giữ ACCESS EXCLUSIVE trên participants ở một kết nối khác tới khi test xong (hoặc gọi release).
+func holdParticipantsLock(t *testing.T, db *gorm.DB) (release func()) {
+	t.Helper()
+	holder := db.Begin()
+	if holder.Error != nil {
+		t.Fatal(holder.Error)
+	}
+	if err := holder.Exec(`LOCK TABLE participants IN ACCESS EXCLUSIVE MODE`).Error; err != nil {
+		holder.Rollback()
+		t.Fatal(err)
+	}
+	released := false
+	release = func() {
+		if !released {
+			released = true
+			holder.Rollback()
+		}
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// Index đã có thì bước này không được khoá bảng hay quét lại: có người đang giữ khoá độc quyền mà vẫn xong ngay.
+func TestParticipantSessionUserUnique_NoOpOnceIndexExists(t *testing.T) {
+	db := pgtest.IsolatedSchema(t, Migrate)
+	if !participantIndexExists(t, db) {
+		t.Fatal("sau Migrate index phải có")
+	}
+	holdParticipantsLock(t, db)
+
+	done := make(chan error, 1)
+	go func() { done <- runParticipantSessionUserUnique(db) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("bước đã có index phải là no-op, lỗi: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("bước đã có index vẫn chờ khoá bảng participants")
+	}
+}
+
+// Chưa có index mà bảng đang bị giữ khoá: chờ tối đa lock_timeout rồi báo lỗi (không treo), không để lại gì dở dang;
+// hết khoá thì chạy lại là xong.
+func TestParticipantSessionUserUnique_LockTimeoutThenSucceeds(t *testing.T) {
+	db := pgtest.IsolatedSchema(t, Migrate)
+	if err := db.Exec(`DROP INDEX ` + participantSessionUserUniqueIndex).Error; err != nil {
+		t.Fatal(err)
+	}
+	prev := participantMigrationLockTimeout
+	participantMigrationLockTimeout = "300ms"
+	t.Cleanup(func() { participantMigrationLockTimeout = prev })
+
+	release := holdParticipantsLock(t, db)
+	start := time.Now()
+	err := runParticipantSessionUserUnique(db)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("err = %v, muốn lỗi lock_not_available (55P03)", err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("chờ khoá quá lâu: %v", time.Since(start))
+	}
+	if participantIndexExists(t, db) {
+		t.Fatal("migration lỗi mà index vẫn có")
+	}
+
+	release()
+	if err := runParticipantSessionUserUnique(db); err != nil {
+		t.Fatalf("chạy lại sau khi hết khoá: %v", err)
+	}
+	if !participantIndexExists(t, db) {
+		t.Fatal("sau khi chạy lại index phải có")
 	}
 }

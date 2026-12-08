@@ -13,11 +13,13 @@ package database
 //   - is_kicked = có dòng nào bị kick (kick thắng mọi trạng thái khác); kicked_at = mốc kick sớm nhất;
 //   - is_active = có dòng nào đang có mặt VÀ không bị kick; joined_at = mốc vào sớm nhất; role = vai của dòng tạo muộn nhất
 //     (Join cập nhật vai theo quan hệ hiện tại);
-//   - left_at = NULL khi đang có mặt, ngược lại mốc rời muộn nhất (người bị kick mà thiếu left_at thì lấy kicked_at);
+//   - left_at = NULL khi đang có mặt, ngược lại mốc rời muộn nhất (người bị kick thì không sớm hơn kicked_at: GREATEST(left_at, kicked_at));
 //   - các dòng còn lại được xoá MỀM (deleted_at = now()), không xoá cứng: còn lại để đối chiếu, index và mọi truy vấn của
 //     model đều bỏ qua dòng đã xoá mềm. Thời lượng có mặt của nhận xét buổi live tính từ joined_at tới left_at của dòng gộp.
 //
-// Idempotent: không còn nhóm trùng thì phần gộp không làm gì, index dùng IF NOT EXISTS. Không bao giờ dừng API vì dữ liệu.
+// Index đã có thì bỏ qua cả bước (không khoá bảng, không quét): trùng không thể xuất hiện lại khi index còn đó, nên gộp và khoá
+// chỉ chạy đúng một lần trong đời bảng. Lần đầu chờ khoá tối đa participantMigrationLockTimeout rồi báo lỗi rõ ràng thay vì
+// treo (và chặn mọi ghi xếp hàng sau lệnh LOCK đang chờ). Không bao giờ dừng API vì dữ liệu.
 
 import (
 	"fmt"
@@ -26,6 +28,10 @@ import (
 )
 
 const participantSessionUserUniqueIndex = "uq_participants_session_user"
+
+// participantMigrationLockTimeout: chờ khoá SHARE ROW EXCLUSIVE tối đa chừng này; quá thì khởi động lỗi (chạy lại sau).
+// var để test rút ngắn.
+var participantMigrationLockTimeout = "5s"
 
 const participantSessionUserUniqueIndexSQL = `CREATE UNIQUE INDEX IF NOT EXISTS ` + participantSessionUserUniqueIndex +
 	` ON participants (session_id, user_id) WHERE deleted_at IS NULL`
@@ -62,7 +68,7 @@ updated AS (
 		kicked_at = m.kicked_at,
 		is_active = m.is_active,
 		left_at = CASE WHEN m.is_active THEN NULL
-			WHEN m.is_kicked THEN COALESCE(m.max_left_at, m.kicked_at)
+			WHEN m.is_kicked THEN GREATEST(m.max_left_at, m.kicked_at)
 			ELSE m.max_left_at END,
 		updated_at = now()
 	FROM merged m
@@ -79,7 +85,18 @@ WHERE p.session_id = m.session_id AND p.user_id = m.user_id
 
 // runParticipantSessionUserUnique gọi từ RunPostMigrations sau AutoMigrate (cần bảng participants).
 func runParticipantSessionUserUnique(db *gorm.DB) error {
+	var indexed bool
+	if err := db.Raw(`SELECT to_regclass(current_schema() || '.' || ?) IS NOT NULL`, participantSessionUserUniqueIndex).
+		Scan(&indexed).Error; err != nil {
+		return fmt.Errorf("check %s: %w", participantSessionUserUniqueIndex, err)
+	}
+	if indexed {
+		return nil
+	}
 	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL lock_timeout = '" + participantMigrationLockTimeout + "'").Error; err != nil {
+			return fmt.Errorf("set lock_timeout: %w", err)
+		}
 		if err := tx.Exec(`LOCK TABLE participants IN SHARE ROW EXCLUSIVE MODE`).Error; err != nil {
 			return fmt.Errorf("lock participants: %w", err)
 		}

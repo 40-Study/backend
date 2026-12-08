@@ -114,6 +114,9 @@ func respondForbiddenOrError(c *fiber.Ctx, err error) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"code": apperr.NotFoundCode, "message": "Không tìm thấy buổi học.", "error": err.Error()})
 	case errors.Is(err, service.ErrClassNotFound):
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+	case errors.Is(err, service.ErrParticipantNotFound):
+		// Rời/tắt mic người không còn trong phòng (đã rời, đã bị kick, chưa vào): 404, không phải lỗi máy chủ.
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"code": apperr.NotFoundCode, "message": "Không tìm thấy người tham gia trong phòng.", "error": err.Error()})
 	}
 	// Lỗi nghiệp vụ đã biết (vd 409 SESSION_ENDED/SESSION_FULL của join): đúng status, code và message của nó.
 	if handled, sendErr := respondIfKnownError(c, err); handled {
