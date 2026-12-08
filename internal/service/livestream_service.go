@@ -92,6 +92,8 @@ type LivestreamService struct {
 	onSessionEnded func(sessionID uuid.UUID)
 	// sessionEndedBroadcast: xem SetSessionEndedBroadcaster.
 	sessionEndedBroadcast func(ctx context.Context, session *model.LivestreamSession)
+	// sessionPollCloser: xem SetSessionPollCloser.
+	sessionPollCloser func(ctx context.Context, sessionID uuid.UUID)
 }
 
 // SetOnSessionEnded đăng ký callback sau khi phòng livestream kết thúc (UC-G8).
@@ -845,6 +847,7 @@ func (s *LivestreamService) End(ctx context.Context, userID uuid.UUID, isAdmin b
 	if err := s.repo.EndSession(ctx, id); err != nil {
 		return nil, err
 	}
+	s.closeSessionPolls(ctx, id)
 	// Phiên là phòng của một buổi học: kết thúc tay cũng chốt buổi completed (job đóng phòng chỉ chốt phiên còn live nên không
 	// còn thấy phiên này nữa).
 	if s.classRooms != nil {
@@ -957,6 +960,7 @@ func (s *LivestreamService) EndAsSystem(ctx context.Context, id uuid.UUID) error
 	if err := s.repo.EndSession(ctx, id); err != nil {
 		return err
 	}
+	s.closeSessionPolls(ctx, id)
 	// Phiên scheduled cũng có thể đã có phòng (mở rồi StartSession lỗi, token cũ tạo lại phòng): luôn thử xoá, not_found là xong.
 	_ = s.closeLivekitRoom(ctx, id, session.RoomName)
 	if s.redis != nil {

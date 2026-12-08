@@ -102,6 +102,7 @@ func (s *OneOffLivestreamLifecycleService) closeOne(ctx context.Context, id uuid
 			log.Printf("[LIVE-ONEOFF] dừng ghi hình buổi %s thất bại: %v", id, err)
 		}
 	}
+	s.live.closeSessionPolls(ctx, id)
 	s.deleteRoom(ctx, id, session.RoomName, now)
 	if s.live.redis != nil {
 		s.live.redis.Del(ctx, livestreamJoinedKey(id))

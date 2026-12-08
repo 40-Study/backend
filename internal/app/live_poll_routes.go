@@ -12,5 +12,6 @@ import (
 // ở đây (cùng lý do registerLiveGameRoutes) để không sửa Repositories/Services/Handlers mà các lane khác đang đụng.
 func registerLivePollRoutes(fiberApp *fiber.App, res *Resources, repos *Repositories, services *Services) {
 	svc := service.NewLivePollService(repository.NewLivePollRepository(res.DB), services.Livestream, repos.Livestream, services.Livekit)
+	services.Livestream.SetSessionPollCloser(svc.CloseAllForSession) // phiên kết thúc thì đóng các câu còn mở
 	router.SetupLivePollRoutes(fiberApp.Group("/api"), res.Config, handler.NewLivePollHandler(svc), res.Redis)
 }

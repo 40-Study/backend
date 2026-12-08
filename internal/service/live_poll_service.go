@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"log"
 	"time"
 
 	"github.com/google/uuid"
@@ -75,14 +77,11 @@ func (s *LivePollService) Create(ctx context.Context, userID, sessionID uuid.UUI
 	if session.Status != model.LivestreamStatusLive {
 		return nil, errLivePollSessionNotLive
 	}
-	if n, err := s.repo.CountBySession(ctx, sessionID); err != nil {
-		return nil, err
-	} else if n >= maxLivePollsPerSession {
-		return nil, errLivePollLimit
-	}
 	poll := &model.LivePoll{LivestreamSessionID: sessionID, CreatedBy: userID, Question: question, Options: options,
 		Kind: kind, Status: model.LivePollStatusOpen, CorrectOption: req.CorrectOption}
-	if err := s.repo.Create(ctx, poll); err != nil {
+	if err := s.repo.CreateWithinLimit(ctx, poll, maxLivePollsPerSession); errors.Is(err, repository.ErrLivePollLimit) {
+		return nil, errLivePollLimit
+	} else if err != nil {
 		return nil, err
 	}
 	s.publish(poll.ID, LivePollEventOpened)
@@ -109,6 +108,20 @@ func (s *LivePollService) Close(ctx context.Context, userID, sessionID, pollID u
 		s.publish(pollID, LivePollEventClosed)
 	}
 	return s.managerView(ctx, poll.ID)
+}
+
+// CloseAllForSession đóng mọi câu còn mở khi phiên kết thúc: chốt số liệu, báo cả phòng và dọn trạng thái gộp gói.
+// Lỗi chỉ ghi log (kết thúc phiên không được vướng vì câu hỏi); câu nào sót vẫn được đóng khi gọi lại.
+func (s *LivePollService) CloseAllForSession(ctx context.Context, sessionID uuid.UUID) {
+	ids, err := s.repo.CloseOpenBySession(ctx, sessionID, time.Now())
+	if err != nil {
+		log.Printf("[LIVE-POLL] đóng câu hỏi của phiên %s khi kết thúc thất bại: %v", sessionID, err)
+		return
+	}
+	for _, id := range ids {
+		s.throttle.forget(id)
+		s.publish(id, LivePollEventClosed)
+	}
 }
 
 // Reveal công bố kết quả cho học viên khi câu hỏi còn mở.

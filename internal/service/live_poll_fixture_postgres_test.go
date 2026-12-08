@@ -26,6 +26,7 @@ func newLivePollFixture(t *testing.T) *livePollFixture {
 	f := newLiveRoomFixture(t)
 	p := &livePollFixture{liveRoomFixture: f, ctx: context.Background()}
 	p.polls = NewLivePollService(repository.NewLivePollRepository(f.db), f.svc, repository.NewLivestreamRepository(f.db), f.lk)
+	f.svc.SetSessionPollCloser(p.polls.CloseAllForSession)
 	p.live = f.session(model.LivestreamStatusLive, -time.Minute, 100, false)
 	p.join(f.host, model.ParticipantRoleTeacher)
 	p.join(f.teacher, model.ParticipantRoleTeacher)

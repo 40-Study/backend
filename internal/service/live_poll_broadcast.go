@@ -68,6 +68,10 @@ func (t *livePollThrottle) trigger(id uuid.UUID, fire func()) {
 	if wait := t.interval - time.Since(st.last); wait > 0 {
 		st.timer = time.AfterFunc(wait, func() {
 			t.mu.Lock()
+			if t.state[id] != st { // câu hỏi đã đóng (forget) trong lúc chờ khoá: không phát thêm sau gói đóng
+				t.mu.Unlock()
+				return
+			}
 			st.timer, st.last = nil, time.Now()
 			t.mu.Unlock()
 			utils.SafeGo(fire)
@@ -95,14 +99,22 @@ func (s *LivePollService) publish(pollID uuid.UUID, eventType string) {
 	if s.sender == nil {
 		return
 	}
+	// Mốc thời gian lấy TRƯỚC khi đọc DB: gói đọc số liệu cũ không thể mang mốc mới hơn gói đóng phát sau nó.
+	timestamp := time.Now().UnixMilli()
 	ctx, cancel := context.WithTimeout(context.Background(), livePollBroadcastTimeout)
 	defer cancel()
 	poll, err := s.repo.GetByID(ctx, pollID)
 	if err != nil || poll == nil {
+		if err != nil {
+			log.Printf("[LIVE-POLL] đọc câu hỏi %s để phát %s thất bại: %v", pollID, eventType, err)
+		}
 		return
 	}
 	session, err := s.sessionRepo.GetByID(ctx, poll.LivestreamSessionID)
 	if err != nil || session == nil {
+		if err != nil {
+			log.Printf("[LIVE-POLL] đọc phiên %s để phát %s thất bại: %v", poll.LivestreamSessionID, eventType, err)
+		}
 		return
 	}
 	var results *dto.LivePollResultsDTO
@@ -115,6 +127,7 @@ func (s *LivePollService) publish(pollID uuid.UUID, eventType string) {
 		if !poll.ResultsVisible() {
 			managers, err := s.repo.ManagerUserIDs(ctx, session.ID)
 			if err != nil {
+				log.Printf("[LIVE-POLL] đọc danh sách giáo viên của phiên %s thất bại: %v", session.ID, err)
 				return
 			}
 			identities = append(identities, session.HostID.String())
@@ -125,8 +138,9 @@ func (s *LivePollService) publish(pollID uuid.UUID, eventType string) {
 			}
 		}
 	}
-	payload, err := json.Marshal(livePollPacket{Type: eventType, SessionID: session.ID, Poll: livePollView(*poll, results), Timestamp: time.Now().UnixMilli()})
+	payload, err := json.Marshal(livePollPacket{Type: eventType, SessionID: session.ID, Poll: livePollView(*poll, results), Timestamp: timestamp})
 	if err != nil {
+		log.Printf("[LIVE-POLL] mã hoá gói %s của câu hỏi %s thất bại: %v", eventType, pollID, err)
 		return
 	}
 	if err := s.sender.SendData(ctx, session.RoomName, dto.SendDataDTO{Data: string(payload), Topic: LivePollTopic, Identities: identities}); err != nil {

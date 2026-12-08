@@ -36,6 +36,8 @@ type LivePoll struct {
 	Revealed            bool       `gorm:"not null;default:false" json:"revealed"`
 	CorrectOption       *int       `gorm:"type:smallint" json:"correct_option,omitempty"`
 	ClosedAt            *time.Time `gorm:"type:timestamptz" json:"closed_at,omitempty"`
+	// EligibleCount: số học viên của phòng chốt lúc đóng câu hỏi (nil khi còn mở: tính theo phòng hiện tại).
+	EligibleCount *int `gorm:"type:integer" json:"eligible_count,omitempty"`
 
 	Session *LivestreamSession `gorm:"foreignKey:LivestreamSessionID;constraint:OnDelete:CASCADE" json:"-"`
 	Creator *User              `gorm:"foreignKey:CreatedBy" json:"-"`
