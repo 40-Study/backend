@@ -73,4 +73,3 @@ func wantPollError(t *testing.T, err error, code string) {
 }
 
 // denied: bị từ chối quyền (403) hoặc không thấy lớp (404, người ngoài lớp), cùng cách các thao tác phiên khác trả.
-func denied(err error) bool { return IsForbiddenErr(err) || errors.Is(err, ErrClassNotFound) }
