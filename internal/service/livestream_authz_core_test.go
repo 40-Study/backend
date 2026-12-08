@@ -84,6 +84,9 @@ func (f *fakeLivestreamRepoJoin) GetByID(ctx context.Context, id uuid.UUID) (*mo
 
 // fakeParticipantRepoJoin: GetBySessionAndUser tra ve participant cau hinh san (co the nil =
 // chua tung tham gia); MarkKicked/ ghi lai loi goi de test kiem duoc F-5 co thuc su chay.
+// Giong repo that: GetBySessionAndUser tra dong BAT KE is_active (nguoi da roi/bi kick co is_active=false),
+// CreateIfAbsent chi tao khi chua co dong nao. Cac ca kick tren Postgres that o
+// livestream_participant_rejoin_kick_postgres_test.go.
 type fakeParticipantRepoJoin struct {
 	repository.ParticipantRepositoryInterface
 	existing        *model.Participant
@@ -92,6 +95,17 @@ type fakeParticipantRepoJoin struct {
 
 func (f *fakeParticipantRepoJoin) GetBySessionAndUser(ctx context.Context, sessionID, userID uuid.UUID) (*model.Participant, error) {
 	return f.existing, nil
+}
+
+func (f *fakeParticipantRepoJoin) CreateIfAbsent(ctx context.Context, p *model.Participant) (bool, error) {
+	if f.existing != nil {
+		return false, nil
+	}
+	if p.ID == uuid.Nil {
+		p.ID = uuid.New()
+	}
+	f.existing = p
+	return true, nil
 }
 
 func (f *fakeParticipantRepoJoin) MarkKicked(ctx context.Context, id uuid.UUID) error {
@@ -360,7 +374,7 @@ func TestKickParticipant_HostKickHocSinh_ThanhCong_VaGhiNhoIsKicked(t *testing.T
 	session := &model.LivestreamSession{BaseModel: model.BaseModel{ID: sessionID}, HostID: hostID, ClassID: uuid.New(), RoomName: "room-1"}
 	repo := &fakeLivestreamRepoJoin{session: session}
 	livekitSvc := &fakeLivekitSvcJoin{}
-	participantRepo := &fakeParticipantRepoJoin{existing: &model.Participant{BaseModel: model.BaseModel{ID: targetParticipantID}, SessionID: sessionID, UserID: targetID}}
+	participantRepo := &fakeParticipantRepoJoin{existing: &model.Participant{BaseModel: model.BaseModel{ID: targetParticipantID}, SessionID: sessionID, UserID: targetID, IsActive: true}}
 	svc := newLivestreamServiceForJoin(&fakeClassRepoJoin{}, &fakeCourseRepoJoin{}, repo, participantRepo, livekitSvc)
 
 	if err := svc.KickParticipant(context.Background(), hostID, false, sessionID, targetID); err != nil {

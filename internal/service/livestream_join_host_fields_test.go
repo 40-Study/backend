@@ -19,7 +19,7 @@ import (
 	"study.com/v1/internal/model"
 )
 
-// fakeParticipantRepoHostFields: thêm Create/Update cho hai nhánh của Join (người mới / đã từng vào).
+// fakeParticipantRepoHostFields: thêm Create/UpdateRole cho hai nhánh của Join (người mới / đã từng vào).
 type fakeParticipantRepoHostFields struct {
 	fakeParticipantRepoJoin
 }
@@ -29,8 +29,8 @@ func (f *fakeParticipantRepoHostFields) Create(ctx context.Context, p *model.Par
 	return nil
 }
 
-func (f *fakeParticipantRepoHostFields) Update(ctx context.Context, p *model.Participant) error {
-	return nil
+func (f *fakeParticipantRepoHostFields) UpdateRole(ctx context.Context, id uuid.UUID, role model.ParticipantRole) (bool, error) {
+	return true, nil
 }
 
 // fakeLivekitHostFields: CreateJoinToken trả token giả; GetRoom/ListParticipants có thể chặn (mô phỏng LiveKit treo)
