@@ -1231,8 +1231,26 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 		return nil, err
 	}
 
-	// check nếu đã tham gia rồi thì trả về token luôn, không tạo participant mới
-	if existing != nil {
+	// Đã từng vào phiên (đang có mặt hoặc đã rời) thì dùng lại đúng dòng cũ, không tạo dòng mới; người lạ thì tạo, và hai
+	// request đến cùng lúc chỉ một bên tạo được (CreateIfAbsent), bên thua đọc lại dòng của bên thắng.
+	isNew := false
+	if existing == nil {
+		candidate := &model.Participant{SessionID: sessionID, UserID: userID, Role: role, IsActive: true}
+		created, err := s.participantRepo.CreateIfAbsent(ctx, candidate)
+		if err != nil {
+			return nil, err
+		}
+		if created {
+			isNew, existing = true, candidate
+		} else if existing, err = s.participantRepo.GetBySessionAndUser(ctx, sessionID, userID); err != nil {
+			return nil, err
+		} else if existing == nil {
+			return nil, errors.New("participant row vanished after concurrent join")
+		} else if existing.IsKicked {
+			return nil, ErrParticipantKicked
+		}
+	}
+	if !isNew {
 		// Update role nếu cần (e.g. host re-join)
 		if existing.Role != role {
 			existing.Role = role
@@ -1245,52 +1263,16 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 			}
 			existing.IsActive, existing.LeftAt = true, nil
 		}
-		res := s.toParticipantResponseDTO(existing)
-		res.UserName = displayName
-		res.HostID = session.HostID
-		res.IsHost = userID == session.HostID
-		res.CanManage = roomAdmin
-		// V3-6 (issue #58): Identity PHAI la userID that (da xac thuc tu access token). Truoc day
-		// lay req.UserID tu body nen token mang danh tinh cua nguoi khac neu client khai vay.
-		token, err := s.livekitSvc.CreateJoinToken(ctx, session.RoomName, dto.JoinTokenDTO{
-			Identity:          userID.String(),
-			Name:              displayName,
-			IsHost:            roomAdmin,
-			CanPublish:        ptrBool(canPublish),
-			CanPublishSources: participantSources(role, false),
-			CanSubscribe:      ptrBool(canSubscribe),
-			CanPublishData:    ptrBool(canPublishData),
-			ValidFor:          tokenTTL,
-			Attributes:        participantAttributes(role),
-		})
-		if err != nil {
-			return nil, err
-		}
-		res.Token = token
-		res.ServerURL = s.cfg.LivekitURL
-		res.RoomName = session.RoomName
-		// Track joined user in Redis for reminder filtering
-		key := livestreamJoinedKey(sessionID)
-		s.redis.SAdd(ctx, key, userID.String())
-		s.redis.Expire(ctx, key, 24*time.Hour)
-		return res, nil
-	}
-	participant := &model.Participant{
-		SessionID: sessionID,
-		UserID:    userID,
-		Role:      role,
-		IsActive:  true,
-	}
-	if err := s.participantRepo.Create(ctx, participant); err != nil {
-		return nil, err
 	}
 
-	res := s.toParticipantResponseDTO(participant)
-	res.ID = participant.ID
+	res := s.toParticipantResponseDTO(existing)
+	res.ID = existing.ID
 	res.UserName = displayName
 	res.HostID = session.HostID
 	res.IsHost = userID == session.HostID
 	res.CanManage = roomAdmin
+	// V3-6 (issue #58): Identity PHAI la userID that (da xac thuc tu access token). Truoc day
+	// lay req.UserID tu body nen token mang danh tinh cua nguoi khac neu client khai vay.
 	token, err := s.livekitSvc.CreateJoinToken(ctx, session.RoomName, dto.JoinTokenDTO{
 		Identity:          userID.String(),
 		Name:              displayName,
@@ -1308,15 +1290,16 @@ func (s *LivestreamService) Join(ctx context.Context, sessionID, userID uuid.UUI
 	res.Token = token
 	res.ServerURL = s.cfg.LivekitURL
 	res.RoomName = session.RoomName
-	// tăng total viewers lên 1 đơn vị
-	_ = s.analyticsRepo.IncrementTotalViewers(ctx, sessionID)
-	s.updatePeakViewers(ctx, sessionID, session.RoomName)
+	if isNew {
+		// tăng total viewers lên 1 đơn vị (chỉ lần đầu của mỗi người trong phiên)
+		_ = s.analyticsRepo.IncrementTotalViewers(ctx, sessionID)
+		s.updatePeakViewers(ctx, sessionID, session.RoomName)
+	}
 
 	// Track joined user in Redis for reminder filtering (TTL 24h as fallback cleanup)
 	key := livestreamJoinedKey(sessionID)
 	s.redis.SAdd(ctx, key, userID.String())
 	s.redis.Expire(ctx, key, 24*time.Hour)
-
 	return res, nil
 }
 
@@ -1327,7 +1310,8 @@ func (s *LivestreamService) Leave(ctx context.Context, sessionID, userID uuid.UU
 	if err != nil {
 		return err
 	}
-	if participant == nil {
+	// Chỉ người đang có mặt mới rời được: người đã rời/bị kick không được dời mốc left_at hay xoá dấu kick.
+	if participant == nil || !participant.IsActive {
 		return errors.New("participant not found")
 	}
 
@@ -1378,6 +1362,9 @@ func (s *LivestreamService) MuteParticipant(ctx context.Context, actorID uuid.UU
 	if participant.IsKicked {
 		return ErrParticipantKicked
 	}
+	if !participant.IsActive {
+		return errors.New("participant not found") // đã rời phòng: không còn track nào để tắt
+	}
 	role, err := s.resolveJoinRole(ctx, targetID, session)
 	if err != nil {
 		return err
@@ -1417,9 +1404,16 @@ func (s *LivestreamService) KickParticipant(ctx context.Context, actorID uuid.UU
 	// F-5 (issue #58 review vong 2): ghi BEN trang thai bi kick — truoc day chi goi
 	// RemoveParticipant (ngat ket noi realtime), khong doi gi trong DB, nen nguoi bi kick goi lai
 	// POST /:id/join la vao lai duoc ngay (resolveJoinRole van thay dung quan he lop).
-	participant, _ := s.participantRepo.GetBySessionAndUser(ctx, sessionID, targetID)
-	if participant != nil {
-		_ = s.participantRepo.MarkKicked(ctx, participant.ID)
+	participant, err := s.participantRepo.GetBySessionAndUser(ctx, sessionID, targetID)
+	if err != nil {
+		return err
+	}
+	// Dòng của người đã rời (is_active=false) vẫn phải được đánh dấu kick, không thì họ vào lại được. Đã kick rồi thì giữ
+	// nguyên kicked_at/left_at đầu tiên.
+	if participant != nil && !participant.IsKicked {
+		if err := s.participantRepo.MarkKicked(ctx, participant.ID); err != nil {
+			return err
+		}
 	}
 
 	return nil

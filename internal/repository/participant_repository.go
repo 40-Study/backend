@@ -6,12 +6,14 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"study.com/v1/internal/model"
 	"study.com/v1/internal/utils"
 )
 
 type ParticipantRepositoryInterface interface {
 	Create(ctx context.Context, participant *model.Participant) error
+	CreateIfAbsent(ctx context.Context, participant *model.Participant) (bool, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Participant, error)
 	GetBySessionAndUser(ctx context.Context, sessionID, userID uuid.UUID) (*model.Participant, error)
 	GetBySession(ctx context.Context, sessionID uuid.UUID, page, pageSize int) ([]model.Participant, int64, error)
@@ -40,6 +42,21 @@ func (r *ParticipantRepository) Create(ctx context.Context, participant *model.P
 	return r.db.WithContext(ctx).Create(participant).Error
 }
 
+// CreateIfAbsent tạo dòng participant nếu (phiên, người) chưa có dòng nào còn sống. Hai request vào phòng cùng lúc chỉ
+// một bên tạo được (unique index uq_participants_session_user); bên thua nhận created=false và phải đọc lại dòng của
+// bên thắng thay vì tạo thêm dòng thứ hai.
+func (r *ParticipantRepository) CreateIfAbsent(ctx context.Context, participant *model.Participant) (bool, error) {
+	res := r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:     []clause.Column{{Name: "session_id"}, {Name: "user_id"}},
+		TargetWhere: clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "deleted_at IS NULL"}}},
+		DoNothing:   true,
+	}).Create(participant)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
+}
+
 func (r *ParticipantRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Participant, error) {
 	var participant model.Participant
 	err := r.db.WithContext(ctx).First(&participant, "id = ?", id).Error
@@ -52,10 +69,16 @@ func (r *ParticipantRepository) GetByID(ctx context.Context, id uuid.UUID) (*mod
 	return &participant, nil
 }
 
+// GetBySessionAndUser trả dòng participant của người trong phiên BẤT KỂ is_active: người đã rời (SetLeft) và người bị
+// kick (MarkKicked) đều có is_active=false, nên lọc theo is_active làm "đã bị kick" và "đã từng vào" biến mất — người bị
+// kick vào lại được, người đã rời bị tạo thêm dòng thứ hai. Nơi cần "đang có mặt" tự kiểm IsActive trên dòng trả về.
+// unique index giữ mỗi (phiên, người) một dòng; dữ liệu cũ còn trùng thì ưu tiên dòng đã kick, rồi dòng mới nhất, để kết quả
+// xác định.
 func (r *ParticipantRepository) GetBySessionAndUser(ctx context.Context, sessionID, userID uuid.UUID) (*model.Participant, error) {
 	var participant model.Participant
 	err := r.db.WithContext(ctx).
-		Where("session_id = ? AND user_id = ? AND is_active = ?", sessionID, userID, true).
+		Where("session_id = ? AND user_id = ?", sessionID, userID).
+		Order("is_kicked DESC, created_at DESC, id DESC").
 		First(&participant).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

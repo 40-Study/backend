@@ -41,6 +41,9 @@ func (l *roomLivekit) CreateRoom(context.Context, dto.CreateRoomDTO) (*livekit.R
 	return &livekit.Room{}, nil
 }
 func (l *roomLivekit) DeleteRoom(context.Context, string) error { return nil }
+
+// RemoveParticipant: kick ngắt kết nối LiveKit; bản giả coi như thành công.
+func (l *roomLivekit) RemoveParticipant(context.Context, string, string) error { return nil }
 func (l *roomLivekit) ListParticipants(context.Context, string) ([]*livekit.ParticipantInfo, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

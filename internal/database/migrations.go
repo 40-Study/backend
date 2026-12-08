@@ -599,6 +599,11 @@ func RunPostMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Một dòng participants mỗi (phiên live, người): gộp dòng trùng cũ rồi tạo unique index, xem participant_session_user_unique.go.
+	if err := runParticipantSessionUserUnique(db); err != nil {
+		return err
+	}
+
 	// Khoá tự học không có lớp: khoá đang có lớp chưa lưu trữ thành khoá theo lớp, xem cohort_for_courses_with_classes.go.
 	if err := runCohortForCoursesWithClasses(db); err != nil {
 		return err
