@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -21,6 +22,9 @@ type ChatMessageRepositoryInterface interface {
 	Pin(ctx context.Context, id uuid.UUID) error
 	UnPin(ctx context.Context, id uuid.UUID) error
 	CountBySession(ctx context.Context, sessionID uuid.UUID) (int64, error)
+	// ListRecentBySession: tối đa limit tin nhắn chưa xoá MỚI NHẤT của phiên (sau mốc since nếu có), trả theo thứ tự cũ -> mới.
+	// Chỉ nạp tên hiển thị của người gửi (không email/SĐT).
+	ListRecentBySession(ctx context.Context, sessionID uuid.UUID, since *time.Time, limit int) ([]model.ChatMessage, error)
 }
 
 type ChatMessageRepository struct {
@@ -128,4 +132,25 @@ func (r *ChatMessageRepository) CountBySession(ctx context.Context, sessionID uu
 		Where("session_id = ? AND is_deleted = ?", sessionID, false).
 		Count(&count).Error
 	return count, err
+}
+
+func (r *ChatMessageRepository) ListRecentBySession(ctx context.Context, sessionID uuid.UUID, since *time.Time, limit int) ([]model.ChatMessage, error) {
+	query := r.db.WithContext(ctx).Model(&model.ChatMessage{}).
+		Where("session_id = ? AND is_deleted = ?", sessionID, false)
+	if since != nil {
+		query = query.Where("created_at > ?", *since)
+	}
+	var messages []model.ChatMessage
+	err := query.
+		Preload("User", func(tx *gorm.DB) *gorm.DB { return tx.Select("id", "user_name", "full_name") }).
+		Order("created_at DESC, id DESC").
+		Limit(limit).
+		Find(&messages).Error
+	if err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
+		messages[i], messages[j] = messages[j], messages[i]
+	}
+	return messages, nil
 }
