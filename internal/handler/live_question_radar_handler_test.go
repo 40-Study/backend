@@ -56,6 +56,17 @@ func TestQuestionRadarHandler_CallerSinceAndEnvelope(t *testing.T) {
 	}
 }
 
+// '+' không mã hoá trong query bị giải mã thành khoảng trắng: độ lệch vẫn phải đọc đúng.
+func TestQuestionRadarHandler_SinceOffsetWithUnencodedPlus(t *testing.T) {
+	for _, q := range []string{"2026-12-08T09:30:00+07:00", "2026-12-08T09:30:00%2B07:00", "2026-12-08T02:30:00Z"} {
+		svc := &stubRadarService{}
+		code, _ := radarGet(t, svc, uuid.New(), "/livestream/"+uuid.NewString()+"/question-radar?since="+q)
+		if code != 200 || svc.gotSince == nil || svc.gotSince.UTC().Format(time.RFC3339) != "2026-12-08T02:30:00Z" {
+			t.Errorf("since=%s: code=%d got=%v", q, code, svc.gotSince)
+		}
+	}
+}
+
 func TestQuestionRadarHandler_ErrorMapping(t *testing.T) {
 	session := uuid.New().String()
 	cases := map[string]struct {

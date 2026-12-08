@@ -32,9 +32,9 @@ func liveRadarArgs(args aiToolArgs) (uuid.UUID, *time.Time, error) {
 	if raw == "" {
 		return id, nil, nil
 	}
-	since, err := time.Parse(time.RFC3339, raw)
+	since, err := ParseRadarSince(raw)
 	if err != nil {
-		return uuid.Nil, nil, aiToolErr(AIToolInvalidArgs, "`since` phải là thời điểm dạng RFC3339, ví dụ 2026-12-08T09:30:00+07:00.")
+		return uuid.Nil, nil, aiToolErr(AIToolInvalidArgs, "`since` phải là thời điểm dạng RFC3339, nên gửi giờ UTC có hậu tố Z, ví dụ 2026-12-08T02:30:00Z.")
 	}
 	return id, &since, nil
 }

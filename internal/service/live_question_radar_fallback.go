@@ -46,7 +46,7 @@ type radarWord struct{ shown, folded string }
 
 func radarWords(text string) []radarWord {
 	var out []radarWord
-	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+	for _, w := range strings.FieldsFunc(strings.ToLower(radarSanitizeText(text)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		out = append(out, radarWord{shown: w, folded: utils.FoldVietnamese(w)})
 	}
 	return out

@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"study.com/v1/internal/config"
@@ -22,7 +21,7 @@ import (
 
 const (
 	radarLLMTimeout   = 30 * time.Second
-	radarLLMMaxTokens = 1500
+	radarLLMMaxTokens = 3000
 	radarLabelMax     = 60
 	radarMaxRawGroups = 16
 	radarDataFence    = "CHAT_DATA"
@@ -190,14 +189,9 @@ func parseRadarRef(ref string, n int) (int, bool) {
 	return num - 1, true
 }
 
-// cleanRadarLabel bỏ ký tự điều khiển, gộp khoảng trắng và kẹp độ dài nhãn (nhãn hiện thẳng trên màn hình giảng viên).
+// cleanRadarLabel bỏ ký tự điều khiển/định dạng, gộp khoảng trắng và kẹp độ dài nhãn (nhãn hiện thẳng trên màn hình giảng viên).
 func cleanRadarLabel(label string) string {
-	label = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, label)), " ")
+	label = radarSanitizeText(label)
 	if utf8.RuneCountInString(label) > radarLabelMax {
 		label = strings.TrimSpace(string([]rune(label)[:radarLabelMax-1])) + "…"
 	}

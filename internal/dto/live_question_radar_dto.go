@@ -17,8 +17,10 @@ type QuestionRadarSampleDTO struct {
 }
 
 type QuestionRadarClusterDTO struct {
-	Label          string                   `json:"label"`
-	Count          int                      `json:"count"`
+	Label string `json:"label"`
+	Count int    `json:"count"`
+	// AskerCount: số người hỏi khác nhau trong chủ đề (một người gõ lặp lại không làm chủ đề nổi hơn).
+	AskerCount     int                      `json:"asker_count"`
 	SampleMessages []QuestionRadarSampleDTO `json:"sample_messages"`
 	MessageIDs     []string                 `json:"message_ids"`
 }
