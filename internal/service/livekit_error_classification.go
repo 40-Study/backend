@@ -67,6 +67,13 @@ func isLivekitAuthRejected(err error) bool {
 	return te.Code() == twirp.Unauthenticated || te.Code() == twirp.PermissionDenied
 }
 
+// isLivekitNotFound: LiveKit trả lời là không tìm thấy đối tượng (twirp not_found, HTTP 404), ví dụ người tham gia không
+// còn kết nối hoặc phòng đã đóng.
+func isLivekitNotFound(err error) bool {
+	var te twirp.Error
+	return errors.As(err, &te) && te.Code() == twirp.NotFound
+}
+
 // isLivekitUnreachable: lỗi tầng mạng khi gọi LiveKit (không phân giải được tên, connection refused, timeout/hết
 // deadline). SDK LiveKit (twirp) bọc lỗi HTTP client bằng Unwrap nên errors.As/Is đi tới được *net.OpError.
 // Request bị huỷ (context.Canceled) không tính: LiveKit có thể vẫn chạy bình thường.
