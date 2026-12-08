@@ -1430,7 +1430,9 @@ func (s *LivestreamService) KickParticipant(ctx context.Context, actorID uuid.UU
 	if err := s.markParticipantKicked(ctx, sessionID, targetID); err != nil {
 		return err
 	}
-	if err := s.livekitSvc.RemoveParticipant(ctx, session.RoomName, targetID.String()); err != nil {
+	// LiveKit trả not_found khi người đó không còn kết nối (đã rời, mất mạng) hoặc phòng video đã đóng: dấu kick đã ghi
+	// nên họ không vào lại được, không có gì để ngắt nữa, coi là thành công thay vì báo 502 cho giáo viên.
+	if err := s.livekitSvc.RemoveParticipant(ctx, session.RoomName, targetID.String()); err != nil && !isLivekitNotFound(err) {
 		return livekitCallFailure(s.cfg, "mời người tham gia ra khỏi phòng", session.RoomName, err)
 	}
 	return nil
