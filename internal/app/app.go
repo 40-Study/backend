@@ -388,6 +388,8 @@ func New() (*App, error) {
 	// Lane BE-TRACK (contract C1) phiên học, focus, báo cáo phụ huynh, heatmap - xem learning_session_routes.go.
 	registerLearningSessionRoutes(fiberApp, resources, repos, services, permChecker)
 	registerStudyAssistRoutes(fiberApp, resources, repos, services, permChecker)
+	// Câu hỏi nhanh trong buổi live: /livestream/:id/polls - xem live_poll_routes.go.
+	registerLivePollRoutes(fiberApp, resources, repos, services)
 	registerOpenDesignRoutes(fiberApp, resources, services, notifier)
 	registerPortfolioRoutes(fiberApp, resources)
 	// Plan 261130 phase 01: danh bạ giáo viên nhắn được (GET /teachers/me/contacts) - xem teacher_contacts_routes.go.

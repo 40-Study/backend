@@ -3075,6 +3075,40 @@ Lưu ý: bản contract đầu tiên ghi "con không liên kết -> 404"; đã c
   bỏ trống = mọi trạng thái. `has_recording` = có ít nhất một bản ghi `completed`; mở bằng `GET /api/livestream/:id/recordings`.
   Chưa liên kết / liên kết chưa active: `403 ERR_CHILD_NOT_LINKED`; id con sai dạng: `400 ERR_INVALID_ID`.
 
+### Câu hỏi nhanh / kiểm tra mức hiểu bài trong buổi live (08/12)
+
+Envelope `{ "data": ... }`; lỗi 4xx có `code` ổn định + `message` tiếng Việt. Mọi route cần đăng nhập, nằm dưới
+`/api/livestream/:id/polls` (`:id` = id buổi live). DB là nguồn sự thật (bảng `live_polls`, `live_poll_votes`); LiveKit chỉ
+để cập nhật tức thời.
+
+- `POST /polls` `{ kind?: "choice"|"understanding" (mặc định choice), question, options[2..6, mỗi cái <= 80 ký tự, không
+  trùng], correct_option? }` -> `201 { data: Poll }`. `understanding` luôn dùng bộ "Hiểu rồi / Hơi mơ hồ / Chưa hiểu" (`options`
+  bỏ qua, `question` có thể trống, không có `correct_option`). Chỉ người quản trị phiên (host, GV lớp, instructor khoá, người
+  dạy thay; cùng `EnsureSessionManage` với ghim chat) và buổi phải đang `live`; tối đa 50 câu mỗi buổi (kiểm tra trong giao dịch có khoá theo buổi, tạo song song không vượt được). Lỗi: `400 POLL_INVALID`,
+  `400 POLL_INVALID_OPTION`, `409 POLL_SESSION_NOT_LIVE`, `409 POLL_LIMIT_REACHED`, `403 NOT_SESSION_MEMBER`/`404` người ngoài lớp.
+- `GET /polls` -> `{ data: Poll[] }` (cũ -> mới), cho mọi thành viên phiên (học viên vào muộn lấy câu đang mở ở đây).
+- `POST /polls/:pollId/vote` `{ option_index }` -> `{ data: Poll }` (kèm `my_option`). Chỉ học viên của phiên (chưa bị kick);
+  người dạy `403 POLL_MANAGER_CANNOT_VOTE`, người ngoài `403 NOT_SESSION_MEMBER`, bị kick `403 KICKED`. Mỗi người một phiếu,
+  bầu lại = đổi lựa chọn (upsert một câu lệnh có điều kiện câu còn mở, khoá hàng câu hỏi nên phiếu không lọt vào sau lúc đóng). Học viên vẫn bình chọn và đổi được sau khi giáo viên công bố, cho tới khi câu đóng. `400 POLL_INVALID_OPTION` chỉ số ngoài `[0, len)`,
+  `409 POLL_CLOSED`, `409 POLL_SESSION_NOT_LIVE`. Giới hạn 30 lần/phút/người (`429`).
+- `POST /polls/:pollId/close` đóng (gọi lại vẫn `200`); `POST /polls/:pollId/reveal` công bố kết quả cho học viên khi câu còn mở;
+  `POST /polls/:pollId/correct` `{ correct_option: int|null }` đánh dấu/bỏ đáp án đúng (chỉ `kind=choice`, cả sau khi đóng).
+  Chỉ người quản trị phiên. Trả `{ data: Poll }` với số liệu đầy đủ.
+- `GET /polls/:pollId/results` -> `{ data: Poll }`. Người quản trị nhận thêm `results.voters[] { user_id, user_name,
+  option_index }` (ai chọn gì). Học viên chỉ nhận số liệu gộp, và chỉ khi đã công bố hoặc đã đóng; chưa thì `403 POLL_RESULTS_HIDDEN`.
+
+`Poll`: `{ id, session_id, question, options[], kind, status: "open"|"closed", revealed, results_visible, created_at,
+closed_at?, my_option?, results? }`. `results_visible = revealed || status == "closed"`. `results` =
+`{ counts[] (đủ len(options)), voter_count, eligible_count, correct_option?, voters? }`. `eligible_count` = số học viên đã vào phòng ở bất kỳ lúc nào (kể cả đã rời, trừ người bị kick); câu còn mở tính theo phòng hiện tại, khi đóng thì chốt vào câu hỏi và không đổi nữa. `voter_count` không bao giờ vượt `eligible_count`; với học
+viên `results` vắng khi `results_visible=false` (kể cả `correct_option`). Danh sách người bầu không bao giờ nằm trong gói phát.
+
+**LiveKit data topic `live_poll`** (máy chủ phát, không có người gửi; web bỏ gói có người gửi): gói
+`{ "type": "poll_opened"|"poll_updated"|"poll_closed", "session_id", "poll": Poll (không có my_option, không có voters),
+"timestamp": ms }`. `poll_opened` tới cả phòng, không có số liệu. `poll_updated` (phiếu mới, công bố, đổi đáp án đúng) tới cả
+phòng khi `results_visible`, còn chưa thì chỉ tới host và giáo viên đang trong phòng (`DestinationIdentities`). `poll_closed` tới cả
+phòng kèm số liệu cuối; kết thúc buổi (giáo viên bấm kết thúc, hết giờ tự đóng, buổi lẻ hết giờ) cũng đóng mọi câu còn mở và phát `poll_closed` cho từng câu. Mốc `timestamp` lấy trước khi đọc dữ liệu nên gói đóng luôn mới hơn gói cập nhật đọc trước đó. Số phiếu được gộp: một câu phát `poll_updated` tối đa mỗi 500 ms (lần đầu phát ngay, các lần sau dồn
+thành một gói cuối khoảng), gộp trong từng tiến trình.
+
 ### Ghi hình live, đóng băng chuỗi học, đổi xu lấy voucher (contract C3, 29/11)
 
 Envelope thành công `{ "message": "success", "data": ... }`. Lỗi `{ "message", "code", "error" }` (`code` = `error` = mã

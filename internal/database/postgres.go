@@ -286,6 +286,9 @@ func Migrate(db *gorm.DB) error {
 		// ===== 29. Lane BE-LIVE-GAME (C3): ghi hình live, đổi xu lấy voucher =====
 		&model.LivestreamRecording{},
 		&model.CoinReward{},
+		// Câu hỏi nhanh trong buổi live (phụ thuộc livestream_sessions, users).
+		&model.LivePoll{},
+		&model.LivePollVote{},
 
 		// ===== 30. Learning sessions / tracking (lane BE-TRACK 261129, phụ thuộc User, Lesson) =====
 		&model.LearningSession{},
