@@ -29,12 +29,6 @@ func SetupLivestreamRoutes(api fiber.Router, cfg *config.Config, h *handler.Live
 	live.Post("/:id/screenshare/stop", h.StopScreenShare)
 }
 
-// SetupQuestionRadarRoutes: radar câu hỏi trong chat của buổi live (chỉ giảng viên quản trị buổi, quyền kiểm trong service).
-// Tự gắn AuthMiddleware vì đăng ký riêng ngoài SetupLivestreamRoutes (không dựa vào middleware của nhóm đó).
-func SetupQuestionRadarRoutes(api fiber.Router, cfg *config.Config, h *handler.QuestionRadarHandler, redis *redis.Client) {
-	api.Get("/livestream/:id/question-radar", middleware.AuthMiddleware(cfg, redis), h.GetQuestionRadar)
-}
-
 func SetupChatRoutes(api fiber.Router, cfg *config.Config, h *handler.ChatHandler, redis *redis.Client) {
 	chat := api.Group("/chat")
 	chat.Use(middleware.AuthMiddleware(cfg, redis))

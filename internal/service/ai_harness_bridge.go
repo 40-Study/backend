@@ -310,8 +310,10 @@ func harnessToolLabel(tool string) string {
 		return "Xem các buổi học của lớp"
 	case "get_livestream_chat":
 		return "Đọc chat buổi live"
-	case "get_livestream_question_radar":
-		return "Xem radar câu hỏi buổi live"
+	case "get_livestream_room_overview":
+		return "Xem người trong phòng, câu hỏi nhanh và mức tập trung của buổi live"
+	case "get_my_livestream_sessions":
+		return "Xem các buổi live của tôi"
 	case "get_absence_requests":
 		return "Xem đơn xin nghỉ"
 	case "get_my_wallet":

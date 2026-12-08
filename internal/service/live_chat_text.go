@@ -1,6 +1,6 @@
 package service
 
-// Làm sạch văn bản của radar: chat học sinh là dữ liệu không tin cậy và nhãn/tin mẫu hiện thẳng trên màn hình giảng viên.
+// Làm sạch văn bản chat buổi live: chat học sinh là dữ liệu không tin cậy nên chuẩn hoá và cắt độ dài trước khi đưa ra tool.
 
 import (
 	"strings"
@@ -10,9 +10,9 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// radarSanitizeText chuẩn hoá NFC, bỏ ký tự định dạng Unicode (Cf: đảo chiều văn bản, độ rộng bằng 0), ký tự điều khiển
+// liveChatSanitizeText chuẩn hoá NFC, bỏ ký tự định dạng Unicode (Cf: đảo chiều văn bản, độ rộng bằng 0), ký tự điều khiển
 // thành khoảng trắng rồi gộp khoảng trắng.
-func radarSanitizeText(s string) string {
+func liveChatSanitizeText(s string) string {
 	s = strings.Map(func(r rune) rune {
 		switch {
 		case unicode.Is(unicode.Cf, r):
@@ -25,7 +25,7 @@ func radarSanitizeText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func radarClip(s string, max int) string {
+func liveChatClip(s string, max int) string {
 	r := []rune(s)
 	if len(r) <= max {
 		return s
@@ -33,9 +33,9 @@ func radarClip(s string, max int) string {
 	return strings.TrimSpace(string(r[:max-1])) + "…"
 }
 
-// ParseRadarSince đọc mốc since dạng RFC3339. Client nên gửi giờ UTC có hậu tố "Z"; riêng độ lệch "+07:00" gửi không
+// ParseLiveSince đọc mốc since dạng RFC3339. Client nên gửi giờ UTC có hậu tố "Z"; riêng độ lệch "+07:00" gửi không
 // mã hoá trong query bị giải mã thành khoảng trắng nên được sửa lại thành '+'.
-func ParseRadarSince(raw string) (time.Time, error) {
+func ParseLiveSince(raw string) (time.Time, error) {
 	raw = strings.TrimSpace(raw)
 	t, err := time.Parse(time.RFC3339, raw)
 	if err != nil && strings.Contains(raw, " ") {

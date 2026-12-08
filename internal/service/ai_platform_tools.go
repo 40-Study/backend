@@ -192,8 +192,6 @@ func aiToolErrorFrom(tool string, err error) *AIToolError {
 			// Mã duy nhất được chuyển nguyên lời: câu do ParentDashboardService viết cho phụ huynh (thiếu quyền nào).
 			// Kèm cách mở quyền để AI không bảo phụ huynh đi hỏi giảng viên hay nhà trường.
 			return aiToolErr(AIToolPermissionDenied, known.Message+" "+aiNoteHowToGrant)
-		case known.Code == QuestionRadarRateLimitedCode:
-			return aiToolErr(AIToolUnavailable, "Bạn đang xem radar câu hỏi quá nhanh, hãy thử lại sau ít phút.")
 		case known == ErrPartnerLocked:
 			return aiToolErr(AIToolUnavailable, "Nội dung này đang tạm khoá, bạn thử lại sau nhé.")
 		case known.Status == http.StatusNotFound:

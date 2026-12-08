@@ -14,7 +14,6 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/google/uuid"
 	"study.com/v1/internal/database/seeds"
-	"study.com/v1/internal/handler"
 	"study.com/v1/internal/middleware"
 	asynq_queue "study.com/v1/internal/queue/asynq"
 	rabbitmq_queue "study.com/v1/internal/queue/rabbitmq"
@@ -377,8 +376,6 @@ func New() (*App, error) {
 	}
 	// Lane BE-AI (contract C2): trợ lý AI qua gRPC ai.AIService - xem ai_routes.go.
 	closeAI := registerAIRoutes(fiberApp, resources, services, permChecker)
-	// Radar câu hỏi trong chat buổi live (GET /api/livestream/:id/question-radar).
-	router.SetupQuestionRadarRoutes(fiberApp.Group("/api"), resources.Config, handler.NewQuestionRadarHandler(services.LiveRadar), resources.Redis)
 	// Lane BE-LIVE-GAME (C3): ghi hình live, streak freeze, đổi xu lấy voucher - xem live_game_routes.go.
 	// backgroundCtx huỷ khi máy chủ dừng (Run): việc nền như sao bản ghi về MinIO dừng lại và ghi kết quả.
 	backgroundCtx, stopBackground := context.WithCancel(context.Background())
