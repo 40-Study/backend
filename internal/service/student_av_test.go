@@ -130,7 +130,7 @@ func TestStudentAV_TeacherMuteAndStudentCannotModerate(t *testing.T) {
 	host, student, sessionID, classID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	session := &model.LivestreamSession{BaseModel: model.BaseModel{ID: sessionID}, HostID: host, ClassID: classID, RoomName: "room", Status: model.LivestreamStatusLive}
 	classRepo := &fakeClassRepoJoin{class: &model.Class{BaseModel: model.BaseModel{ID: classID}}, isStudent: true}
-	parts := &fakeParticipantRepoJoin{existing: &model.Participant{UserID: student, Role: model.ParticipantRoleStudent}}
+	parts := &fakeParticipantRepoJoin{existing: &model.Participant{UserID: student, Role: model.ParticipantRoleStudent, IsActive: true}}
 	lk := &avModerationLivekit{}
 	svc := newLivestreamServiceForJoin(classRepo, &fakeCourseRepoJoin{}, &fakeLivestreamRepoJoin{session: session}, parts, lk)
 	for _, source := range []string{"", "microphone", "camera"} {
