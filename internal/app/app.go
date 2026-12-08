@@ -390,6 +390,8 @@ func New() (*App, error) {
 	registerStudyAssistRoutes(fiberApp, resources, repos, services, permChecker)
 	// Câu hỏi nhanh trong buổi live: /livestream/:id/polls - xem live_poll_routes.go.
 	registerLivePollRoutes(fiberApp, resources, repos, services)
+	// Biểu đồ nhịp lớp theo ô 30 giây: /livestream/:id/attention-timeline - xem live_attention_timeline_routes.go.
+	registerLiveAttentionTimelineRoutes(fiberApp, resources, services)
 	registerOpenDesignRoutes(fiberApp, resources, services, notifier)
 	registerPortfolioRoutes(fiberApp, resources)
 	// Plan 261130 phase 01: danh bạ giáo viên nhắn được (GET /teachers/me/contacts) - xem teacher_contacts_routes.go.
