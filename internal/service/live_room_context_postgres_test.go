@@ -25,8 +25,7 @@ type liveRoomCtxFixture struct {
 func newLiveRoomCtxFixture(t *testing.T) *liveRoomCtxFixture {
 	t.Helper()
 	p := newLivePollFixture(t)
-	repo := repository.NewLivestreamRepository(p.db)
-	svc := NewLiveRoomContextService(repository.NewChatMessageRepository(p.db), repo, repository.NewParticipantRepository(p.db),
+	svc := NewLiveRoomContextService(repository.NewChatMessageRepository(p.db), repository.NewLiveRoomReadRepository(p.db),
 		repository.NewLiveAttentionRepository(p.db), p.polls, p.liveRoomFixture.svc)
 	return &liveRoomCtxFixture{livePollFixture: p, svc: svc}
 }

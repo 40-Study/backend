@@ -7,22 +7,20 @@ package service
 
 import (
 	"context"
-	"sort"
 	"time"
 
 	"github.com/google/uuid"
 	"study.com/v1/internal/dto"
+	"study.com/v1/internal/repository"
 )
 
 type aiManageLiveRoom interface {
 	RecentChat(ctx context.Context, actor, sessionID uuid.UUID, since *time.Time, limit int) (*dto.LiveChatDTO, error)
 	Overview(ctx context.Context, actor, sessionID uuid.UUID) (*dto.LiveRoomOverviewDTO, error)
+	MySessions(ctx context.Context, actor uuid.UUID, now, from, until time.Time, status string, limit int) ([]repository.LiveManageableSession, error)
 }
 
-const (
-	aiMyLiveSessionPages = 4
-	aiMyLiveSessionLimit = 30
-)
+const aiMyLiveSessionLimit = 30
 
 func init() {
 	teacher := []string{"TEACHER"}
@@ -73,68 +71,35 @@ func (s *AIPlatformToolService) toolLivestreamRoomOverview(ctx context.Context, 
 }
 
 // toolMyLivestreamSessions: các buổi live giảng viên quản trị đang diễn ra, sắp diễn ra trong 1 ngày và đã diễn ra gần đây
-// (mới nhất trước), kèm session_id để gọi các tool buổi live. Lấy từ cùng danh sách trang lịch dùng rồi giữ lại các buổi
-// mà EnsureSessionManage cho phép, nên chỉ có buổi giảng viên thật sự quản trị được.
+// (mới nhất trước), kèm session_id để gọi các tool buổi live. Một truy vấn lọc quyền (host, giáo viên lớp, người tạo lớp,
+// instructor khoá, người dạy thay trong cửa sổ truy cập), cửa sổ ngày và trạng thái ngay trong SQL, nên chỉ có buổi giảng
+// viên thật sự quản trị được và không bỏ sót buổi nằm ngoài vài trang đầu.
 func (s *AIPlatformToolService) toolMyLivestreamSessions(ctx context.Context, actor AIActor, args aiToolArgs) (interface{}, error) {
-	if s.d.Livestream == nil {
+	if s.manage.LiveRoom == nil {
 		return nil, errAIToolDependency
 	}
 	days := args.intIn("days_back", 7, 1, 30)
-	status := args.str("status")
 	now := s.now()
-	from, until := now.AddDate(0, 0, -days), now.AddDate(0, 0, 1)
-
-	var picked []dto.LivestreamResponseDTO
-	starts := map[uuid.UUID]time.Time{}
-collect:
-	for page := 1; page <= aiMyLiveSessionPages; page++ {
-		list, err := s.d.Livestream.GetAll(ctx, actor.UserID, false, page, 50, "", nil, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		for _, live := range list.Data {
-			start, ok := aiLiveStart(live)
-			if !ok || live.Status == "cancelled" || (status != "" && live.Status != status) {
-				continue
-			}
-			if live.Status != "live" && (start.Before(from) || start.After(until)) {
-				continue
-			}
-			if s.d.Livestream.EnsureSessionManage(ctx, live.ID, actor.UserID) != nil {
-				continue
-			}
-			starts[live.ID] = start
-			picked = append(picked, live)
-			if len(picked) >= aiMyLiveSessionLimit {
-				break collect
-			}
-		}
-		if int64(page*50) >= list.Total {
-			break
-		}
+	picked, err := s.manage.LiveRoom.MySessions(ctx, actor.UserID, now, now.AddDate(0, 0, -days), now.AddDate(0, 0, 1), args.str("status"), aiMyLiveSessionLimit)
+	if err != nil {
+		return nil, err
 	}
-	sort.SliceStable(picked, func(i, j int) bool { return starts[picked[i].ID].After(starts[picked[j].ID]) })
-	classIDs := make([]string, 0, len(picked))
-	for _, live := range picked {
-		classIDs = append(classIDs, live.ClassID.String())
-	}
-	classes := s.classInfo(ctx, classIDs)
 	rows := make([]map[string]interface{}, 0, len(picked))
 	for _, live := range picked {
-		start := starts[live.ID].In(vnZone)
+		start := live.StartAt.In(vnZone)
 		row := map[string]interface{}{"session_id": live.ID, "title": aiClip(liveChatSanitizeText(live.Title), 200), "status": live.Status, "class_id": live.ClassID,
 			"date": start.Format(aiToolDateLayout), "start_time": start.Format("15:04")}
-		if end, err := time.Parse(time.RFC3339, aiStrPtr(live.ScheduledEndAt)); err == nil {
-			row["end_time"] = end.In(vnZone).Format("15:04")
+		if live.ScheduledEndAt != nil {
+			row["end_time"] = live.ScheduledEndAt.In(vnZone).Format("15:04")
 		}
 		if live.StartedAt != nil {
-			row["started_at"] = *live.StartedAt
+			row["started_at"] = live.StartedAt.UTC().Format(time.RFC3339)
 		}
 		if live.EndedAt != nil {
-			row["ended_at"] = *live.EndedAt
+			row["ended_at"] = live.EndedAt.UTC().Format(time.RFC3339)
 		}
-		if info := classes[live.ClassID.String()]; info != nil {
-			row["class_name"] = info.ClassName
+		if live.ClassName != nil {
+			row["class_name"] = aiClip(liveChatSanitizeText(*live.ClassName), 200)
 		}
 		rows = append(rows, row)
 	}

@@ -94,6 +94,12 @@ func (s *LivePollService) ManagerOverview(ctx context.Context, userID, sessionID
 	if err := s.sessions.EnsureSessionManage(ctx, sessionID, userID); err != nil {
 		return nil, err
 	}
+	return s.ManagerOverviewAuthorized(ctx, sessionID)
+}
+
+// ManagerOverviewAuthorized: như ManagerOverview nhưng KHÔNG kiểm quyền; chỉ gọi khi người gọi đã qua EnsureSessionManage
+// của đúng phiên này (tránh kiểm quyền hai lần trong một lời gọi).
+func (s *LivePollService) ManagerOverviewAuthorized(ctx context.Context, sessionID uuid.UUID) ([]dto.LivePollDTO, error) {
 	polls, err := s.repo.ListBySession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -114,13 +120,13 @@ func (s *LivePollService) ManagerOverview(ctx context.Context, userID, sessionID
 	if err != nil {
 		return nil, err
 	}
+	voters, err := s.repo.VotersByPolls(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range polls {
 		view := livePollView(p, livePollResults(p, counts[p.ID], eligible))
-		votes, err := s.repo.Voters(ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
-		view.Results.Voters = livePollVoters(votes)
+		view.Results.Voters = livePollVoters(voters[p.ID])
 		out = append(out, view)
 	}
 	return out, nil

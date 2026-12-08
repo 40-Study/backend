@@ -29,6 +29,8 @@ type LivePollRepositoryInterface interface {
 	CountsByPoll(ctx context.Context, pollIDs []uuid.UUID) (map[uuid.UUID]map[int]int, error)
 	VotesOfUser(ctx context.Context, pollIDs []uuid.UUID, userID uuid.UUID) (map[uuid.UUID]int, error)
 	Voters(ctx context.Context, pollID uuid.UUID) ([]model.LivePollVote, error)
+	// VotersByPolls: như Voters cho nhiều câu hỏi trong một truy vấn, nhóm theo câu hỏi, mỗi nhóm theo thứ tự bỏ phiếu.
+	VotersByPolls(ctx context.Context, pollIDs []uuid.UUID) (map[uuid.UUID][]model.LivePollVote, error)
 	// EligibleStudentCount: học viên đã vào phòng của phiên ở bất kỳ lúc nào (kể cả đã rời), trừ người bị kick.
 	EligibleStudentCount(ctx context.Context, sessionID uuid.UUID) (int, error)
 	// ManagerUserIDs: giáo viên đang trong phòng, để gửi số liệu riêng cho họ khi chưa công bố.
@@ -154,6 +156,21 @@ func (r *LivePollRepository) Voters(ctx context.Context, pollID uuid.UUID) ([]mo
 	var votes []model.LivePollVote
 	err := r.db.WithContext(ctx).Preload("User").Where("poll_id = ?", pollID).Order("created_at ASC").Find(&votes).Error
 	return votes, err
+}
+
+func (r *LivePollRepository) VotersByPolls(ctx context.Context, pollIDs []uuid.UUID) (map[uuid.UUID][]model.LivePollVote, error) {
+	out := map[uuid.UUID][]model.LivePollVote{}
+	if len(pollIDs) == 0 {
+		return out, nil
+	}
+	var votes []model.LivePollVote
+	if err := r.db.WithContext(ctx).Preload("User").Where("poll_id IN ?", pollIDs).Order("created_at ASC").Find(&votes).Error; err != nil {
+		return nil, err
+	}
+	for _, v := range votes {
+		out[v.PollID] = append(out[v.PollID], v)
+	}
+	return out, nil
 }
 
 func (r *LivePollRepository) EligibleStudentCount(ctx context.Context, sessionID uuid.UUID) (int, error) {

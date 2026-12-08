@@ -25,7 +25,7 @@ func rfc3339Ptr(t *time.Time) *string {
 
 // Overview gom người trong phòng, câu hỏi nhanh và mức tập trung của một buổi. Quyền được kiểm một lần cho cả ba phần.
 func (s *LiveRoomContextService) Overview(ctx context.Context, actor, sessionID uuid.UUID) (*dto.LiveRoomOverviewDTO, error) {
-	session, err := s.authorize(ctx, actor, sessionID)
+	session, err := s.access.ManageLiveSession(ctx, sessionID, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +34,7 @@ func (s *LiveRoomContextService) Overview(ctx context.Context, actor, sessionID 
 	if out.Participants, err = s.roster(ctx, sessionID); err != nil {
 		return nil, err
 	}
-	if out.Polls, err = s.pollViews(ctx, actor, sessionID); err != nil {
+	if out.Polls, err = s.pollViews(ctx, sessionID); err != nil {
 		return nil, err
 	}
 	if out.Attention, err = s.attentionView(ctx, sessionID); err != nil {
@@ -54,30 +54,23 @@ func participantStatus(p model.Participant) string {
 	}
 }
 
+// roster: tối đa maxParticipants người; số theo trạng thái tính trên cả phòng nên vẫn đúng khi danh sách bị cắt.
 func (s *LiveRoomContextService) roster(ctx context.Context, sessionID uuid.UUID) (dto.LiveRoomParticipantsDTO, error) {
-	rows, total, err := s.participants.GetBySession(ctx, sessionID, 1, liveRoomMaxParticipants)
+	rows, counts, err := s.read.Roster(ctx, sessionID, s.maxParticipants)
 	if err != nil {
 		return dto.LiveRoomParticipantsDTO{}, err
 	}
-	out := dto.LiveRoomParticipantsDTO{Total: int(total), Truncated: int(total) > len(rows), Items: make([]dto.LiveRoomParticipantDTO, 0, len(rows))}
+	out := dto.LiveRoomParticipantsDTO{Total: counts.Total, InRoom: counts.InRoom, Left: counts.Left, Kicked: counts.Kicked,
+		Truncated: counts.Total > len(rows), Items: make([]dto.LiveRoomParticipantDTO, 0, len(rows))}
 	for _, p := range rows {
-		status := participantStatus(p)
-		switch status {
-		case dto.LiveParticipantKicked:
-			out.Kicked++
-		case dto.LiveParticipantInRoom:
-			out.InRoom++
-		default:
-			out.Left++
-		}
-		out.Items = append(out.Items, dto.LiveRoomParticipantDTO{UserName: liveRoomName(userDisplayName(p.User)), Role: string(p.Role), Status: status,
+		out.Items = append(out.Items, dto.LiveRoomParticipantDTO{UserName: liveRoomName(userDisplayName(p.User)), Role: string(p.Role), Status: participantStatus(p),
 			JoinedAt: p.JoinedAt.UTC().Format(time.RFC3339), LeftAt: rfc3339Ptr(p.LeftAt), KickedAt: rfc3339Ptr(p.KickedAt)})
 	}
 	return out, nil
 }
 
-func (s *LiveRoomContextService) pollViews(ctx context.Context, actor, sessionID uuid.UUID) ([]dto.LiveRoomPollDTO, error) {
-	polls, err := s.polls.ManagerOverview(ctx, actor, sessionID)
+func (s *LiveRoomContextService) pollViews(ctx context.Context, sessionID uuid.UUID) ([]dto.LiveRoomPollDTO, error) {
+	polls, err := s.polls.ManagerOverviewAuthorized(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +94,7 @@ func (s *LiveRoomContextService) pollViews(ctx context.Context, actor, sessionID
 }
 
 func (s *LiveRoomContextService) attentionView(ctx context.Context, sessionID uuid.UUID) (dto.LiveRoomAttentionDTO, error) {
-	rows, err := s.attention.StudentAggregates(ctx, sessionID, liveRoomMaxAttention)
+	rows, err := s.attention.StudentAggregates(ctx, sessionID, s.maxAttention)
 	if err != nil {
 		return dto.LiveRoomAttentionDTO{}, err
 	}

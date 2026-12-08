@@ -24,11 +24,11 @@ func newAITeacherManageDeps(res *Resources, services *Services, permChecker *mid
 		deps.Analytics = services.Analytics
 	}
 	if services.Livestream != nil {
-		// Chỉ đọc: câu hỏi nhanh dựng riêng một bản không gắn LiveKit vì tool MCP không phát gói vào phòng.
-		livestreamRepo := repository.NewLivestreamRepository(res.DB)
-		polls := service.NewLivePollService(repository.NewLivePollRepository(res.DB), services.Livestream, livestreamRepo, nil)
-		deps.LiveRoom = service.NewLiveRoomContextService(repository.NewChatMessageRepository(res.DB), livestreamRepo,
-			repository.NewParticipantRepository(res.DB), repository.NewLiveAttentionRepository(res.DB), polls, services.Livestream)
+		// Chỉ đọc: câu hỏi nhanh dựng riêng một bản LivePollService KHÔNG gắn LiveKit (nil) vì tool MCP không phát gói vào
+		// phòng; vì vậy liveRoomPolls chỉ được lộ thao tác đọc, thêm thao tác ghi/phát vào đó sẽ chạm nil LiveKit.
+		polls := service.NewLivePollService(repository.NewLivePollRepository(res.DB), services.Livestream, repository.NewLivestreamRepository(res.DB), nil)
+		deps.LiveRoom = service.NewLiveRoomContextService(repository.NewChatMessageRepository(res.DB), repository.NewLiveRoomReadRepository(res.DB),
+			repository.NewLiveAttentionRepository(res.DB), polls, services.Livestream)
 	}
 	deps.Contacts = service.NewTeacherContactService(repository.NewTeacherReachRepository(res.DB), nil)
 	return deps

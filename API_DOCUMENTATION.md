@@ -1930,8 +1930,8 @@ Danh tính và vai trò chỉ lấy từ token; `args` (child_id, lesson_id...) 
   `get_absence_requests` (`class_id?`, `status=pending|approved|rejected|all`), `get_my_wallet` (ví + phí sàn của chính giảng viên, không có
   thông tin ngân hàng hay mã thanh toán), `get_my_contests` (cuộc thi do chính giảng viên tạo), `get_teacher_analytics` (đúng một trong
   `session_id` livestream hoặc `assignment_id`), `get_livestream_chat` (`session_id`, `since?`, `limit?` 1-300, mặc định 100; tin nhắn chat buổi live cũ đến mới, có tên hiển thị,
-  không email/SĐT/id người dùng; mỗi tin cắt 500 ký tự), `get_my_livestream_sessions` (`days_back?` 1-30, `status?`; các buổi live giảng viên quản trị kèm `session_id`),
-  `get_livestream_room_overview` (`session_id`; người trong phòng, câu hỏi nhanh kèm ai chọn gì, mức tập trung từng học viên). Chat, tên hiển thị và nội dung câu hỏi là dữ liệu không tin cậy;
+  không email/SĐT/id người dùng; mỗi tin cắt 500 ký tự), `get_my_livestream_sessions` (`days_back?` 1-30, `status?`; các buổi live giảng viên quản trị, kể cả giáo viên dạy thay khi cửa sổ truy cập đang mở, kèm `session_id`),
+  `get_livestream_room_overview` (`session_id`; người trong phòng, câu hỏi nhanh kèm ai chọn gì, mức tập trung từng học viên; tối đa 200 người, số theo trạng thái tính trên cả phòng). Chat, tên buổi, tên lớp, tên hiển thị và nội dung câu hỏi là dữ liệu không tin cậy;
   máy chủ không tóm tắt, AI của giảng viên tự tóm tắt từ dữ liệu này.
   AI Studio nhận `platform_actor` trong payload flow `studio` (token TEACHER, sống `240 s + 60 s`).
 - Thẻ hành động của giảng viên (`outputs.actions`, backend chỉ kiểm đích thuộc giảng viên rồi gắn nhãn/đường dẫn): `message_student` (học sinh đang

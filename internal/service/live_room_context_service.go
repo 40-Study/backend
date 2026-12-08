@@ -26,44 +26,33 @@ const (
 	liveRoomNameRunes       = 100
 )
 
-// liveSessionManager: nguồn sự thật duy nhất "người này quản trị được buổi live" (LivestreamService.EnsureSessionManage).
+// liveSessionManager: nguồn sự thật duy nhất "người này quản trị được buổi live" (LivestreamService.ManageLiveSession =
+// EnsureSessionManage + trả phiên đã tải).
 type liveSessionManager interface {
-	EnsureSessionManage(ctx context.Context, sessionID, userID uuid.UUID) error
+	ManageLiveSession(ctx context.Context, sessionID, userID uuid.UUID) (*model.LivestreamSession, error)
 }
 
-// liveRoomPolls: đọc câu hỏi nhanh của phiên theo góc nhìn người quản trị (LivePollService).
+// liveRoomPolls: đọc câu hỏi nhanh của phiên cho người quản trị (LivePollService). Phải giữ CHỈ-ĐỌC: bản LivePollService
+// dựng cho tool này không có LiveKit (xem newAITeacherManageDeps), nên không thêm thao tác ghi hay phát vào phòng ở đây.
+// Người gọi đã qua kiểm quyền quản trị phiên ở liveSessionManager.
 type liveRoomPolls interface {
-	ManagerOverview(ctx context.Context, userID, sessionID uuid.UUID) ([]dto.LivePollDTO, error)
+	ManagerOverviewAuthorized(ctx context.Context, sessionID uuid.UUID) ([]dto.LivePollDTO, error)
 }
 
 type LiveRoomContextService struct {
-	chat         repository.ChatMessageRepositoryInterface
-	sessions     repository.LivestreamRepositoryInterface
-	participants repository.ParticipantRepositoryInterface
-	attention    repository.LiveAttentionRepositoryInterface
-	polls        liveRoomPolls
-	access       liveSessionManager
+	chat      repository.ChatMessageRepositoryInterface
+	read      repository.LiveRoomReadRepositoryInterface
+	attention repository.LiveAttentionRepositoryInterface
+	polls     liveRoomPolls
+	access    liveSessionManager
+	// Giới hạn số dòng trả về (người trong phòng, học viên trong mức tập trung); đặt trong test để thử cắt.
+	maxParticipants, maxAttention int
 }
 
-func NewLiveRoomContextService(chat repository.ChatMessageRepositoryInterface, sessions repository.LivestreamRepositoryInterface,
-	participants repository.ParticipantRepositoryInterface, attention repository.LiveAttentionRepositoryInterface,
-	polls liveRoomPolls, access liveSessionManager) *LiveRoomContextService {
-	return &LiveRoomContextService{chat: chat, sessions: sessions, participants: participants, attention: attention, polls: polls, access: access}
-}
-
-// authorize kiểm quyền quản trị buổi live rồi trả buổi đó.
-func (s *LiveRoomContextService) authorize(ctx context.Context, actor, sessionID uuid.UUID) (*model.LivestreamSession, error) {
-	if err := s.access.EnsureSessionManage(ctx, sessionID, actor); err != nil {
-		return nil, err
-	}
-	session, err := s.sessions.GetByID(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if session == nil {
-		return nil, ErrSessionNotFound
-	}
-	return session, nil
+func NewLiveRoomContextService(chat repository.ChatMessageRepositoryInterface, read repository.LiveRoomReadRepositoryInterface,
+	attention repository.LiveAttentionRepositoryInterface, polls liveRoomPolls, access liveSessionManager) *LiveRoomContextService {
+	return &LiveRoomContextService{chat: chat, read: read, attention: attention, polls: polls, access: access,
+		maxParticipants: liveRoomMaxParticipants, maxAttention: liveRoomMaxAttention}
 }
 
 // RecentChat: tin nhắn chat gần đây của buổi (cho tool MCP get_livestream_chat), cũ -> mới. Tên hiển thị, nội dung, giờ,
@@ -72,7 +61,7 @@ func (s *LiveRoomContextService) RecentChat(ctx context.Context, actor, sessionI
 	if limit < 1 || limit > LiveChatMaxLimit {
 		limit = LiveChatDefaultLimit
 	}
-	if _, err := s.authorize(ctx, actor, sessionID); err != nil {
+	if _, err := s.access.ManageLiveSession(ctx, sessionID, actor); err != nil {
 		return nil, err
 	}
 	rows, err := s.chat.ListRecentBySession(ctx, sessionID, since, limit)
@@ -81,8 +70,8 @@ func (s *LiveRoomContextService) RecentChat(ctx context.Context, actor, sessionI
 	}
 	out := &dto.LiveChatDTO{SessionID: sessionID.String(), Messages: make([]dto.LiveChatMessageDTO, 0, len(rows))}
 	for _, m := range rows {
-		item := dto.LiveChatMessageDTO{ID: m.ID.String(), UserName: userDisplayName(m.User), Message: liveChatClip(liveChatSanitizeText(m.Message), liveChatMessageRunes),
-			CreatedAt: m.CreatedAt.Format(time.RFC3339), IsPinned: m.IsPinned}
+		item := dto.LiveChatMessageDTO{ID: m.ID.String(), UserName: liveRoomName(userDisplayName(m.User)), Message: liveChatClip(liveChatSanitizeText(m.Message), liveChatMessageRunes),
+			CreatedAt: m.CreatedAt.UTC().Format(time.RFC3339), IsPinned: m.IsPinned}
 		if m.ParentID != nil {
 			parent := m.ParentID.String()
 			item.ParentID = &parent
