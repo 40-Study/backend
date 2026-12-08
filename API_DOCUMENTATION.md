@@ -1269,6 +1269,24 @@ Khi `MINIO_PUBLIC_ENDPOINT` được cấu hình, host trong `url` là endpoint 
 | POST | `/api/livestream/:id/unlock-whiteboard` | UnlockWhiteboard | Unlock whiteboard |
 | POST | `/api/livestream/:id/screenshare/start` | StartScreenShare | Bắt đầu share màn hình |
 | POST | `/api/livestream/:id/screenshare/stop` | StopScreenShare | Dừng share màn hình |
+| GET | `/api/livestream/:id/question-radar` | GetQuestionRadar | Radar câu hỏi trong chat của buổi (xem bên dưới) |
+
+**`GET /api/livestream/:id/question-radar?since=<RFC3339>`** — gom câu hỏi học sinh gõ vào chat thành chủ đề kèm số lượng, cho giảng viên
+trong lúc dạy hoặc sau buổi. Chỉ người quản trị buổi (host, giáo viên lớp, instructor khoá, giáo viên dạy thay; cùng luật xoá/ghim chat):
+không quản trị được buổi thì `403` (hoặc `404` khi người đó không xem được lớp, để không lộ buổi), buổi không có `404`, `since` sai `400`. Lấy tối đa 300 tin mới nhất (bỏ tin đã xoá, tin của
+host và của chính người gọi; mỗi tin cắt 300 ký tự), `since` bỏ trống = cả buổi. Dùng LLM đang cấu hình (`VIETTEL_AI_*`, cùng đường với AI chấm
+buổi học); chưa cấu hình, lỗi hoặc đầu ra sai dạng (id lạ, trường lạ) thì gom bằng từ khoá tại server, `mode: "fallback"`. Số đếm luôn do server tính
+lại. Cache Redis 20 giây theo (buổi, người gọi, `since`); tối đa 6 lần tính mới mỗi phút mỗi giảng viên, vượt là `429 QUESTION_RADAR_RATE_LIMITED`
+(cache hit không tốn lượt).
+```json
+{ "data": {
+  "session_id": "uuid", "mode": "ai | fallback",
+  "clusters": [ { "label": "Vòng lặp for", "count": 3,
+      "sample_messages": [ { "message_id": "uuid", "user_name": "Nguyễn Văn A", "message": "..." } ],
+      "message_ids": ["uuid", "..."] } ],
+  "total_questions": 5, "analyzed_messages": 42, "since": "2026-12-08T02:30:00Z", "generated_at": "2026-12-08T03:00:00Z" } }
+```
+`sample_messages` tối đa 3 (mới nhất của chủ đề), `clusters` tối đa 8 xếp theo `count` giảm dần; `since` chỉ có khi người gọi gửi.
 
 **Camera/microphone:** Học sinh mặc định được phát `camera` và `microphone`; thiết bị vẫn tắt khi mới vào phòng.
 Giáo viên/người quản trị phiên có thể gọi `POST /api/livestream/:id/mute` với
@@ -1929,7 +1947,9 @@ Danh tính và vai trò chỉ lấy từ token; `args` (child_id, lesson_id...) 
   (`class_id?`, `only_needs_grading?`; hạn nộp, đã nộp, cần chấm), `get_class_sessions` (`class_id`; buổi đã dạy gần nhất + sắp tới),
   `get_absence_requests` (`class_id?`, `status=pending|approved|rejected|all`), `get_my_wallet` (ví + phí sàn của chính giảng viên, không có
   thông tin ngân hàng hay mã thanh toán), `get_my_contests` (cuộc thi do chính giảng viên tạo), `get_teacher_analytics` (đúng một trong
-  `session_id` livestream hoặc `assignment_id`). AI Studio nhận `platform_actor` trong payload flow `studio` (token TEACHER, sống `240 s + 60 s`).
+  `session_id` livestream hoặc `assignment_id`), `get_livestream_chat` (`session_id`, `since?`, `limit?` 1-300, mặc định 100; tin nhắn chat buổi live cũ đến mới, có tên hiển thị,
+  không email/SĐT/id người dùng), `get_livestream_question_radar` (`session_id`, `since?`; kết quả như `GET /api/livestream/:id/question-radar`, chung cache và hạn mức).
+  AI Studio nhận `platform_actor` trong payload flow `studio` (token TEACHER, sống `240 s + 60 s`).
 - Thẻ hành động của giảng viên (`outputs.actions`, backend chỉ kiểm đích thuộc giảng viên rồi gắn nhãn/đường dẫn): `message_student` (học sinh đang
   học lớp mình phụ trách, bắt buộc `text`), `approve_absence_request` / `reject_absence_request` (đơn còn `pending`, `text` là ghi chú tuỳ chọn),
   `open_class`, `open_grading` (bài tập mình quản lý), `open_absence_requests`. Ghi dữ liệu chỉ xảy ra trên web sau khi giảng viên bấm xác nhận.

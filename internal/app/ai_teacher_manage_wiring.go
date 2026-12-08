@@ -23,6 +23,9 @@ func newAITeacherManageDeps(res *Resources, services *Services, permChecker *mid
 	if services.Analytics != nil {
 		deps.Analytics = services.Analytics
 	}
+	if services.LiveRadar != nil {
+		deps.LiveRadar = services.LiveRadar
+	}
 	deps.Contacts = service.NewTeacherContactService(repository.NewTeacherReachRepository(res.DB), nil)
 	return deps
 }

@@ -69,6 +69,8 @@ type Services struct {
 	Assignment *service.AssignmentService
 	Submission *service.SubmissionService
 	Chat       *service.ChatService
+	// LiveRadar: radar câu hỏi + đọc chat buổi live cho giảng viên (REST và tool MCP dùng chung).
+	LiveRadar  *service.LiveQuestionRadarService
 	Whiteboard *service.WhiteboardService
 	Analytics  *service.AnalyticsService
 
@@ -255,6 +257,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		// su that duy nhat cho quyen thanh vien/quan tri phien — khong lam lai phep kiem nay.
 		livestreamSvc,
 	)
+
+	liveRadarSvc := service.NewLiveQuestionRadarService(repos.ChatMessage, repos.Livestream, livestreamSvc, resources.Redis, resources.Config)
 
 	whiteboardSvc := service.NewWhiteboardService(
 		repos.Whiteboard,
@@ -471,6 +475,7 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 		Assignment: assignmentSvc,
 		Submission: submissionSvc,
 		Chat:       chatSvc,
+		LiveRadar:  liveRadarSvc,
 		Whiteboard: whiteboardSvc,
 		Analytics:  analyticsSvc,
 

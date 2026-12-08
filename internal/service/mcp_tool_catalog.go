@@ -26,12 +26,13 @@ func mcpEnum(desc, def string, values ...string) map[string]interface{} {
 }
 
 var (
-	mcpChildID      = mcpStr("Mã của con, lấy từ list_my_children", 64)
-	mcpClassID      = mcpStr("Mã lớp, lấy từ get_my_classes", 64)
-	mcpOptClassID   = mcpStr("Mã lớp (bỏ trống = mọi lớp đang phụ trách)", 64)
-	mcpDaysAhead    = mcpInt("Số ngày sắp tới cần xem", 7, 1, 31)
-	mcpRecentDays   = mcpInt("Số ngày gần đây", 7, 1, 30)
-	mcpAssignStatus = mcpEnum("pending: chưa nộp, submitted: đã nộp, graded: đã chấm, all: tất cả", "pending", "pending", "submitted", "graded", "all")
+	mcpChildID       = mcpStr("Mã của con, lấy từ list_my_children", 64)
+	mcpClassID       = mcpStr("Mã lớp, lấy từ get_my_classes", 64)
+	mcpLiveSessionID = mcpStr("Mã buổi livestream (livestream_session_id trong get_class_sessions)", 64)
+	mcpOptClassID    = mcpStr("Mã lớp (bỏ trống = mọi lớp đang phụ trách)", 64)
+	mcpDaysAhead     = mcpInt("Số ngày sắp tới cần xem", 7, 1, 31)
+	mcpRecentDays    = mcpInt("Số ngày gần đây", 7, 1, 30)
+	mcpAssignStatus  = mcpEnum("pending: chưa nộp, submitted: đã nộp, graded: đã chấm, all: tất cả", "pending", "pending", "submitted", "graded", "all")
 )
 
 var mcpToolDefs = map[string]mcpToolDef{
@@ -97,6 +98,17 @@ var mcpToolDefs = map[string]mcpToolDef{
 		map[string]map[string]interface{}{"class_id": mcpOptClassID, "only_needs_grading": {"type": "boolean", "default": false, "description": "true: chỉ bài còn bài nộp chưa chấm"}}, nil},
 	"get_class_sessions": {"Buổi học của lớp", "Các buổi đã dạy gần nhất và các buổi sắp tới của một lớp: ngày giờ, chủ đề, điểm danh đủ chưa, buổi huỷ.",
 		map[string]map[string]interface{}{"class_id": mcpClassID}, []string{"class_id"}},
+	"get_livestream_chat": {"Chat buổi live", "Tin nhắn chat gần đây của một buổi học trực tuyến do giáo viên quản trị (cũ đến mới): tên hiển thị, nội dung, giờ gửi, tin ghim, tin được trả lời. Không có email hay số điện thoại.",
+		map[string]map[string]interface{}{
+			"session_id": mcpLiveSessionID,
+			"since":      mcpStr("Chỉ lấy tin nhắn sau thời điểm này (RFC3339, ví dụ 2026-12-08T09:30:00+07:00); bỏ trống = cả buổi", 40),
+			"limit":      mcpInt("Số tin nhắn mới nhất cần lấy", 100, 1, 300),
+		}, []string{"session_id"}},
+	"get_livestream_question_radar": {"Radar câu hỏi buổi live", "Gom câu hỏi học sinh gõ trong chat của buổi học trực tuyến thành các chủ đề kèm số lượng và tin nhắn mẫu để biết cả lớp đang vướng ở đâu. Dùng AI, hoặc gom theo từ khoá khi AI chưa sẵn sàng (mode=fallback). Kết quả giữ 20 giây, tối đa 6 lần tính mới mỗi phút.",
+		map[string]map[string]interface{}{
+			"session_id": mcpLiveSessionID,
+			"since":      mcpStr("Chỉ xét tin nhắn sau thời điểm này (RFC3339); bỏ trống = cả buổi", 40),
+		}, []string{"session_id"}},
 	"get_absence_requests": {"Đơn xin nghỉ", "Đơn xin nghỉ của học sinh thuộc các lớp giáo viên phụ trách (mặc định đơn đang chờ duyệt), kèm lý do.",
 		map[string]map[string]interface{}{"class_id": mcpOptClassID, "status": mcpEnum("pending: đang chờ duyệt", "pending", "pending", "approved", "rejected", "all")}, nil},
 	"get_my_wallet": {"Ví của tôi", "Ví của chính giáo viên: số dư, tổng thu, đã rút, đang chờ rút, giao dịch gần đây và tình trạng phí sàn.", nil, nil},

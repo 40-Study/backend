@@ -31,6 +31,8 @@ type AITeacherManageDeps struct {
 	Contests  aiManageContests
 	Analytics aiManageAnalytics
 	Contacts  aiManageContacts
+	// LiveRadar: chat và radar câu hỏi của buổi live (ai_platform_tools_live_radar.go).
+	LiveRadar aiManageLiveRadar
 }
 
 type aiManageAbsences interface {
