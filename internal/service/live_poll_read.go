@@ -87,3 +87,47 @@ func livePollVoters(votes []model.LivePollVote) []dto.LivePollVoterDTO {
 	}
 	return out
 }
+
+// ManagerOverview: mọi câu hỏi của phiên kèm số liệu đầy đủ và ai chọn gì, chỉ cho người quản trị phiên (cùng góc nhìn
+// REST Results của người quản trị). Dùng cho tool MCP của giảng viên.
+func (s *LivePollService) ManagerOverview(ctx context.Context, userID, sessionID uuid.UUID) ([]dto.LivePollDTO, error) {
+	if err := s.sessions.EnsureSessionManage(ctx, sessionID, userID); err != nil {
+		return nil, err
+	}
+	return s.ManagerOverviewAuthorized(ctx, sessionID)
+}
+
+// ManagerOverviewAuthorized: như ManagerOverview nhưng KHÔNG kiểm quyền; chỉ gọi khi người gọi đã qua EnsureSessionManage
+// của đúng phiên này (tránh kiểm quyền hai lần trong một lời gọi).
+func (s *LivePollService) ManagerOverviewAuthorized(ctx context.Context, sessionID uuid.UUID) ([]dto.LivePollDTO, error) {
+	polls, err := s.repo.ListBySession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dto.LivePollDTO, 0, len(polls))
+	if len(polls) == 0 {
+		return out, nil
+	}
+	ids := make([]uuid.UUID, len(polls))
+	for i, p := range polls {
+		ids[i] = p.ID
+	}
+	counts, err := s.repo.CountsByPoll(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	eligible, err := s.repo.EligibleStudentCount(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	voters, err := s.repo.VotersByPolls(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range polls {
+		view := livePollView(p, livePollResults(p, counts[p.ID], eligible))
+		view.Results.Voters = livePollVoters(voters[p.ID])
+		out = append(out, view)
+	}
+	return out, nil
+}

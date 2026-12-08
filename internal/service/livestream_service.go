@@ -1145,6 +1145,11 @@ func (s *LivestreamService) EnsureSessionManage(ctx context.Context, sessionID, 
 	return err
 }
 
+// ManageLiveSession: như EnsureSessionManage nhưng trả luôn phiên đã tải, để người gọi không tải lại lần nữa.
+func (s *LivestreamService) ManageLiveSession(ctx context.Context, sessionID, userID uuid.UUID) (*model.LivestreamSession, error) {
+	return s.getRunnableSession(ctx, userID, false, sessionID)
+}
+
 // participantGrant giữ quyền cam/mic mặc định; khóa bảng không tắt data channel.
 func participantGrant(role model.ParticipantRole, whiteboardLocked bool) (canPublish, canSubscribe, canPublishData bool) {
 	isManager := role == model.ParticipantRoleTeacher
