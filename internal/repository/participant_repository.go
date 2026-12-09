@@ -3,8 +3,10 @@ package repository
 import (
 	"context"
 	"errors"
+	"log"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"study.com/v1/internal/model"
@@ -52,9 +54,38 @@ func (r *ParticipantRepository) CreateIfAbsent(ctx context.Context, participant 
 		DoNothing:   true,
 	}).Create(participant)
 	if res.Error != nil {
-		return false, res.Error
+		if !isMissingConflictIndex(res.Error) {
+			return false, res.Error
+		}
+		// DB chưa có uq_participants_session_user (khởi động với SKIP_DB_MIGRATE=true nên migration chưa chạy): ON CONFLICT
+		// không có index khớp thì Postgres báo 42P10 và mọi lượt vào phòng thành 500. Vẫn cho vào phòng: kiểm tra dòng
+		// đang có rồi mới tạo (mất bảo đảm chống trùng khi hai request đến cùng lúc cho tới khi chạy migration).
+		log.Printf("[LIVE] thiếu index uq_participants_session_user, tạo participant không dùng ON CONFLICT; hãy chạy migration")
+		return r.createIfAbsentWithoutIndex(ctx, participant)
 	}
 	return res.RowsAffected == 1, nil
+}
+
+// isMissingConflictIndex: lỗi 42P10 "there is no unique or exclusion constraint matching the ON CONFLICT specification".
+func isMissingConflictIndex(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42P10"
+}
+
+func (r *ParticipantRepository) createIfAbsentWithoutIndex(ctx context.Context, participant *model.Participant) (bool, error) {
+	var count int64
+	if err := r.db.WithContext(ctx).Model(&model.Participant{}).
+		Where("session_id = ? AND user_id = ?", participant.SessionID, participant.UserID).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return false, nil
+	}
+	if err := r.db.WithContext(ctx).Create(participant).Error; err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *ParticipantRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Participant, error) {
