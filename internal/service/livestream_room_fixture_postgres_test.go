@@ -142,7 +142,7 @@ func (f *liveRoomFixture) session(status model.LivestreamSessionStatus, startIn 
 	f.t.Helper()
 	at := time.Now().Add(startIn)
 	s := model.LivestreamSession{Title: "Buổi " + string(status), HostID: f.host, ClassID: f.classID, RoomName: uuid.NewString(),
-		Status: status, MaxViewers: maxViewers, ScheduledAt: &at, Settings: model.LivestreamSettings{WhiteboardLocked: locked}}
+		Status: status, MaxViewers: maxViewers, ScheduledAt: &at, Settings: model.LivestreamSettings{IsScreenShareEnabled: true, WhiteboardLocked: locked}}
 	mustCreate(f.t, f.db, &s)
 	return s
 }

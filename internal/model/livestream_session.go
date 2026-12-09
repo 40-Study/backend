@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -131,6 +132,21 @@ type LivestreamSettings struct {
 	IsScreenShareEnabled bool `json:"is_screen_share_enabled"` // Cho phép chia sẻ màn hình trong buổi livestream
 	IsPollsEnabled       bool `json:"is_polls_enabled"`        // Cho phép tạo khảo sát trong buổi livestream
 	WhiteboardLocked     bool `json:"whiteboard_locked"`       // Trạng thái khóa bảng trắng
+}
+
+// UnmarshalJSON: buổi tạo trước khi có cài đặt chia sẻ màn hình không có khoá is_screen_share_enabled; thiếu khoá nghĩa là
+// vẫn bật (hành vi cũ), chỉ khoá có giá trị false mới là giáo viên đã tắt.
+func (s *LivestreamSettings) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return nil
+	}
+	type plain LivestreamSettings
+	p := plain{IsScreenShareEnabled: true}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	*s = LivestreamSettings(p)
+	return nil
 }
 
 // Participant đại diện cho một người tham gia trong buổi livestream, có thể là giáo viên, trợ giảng, học sinh hoặc người xem

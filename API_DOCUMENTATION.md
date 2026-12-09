@@ -1269,6 +1269,8 @@ Khi `MINIO_PUBLIC_ENDPOINT` được cấu hình, host trong `url` là endpoint 
 | POST | `/api/livestream/:id/unlock-whiteboard` | UnlockWhiteboard | Unlock whiteboard |
 | POST | `/api/livestream/:id/screenshare/start` | StartScreenShare | Bắt đầu share màn hình |
 | POST | `/api/livestream/:id/screenshare/stop` | StopScreenShare | Dừng share màn hình |
+| POST | `/api/livestream/:id/screenshare/enable` | EnableStudentScreenShare | Cho học viên chia sẻ màn hình (mặc định) |
+| POST | `/api/livestream/:id/screenshare/disable` | DisableStudentScreenShare | Cấm học viên chia sẻ màn hình, thu quyền người đang chia sẻ |
 
 **Camera/microphone:** Học sinh mặc định được phát `camera` và `microphone`; thiết bị vẫn tắt khi mới vào phòng.
 Giáo viên/người quản trị phiên có thể gọi `POST /api/livestream/:id/mute` với
@@ -1276,6 +1278,13 @@ Giáo viên/người quản trị phiên có thể gọi `POST /api/livestream/:
 để tắt mic. Bỏ `source` giữ tương thích với client cũ: tắt mic. API chỉ tắt track được chọn, không thu quyền
 phát, không bật thiết bị từ xa, không đổi quyền bảng trắng hoặc chia sẻ màn hình. Học sinh có thể tự bật lại.
 Quyền màn hình vẫn cấp riêng qua `/screenshare/start`; `/screenshare/stop` giữ nguyên quyền camera/microphone.
+
+**Cài đặt chia sẻ màn hình của học viên (`settings.is_screen_share_enabled`).** Người quản trị phiên gọi
+`POST /api/livestream/:id/screenshare/enable|disable` (body rỗng). Cờ ghi vào `settings` và metadata phòng LiveKit nên mọi
+client (kể cả người vào muộn) đọc được trạng thái. Khi tắt: `/screenshare/start` cho học viên trả `409` với
+`code: "SCREEN_SHARE_DISABLED"`, và mọi học viên đang được cấp nguồn màn hình bị thu quyền ngay (LiveKit gỡ track), cam/mic giữ
+nguyên. Host/giáo viên vẫn tự chia sẻ được. Buổi tạo trước khi có cờ (thiếu khoá trong `settings`) tính là bật. Học viên tự
+gọi `start` vẫn nhận `403` như trước (chỉ người quản trị phiên được gọi).
 
 **Schedule fields:**
 - `scheduled_at` - Giờ dự kiến bắt đầu
