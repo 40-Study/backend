@@ -41,6 +41,18 @@ func TestOrgTimesheetRoute_LuongGiangVienDuyetKhoa(t *testing.T) {
 	}
 	base := fmt.Sprintf("/api/organizations/%s/timesheets", a.ID)
 
+	discoveryPath := "/api/me/timesheet-organizations/" + month
+	if st, _ := e.do("", "GET", discoveryPath, ""); st != fiber.StatusUnauthorized {
+		t.Fatalf("discover organizations without token: %d", st)
+	}
+	if st, raw := e.do(teacherTok, "GET", discoveryPath, ""); st != fiber.StatusOK ||
+		!bytes.Contains([]byte(raw), []byte(a.ID.String())) || bytes.Contains([]byte(raw), []byte(b.ID.String())) {
+		t.Fatalf("discover only personal organizations: %d %s", st, raw)
+	}
+	if st, _ := e.do(teacherTok, "GET", "/api/me/timesheet-organizations/2026-13", ""); st != fiber.StatusBadRequest {
+		t.Fatalf("discover organizations with invalid month: %d", st)
+	}
+
 	if st, _ := e.do("", "GET", base+"/"+month, ""); st != fiber.StatusUnauthorized {
 		t.Fatalf("không token: %d", st)
 	}

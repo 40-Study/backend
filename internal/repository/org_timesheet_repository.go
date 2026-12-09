@@ -46,10 +46,20 @@ type OrgTimesheetItem struct {
 // không chuyển công của buổi đã dạy sang người chính mới.
 const orgTimesheetTeacherSQL = `COALESCE(tb.id, cs.substitute_teacher_id, pt.teacher_id)`
 
-// Hai truy vấn dưới có đúng một chỗ %s cho điều kiện lọc giảng viên (chuỗi cố định trong mã, tham số truyền qua ?).
-//
 // Buổi đã dạy = chưa huỷ và (đã hoàn tất, hoặc đã qua giờ kết thúc theo giờ Việt Nam). Cột status của buổi chỉ đổi khi ai đó
 // bấm hoàn tất bằng tay nên không đủ; cùng luật với effectiveSessionStatus ở tầng service.
+const orgTimesheetSessionSourceSQL = `
+FROM class_sessions cs
+JOIN classes c ON c.id = cs.class_id AND c.deleted_at IS NULL
+LEFT JOIN users tb ON tb.id = cs.taught_by
+LEFT JOIN LATERAL (
+    SELECT tc.teacher_id FROM teacher_classes tc
+    WHERE tc.class_id = cs.class_id AND tc.role = 'primary' ORDER BY tc.assigned_at, tc.id LIMIT 1
+) pt ON TRUE
+WHERE cs.deleted_at IS NULL AND cs.status <> 'cancelled'
+  AND cs.date >= ? AND cs.date < ?
+  AND (cs.status = 'completed' OR ((cs.date + cs.end_time) AT TIME ZONE 'Asia/Ho_Chi_Minh') <= ?)`
+
 const orgTimesheetSessionsSQL = `
 SELECT cs.id AS session_id, cs.class_id AS class_id, c.name AS class_name, cs.date AS date,
        to_char(cs.start_time, 'HH24:MI') AS start_time, to_char(cs.end_time, 'HH24:MI') AS end_time,
@@ -58,27 +68,23 @@ SELECT cs.id AS session_id, cs.class_id AS class_id, c.name AS class_name, cs.da
        (cs.substitute_teacher_id IS NOT NULL AND cs.substitute_teacher_id = ` + orgTimesheetTeacherSQL + `
          AND cs.substitute_teacher_id IS DISTINCT FROM pt.teacher_id) AS is_substitute,
        EXISTS (SELECT 1 FROM session_attendances sa WHERE sa.session_id = cs.id) AS attendance_recorded
-FROM class_sessions cs
-JOIN classes c ON c.id = cs.class_id AND c.organization_id = ? AND c.deleted_at IS NULL
-LEFT JOIN users tb ON tb.id = cs.taught_by
-LEFT JOIN LATERAL (
-    SELECT tc.teacher_id FROM teacher_classes tc
-    WHERE tc.class_id = cs.class_id AND tc.role = 'primary' ORDER BY tc.assigned_at, tc.id LIMIT 1
-) pt ON TRUE
-WHERE cs.deleted_at IS NULL AND cs.status <> 'cancelled'
-  AND cs.date >= ? AND cs.date < ?
-  AND (cs.status = 'completed' OR ((cs.date + cs.end_time) AT TIME ZONE 'Asia/Ho_Chi_Minh') <= ?)
+` + orgTimesheetSessionSourceSQL + `
+  AND c.organization_id = ?
   %s
 ORDER BY cs.date, cs.start_time, cs.id`
+
+const orgTimesheetLiveSourceSQL = `
+FROM livestream_sessions ls
+JOIN classes c ON c.id = ls.class_id AND c.deleted_at IS NULL
+WHERE ls.deleted_at IS NULL AND ls.status = 'ended' AND ls.started_at IS NOT NULL AND ls.ended_at IS NOT NULL
+  AND (ls.started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ?
+  AND (ls.started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < ?`
 
 const orgTimesheetLiveSQL = `
 SELECT ls.host_id AS host_id, COUNT(*)::int AS sessions,
        COALESCE(SUM(GREATEST(0, ROUND(EXTRACT(EPOCH FROM (ls.ended_at - ls.started_at)) / 60))), 0)::int AS minutes
-FROM livestream_sessions ls
-JOIN classes c ON c.id = ls.class_id AND c.organization_id = ? AND c.deleted_at IS NULL
-WHERE ls.deleted_at IS NULL AND ls.status = 'ended' AND ls.started_at IS NOT NULL AND ls.ended_at IS NOT NULL
-  AND (ls.started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ?
-  AND (ls.started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < ?
+` + orgTimesheetLiveSourceSQL + `
+  AND c.organization_id = ?
   %s
 GROUP BY ls.host_id`
 
@@ -110,7 +116,7 @@ func (r *OrgTimesheetRepository) InMonthLock(ctx context.Context, orgID uuid.UUI
 
 // Sessions: các buổi đã dạy của lớp tổ chức trong [from, to) tính tại thời điểm now; teacher != nil chỉ lấy buổi của người đó.
 func (r *OrgTimesheetRepository) Sessions(ctx context.Context, orgID uuid.UUID, from, to, now time.Time, teacher *uuid.UUID) ([]OrgTimesheetSessionRow, error) {
-	filter, args := "", []any{orgID, from, to, now}
+	filter, args := "", []any{from, to, now, orgID}
 	if teacher != nil {
 		filter, args = "AND "+orgTimesheetTeacherSQL+" = ?", append(args, *teacher)
 	}
@@ -121,7 +127,7 @@ func (r *OrgTimesheetRepository) Sessions(ctx context.Context, orgID uuid.UUID, 
 
 // LiveByHost: livestream đã kết thúc do từng người host trong tháng (giờ VN) ở lớp của tổ chức.
 func (r *OrgTimesheetRepository) LiveByHost(ctx context.Context, orgID uuid.UUID, from, to time.Time, teacher *uuid.UUID) ([]OrgTimesheetLiveRow, error) {
-	filter, args := "", []any{orgID, from, to}
+	filter, args := "", []any{from, to, orgID}
 	if teacher != nil {
 		filter, args = "AND ls.host_id = ?", append(args, *teacher)
 	}

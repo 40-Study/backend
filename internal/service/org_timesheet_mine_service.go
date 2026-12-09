@@ -24,8 +24,27 @@ func (s *OrgTimesheetService) requireLiveOrg(ctx context.Context, orgID uuid.UUI
 	return nil
 }
 
-// My: bảng công của chính người gọi trong tháng kèm các buổi để đối chiếu. Tháng chưa khoá: số liệu tính tại chỗ (bản xem
-// trước nếu chưa sinh; dòng đã sinh mà số liệu đã đổi hiện như nháp). Tháng đã khoá: chỉ trả dòng đã chốt (không có thì 404).
+// MyOrganizations lists places the signed-in user can select for their own
+// timesheet, including organizations where they taught without membership.
+func (s *OrgTimesheetService) MyOrganizations(ctx context.Context, userID uuid.UUID, monthStr string) ([]dto.OrgTimesheetOrganizationResponse, error) {
+	month, err := parseTimesheetMonth(monthStr)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.repo.MyOrganizations(ctx, userID, month, s.now())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dto.OrgTimesheetOrganizationResponse, len(rows))
+	for i, row := range rows {
+		out[i] = dto.OrgTimesheetOrganizationResponse{ID: row.ID, Name: row.Name, FeeLocked: orgPartnerLocked(ctx, row.ID)}
+	}
+	return out, nil
+}
+
+// My trả số liệu trực tiếp cho dòng chưa duyệt của tháng chưa khoá. Dòng đã duyệt
+// giữ số liệu đã lưu cho đến khi tổ chức sinh lại. Tháng đã khoá chỉ trả dòng
+// đã chốt (không có thì 404). Chi tiết buổi dạy luôn đọc dữ liệu hiện tại.
 func (s *OrgTimesheetService) My(ctx context.Context, actor OrgActor, orgID uuid.UUID, monthStr string) (*dto.OrgMyTimesheetResponse, error) {
 	if err := s.requireLiveOrg(ctx, orgID); err != nil {
 		return nil, err
@@ -47,7 +66,7 @@ func (s *OrgTimesheetService) My(ctx context.Context, actor OrgActor, orgID uuid
 	switch {
 	case locked != nil && stored == nil:
 		return nil, ErrOrgTimesheetNotFound
-	case locked != nil:
+	case locked != nil || (stored != nil && stored.Status == model.OrgTimesheetApproved):
 		row = *stored
 	default:
 		counts, _, err := computeCounts(ctx, s.repo, orgID, month, s.now(), &actor.UserID)
@@ -77,7 +96,7 @@ func (s *OrgTimesheetService) My(ctx context.Context, actor OrgActor, orgID uuid
 	if err != nil {
 		return nil, err
 	}
-	return &dto.OrgMyTimesheetResponse{Month: month.Format("2006-01"), Locked: locked != nil, Timesheet: d, Sessions: sessions}, nil
+	return &dto.OrgMyTimesheetResponse{Month: month.Format("2006-01"), Locked: locked != nil, FeeLocked: orgPartnerLocked(ctx, orgID), Timesheet: d, Sessions: sessions}, nil
 }
 
 // Confirm: giảng viên xác nhận bảng công của chính mình. Số liệu tính lại ngay lúc xác nhận (dòng ghi theo số liệu mới nhất).

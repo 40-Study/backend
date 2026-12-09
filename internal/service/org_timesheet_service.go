@@ -89,7 +89,11 @@ func (s *OrgTimesheetService) ListMonth(ctx context.Context, actor OrgActor, org
 	if err != nil {
 		return nil, err
 	}
-	return s.monthDTO(ctx, s.repo, orgID, month)
+	out, err := s.monthDTO(ctx, s.repo, orgID, month)
+	if err == nil {
+		out.FeeLocked = orgPartnerLocked(ctx, orgID)
+	}
+	return out, err
 }
 
 // Generate: sinh / sinh lại bảng công của tháng từ buổi học. Idempotent, và 409 TIMESHEET_LOCKED khi tháng đã khoá.

@@ -14,6 +14,7 @@ import (
 // cần quyền tổ chức để xem / xác nhận bảng công của CHÍNH mình; service chỉ nhận người gọi làm chủ dòng.
 func SetupOrgTimesheetRoutes(api fiber.Router, cfg *config.Config, h *handler.OrgTimesheetHandler, rdb *redis.Client,
 	permChecker *middleware.PermissionChecker, auditRec middleware.AuditRecorder) {
+	api.Get("/me/timesheet-organizations/:month", middleware.AuthMiddleware(cfg, rdb), h.MyOrganizations)
 	ts := api.Group("/organizations/:organization_id/timesheets", middleware.AuthMiddleware(cfg, rdb))
 	ts.Get("/me/:month", h.My)
 	ts.Post("/me/:month/confirm", middleware.Audit(auditRec, model.AuditActionTimesheetSubmit, "organization", "organization_id"), h.Confirm)
