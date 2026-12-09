@@ -27,10 +27,11 @@ type OrgTimesheetResponse struct {
 
 // OrgTimesheetMonthResponse: bảng công cả tháng của tổ chức.
 type OrgTimesheetMonthResponse struct {
-	Month    string                 `json:"month"`
-	Locked   bool                   `json:"locked"`
-	LockedAt *time.Time             `json:"locked_at,omitempty"`
-	Items    []OrgTimesheetResponse `json:"items"`
+	FeeLocked bool                   `json:"fee_locked"`
+	Month     string                 `json:"month"`
+	Locked    bool                   `json:"locked"`
+	LockedAt  *time.Time             `json:"locked_at,omitempty"`
+	Items     []OrgTimesheetResponse `json:"items"`
 }
 
 // OrgTimesheetSessionItem: một buổi học nằm trong bảng công (đối chiếu số liệu).
@@ -48,8 +49,15 @@ type OrgTimesheetSessionItem struct {
 
 // OrgMyTimesheetResponse: bảng công của chính người gọi trong một tháng, kèm các buổi để đối chiếu trước khi xác nhận.
 type OrgMyTimesheetResponse struct {
+	FeeLocked bool                      `json:"fee_locked"`
 	Month     string                    `json:"month"`
 	Locked    bool                      `json:"locked"`
 	Timesheet OrgTimesheetResponse      `json:"timesheet"`
 	Sessions  []OrgTimesheetSessionItem `json:"sessions"`
+}
+
+type OrgTimesheetOrganizationResponse struct {
+	ID        uuid.UUID `json:"id"`
+	Name      string    `json:"name"`
+	FeeLocked bool      `json:"fee_locked"`
 }

@@ -2297,7 +2297,7 @@ dấu, lần quét sau thử lại.
 
 ### 24. Bảng công giảng viên của tổ chức (ORG_OWNER, 05/12/2026)
 
-Mọi route nằm dưới `/api/organizations/:organization_id/...`, cần đăng nhập. Id (`:organization_id`, `:id`) sai định dạng: `400
+Các route trong bảng dưới đây nằm dưới `/api/organizations/:organization_id/...` và cần đăng nhập. Id (`:organization_id`, `:id`) sai định dạng: `400
 ERR_INVALID_ID`; body JSON hỏng: `400 ERR_INVALID_BODY`. Quyền kiểm hai lớp: `RequireOrgAnyPermission` ở router (org role active
 trong **đúng tổ chức trên URL** và đó là tổ chức đang chọn trong token, hoặc quản trị hệ thống) và `orgAllows` ở service (không
 bao giờ tính system role; tổ chức xoá mềm / đình chỉ không cấp quyền nào). Không đủ quyền: `403 ORG_FORBIDDEN`. Tổ chức hết hạn
@@ -2327,17 +2327,20 @@ Số liệu được **sinh** từ dữ liệu có sẵn, không nhập tay, ch�
 
 | Method | Path | Quyền | Mô tả |
 |--------|------|-------|-------|
-| GET | `/timesheets/:month` | `ORG_TIMESHEETS_VIEW` hoặc `ORG_TIMESHEETS_APPROVE` | `{month, locked, locked_at?, items[]}`; chưa sinh thì `items` rỗng |
-| GET | `/timesheets/:month/teachers/:teacherId/sessions` | như trên | Các buổi cấu thành bảng công của một giảng viên (đối chiếu số liệu) |
+| GET | `/timesheets/:month` | `ORG_TIMESHEETS_VIEW` hoặc `ORG_TIMESHEETS_APPROVE` | `{month, locked, locked_at?, fee_locked, items[]}`. Chưa sinh thì `items` rỗng |
+| GET | `/timesheets/:month/teachers/:teacherId/sessions` | như trên | `{items[]}` chứa chi tiết buổi dạy của giảng viên theo dữ liệu hiện tại |
 | POST | `/timesheets/:month/generate` | `ORG_TIMESHEETS_APPROVE` | Sinh / sinh lại cả tháng. Idempotent: dữ liệu không đổi thì không ghi gì; dữ liệu đổi thì số liệu cập nhật và dòng về `draft`. Không sinh tháng chưa tới (`400 TIMESHEET_FUTURE_MONTH`) |
 | POST | `/timesheets/:month/teachers/:teacherId/approve` | `ORG_TIMESHEETS_APPROVE` | Duyệt dòng đã xác nhận. Tính lại ngay trước khi duyệt: số liệu đã đổi so với lúc giảng viên xác nhận thì dòng về `draft` và `409 TIMESHEET_CHANGED`. Chưa xác nhận: `409 TIMESHEET_NOT_CONFIRMED` |
 | POST | `/timesheets/:month/lock` | `ORG_TIMESHEETS_APPROVE` | Khoá tháng đã kết thúc (`409 TIMESHEET_MONTH_NOT_ENDED` nếu chưa hết tháng): sinh lại lần cuối các dòng CHƯA duyệt, duyệt nốt chúng, ghi khoá; dòng đã duyệt giữ nguyên số liệu và người duyệt (không bị sinh lại kéo về nháp rồi duyệt đè). Khoá lại tháng đã khoá không đổi gì |
-| GET | `/timesheets/me/:month` | chỉ cần đăng nhập | `{month, locked, timesheet, sessions[]}` của CHÍNH người gọi (tính tại chỗ nếu chưa sinh, `persisted=false`) |
+| GET | `/timesheets/me/:month` | chỉ cần đăng nhập | `{month, locked, fee_locked, timesheet, sessions[]}` của chính người gọi. Bản xem trước có `persisted=false` và không có `id` |
 | POST | `/timesheets/me/:month/confirm` | chỉ cần đăng nhập | Giảng viên xác nhận bảng công của chính mình (`draft -> confirmed`). Đã duyệt: `409 TIMESHEET_APPROVED` |
 
 - **Tháng đã khoá bất biến**: sinh lại, xác nhận, duyệt đều `409 TIMESHEET_LOCKED`.
+- Chi tiết buổi dạy luôn lấy theo dữ liệu hiện tại. Dòng đã duyệt giữ tổng công đã lưu cho đến khi sinh lại. Tháng đã khoá giữ tổng công đã chốt. Trong hai trường hợp này, tổng công có thể khác chi tiết nếu buổi dạy được chỉnh sau đó.
 - Phía giảng viên (`/me/...`) không đòi quyền tổ chức; người gọi luôn là chủ dòng (không nhận `teacher_id` từ client), nên người
   dạy thay không phải thành viên vẫn xác nhận được phần mình dạy. Tổ chức không còn hoạt động: `403 ORG_FORBIDDEN`.
+- `GET /api/me/timesheet-organizations/:month` cần đăng nhập và trả `{items: [{id, name, fee_locked}]}` trong `data`.
+  Danh sách gồm các tổ chức còn hoạt động mà người gọi đang là thành viên hoặc có buổi dạy, livestream tính công hay dòng công đã lưu trong tháng. Dùng cho bộ chọn tổ chức, kể cả khi người gọi dạy thay ngoài tổ chức hoặc đã rời tổ chức.
 - Mọi thao tác ghi cùng (tổ chức, tháng) nối đuôi nhau bằng `pg_advisory_xact_lock`, nên sinh / xác nhận / duyệt / khoá song song không lẫn nhau.
 - Vai mặc định: `ORG_OWNER`, `ORG_ADMIN` xem + duyệt + khoá; `ORG_ACADEMIC`, `ORG_ACCOUNTANT` chỉ xem; `ORG_TEACHER` không có quyền
   tổ chức nhưng xác nhận bảng của mình.

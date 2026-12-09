@@ -16,6 +16,16 @@ func NewOrgTimesheetHandler(svc *service.OrgTimesheetService, permChecker *middl
 	return &OrgTimesheetHandler{orgTimesheetBase: orgTimesheetBase{permChecker: permChecker}, svc: svc}
 }
 
+// MyOrganizations GET /me/timesheet-organizations/:month.
+func (h *OrgTimesheetHandler) MyOrganizations(c *fiber.Ctx) error {
+	userID, ok := getAuthUserID(c)
+	if !ok {
+		return insightUnauthorized(c)
+	}
+	items, err := h.svc.MyOrganizations(c.Context(), userID, c.Params("month"))
+	return orgRespondData(c, fiber.StatusOK, fiber.Map{"items": items}, err)
+}
+
 // ListMonth GET /organizations/:organization_id/timesheets/:month
 func (h *OrgTimesheetHandler) ListMonth(c *fiber.Ctx) error {
 	actor, orgID, ok := h.begin(c)

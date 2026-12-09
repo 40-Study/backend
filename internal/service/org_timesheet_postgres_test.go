@@ -176,6 +176,14 @@ func TestOrgTimesheet_LuongXacNhanDuyetVaKhoaThang(t *testing.T) {
 	_, err = svc.Confirm(ctx, t1, e.orgA.ID, orgTsMonth)
 	orgWantErr(t, "xác nhận lại dòng đã duyệt", err, ErrOrgTimesheetApproved)
 
+	e.session(d.class1, "2026-11-24", "08:00", "09:00", model.SessionCompleted, nil)
+	mineApproved, err := svc.My(ctx, t1, e.orgA.ID, orgTsMonth)
+	orgNoErr(t, "My sau khi số liệu đã duyệt thay đổi", err)
+	if mineApproved.Timesheet.Status != model.OrgTimesheetApproved || mineApproved.Timesheet.SessionsCount != approved.SessionsCount ||
+		len(mineApproved.Sessions) != approved.SessionsCount+1 {
+		t.Errorf("số công đã duyệt giữ nguyên, chi tiết phản ánh buổi mới: %+v", mineApproved)
+	}
+
 	// Số liệu đổi sau khi giảng viên xác nhận: duyệt bị chặn, dòng về nháp, không bao giờ duyệt số liệu cũ.
 	_, err = svc.Confirm(ctx, t2, e.orgA.ID, orgTsMonth)
 	orgNoErr(t, "T2 xác nhận", err)
@@ -382,11 +390,11 @@ func TestOrgTimesheet_ThangSaiVaToChucHetHanPhiSanChiDoc(t *testing.T) {
 	orgWantErr(t, "LockMonth khi khoá phí", err, ErrPartnerFeeExpiredManage)
 	_, err = svc.Confirm(locked, t1, e.orgA.ID, orgTsMonth)
 	orgWantErr(t, "Confirm khi khoá phí", err, ErrPartnerFeeExpiredManage)
-	if _, err := svc.ListMonth(locked, owner, e.orgA.ID, orgTsMonth); err != nil {
-		t.Errorf("ListMonth khi khoá phí vẫn đọc: %v", err)
+	if month, err := svc.ListMonth(locked, owner, e.orgA.ID, orgTsMonth); err != nil || !month.FeeLocked {
+		t.Errorf("ListMonth khi khoá phí vẫn đọc và báo chỉ đọc: %+v %v", month, err)
 	}
-	if _, err := svc.My(locked, t1, e.orgA.ID, orgTsMonth); err != nil {
-		t.Errorf("My khi khoá phí vẫn đọc: %v", err)
+	if mine, err := svc.My(locked, t1, e.orgA.ID, orgTsMonth); err != nil || !mine.FeeLocked {
+		t.Errorf("My khi khoá phí vẫn đọc và báo chỉ đọc: %+v %v", mine, err)
 	}
 	// Tháng 11 chưa bị khoá bởi các lần bị từ chối ở trên.
 	if m, _ := svc.ListMonth(ctx, owner, e.orgA.ID, orgTsMonth); m.Locked {
