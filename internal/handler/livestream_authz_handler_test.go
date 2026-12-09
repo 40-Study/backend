@@ -255,6 +255,22 @@ func manageCases() []manageCase {
 			},
 		},
 		{
+			name: "EnableStudentScreenShare", method: "POST", path: "/livestream/:id/screenshare/enable",
+			body:   `{}`,
+			handle: func(h *LivestreamHandler) fiber.Handler { return h.EnableStudentScreenShare },
+			gotActor: func(s *stubLivestreamService) uuid.UUID {
+				return s.gotActorID
+			},
+		},
+		{
+			name: "DisableStudentScreenShare", method: "POST", path: "/livestream/:id/screenshare/disable",
+			body:   `{}`,
+			handle: func(h *LivestreamHandler) fiber.Handler { return h.DisableStudentScreenShare },
+			gotActor: func(s *stubLivestreamService) uuid.UUID {
+				return s.gotActorID
+			},
+		},
+		{
 			name: "MuteParticipant", method: "POST", path: "/livestream/:id/mute",
 			body:   `{"user_id":"` + uuid.Nil.String() + `","action":"mute"}`,
 			handle: func(h *LivestreamHandler) fiber.Handler { return h.MuteParticipant },

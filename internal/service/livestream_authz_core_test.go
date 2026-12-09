@@ -507,6 +507,7 @@ func TestStartScreenShare_GiuCamMicVaThemManHinh(t *testing.T) {
 		HostID:    hostID,
 		ClassID:   uuid.New(),
 		RoomName:  "room-1",
+		Settings:  model.LivestreamSettings{IsScreenShareEnabled: true},
 	}
 	repo := &fakeLivestreamRepoJoin{session: session}
 	livekitSvc := &fakeLivekitSvcJoin{}

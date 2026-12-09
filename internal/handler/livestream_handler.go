@@ -29,6 +29,8 @@ type LivestreamHandlerInterface interface {
 	UnlockWhiteboard(c *fiber.Ctx) error
 	StartScreenShare(c *fiber.Ctx) error
 	StopScreenShare(c *fiber.Ctx) error
+	EnableStudentScreenShare(c *fiber.Ctx) error
+	DisableStudentScreenShare(c *fiber.Ctx) error
 }
 
 type LivestreamHandler struct {
@@ -598,4 +600,31 @@ func (h *LivestreamHandler) StopScreenShare(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{"message": "Screen share stopped"})
+}
+
+// EnableStudentScreenShare / DisableStudentScreenShare: giáo viên bật/tắt cho học viên chia sẻ màn hình trong buổi.
+func (h *LivestreamHandler) EnableStudentScreenShare(c *fiber.Ctx) error {
+	return h.setStudentScreenShare(c, true, "Student screen share enabled")
+}
+
+func (h *LivestreamHandler) DisableStudentScreenShare(c *fiber.Ctx) error {
+	return h.setStudentScreenShare(c, false, "Student screen share disabled")
+}
+
+func (h *LivestreamHandler) setStudentScreenShare(c *fiber.Ctx, enabled bool, message string) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid id"})
+	}
+
+	actorID, done := callerOrUnauthorized(c)
+	if done {
+		return nil
+	}
+	isAdmin := isAdminActor(c, h.permChecker, actorID)
+
+	if err := h.svc.SetStudentScreenShare(c.Context(), actorID, isAdmin, id, enabled); err != nil {
+		return respondForbiddenOrError(c, err)
+	}
+	return c.JSON(fiber.Map{"message": message})
 }

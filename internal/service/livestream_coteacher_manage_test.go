@@ -34,6 +34,7 @@ func coTeacherFixture(livekitSvc *fakeLivekitSvcJoin, isTeacher bool) (svc *Live
 		HostID:    uuid.New(),
 		ClassID:   uuid.New(),
 		RoomName:  "room-co-teacher",
+		Settings:  model.LivestreamSettings{IsScreenShareEnabled: true},
 	}
 	classRepo := &fakeClassRepoCoTeacher{
 		fakeClassRepoJoin: fakeClassRepoJoin{class: &model.Class{BaseModel: model.BaseModel{ID: session.ClassID}}, isTeacher: isTeacher, isStudent: true},

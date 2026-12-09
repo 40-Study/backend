@@ -27,6 +27,8 @@ func SetupLivestreamRoutes(api fiber.Router, cfg *config.Config, h *handler.Live
 	live.Post("/:id/unlock-whiteboard", h.UnlockWhiteboard)
 	live.Post("/:id/screenshare/start", h.StartScreenShare)
 	live.Post("/:id/screenshare/stop", h.StopScreenShare)
+	live.Post("/:id/screenshare/enable", h.EnableStudentScreenShare)
+	live.Post("/:id/screenshare/disable", h.DisableStudentScreenShare)
 }
 
 func SetupChatRoutes(api fiber.Router, cfg *config.Config, h *handler.ChatHandler, redis *redis.Client) {

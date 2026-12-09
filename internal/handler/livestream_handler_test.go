@@ -130,6 +130,10 @@ func (s *stubLivestreamService) StopScreenShare(ctx context.Context, actorID uui
 	s.gotActorID, s.gotScreenShareID, s.gotTargetID = actorID, sessionID, targetID
 	return s.authzErr
 }
+func (s *stubLivestreamService) SetStudentScreenShare(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID uuid.UUID, enabled bool) error {
+	s.gotActorID, s.gotSessionID, s.gotLocked = actorID, sessionID, enabled
+	return s.authzErr
+}
 func (s *stubLivestreamService) EnsureSessionMember(ctx context.Context, sessionID, userID uuid.UUID) error {
 	s.gotActorID, s.gotSessionID = userID, sessionID
 	return s.authzErr

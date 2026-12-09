@@ -54,6 +54,9 @@ type LivestreamServiceInterface interface {
 	// la nguoi duoc CAP/THU quyen publish (D3) — rong = actor tu chia se (== actorID).
 	StartScreenShare(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error
 	StopScreenShare(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID, targetID uuid.UUID) error
+	// SetStudentScreenShare: bật/tắt cho học viên chia sẻ màn hình trong buổi (settings.is_screen_share_enabled). Tắt thì thu
+	// luôn quyền của học viên đang chia sẻ. Chỉ người quản trị phiên (host/GV lớp/instructor/admin) được gọi.
+	SetStudentScreenShare(ctx context.Context, actorID uuid.UUID, isAdmin bool, sessionID uuid.UUID, enabled bool) error
 	// EnsureSessionMember/EnsureSessionManage (V3-6, issue #58): loi UY QUYEN dung chung cho
 	// ChatService/WhiteboardService — hai module nay cung phai tra loi "nguoi nay co quan he gi
 	// voi phien khong" nhung khong nen tu lam lai phep kiem host/GV lop/instructor/hoc sinh da co
@@ -1509,6 +1512,9 @@ func (s *LivestreamService) StartScreenShare(ctx context.Context, actorID uuid.U
 	if roleErr != nil {
 		role = model.ParticipantRoleStudent // fallback an toan: khong ro vai tro thi coi quyen thap nhat
 	}
+	if role != model.ParticipantRoleTeacher && !session.Settings.IsScreenShareEnabled {
+		return ErrScreenShareDisabled
+	}
 	_, _, canPublishData := participantGrant(role, session.Settings.WhiteboardLocked)
 	_, err = s.livekitSvc.UpdateParticipant(ctx, session.RoomName, targetID.String(), dto.UpdateParticipantDTO{
 		CanPublish:        ptrBool(true),
@@ -1523,21 +1529,7 @@ func (s *LivestreamService) StopScreenShare(ctx context.Context, actorID uuid.UU
 	if err != nil {
 		return err
 	}
-	// Chỉ thu nguồn màn hình của học sinh; giữ nguyên cam/mic.
-	role, roleErr := s.resolveJoinRole(ctx, targetID, session)
-	if roleErr == nil && role == model.ParticipantRoleTeacher {
-		return nil
-	}
-	if roleErr != nil {
-		role = model.ParticipantRoleStudent
-	}
-	_, _, canPublishData := participantGrant(role, session.Settings.WhiteboardLocked)
-	_, err = s.livekitSvc.UpdateParticipant(ctx, session.RoomName, targetID.String(), dto.UpdateParticipantDTO{
-		CanPublish:        ptrBool(true),
-		CanPublishSources: participantSources(role, false),
-		CanPublishData:    ptrBool(canPublishData),
-	})
-	return livekitCallFailure(s.cfg, "thu quyền chia sẻ màn hình", session.RoomName, err)
+	return s.revokeScreenShare(ctx, session, targetID)
 }
 
 // responseFor: DTO theo người xem (review L3). Buổi quá giờ chưa từng bắt đầu hiển thị "ended" cho mọi người, trừ CHỦ
