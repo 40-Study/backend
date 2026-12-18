@@ -9,6 +9,9 @@ package service
 //     và phụ huynh được báo (LeaveOutcomeSessionCancelled);
 //   - người xin nghỉ không phải người đang dạy buổi (trợ giảng, hoặc buổi đã có người khác dạy thay): buổi giữ nguyên
 //     (LeaveOutcomeSessionUnchanged).
+//
+// Lớp cá nhân chỉ tự duyệt khi người xin nghỉ thực sự chịu trách nhiệm về buổi (giảng viên chính duy nhất của lớp hoặc người dạy thay
+// hiện tại của buổi). Trợ giảng thì đơn vẫn chờ chủ lớp / giảng viên chính duyệt qua API duyệt có sẵn, không được tự giao buổi cho ai.
 
 import (
 	"context"
@@ -36,26 +39,35 @@ func (s *TeacherLeaveReviewService) WithSessionCanceller(c leaveSessionCanceller
 
 const leaveCancelReason = "Giảng viên xin nghỉ và không có người dạy thay."
 
-var errLeaveSessionStarted = apperr.ConflictCode(ErrTeacherLeaveSessionEndedCode,
+// errLeaveSessionStarted: buổi đã bắt đầu nên không huỷ được; mã riêng để client giữ hộp thoại duyệt và nhắc chọn người dạy thay.
+var errLeaveSessionStarted = apperr.ConflictCode(ErrTeacherLeaveSessionStartedCode,
 	"Buổi học đã bắt đầu nên không thể huỷ. Hãy chọn người dạy thay hoặc từ chối đơn này.")
 
-// requesterIsLead: giảng viên chính duy nhất của lớp (không còn giảng viên chính nào khác) — người dạy buổi khi buổi chưa giao ai.
-func (s *TeacherLeaveReviewService) requesterIsLead(ctx context.Context, classID, teacherID uuid.UUID) (bool, error) {
-	role, err := s.classRepo.GetTeacherRole(ctx, classID, teacherID)
-	if err != nil {
-		return false, fmt.Errorf("load teacher role: %w", err)
-	}
-	if role != repository.TeacherRolePrimary {
-		return false, nil
-	}
-	others, err := s.classRepo.CountOtherPrimaryTeachers(ctx, classID, teacherID)
-	if err != nil {
-		return false, fmt.Errorf("count primary teachers: %w", err)
-	}
-	return others == 0, nil
+// errLeaveNeedsReviewer: nội bộ, người xin nghỉ không đủ tư cách tự duyệt đơn của chính mình (AutoApprovePersonal giữ đơn ở pending).
+var errLeaveNeedsReviewer = errors.New("leave requester is not responsible for the session")
+
+// leaveSoleLead: id là giảng viên chính duy nhất của lớp (primaries = mọi giảng viên chính).
+func leaveSoleLead(primaries []uuid.UUID, id uuid.UUID) bool {
+	return len(primaries) == 1 && primaries[0] == id
 }
 
-// AutoApprovePersonal duyệt đơn của lớp cá nhân ngay khi gửi (không có ai khác duyệt): người duyệt ghi là chính giảng viên.
+// leaveRequesterTeaches: người xin nghỉ đang dạy buổi — người dạy thay hiện tại, hoặc giảng viên chính duy nhất khi buổi chưa giao ai.
+// Không có ai thay mà người này nghỉ thì buổi mất người dạy nên bị huỷ.
+func leaveRequesterTeaches(current *uuid.UUID, requesterID uuid.UUID, primaries []uuid.UUID) bool {
+	if current != nil {
+		return *current == requesterID
+	}
+	return leaveSoleLead(primaries, requesterID)
+}
+
+// leaveRequesterResponsible: người xin nghỉ đủ tư cách tự quyết số phận buổi (lớp cá nhân tự duyệt): người dạy thay hiện tại của buổi
+// hoặc giảng viên chính duy nhất của lớp. Trợ giảng và giảng viên chính khi lớp còn giảng viên chính khác thì không.
+func leaveRequesterResponsible(current *uuid.UUID, requesterID uuid.UUID, primaries []uuid.UUID) bool {
+	return (current != nil && *current == requesterID) || leaveSoleLead(primaries, requesterID)
+}
+
+// AutoApprovePersonal duyệt đơn của lớp cá nhân ngay khi gửi: người duyệt ghi là chính giảng viên. Chỉ áp cho người chịu trách nhiệm về
+// buổi (leaveRequesterResponsible); người khác (trợ giảng, ...) thì đơn giữ pending cho chủ lớp / giảng viên chính duyệt, không đổi buổi.
 // Lỗi (buổi đã bắt đầu, không tìm được khung bù, ...) thì đơn được rút để giảng viên gửi lại, không kẹt ở "chờ duyệt" mà không ai duyệt được.
 func (s *TeacherLeaveReviewService) AutoApprovePersonal(ctx context.Context, requestID uuid.UUID) (*dto.TeacherLeaveRequestDTO, error) {
 	row, err := s.repo.FindByID(ctx, requestID)
@@ -73,8 +85,11 @@ func (s *TeacherLeaveReviewService) AutoApprovePersonal(ctx context.Context, req
 		return nil, errLeaveRequestNotFound
 	}
 	note := "Lớp cá nhân: đơn tự động được duyệt."
-	out, err := s.approveRow(ctx, row, class, row.TeacherID, row.SubstituteTeacherID, &note)
+	out, err := s.approveRow(ctx, row, class, row.TeacherID, row.SubstituteTeacherID, &note, true)
 	if err != nil {
+		if errors.Is(err, errLeaveNeedsReviewer) {
+			return s.reload(ctx, row.ID)
+		}
 		if ok, cerr := s.repo.CancelPending(ctx, row.ID, row.TeacherID, s.now()); cerr != nil || !ok {
 			log.Printf("[TeacherLeave] rút đơn %s sau khi tự duyệt lỗi: ok=%v err=%v", row.ID, ok, cerr)
 		}
@@ -90,16 +105,9 @@ func (s *TeacherLeaveReviewService) AutoApprovePersonal(ctx context.Context, req
 // buổi cũng không bị đổi. Huỷ buổi chạy sau transaction (nó có transaction và khoá lớp riêng); nếu huỷ thất bại thì đơn được
 // đưa về pending và lỗi trả cho người duyệt, nên "đã duyệt" luôn đi cùng "buổi đã có người dạy hoặc đã huỷ".
 func (s *TeacherLeaveReviewService) approveRow(ctx context.Context, row *model.TeacherLeaveRequest, class *model.Class, reviewerID uuid.UUID,
-	chosen *uuid.UUID, notePtr *string) (*dto.TeacherLeaveRequestDTO, error) {
+	chosen *uuid.UUID, notePtr *string, selfApprove bool) (*dto.TeacherLeaveRequestDTO, error) {
 	if chosen != nil {
 		if err := validateLeaveSubstitute(ctx, s.teachers, s.classRepo, class, row.TeacherID, *chosen); err != nil {
-			return nil, err
-		}
-	}
-	isLead := false
-	if chosen == nil {
-		var err error
-		if isLead, err = s.requesterIsLead(ctx, class.ID, row.TeacherID); err != nil {
 			return nil, err
 		}
 	}
@@ -131,6 +139,13 @@ func (s *TeacherLeaveReviewService) approveRow(ctx context.Context, row *model.T
 		}
 		if classStatus == classStatusArchived {
 			return classAccessErr(ErrClassArchived)
+		}
+		primaries, err := tx.PrimaryTeachersForShare(ctx, class.ID)
+		if err != nil {
+			return err
+		}
+		if selfApprove && !leaveRequesterResponsible(sess.SubstituteTeacherID, row.TeacherID, primaries) {
+			return errLeaveNeedsReviewer
 		}
 		if chosen != nil {
 			isTeacher, isMember, err := tx.SubstituteEligibleForShare(ctx, *chosen, class.OrganizationID)
@@ -168,7 +183,7 @@ func (s *TeacherLeaveReviewService) approveRow(ctx context.Context, row *model.T
 				}
 				substituteChanged = true
 			}
-		case currentIsRequester || (current == nil && isLead):
+		case leaveRequesterTeaches(current, row.TeacherID, primaries):
 			// Người xin nghỉ đang dạy buổi (người dạy thay của buổi, hoặc giảng viên chính duy nhất khi buổi chưa giao ai) và
 			// không ai thay: buổi không còn ai dạy, nên phải huỷ. Chưa huỷ ở đây vì huỷ có transaction riêng; chỉ kiểm còn huỷ được.
 			if err := requireSessionNotStarted(sess, now); err != nil {

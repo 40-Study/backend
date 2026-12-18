@@ -259,6 +259,9 @@ func (s *TeacherLeaveReviewService) List(ctx context.Context, actorID uuid.UUID,
 		items[i] = toTeacherLeaveRequestDTO(&rows[i])
 		classIDs = append(classIDs, items[i].ClassID)
 	}
+	if err := s.markCancelsWithoutSubstitute(ctx, rows, items); err != nil {
+		return nil, err
+	}
 	if !isAdmin && len(classIDs) > 0 {
 		locked := classesPartnerLocked(ctx, classIDs)
 		for i := range items {
@@ -317,7 +320,11 @@ func (s *TeacherLeaveReviewService) Get(ctx context.Context, actorID uuid.UUID, 
 	}
 	out := toTeacherLeaveRequestDTO(row)
 	out.FeeLocked = lockedView
-	return &out, nil
+	items := []dto.TeacherLeaveRequestDTO{out}
+	if err := s.markCancelsWithoutSubstitute(ctx, []model.TeacherLeaveRequest{*row}, items); err != nil {
+		return nil, err
+	}
+	return &items[0], nil
 }
 
 // Approve duyệt đơn. Người dạy thay = req.SubstituteTeacherID nếu có (người duyệt chọn/đổi), không thì người giảng viên đã
@@ -342,7 +349,7 @@ func (s *TeacherLeaveReviewService) Approve(ctx context.Context, actorID uuid.UU
 		}
 		chosen = &id
 	}
-	return s.approveRow(ctx, row, class, actorID, chosen, trimmedNote(req.Note))
+	return s.approveRow(ctx, row, class, actorID, chosen, trimmedNote(req.Note), false)
 }
 
 // Reject từ chối đơn, bắt buộc có lý do. Được cả khi lớp đã lưu trữ hoặc buổi đã huỷ/kết thúc: chỉ đóng đơn, không ghi gì vào lớp.

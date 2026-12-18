@@ -57,8 +57,10 @@ const (
 	ErrTeacherLeaveDuplicateCode    = "ERR_LEAVE_REQUEST_DUPLICATE"
 	ErrTeacherLeaveNotPendingCode   = "ERR_LEAVE_REQUEST_NOT_PENDING"
 	ErrTeacherLeaveSessionEndedCode = "ERR_SESSION_ALREADY_ENDED"
-	ErrTeacherLeaveSubstituteCode   = "ERR_INVALID_SUBSTITUTE"
-	ErrTeacherLeaveInvalidStatus    = "ERR_INVALID_STATUS"
+	// ErrTeacherLeaveSessionStartedCode: duyệt không người dạy thay nhưng buổi đã bắt đầu (không huỷ được); đơn vẫn pending.
+	ErrTeacherLeaveSessionStartedCode = "ERR_SESSION_STARTED_NEEDS_SUBSTITUTE"
+	ErrTeacherLeaveSubstituteCode     = "ERR_INVALID_SUBSTITUTE"
+	ErrTeacherLeaveInvalidStatus      = "ERR_INVALID_STATUS"
 )
 
 var (

@@ -109,7 +109,7 @@ func TestTeacherLeaveSessionOrg_HuyBuoiLoiThiDonVeChoDuyet(t *testing.T) {
 	started := e.session(t, ictDateOffset(0), "00:00", "23:59", nil)
 	req := e.request(t, e.coTeacher, started, nil)
 	_, err := e.review.Approve(ctx, e.orgAdmin.ID, false, req.ID, dto.ReviewTeacherLeaveRequestDTO{})
-	wantLeaveErr(t, "buổi đã bắt đầu, không người dạy thay", err, 409, ErrTeacherLeaveSessionEndedCode)
+	wantLeaveErr(t, "buổi đã bắt đầu, không người dạy thay", err, 409, ErrTeacherLeaveSessionStartedCode)
 	if r := e.leaveRow(t, req.ID); r.Status != model.TeacherLeavePending {
 		t.Fatalf("đơn sau lỗi có status %q, muốn pending", r.Status)
 	}
@@ -146,8 +146,8 @@ func TestTeacherLeaveSessionOrg_DonLopToChucVanChoDuyet(t *testing.T) {
 	}
 }
 
-// Lớp cá nhân: giảng viên chính xin nghỉ không người dạy thay được tự duyệt, buổi huỷ, học viên + phụ huynh được báo; có người dạy
-// thay thì giao buổi; trợ giảng xin nghỉ thì buổi giữ nguyên.
+// Lớp cá nhân: giảng viên chính duy nhất xin nghỉ không người dạy thay được tự duyệt, buổi huỷ, học viên + phụ huynh được báo; có người
+// dạy thay thì giao buổi. Trợ giảng không tự duyệt được (xem teacher_leave_session_responsibility_postgres_test.go).
 func TestTeacherLeaveSessionPersonal_TuDuyetNgayKhiGui(t *testing.T) {
 	e := newLeaveReviewEnv(t, nil)
 	ctx := context.Background()
@@ -191,15 +191,6 @@ func TestTeacherLeaveSessionPersonal_TuDuyetNgayKhiGui(t *testing.T) {
 	if st, sub := e.sessionStatus(t, assigned.ID), e.sessionSubstitute(t, assigned.ID); st != model.SessionScheduled || sub == nil || *sub != e.substitute.ID {
 		t.Fatalf("buổi có người dạy thay: status=%s sub=%v", st, sub)
 	}
-
-	assistantSess := e.session(t, ictDateOffset(5), "08:00", "09:00", nil)
-	out = create(e.assistant, assistantSess, nil)
-	if out.Status != model.TeacherLeaveApproved || out.SessionOutcome != dto.LeaveOutcomeSessionUnchanged {
-		t.Fatalf("trợ giảng lớp cá nhân: %+v", out)
-	}
-	if st := e.sessionStatus(t, assistantSess.ID); st != model.SessionScheduled {
-		t.Fatalf("trợ giảng nghỉ mà buổi đổi status %q", st)
-	}
 }
 
 // Tự duyệt lỗi (buổi đã bắt đầu): đơn bị rút để giảng viên gửi lại, không kẹt ở "chờ duyệt" mà không ai duyệt được.
@@ -208,7 +199,7 @@ func TestTeacherLeaveSessionPersonal_TuDuyetLoiThiRutDon(t *testing.T) {
 	ctx := context.Background()
 	started := e.session(t, ictDateOffset(0), "00:00", "23:59", nil)
 	_, err := e.autoApproveLeave().Create(ctx, e.coTeacher.ID, dto.CreateTeacherLeaveRequestDTO{SessionID: started.ID.String(), Reason: "Bận"})
-	wantLeaveErr(t, "buổi đã bắt đầu", err, 409, ErrTeacherLeaveSessionEndedCode)
+	wantLeaveErr(t, "buổi đã bắt đầu", err, 409, ErrTeacherLeaveSessionStartedCode)
 	var rows []model.TeacherLeaveRequest
 	e.f.db.Find(&rows, "session_id = ?", started.ID)
 	if len(rows) != 1 || rows[0].Status != model.TeacherLeaveCancelled {
