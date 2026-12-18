@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -159,6 +160,13 @@ func TestAIActions_LeaveRequest_OnlyOwnUpcomingSessions(t *testing.T) {
 	w.wantCards(1, got, "buổi của mình")
 	if got[0].Payload["session_id"] != sess.ID.String() || got[0].Payload["reason"] != "Đi công tác" || got[0].Payload["class_id"] != class.ID.String() {
 		t.Fatalf("payload xin nghỉ sai: %s", aiToolJSON(got))
+	}
+	// Lớp cá nhân (không có tổ chức): bản xem trước nói rõ đơn duyệt ngay và buổi có thể bị huỷ; lớp tổ chức thì chờ duyệt.
+	if !strings.Contains(got[0].Label, "được duyệt ngay") || !strings.Contains(got[0].Label, "bị huỷ ngay") {
+		t.Fatalf("nhãn xin nghỉ lớp cá nhân thiếu hệ quả: %q", got[0].Label)
+	}
+	if org := leaveRequestConsequence(false); !strings.Contains(org, "chờ tổ chức duyệt") || strings.Contains(org, "huỷ") {
+		t.Fatalf("hệ quả lớp tổ chức sai: %q", org)
 	}
 	w.wantCards(0, leave(outsider, "TEACHER", sess.ID.String(), "Đi công tác"), "giảng viên khác")
 	w.wantCards(0, leave(w.teacher, "TEACHER", sess.ID.String(), ""), "thiếu lý do")

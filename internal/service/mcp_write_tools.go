@@ -126,7 +126,7 @@ func init() {
 		"cancel_class_session": {"Huỷ buổi học", "Chuẩn bị huỷ một buổi học chưa bắt đầu." + mcpWriteSchemaNote,
 			map[string]map[string]interface{}{"session_id": mcpSession, "reason": mcpStr("Lý do huỷ (tuỳ chọn)", aiSessionReasonMax)},
 			[]string{"session_id"}},
-		"create_leave_request": {"Xin nghỉ buổi dạy", "Chuẩn bị gửi đơn xin nghỉ một buổi mình dạy để tổ chức sắp xếp." + mcpWriteSchemaNote,
+		"create_leave_request": {"Xin nghỉ buổi dạy", "Chuẩn bị gửi đơn xin nghỉ một buổi mình dạy. Lớp tổ chức: đơn chờ tổ chức duyệt. Lớp cá nhân: đơn được duyệt ngay và buổi có thể bị huỷ ngay (bài dồn sang buổi sau, học viên và phụ huynh được báo). Nói rõ điều này khi đọc bản xem trước cho người dùng." + mcpWriteSchemaNote,
 			map[string]map[string]interface{}{"session_id": mcpSession, "reason": mcpStr("Lý do xin nghỉ", aiLeaveReasonMaxRune)},
 			[]string{"session_id", "reason"}},
 		mcpConfirmTool: {"Xác nhận thao tác", "Thực hiện một thao tác đã chuẩn bị. CHỈ gọi sau khi người dùng đã xem bản xem trước và đồng ý rõ ràng trong cuộc trò chuyện; không tự xác nhận thay họ. Mỗi confirmation_id dùng được một lần, hết hạn sau 10 phút.",

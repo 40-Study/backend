@@ -155,7 +155,12 @@ func (x *MCPActionServices) execute(ctx context.Context, userID uuid.UUID, a dto
 		if err != nil {
 			return nil, err
 		}
-		return map[string]interface{}{"leave_request_id": r.ID, "status": r.Status}, nil
+		// status + session_outcome cho biết đơn chờ duyệt (lớp tổ chức) hay đã duyệt ngay và buổi đã huỷ/giao người dạy thay (lớp cá nhân).
+		out := map[string]interface{}{"leave_request_id": r.ID, "status": r.Status}
+		if r.SessionOutcome != "" {
+			out["session_outcome"] = r.SessionOutcome
+		}
+		return out, nil
 	case aiActionPersonalEvent:
 		if x.Events == nil {
 			return nil, errMCPActionUnavailable
