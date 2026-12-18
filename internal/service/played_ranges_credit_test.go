@@ -12,25 +12,53 @@ func r(start, end float64) model.PlayedRange { return model.PlayedRange{Start: s
 func TestAccrueProgressCredit(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	ago := func(d time.Duration) *time.Time { v := now.Add(-d); return &v }
+	const dur = 1200
 
-	if got := AccrueProgressCredit(0, nil, now); got != initialProgressCreditSeconds {
+	if got := AccrueProgressCredit(0, nil, nil, now, dur); got != initialProgressCreditSeconds {
 		t.Errorf("chưa có mốc: %v, muốn %v", got, initialProgressCreditSeconds)
 	}
-	if got := AccrueProgressCredit(0, ago(10*time.Second), now); got < 20 || got > 23 {
+	if got := AccrueProgressCredit(0, ago(10*time.Second), nil, now, dur); got < 20 || got > 23 {
 		t.Errorf("10s thực với 2x: %v, muốn trong [20,23]", got)
 	}
-	if got := AccrueProgressCredit(5, ago(0), now); got != 5 {
+	if got := AccrueProgressCredit(5, ago(0), nil, now, dur); got != 5 {
 		t.Errorf("elapsed 0 phải giữ nguyên số dư: %v", got)
 	}
 	future := now.Add(time.Hour)
-	if got := AccrueProgressCredit(7, &future, now); got != 7 {
+	if got := AccrueProgressCredit(7, &future, nil, now, dur); got != 7 {
 		t.Errorf("đồng hồ lùi phải coi elapsed = 0: %v", got)
 	}
-	if got := AccrueProgressCredit(0, ago(24*time.Hour), now); got != maxProgressCreditSeconds {
+	if got := AccrueProgressCredit(0, ago(24*time.Hour), nil, now, dur); got != minProgressCreditCapSeconds {
 		t.Errorf("phải chạm trần: %v", got)
 	}
-	if got := AccrueProgressCredit(-50, ago(0), now); got != 0 {
+	if got := AccrueProgressCredit(-50, ago(0), nil, now, dur); got != 0 {
 		t.Errorf("số dư âm trong DB phải về 0: %v", got)
+	}
+}
+
+func TestAccrueProgressCredit_MocBatDauPhat(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) *time.Time { v := now.Add(-d); return &v }
+
+	// 18 phút thực kể từ lúc mở phiên: 18 × 60 × 2.2 = 2376 giây, trong trần của video 60 phút.
+	if got := AccrueProgressCredit(0, nil, ago(18*time.Minute), now, 3600); got < 2370 || got > 2380 {
+		t.Errorf("mốc phiên 18 phút: %v, muốn ~2376", got)
+	}
+	// Vừa mở phiên: chỉ còn khoản ban đầu (sàn), không hơn.
+	if got := AccrueProgressCredit(0, nil, ago(time.Second), now, 3600); got != initialProgressCreditSeconds {
+		t.Errorf("vừa mở phiên: %v, muốn %v", got, initialProgressCreditSeconds)
+	}
+	// Có mốc ghi thì mốc phiên không cộng thêm: tính từ creditedAt.
+	if got := AccrueProgressCredit(0, ago(10*time.Second), ago(time.Hour), now, 3600); got > 23 {
+		t.Errorf("mốc ghi phải thắng mốc phiên: %v", got)
+	}
+}
+
+func TestProgressCreditCap(t *testing.T) {
+	if got := ProgressCreditCap(600); got != minProgressCreditCapSeconds {
+		t.Errorf("video ngắn: %v, muốn sàn %v", got, minProgressCreditCapSeconds)
+	}
+	if got := ProgressCreditCap(3600); got < 3959.9 || got > 3960.1 {
+		t.Errorf("video 60 phút: %v, muốn 3960", got)
 	}
 }
 

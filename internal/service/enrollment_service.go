@@ -99,7 +99,13 @@ type EnrollmentService struct {
 	// clock: nguồn thời gian của đường ghi tiến độ (nil = time.Now). Chỉ test đặt, để mô phỏng
 	// thời gian thực trôi qua giữa hai request mà không phải ngủ.
 	clock func() time.Time
+	// playbackStarts: mốc bắt đầu phát (phiên học sớm nhất) làm gốc ngân sách của lần ghi played_ranges
+	// đầu tiên. nil = chỉ cấp khoản ban đầu. Xem SetPlaybackStartSource.
+	playbackStarts PlaybackStartSource
 }
+
+// SetPlaybackStartSource nối nguồn mốc bắt đầu phát (learning_sessions) cho giới hạn thời gian thực của played_ranges.
+func (s *EnrollmentService) SetPlaybackStartSource(src PlaybackStartSource) { s.playbackStarts = src }
 
 // nowTime trả thời điểm hiện tại của server cho đường ghi tiến độ (xem clock).
 func (s *EnrollmentService) nowTime() time.Time {
@@ -626,7 +632,17 @@ func (s *EnrollmentService) writeLessonProgressLocked(
 			prevCredit = progress.ProgressCreditSeconds
 			prevCreditAt = progress.ProgressCreditedAt
 		}
-		budget := AccrueProgressCredit(prevCredit, prevCreditAt, now)
+		// Chưa có mốc ghi nào: lấy lúc người học mở phiên học làm gốc (client một-phát như mobile chỉ
+		// gửi ranges ở 90% và cuối video). Không có phiên nào thì rơi về khoản ban đầu.
+		var playbackStart *time.Time
+		if prevCreditAt == nil && s.playbackStarts != nil {
+			start, err := s.playbackStarts.EarliestSessionStart(ctx, userID, lessonID, now.Add(-playbackStartWindow), now)
+			if err != nil {
+				return nil, err
+			}
+			playbackStart = start
+		}
+		budget := AccrueProgressCredit(prevCredit, prevCreditAt, playbackStart, now, durationSeconds)
 		var credited int
 		mergedRanges, mergedSeconds, credited = CreditNewPlayedRanges(storedRanges, toModelPlayedRanges(req.PlayedRanges), durationSeconds, budget)
 		creditLeft = budget - float64(credited)

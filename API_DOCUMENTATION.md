@@ -976,15 +976,28 @@ khai một `duration_seconds` nhỏ hơn không được phép hạ mẫu số x
 phát nên không tin `played_ranges` là đã xem; nó chỉ cho tính thêm số giây MỚI mà thời gian thực
 cho phép. Mỗi bản ghi `lesson_progress` có một ngân sách (`progress_credit_seconds`, mốc
 `progress_credited_at`, không xuất ra JSON) tăng `2 × 1.1` giây mỗi giây thực (tốc độ phát tối đa
-2x + 10% sai số), trần 1800 giây. Ngân sách ban đầu — lần ghi `played_ranges` đầu tiên của bài, hoặc
-bản ghi cũ chưa có mốc — là 30 giây (đủ một nhịp heartbeat 10 giây ở 2x), KHÔNG tính từ `created_at`.
-Mỗi request chỉ tiêu ngân sách cho phần `played_ranges` chưa có trong dữ liệu đã lưu; xem lại đoạn
-đã tính không tốn gì. Phần vượt ngân sách bị cắt từ cuối (giữ đoạn đầu theo thời gian video), các
+2x + 10% sai số), trần `max(1800, độ dài video × 1.1)` giây — bài dài hơn 27 phút thì trần theo độ
+dài bài, để client chỉ gửi một lần ở cuối video vẫn chốt được.
+
+Gốc của ngân sách ở lần ghi `played_ranges` ĐẦU TIÊN của bài (hàng chưa có `progress_credited_at`,
+gồm cả bản ghi cũ):
+- Học viên đã mở phiên học cho bài này (`POST /learning-sessions`, giờ `created_at` của server) trong
+  24 giờ trước: tính từ phiên SỚM nhất đó, ngân sách = `thời gian thực kể từ lúc mở phiên × 2.2`
+  (tối thiểu 30 giây, tối đa bằng trần). Web tạo phiên khi mở bài có video; app mobile tạo phiên ở
+  lần phát đầu và chỉ gửi `played_ranges` một lần ở 90% và một lần ở cuối video
+  (`PUT /lessons/:id/progress`), nên cần gốc này mới chốt được bài.
+- Không có phiên nào (chưa tạo, tạo lỗi/429, hoặc quá 24 giờ): ngân sách ban đầu 30 giây (đủ một
+  nhịp heartbeat 10 giây ở 2x), KHÔNG tính từ `created_at` của bản ghi.
+
+Từ lần ghi thứ hai, ngân sách tính từ `progress_credited_at` như trên (không đọc lại phiên). Mỗi
+request chỉ tiêu ngân sách cho phần `played_ranges` chưa có trong dữ liệu đã lưu; xem lại đoạn đã
+tính không tốn gì. Phần vượt ngân sách bị cắt từ cuối (giữ đoạn đầu theo thời gian video), các
 khoảng đã lưu giữ nguyên, request vẫn trả `200`. Hệ quả: `{"played_ranges":[[0,D]]}` gửi tay trên
-bài chưa xem chỉ được ~30 giây; xem thật ở 2x, gửi dồn sau mất mạng, beacon đóng tab và nhiều tab
-của cùng một người đều nằm trong ngân sách. Lưu ý còn lại: chờ đủ thời gian thực rồi mới gửi tay vẫn
-được tính (tối đa 2.2 giây video mỗi giây chờ) — không thể phân biệt với xem thật nếu không có tín
-hiệu từ trình phát.
+bài chưa xem chỉ được ~30 giây; tạo phiên rồi gửi tay ngay vẫn bị chặn theo thời gian đã trôi qua kể
+từ lúc mở phiên × 2.2; xem thật ở 2x, heartbeat đầu lỗi rồi gửi dồn, backlog dài, mobile gửi một lần ở
+90%/cuối video, beacon đóng tab và nhiều tab của cùng một người đều nằm trong ngân sách. Lưu ý còn
+lại: chờ đủ thời gian thực (có hoặc không có phiên) rồi mới gửi tay vẫn được tính (tối đa 2.2 giây
+video mỗi giây chờ) — không thể phân biệt với xem thật nếu không có tín hiệu từ trình phát.
 
 **Đơn vị:** `duration_seconds` (request) là **giây**, do client đọc trực tiếp từ media player;
 `lesson_contents.duration` (đã có từ trước) cũng lưu **giây**, cùng đơn vị. `lessons.duration_minutes`

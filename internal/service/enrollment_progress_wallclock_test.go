@@ -27,10 +27,15 @@ type wallClockHarness struct {
 
 func newWallClockHarness(t *testing.T) *wallClockHarness {
 	t.Helper()
+	return newWallClockHarnessWithDuration(t, wallClockVideoSeconds)
+}
+
+func newWallClockHarnessWithDuration(t *testing.T, videoSeconds int) *wallClockHarness {
+	t.Helper()
 	enrollment := newEnrollmentWithID(uuid.New())
 	repo := &fakeEnrollmentRepoWatched{enrollment: &enrollment, courseID: uuid.New()}
 	lessonRepo := &fakeLessonRepoWatched{
-		contents: []model.LessonContent{{Type: "video", Duration: wallClockVideoSeconds}},
+		contents: []model.LessonContent{{Type: "video", Duration: videoSeconds}},
 	}
 	h := &wallClockHarness{
 		t:        t,
