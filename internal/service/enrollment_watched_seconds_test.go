@@ -178,6 +178,14 @@ func (f *fakeEnrollmentRepoWatched) UpdateLessonProgressFields(ctx context.Conte
 			if n, ok := v.(int); ok {
 				f.lessonProgress.LastPositionSeconds = n
 			}
+		case "progress_credit_seconds":
+			if n, ok := v.(float64); ok {
+				f.lessonProgress.ProgressCreditSeconds = n
+			}
+		case "progress_credited_at":
+			if t, ok := v.(time.Time); ok {
+				f.lessonProgress.ProgressCreditedAt = &t
+			}
 		case "played_ranges":
 			// Phase 1 §1: played_ranges duoc GHI DE (khong phai GREATEST) — gia tri moi da la
 			// hop nhat cua cu + moi.
@@ -253,6 +261,14 @@ func (f *fakeLessonRepoWatched) GetByID(ctx context.Context, id uuid.UUID) (*mod
 	return l, nil
 }
 
+// creditedAnHourAgo: moc ghi tien do cach day mot gio — ngan sach thoi gian thuc (toi da 30 phut
+// video) da day, dung cho cac test khong quan tam toi gioi han theo dong ho ma chi muon mo phong
+// mot nguoi hoc da xem du lau.
+func creditedAnHourAgo() *time.Time {
+	t := time.Now().Add(-time.Hour)
+	return &t
+}
+
 func newEnrollmentWithID(id uuid.UUID) model.Enrollment {
 	e := model.Enrollment{}
 	e.ID = id
@@ -311,7 +327,9 @@ func TestUpdateLessonProgress_TuChuaDurationTuVideoUpload(t *testing.T) {
 	duration := 120.0
 
 	repo := &fakeEnrollmentRepoWatched{
-		lessonProgress: &model.LessonProgress{EnrollmentID: enrollmentID, Status: "in_progress"},
+		// Da co mot gio ke tu lan ghi truoc: du ngan sach thoi gian thuc cho 120 giay xem lien tuc
+		// (played_ranges_credit.go), nen test nay chi kiem duration server-truth, khong kiem ngan sach.
+		lessonProgress: &model.LessonProgress{EnrollmentID: enrollmentID, Status: "in_progress", ProgressCreditedAt: creditedAnHourAgo()},
 		enrollment:     &enrollment,
 		courseID:       uuid.New(),
 		lessonOrder:    []uuid.UUID{lessonID},
@@ -646,6 +664,8 @@ func TestUpdateLessonProgress_GuiStatusThiCapNhatStatus(t *testing.T) {
 		VideoWatchedSecs: 432,
 		EnrollmentID:     enrollmentID,
 		Status:           "in_progress",
+		// Da du ngan sach thoi gian thuc de xem het 100 giay (xem creditedAnHourAgo).
+		ProgressCreditedAt: creditedAnHourAgo(),
 	}
 	repo := &fakeEnrollmentRepoWatched{
 		lessonProgress: existing,

@@ -169,3 +169,16 @@ func (r *LearningSessionRepository) LastStudyActivityAt(ctx context.Context, use
 	}
 	return &row.V.Time, nil
 }
+
+// EarliestSessionStart: lúc tạo phiên sớm nhất (giờ server) của user trên bài trong [since, until]; nil = không có phiên.
+// Dùng làm mốc "bắt đầu phát" cho giới hạn thời gian thực của played_ranges (service.PlaybackStartSource).
+func (r *LearningSessionRepository) EarliestSessionStart(ctx context.Context, userID, lessonID uuid.UUID, since, until time.Time) (*time.Time, error) {
+	var row struct{ V sql.NullTime }
+	err := r.db.WithContext(ctx).Model(&model.LearningSession{}).Select("MIN(created_at) AS v").
+		Where("user_id = ? AND lesson_id = ? AND created_at >= ? AND created_at <= ?", userID, lessonID, since, until).
+		Scan(&row).Error
+	if err != nil || !row.V.Valid {
+		return nil, err
+	}
+	return &row.V.Time, nil
+}

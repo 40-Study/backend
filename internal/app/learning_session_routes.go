@@ -19,6 +19,10 @@ import (
 // Tự dựng repo/service/handler ở đây (cùng lý do registerLessonAttachmentRoutes) để không sửa Repositories/Services/Handlers.
 func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *Repositories, services *Services, permChecker *middleware.PermissionChecker) {
 	learningRepo := repository.NewLearningSessionRepository(res.DB)
+	// Giới hạn thời gian thực của played_ranges lấy lúc tạo phiên học làm mốc bắt đầu phát (service/played_ranges_credit.go).
+	if services.Enrollment != nil {
+		services.Enrollment.SetPlaybackStartSource(learningRepo)
+	}
 	svc := service.NewLearningSessionService(learningRepo, repos.Lesson, repos.Enrollment,
 		repos.Course, services.Enrollment, services.ParentChild)
 	quizStats := service.NewQuizQuestionStatsService(services.Quiz, repository.NewQuizQuestionStatsRepository(res.DB))

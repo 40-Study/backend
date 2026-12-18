@@ -125,6 +125,14 @@ type LessonProgress struct {
 	// số xuống. Không xuất ra JSON (chi tiết nội bộ, không thuộc contract).
 	FallbackDurationSeconds int `gorm:"default:0;column:fallback_duration_seconds" json:"-"`
 
+	// ProgressCreditSeconds / ProgressCreditedAt: ngân sách "giây video được phép tính thêm" theo
+	// thời gian thực của server (xem service.AccrueProgressCredit). ProgressCreditedAt là thời
+	// điểm server của lần ghi played_ranges được chấp nhận gần nhất; ProgressCreditSeconds là ngân
+	// sách còn lại tại thời điểm đó. NULL = chưa có mốc (bản ghi cũ hoặc chưa từng ghi khoảng).
+	// Chi tiết nội bộ, không thuộc contract.
+	ProgressCreditSeconds float64    `gorm:"type:double precision;not null;default:0;column:progress_credit_seconds" json:"-"`
+	ProgressCreditedAt    *time.Time `gorm:"column:progress_credited_at" json:"-"`
+
 	// Relationships
 	User       User       `gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE" json:"-"`
 	Lesson     Lesson     `gorm:"foreignKey:LessonID;constraint:OnDelete:CASCADE" json:"-"`
