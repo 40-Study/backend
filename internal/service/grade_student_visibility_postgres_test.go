@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -227,4 +228,67 @@ func TestGradeVisibility_ClosingGradebookFinalizesDraftsAndNotifiesOnce(t *testi
 	if left.IsFinal {
 		t.Fatal("điểm của học viên đã rời lớp không được chốt")
 	}
+}
+
+// Dòng KeepManualOnly (bài tự luận) chỉ chốt khi trong khoá lớp còn điểm giảng viên nhập: điểm bị xoá hoặc thay bằng 0 tự động
+// sau lúc đọc roster thì bỏ qua, không tạo điểm 0 đã chốt và không báo học viên / phụ huynh.
+func TestGradeVisibility_FinalizeKeepManualOnlySkipsMissingOrAutoZeroGrade(t *testing.T) {
+	e := newGradeVisibilityEnv(t, true)
+	a := e.w.assignment(e.class, "Bài tự luận", nil, true)
+	in := AssignmentFinalizeInput{AssignmentID: a.ID, Title: assignmentGradeTitle(a.Title), GradeType: model.GradeAssignment,
+		Rows: []AssignmentFinalizeRow{{StudentID: e.w.child.ID, SubmissionID: uuid.New(), KeepManualOnly: true}}}
+	gradesOf := func() []model.Grade {
+		var gs []model.Grade
+		if err := e.w.db.Where("assignment_id = ? AND student_id = ?", a.ID, e.w.child.ID).Find(&gs).Error; err != nil {
+			t.Fatal(err)
+		}
+		return gs
+	}
+	wantSkipped := func(res *dto.AssignmentFinalizeResultDTO, msg string) {
+		t.Helper()
+		if res.Finalized != 0 || len(res.Skipped) != 1 || res.Skipped[0].Reason != "not_auto_graded" {
+			t.Fatalf("%s: %+v", msg, res)
+		}
+	}
+
+	// Điểm đã bị xoá: không tạo điểm.
+	res, err := e.grades.FinalizeAssignmentGrades(e.ctx, e.class.ID, e.w.teacher.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSkipped(res, "không có điểm")
+	if len(gradesOf()) != 0 {
+		t.Fatalf("không được tạo điểm: %+v", gradesOf())
+	}
+
+	// Chỉ còn điểm 0 tự động: giữ nguyên, không chốt.
+	now := time.Now()
+	zero := model.Grade{StudentID: e.w.child.ID, ClassID: e.class.ID, AssignmentID: &a.ID, GradeType: model.GradeAssignment, Title: in.Title,
+		Score: decimal.Zero, MaxScore: decimal.NewFromInt(10), Weight: decimal.NewFromInt(1), GradedBy: e.w.teacher.ID, GradedAt: now, AutoZeroAt: &now}
+	mustCreate(t, e.w.db, &zero)
+	res, err = e.grades.FinalizeAssignmentGrades(e.ctx, e.class.ID, e.w.teacher.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSkipped(res, "điểm 0 tự động")
+	if gs := gradesOf(); len(gs) != 1 || gs[0].IsFinal || gs[0].AutoZeroAt == nil {
+		t.Fatalf("điểm 0 tự động phải giữ nguyên: %+v", gs)
+	}
+	e.expectNotified(0, 0)
+
+	// Giảng viên nhập điểm (xoá dấu 0 tự động): chốt giữ nguyên điểm.
+	if err := e.w.db.Model(&zero).Updates(map[string]any{"auto_zero_at": nil, "score": decimal.NewFromInt(7)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	res, err = e.grades.FinalizeAssignmentGrades(e.ctx, e.class.ID, e.w.teacher.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.KeptManual != 1 || res.Finalized != 1 || len(res.Skipped) != 0 {
+		t.Fatalf("điểm nhập tay: %+v", res)
+	}
+	if gs := gradesOf(); len(gs) != 1 || !gs[0].IsFinal || !gs[0].Score.Equal(decimal.NewFromInt(7)) {
+		t.Fatalf("phải giữ điểm 7 và chốt: %+v", gs)
+	}
+	e.expectNotified(1, 1)
 }

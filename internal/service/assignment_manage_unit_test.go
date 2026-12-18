@@ -151,3 +151,15 @@ func TestRosterState_EssayWithManualGrade(t *testing.T) {
 		}
 	}
 }
+
+func TestIsManualOnlyRow(t *testing.T) {
+	text, py := "text", "python"
+	for _, c := range []struct {
+		lang *string
+		want bool
+	}{{&text, true}, {&py, false}, {nil, false}} {
+		if got := isManualOnlyRow(repository.RosterRow{Language: c.lang}); got != c.want {
+			t.Errorf("language=%v: %v, muốn %v", c.lang, got, c.want)
+		}
+	}
+}

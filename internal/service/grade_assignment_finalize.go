@@ -96,7 +96,8 @@ func hasFinalGrade(gs []model.Grade) bool {
 
 // FinalizeAssignmentGrades chốt lô điểm của một bài (in.Rows đã lọc ở AssignmentManageService). Kiểm lại BÊN TRONG khoá lớp:
 // học viên đã rời lớp -> departed; đã có điểm đã chốt -> already_final; có điểm chưa chốt (giảng viên nhập tay) -> giữ điểm
-// đó, chỉ đánh dấu đã chốt (keep_manual); chưa có -> tạo điểm từ điểm tự động (create). in.DryRun: chỉ trả kết quả dự kiến,
+// đó, chỉ đánh dấu đã chốt (keep_manual); chưa có -> tạo điểm từ điểm tự động (create); dòng KeepManualOnly mà không còn điểm giảng
+// viên nhập (thiếu hoặc chỉ là 0 tự động) -> not_auto_graded. in.DryRun: chỉ trả kết quả dự kiến,
 // rollback mọi thứ.
 func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, actorID uuid.UUID, in AssignmentFinalizeInput) (*dto.AssignmentFinalizeResultDTO, error) {
 	res := &dto.AssignmentFinalizeResultDTO{DryRun: in.DryRun, Items: []dto.AssignmentFinalizeItemDTO{}, Skipped: []dto.AssignmentFinalizeSkipDTO{}}
@@ -122,8 +123,14 @@ func (s *GradeService) FinalizeAssignmentGrades(ctx context.Context, classID, ac
 				res.Skipped = append(res.Skipped, dto.AssignmentFinalizeSkipDTO{StudentID: row.StudentID, Reason: "already_final"})
 				continue
 			}
+			latest := latestGradeOf(gs)
+			if row.KeepManualOnly && (latest == nil || latest.AutoZeroAt != nil) {
+				// Điểm giảng viên đã nhập biến mất / bị thay bằng 0 tự động sau lúc đọc roster: không tạo điểm 0 đã chốt.
+				res.Skipped = append(res.Skipped, dto.AssignmentFinalizeSkipDTO{StudentID: row.StudentID, Reason: "not_auto_graded"})
+				continue
+			}
 			item := dto.AssignmentFinalizeItemDTO{StudentID: row.StudentID, StudentName: name, SubmissionID: row.SubmissionID, AutoScore: row.Score}
-			if g := latestGradeOf(gs); g != nil && g.AutoZeroAt != nil {
+			if g := latest; g != nil && g.AutoZeroAt != nil {
 				// Điểm 0 tự động (cho 0 điểm lúc chưa nộp) nhưng nay đã có bài nộp: thay bằng điểm tự động của bài nộp.
 				g.Score = decimal.NewFromInt(int64(min(max(row.Score, 0), 100))).Mul(g.MaxScore).Div(decimal.NewFromInt(100)).Round(2)
 				g.AutoZeroAt, g.IsFinal, g.GradedBy, g.GradedAt = nil, true, actorID, time.Now()
