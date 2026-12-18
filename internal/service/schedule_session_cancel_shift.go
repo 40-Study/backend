@@ -140,11 +140,13 @@ func (s *ScheduleService) cancelWithLessonShift(ctx context.Context, sessionID, 
 	s.invalidateScheduleCache(ctx, classID)
 	s.invalidateSessionCache(ctx, classID)
 	if makeup != nil {
-		out, err := s.sessionResponse(ctx, makeup)
-		if err != nil {
-			return nil, nil, err
+		// Đã commit: lỗi đọc lại buổi bù (số điểm danh, bài) không được biến thành lỗi huỷ buổi, nếu không người gọi hiểu là buổi chưa
+		// huỷ (vd đơn xin nghỉ bị đưa về chờ duyệt) và học viên không được báo. Chỉ thiếu chi tiết buổi bù trong phản hồi.
+		if out, err := s.sessionResponse(ctx, makeup); err != nil {
+			log.Printf("[schedule] huỷ buổi %s đã lưu nhưng không đọc lại được buổi bù %s: %v", sessionID, makeup.ID, err)
+		} else {
+			result.MakeupSession = out
 		}
-		result.MakeupSession = out
 		end := classEnd.Format(dateLayout)
 		result.ClassEndDate = &end
 	}

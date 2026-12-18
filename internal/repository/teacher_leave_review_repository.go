@@ -257,6 +257,16 @@ func (r *TeacherLeaveRequestRepository) ReviewPending(ctx context.Context, id uu
 	return res.RowsAffected == 1, res.Error
 }
 
+// ReopenApproved đưa đơn vừa duyệt về pending (xoá dấu vết duyệt, trả người dạy thay về giá trị người xin nghỉ đề xuất). Chỉ dùng khi
+// bước huỷ buổi đi kèm việc duyệt thất bại, để đơn không kẹt ở "đã duyệt" trong khi buổi vẫn không có người dạy. false = đơn đã đổi trạng thái.
+func (r *TeacherLeaveRequestRepository) ReopenApproved(ctx context.Context, id, reviewerID uuid.UUID, proposed *uuid.UUID, at time.Time) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&model.TeacherLeaveRequest{}).
+		Where("id = ? AND status = ? AND reviewed_by = ?", id, model.TeacherLeaveApproved, reviewerID).
+		Updates(map[string]interface{}{"status": model.TeacherLeavePending, "reviewed_by": nil, "reviewed_at": nil, "review_note": nil,
+			"substitute_teacher_id": proposed, "updated_at": at})
+	return res.RowsAffected == 1, res.Error
+}
+
 // ClassStudentAndParentIDs: học viên đang học (student_classes.status = active) của lớp và phụ huynh đang liên kết
 // (parent_student_relations.status = active) với các học viên đó, bỏ tài khoản đã xoá mềm. Dùng để báo buổi học đổi người dạy.
 func (r *TeacherLeaveRequestRepository) ClassStudentAndParentIDs(ctx context.Context, classID uuid.UUID) (students, parents []uuid.UUID, err error) {

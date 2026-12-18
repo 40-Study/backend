@@ -2729,6 +2729,10 @@ Chỉ thêm trường mới, không đổi trường đang dùng.
 | GET | `/api/me/leave-requests/:id` | | `200` `data` = đơn |
 | POST | `/api/me/leave-requests/:id/cancel` | rút đơn còn `pending` | `200` `data` = đơn |
 
+**Lớp cá nhân tự duyệt (18/12/2026)**: `POST /api/me/leave-requests` cho buổi của lớp cá nhân trả `201` với đơn đã `approved` (`reviewed_by` = chính giảng viên, `review_note` ghi tự duyệt) cùng `session_outcome`, NẾU người xin nghỉ chịu trách nhiệm về buổi: giảng viên chính duy nhất của lớp, hoặc người dạy thay hiện tại của buổi. Trợ giảng thì đơn vẫn `pending` (không tự giao buổi cho ai, kể cả khi đề xuất người dạy thay) và chủ lớp / giảng viên chính duyệt qua `POST /api/leave-requests/:id/approve`. Đơn của lớp tổ chức luôn `pending` chờ người có `ORG_LEAVE_APPROVE`. Nếu bước huỷ buổi lỗi (vd buổi đã bắt đầu, không tìm được khung giờ bù) thì đơn bị rút (`cancelled`) và API trả lỗi.
+
+**Kết quả với buổi khi duyệt (`session_outcome`, chỉ có ở phản hồi duyệt `POST /api/leave-requests/:id/approve` và phản hồi tự duyệt)**: `substitute_assigned` (có người dạy thay: buổi giữ, giao người đó); `session_cancelled` (không có người dạy thay và người xin nghỉ là người đang dạy buổi: giảng viên chính duy nhất của lớp khi buổi chưa giao ai, hoặc người dạy thay hiện tại của buổi): buổi bị huỷ (`status = cancelled`, `cancel_reason`), bài dồn sang buổi sau và thêm buổi bù như huỷ buổi thường, kèm `session_cancel` `{ cancelled_session_id, shifted_sessions, makeup_session?, class_end_date? }`; giảng viên lớp, học viên đang học và phụ huynh đã liên kết nhận thông báo "Buổi học đã huỷ"; `session_unchanged` (người xin nghỉ không phải người đang dạy buổi, vd trợ giảng: buổi giữ nguyên). Duyệt không người dạy thay mà buổi đã bắt đầu (không huỷ được): `409 ERR_SESSION_STARTED_NEEDS_SUBSTITUTE`, đơn vẫn `pending` (chọn người dạy thay hoặc từ chối); mã này khác `ERR_SESSION_ALREADY_ENDED` (buổi đã kết thúc, chỉ còn từ chối). Huỷ buổi lỗi thì đơn được đưa về `pending` và trả lỗi.
+
 Một đơn: `{ id, teacher_id, session_id, class_id, class_name, session_number, session_date (YYYY-MM-DD), start_time, end_time, reason, status, substitute_teacher_id?, substitute_teacher_name?, review_note?, reviewed_by?, reviewed_at?, created_at, updated_at }`.
 Lỗi: `400 ERR_VALIDATION` (lý do trống), `400 ERR_INVALID_SUBSTITUTE` (tự đề cử mình, không phải giảng viên, hoặc với lớp tổ chức không phải thành viên tổ chức), `400 ERR_INVALID_STATUS`, `404 ERR_NOT_FOUND` (buổi không thuộc lớp mình dạy, hoặc đơn của người khác), `409 ERR_SESSION_CANCELLED`, `409 ERR_SESSION_ALREADY_ENDED`, `409 ERR_LEAVE_REQUEST_DUPLICATE` (đã có đơn `pending`/`approved` cho buổi, DB chặn kể cả gửi đồng thời), `409 ERR_LEAVE_REQUEST_NOT_PENDING` (rút đơn đã xử lý).
 
@@ -3539,6 +3543,7 @@ Lỗi:
 | `409 ERR_CLASS_ARCHIVED` | duyệt đơn của lớp đã lưu trữ (từ chối vẫn được) |
 | `409 ERR_SESSION_CANCELLED` | duyệt khi buổi đã huỷ hoặc bị xoá (hãy từ chối) |
 | `409 ERR_SESSION_ALREADY_ENDED` | duyệt khi buổi đã qua giờ kết thúc (giờ Việt Nam) |
+| `409 ERR_SESSION_STARTED_NEEDS_SUBSTITUTE` | duyệt không chọn người dạy thay mà buổi đã bắt đầu nên không huỷ được; đơn vẫn `pending`, hãy chọn người dạy thay hoặc từ chối |
 | `409 ERR_SESSION_HAS_SUBSTITUTE` | buổi đã có người khác (không phải người xin nghỉ) dạy thay, và người được chọn khác người đó |
 | `409 ERR_SUBSTITUTE_BUSY` | người dạy thay có buổi khác trùng giờ |
 
@@ -3559,7 +3564,9 @@ ghi chú/lý do), `substitute_assigned` cho người dạy thay khi đơn đư�
   - `from=YYYY-MM-DD`, `to=YYYY-MM-DD`: ngày của BUỔI xin nghỉ, gồm cả hai đầu. Sai dạng hoặc `from` sau `to`: `400 ERR_VALIDATION`.
   - `organization_id` / `teacher_id` không phải UUID (hoặc UUID rỗng): `400 ERR_INVALID_ID`; `class_id` sai dạng `400` như cũ.
 - Một đơn thêm `organization_id?` (tổ chức sở hữu lớp; không có = lớp cá nhân, áp dụng cả `/api/me/leave-requests`) và
-  `fee_locked?` (chỉ ở `/api/leave-requests`, chỉ xuất hiện khi `true`: lớp đang khoá phí sàn với người gọi; admin luôn không có).
+  `fee_locked?` (chỉ ở `/api/leave-requests`, chỉ xuất hiện khi `true`: lớp đang khoá phí sàn với người gọi; admin luôn không có) và
+  `cancels_session_without_substitute?` (chỉ ở `/api/leave-requests` list/detail, chỉ xuất hiện khi `true`, chỉ với đơn `pending`: duyệt mà không chọn
+  người dạy thay thì buổi bị huỷ, vì người xin nghỉ là người đang dạy buổi; trợ giảng hoặc buổi đã có người khác dạy thay thì không có).
 - `GET /api/leave-requests?class_id=` (không kèm `organization_id`): người có `ORG_LEAVE_APPROVE` ở tổ chức của lớp xem được
   cả khi tổ chức quá hạn phí sàn (đơn mang `fee_locked: true`); người khác không duyệt được lớp vẫn `404`. `class_id` là UUID
   rỗng vẫn tới service và `404` như trước.

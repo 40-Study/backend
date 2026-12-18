@@ -43,6 +43,7 @@ type TeacherLeaveReviewService struct {
 	candidates leaveSubstituteSearcher // nil = ô chọn người dạy thay trả rỗng
 	authz      ClassAuthorizer
 	notifier   absenceNotifier // nil = không gửi (test)
+	canceller  leaveSessionCanceller
 	now        func() time.Time
 }
 
@@ -258,6 +259,9 @@ func (s *TeacherLeaveReviewService) List(ctx context.Context, actorID uuid.UUID,
 		items[i] = toTeacherLeaveRequestDTO(&rows[i])
 		classIDs = append(classIDs, items[i].ClassID)
 	}
+	if err := s.markCancelsWithoutSubstitute(ctx, rows, items); err != nil {
+		return nil, err
+	}
 	if !isAdmin && len(classIDs) > 0 {
 		locked := classesPartnerLocked(ctx, classIDs)
 		for i := range items {
@@ -316,15 +320,16 @@ func (s *TeacherLeaveReviewService) Get(ctx context.Context, actorID uuid.UUID, 
 	}
 	out := toTeacherLeaveRequestDTO(row)
 	out.FeeLocked = lockedView
-	return &out, nil
+	items := []dto.TeacherLeaveRequestDTO{out}
+	if err := s.markCancelsWithoutSubstitute(ctx, []model.TeacherLeaveRequest{*row}, items); err != nil {
+		return nil, err
+	}
+	return &items[0], nil
 }
 
 // Approve duyệt đơn. Người dạy thay = req.SubstituteTeacherID nếu có (người duyệt chọn/đổi), không thì người giảng viên đã
-// đề xuất; có thể không có ai (duyệt nghỉ mà không giao buổi cho người khác, buổi giữ nguyên các giảng viên còn lại).
-//
-// Thứ tự: quyền -> lớp chưa lưu trữ -> người dạy thay hợp lệ (đọc, ngoài transaction, để báo lỗi sớm) -> transaction: khoá theo
-// người dạy thay, kiểm lại lớp chưa lưu trữ và người dạy thay hợp lệ dưới khoá FOR SHARE, khoá dòng buổi, kiểm buổi còn dạy được/không trùng lịch/không đè người dạy thay khác, gán người dạy thay, rồi đổi đơn có điều kiện
-// status = pending. Bất kỳ bước nào trong transaction thất bại thì buổi cũng không bị đổi.
+// đề xuất. Thứ tự: quyền -> lớp chưa lưu trữ -> approveRow (teacher_leave_review_apply.go: kiểm người dạy thay, gán, hoặc huỷ
+// buổi khi người đang dạy buổi nghỉ mà không có ai thay).
 func (s *TeacherLeaveReviewService) Approve(ctx context.Context, actorID uuid.UUID, isAdmin bool, requestID uuid.UUID, req dto.ReviewTeacherLeaveRequestDTO) (*dto.TeacherLeaveRequestDTO, error) {
 	row, class, _, err := s.loadForDecision(ctx, actorID, isAdmin, requestID, false)
 	if err != nil {
@@ -344,104 +349,7 @@ func (s *TeacherLeaveReviewService) Approve(ctx context.Context, actorID uuid.UU
 		}
 		chosen = &id
 	}
-	if chosen != nil {
-		if err := validateLeaveSubstitute(ctx, s.teachers, s.classRepo, class, row.TeacherID, *chosen); err != nil {
-			return nil, err
-		}
-	}
-	notePtr := trimmedNote(req.Note)
-	now := s.now()
-	substituteChanged := false
-	err = s.repo.Transaction(ctx, func(tx *repository.TeacherLeaveRequestRepository) error {
-		if chosen != nil {
-			if err := tx.LockSubstitute(ctx, *chosen); err != nil {
-				return err
-			}
-		}
-		sess, err := tx.LockSession(ctx, row.SessionID)
-		if err != nil {
-			return err
-		}
-		if sess == nil || sess.Status == model.SessionCancelled {
-			return errLeaveSessionGone
-		}
-		// Kiểm lại trong transaction, dưới khoá, những gì đã kiểm ở trên (lớp lưu trữ, người dạy thay hợp lệ): giữa lúc đọc và
-		// lúc ghi, lớp có thể vừa bị lưu trữ hoặc người dạy thay vừa bị thu hồi vai/rời tổ chức. Khoá FOR SHARE bắt các thao
-		// tác đó chờ transaction này xong. Khoá buổi trước, lớp sau (luồng ghi buổi cũng khoá dòng buổi trước) để giảm khả
-		// năng chờ vòng tròn; nếu Postgres vẫn phát hiện deadlock thì transaction này bị huỷ nguyên vẹn, không ghi dở.
-		classStatus, found, err := tx.ClassStatusForShare(ctx, class.ID)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return errLeaveRequestNotFound
-		}
-		if classStatus == classStatusArchived {
-			return classAccessErr(ErrClassArchived)
-		}
-		if chosen != nil {
-			isTeacher, isMember, err := tx.SubstituteEligibleForShare(ctx, *chosen, class.OrganizationID)
-			if err != nil {
-				return err
-			}
-			if !isTeacher {
-				return apperr.BadRequestCode(ErrTeacherLeaveSubstituteCode, "Người dạy thay phải là một giảng viên.")
-			}
-			if !isMember {
-				return apperr.BadRequestCode(ErrTeacherLeaveSubstituteCode, "Người dạy thay phải là thành viên của tổ chức sở hữu lớp.")
-			}
-		}
-		if effectiveSessionStatus(sess, now) == model.SessionCompleted {
-			return apperr.ConflictCode(ErrTeacherLeaveSessionEndedCode, "Buổi học đã kết thúc, không duyệt được đơn xin nghỉ. Hãy từ chối đơn này.")
-		}
-		current := sess.SubstituteTeacherID
-		currentIsRequester := current != nil && *current == row.TeacherID
-		switch {
-		case chosen != nil:
-			// Buổi đã có người khác dạy thay (không phải người xin nghỉ, không phải người được chọn): không lặng lẽ đè lên.
-			if current != nil && !currentIsRequester && *current != *chosen {
-				return apperr.ConflictCode(ErrTeacherLeaveSessionHasSubstitute, "Buổi học này đã có người khác dạy thay. Hãy đổi người dạy thay của buổi trước.")
-			}
-			busy, err := tx.SubstituteBusy(ctx, *chosen, sess.ID, sess.Date, sess.StartTime, sess.EndTime)
-			if err != nil {
-				return err
-			}
-			if busy {
-				return apperr.ConflictCode(ErrTeacherLeaveSubstituteBusyCode, "Người dạy thay đã có buổi dạy khác trùng giờ với buổi này.")
-			}
-			if current == nil || *current != *chosen {
-				if err := tx.SetSessionSubstitute(ctx, sess.ID, chosen, now); err != nil {
-					return err
-				}
-				substituteChanged = true
-			}
-		case currentIsRequester:
-			// Người xin nghỉ chính là người dạy thay của buổi và không ai thay họ: gỡ họ khỏi buổi, buổi về giảng viên của lớp.
-			if err := tx.SetSessionSubstitute(ctx, sess.ID, nil, now); err != nil {
-				return err
-			}
-		}
-		ok, err := tx.ReviewPending(ctx, row.ID, model.TeacherLeaveApproved, actorID, notePtr, true, chosen, now)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return errLeaveNotPending // đã bị rút hoặc người khác vừa duyệt: rollback cả việc gán người dạy thay
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, leaveTxErr("approve", err)
-	}
-	out, err := s.reload(ctx, requestID)
-	if err != nil {
-		return nil, err
-	}
-	s.notifyDecision(out, true)
-	if substituteChanged {
-		s.notifyClassOfSubstitute(ctx, out)
-	}
-	return out, nil
+	return s.approveRow(ctx, row, class, actorID, chosen, trimmedNote(req.Note), false)
 }
 
 // Reject từ chối đơn, bắt buộc có lý do. Được cả khi lớp đã lưu trữ hoặc buổi đã huỷ/kết thúc: chỉ đóng đơn, không ghi gì vào lớp.

@@ -75,7 +75,7 @@ func newLeaveOrgEnv(t *testing.T) *leaveOrgEnv {
 	teachers := leaveTeacherSet{base.coTeacher.ID: true, base.assistant.ID: true, base.substitute.ID: true, base.newTeacher.ID: true}
 	grantLeaveTeachers(t, db, base.coTeacher, base.assistant, base.substitute, base.newTeacher)
 	lr.review = NewTeacherLeaveReviewService(repository.NewTeacherLeaveRequestRepository(db), repository.NewClassRepository(db),
-		repository.NewCourseRepository(db), teachers, checker, lr.notifier)
+		repository.NewCourseRepository(db), teachers, checker, lr.notifier).WithSessionCanceller(base.svc.WithSessionNotifier(lr.notifier))
 	e.leaveReviewEnv = lr
 
 	e.orgAdmin, e.academic, e.accountant, e.orgTeacher = base.f.user("org-admin"), base.f.user("academic"), base.f.user("accountant"), base.f.user("org-teacher")
