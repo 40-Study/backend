@@ -456,6 +456,10 @@ type AssignmentFinalizeRow struct {
 	StudentID    uuid.UUID
 	SubmissionID uuid.UUID
 	Score        int
+	// KeepManualOnly: chỉ chốt khi trong khoá lớp vẫn còn điểm giảng viên nhập (không phải điểm 0 tự động). Dòng bài tự luận
+	// đặt cờ này vì điểm máy chấm 0 không phải điểm thật; điểm đã bị xoá / thay bằng 0 tự động giữa lúc đọc roster và lúc chốt
+	// thì bỏ qua (not_auto_graded) thay vì tạo điểm 0 đã chốt.
+	KeepManualOnly bool
 }
 
 // AssignmentFinalizeInput: lô chốt điểm của một bài.
@@ -513,7 +517,12 @@ func (s *AssignmentManageService) FinalizeGrades(ctx context.Context, assignment
 		}
 		reason := finalizeSkipReason(r, states[i], mode)
 		if reason == "" {
-			in.Rows = append(in.Rows, AssignmentFinalizeRow{StudentID: r.StudentID, SubmissionID: *r.SubmissionID, Score: *r.Score})
+			autoScore := 0 // bài tự luận đã chấm tay có thể chưa có điểm máy chấm; điểm được chốt là điểm giảng viên đã nhập
+			if r.Score != nil {
+				autoScore = *r.Score
+			}
+			in.Rows = append(in.Rows, AssignmentFinalizeRow{StudentID: r.StudentID, SubmissionID: *r.SubmissionID, Score: autoScore,
+				KeepManualOnly: isManualOnlyRow(r)})
 			continue
 		}
 		// Cả lớp: không liệt kê người chưa nộp (không phải việc của nút chốt điểm); gửi danh sách thì báo đủ.
@@ -552,6 +561,9 @@ func finalizeSkipReason(r repository.RosterRow, state, mode string) string {
 	default:
 		return "not_graded_yet"
 	}
+	if isManualOnlyRow(r) && hasManualGrade(r) {
+		return "" // bài tự luận giảng viên đã chấm tay: chốt giữ nguyên điểm đó, không phụ thuộc kết quả máy chấm
+	}
 	if r.Score == nil {
 		return "not_graded_yet"
 	}
@@ -559,4 +571,9 @@ func finalizeSkipReason(r repository.RosterRow, state, mode string) string {
 		return "not_accepted"
 	}
 	return ""
+}
+
+// isManualOnlyRow: bài nộp của ngôn ngữ chỉ chấm tay (tự luận), không có điểm máy chấm đáng tin.
+func isManualOnlyRow(r repository.RosterRow) bool {
+	return r.Language != nil && manualOnlyLanguage(*r.Language)
 }

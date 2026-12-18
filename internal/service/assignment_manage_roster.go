@@ -16,7 +16,7 @@ import (
 )
 
 // Trạng thái của một học viên với bài (trường state của roster). Thứ tự ưu tiên: chưa nộp > đã chốt > cần chấm tay > máy
-// chấm lỗi > đang chấm / kẹt > chờ chốt.
+// chấm lỗi > đang chấm / kẹt > chờ chốt. Bài không chấm máy (tự luận...) mà giảng viên đã nhập điểm (chưa chốt) là chờ chốt.
 const (
 	RosterNotSubmitted       = "not_submitted"
 	RosterFinalized          = "finalized"
@@ -50,6 +50,9 @@ func rosterState(r repository.RosterRow, stuckBefore time.Time) string {
 	lang := normalizeSubmissionLanguage(*r.Language)
 	code := codeLanguageJudgeable(lang)
 	if !code && lang != "json" {
+		if hasManualGrade(r) {
+			return RosterAwaiting
+		}
 		return RosterNeedsManualGrading
 	}
 	switch model.SubmissionVerdict(*r.Verdict) {
@@ -62,6 +65,11 @@ func rosterState(r repository.RosterRow, stuckBefore time.Time) string {
 		return RosterJudging
 	}
 	return RosterAwaiting
+}
+
+// hasManualGrade: học viên đã có điểm của bài do giảng viên nhập (chưa chốt); điểm 0 tự động của "Cho 0 điểm" không tính.
+func hasManualGrade(r repository.RosterRow) bool {
+	return r.GradeID != nil && (r.GradeAutoZero == nil || !*r.GradeAutoZero)
 }
 
 func canRemindAt(last *time.Time, now time.Time) *time.Time {

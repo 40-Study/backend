@@ -53,6 +53,9 @@ func TestFinalizeSkipReason(t *testing.T) {
 	row := func(v string) repository.RosterRow {
 		return repository.RosterRow{Verdict: &v, Score: &score, TotalTestCases: &total}
 	}
+	gradeID, text := uuid.New(), "text"
+	essayGraded := repository.RosterRow{Language: &text, GradeID: &gradeID, Score: &score}
+	essayNoScore := repository.RosterRow{Language: &text, GradeID: &gradeID}
 	cases := []struct {
 		row         repository.RosterRow
 		state, mode string
@@ -64,6 +67,10 @@ func TestFinalizeSkipReason(t *testing.T) {
 		{row(accepted), RosterFinalized, "accepted", "already_final"},
 		{row(accepted), RosterNeedsManualGrading, "auto_graded", "not_auto_graded"},
 		{row(accepted), RosterJudging, "auto_graded", "not_graded_yet"},
+		{essayGraded, RosterAwaiting, "accepted", ""},
+		{essayGraded, RosterAwaiting, "auto_graded", ""},
+		{essayNoScore, RosterAwaiting, "accepted", ""},
+		{essayNoScore, RosterNeedsManualGrading, "accepted", "not_auto_graded"},
 		{repository.RosterRow{}, RosterNotSubmitted, "accepted", "no_submission"},
 	}
 	for i, c := range cases {
@@ -114,5 +121,45 @@ func TestZeroGradeAllowedForRow_Matrix(t *testing.T) {
 	}
 	if err := zeroGradeBlocked(&model.Assignment{IsPublished: true, EndTime: at(time.Hour)}, now); err != errAssignmentNotOverdue {
 		t.Errorf("còn hạn: %v", err)
+	}
+}
+
+func TestRosterState_EssayWithManualGrade(t *testing.T) {
+	text, py, verdict := "text", "python", string(model.VerdictPending)
+	sub, gid, yes, no := uuid.New(), uuid.New(), true, false
+	base := func(lang *string) repository.RosterRow {
+		return repository.RosterRow{SubmissionID: &sub, Language: lang, Verdict: &verdict}
+	}
+	withGrade := func(r repository.RosterRow, final, autoZero *bool) repository.RosterRow {
+		r.GradeID, r.GradeIsFinal, r.GradeAutoZero = &gid, final, autoZero
+		return r
+	}
+	cases := []struct {
+		name string
+		row  repository.RosterRow
+		want string
+	}{
+		{"tự luận chưa chấm", base(&text), RosterNeedsManualGrading},
+		{"tự luận đã chấm tay chưa chốt", withGrade(base(&text), &no, &no), RosterAwaiting},
+		{"tự luận chỉ có điểm 0 tự động", withGrade(base(&text), &no, &yes), RosterNeedsManualGrading},
+		{"tự luận đã chốt", withGrade(base(&text), &yes, &no), RosterFinalized},
+		{"code đang chấm dù có điểm nhập tay", withGrade(base(&py), &no, &no), RosterJudging},
+	}
+	for _, c := range cases {
+		if got := rosterState(c.row, time.Now().Add(-time.Hour)); got != c.want {
+			t.Errorf("%s: %q, muốn %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestIsManualOnlyRow(t *testing.T) {
+	text, py := "text", "python"
+	for _, c := range []struct {
+		lang *string
+		want bool
+	}{{&text, true}, {&py, false}, {nil, false}} {
+		if got := isManualOnlyRow(repository.RosterRow{Language: c.lang}); got != c.want {
+			t.Errorf("language=%v: %v, muốn %v", c.lang, got, c.want)
+		}
 	}
 }

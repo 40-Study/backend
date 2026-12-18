@@ -160,6 +160,9 @@ flags AS (
          EXISTS (SELECT 1 FROM grades g WHERE g.assignment_id = l.assignment_id AND g.student_id = l.user_id
                  AND g.class_id = l.class_id AND g.is_final AND g.deleted_at IS NULL) AS is_final_grade,
          (l.lang IN @judge OR l.lang = 'json') AS is_auto,
+         -- Điểm do giảng viên nhập (chưa chốt, không phải điểm 0 tự động): bài chấm tay có điểm thì chờ chốt, không còn "cần chấm tay".
+         EXISTS (SELECT 1 FROM grades g WHERE g.assignment_id = l.assignment_id AND g.student_id = l.user_id
+                 AND g.class_id = l.class_id AND g.auto_zero_at IS NULL AND g.deleted_at IS NULL) AS has_manual_grade,
          (l.lang IN @judge) AS is_code,
          l.verdict, l.created_at
   FROM latest l
@@ -168,8 +171,9 @@ agg AS (
   SELECT assignment_id,
          count(*) AS submitted_count,
          count(*) FILTER (WHERE is_final_grade) AS finalized_count,
-         count(*) FILTER (WHERE NOT is_final_grade AND is_auto AND verdict NOT IN ('pending', 'system_error')) AS awaiting_count,
-         count(*) FILTER (WHERE NOT is_final_grade AND NOT is_auto) AS manual_count,
+         count(*) FILTER (WHERE NOT is_final_grade AND ((is_auto AND verdict NOT IN ('pending', 'system_error'))
+                                                        OR (NOT is_auto AND has_manual_grade))) AS awaiting_count,
+         count(*) FILTER (WHERE NOT is_final_grade AND NOT is_auto AND NOT has_manual_grade) AS manual_count,
          count(*) FILTER (WHERE NOT is_final_grade AND is_code AND verdict = 'pending' AND created_at < @stuck_before) AS stuck_pending_count,
          count(*) FILTER (WHERE NOT is_final_grade AND is_code AND verdict = 'system_error') AS judge_error_count
   FROM flags GROUP BY assignment_id

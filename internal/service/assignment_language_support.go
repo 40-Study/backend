@@ -23,6 +23,12 @@ func codeLanguageJudgeable(language string) bool {
 	return ok
 }
 
+// manualOnlyLanguage: bài nộp không có máy chấm (tự luận...): không phải ngôn ngữ chạy được và không phải json.
+func manualOnlyLanguage(language string) bool {
+	lang := normalizeSubmissionLanguage(language)
+	return !codeLanguageJudgeable(lang) && lang != "json"
+}
+
 // normalizeSubmissionLanguage: cách so khớp ngôn ngữ duy nhất (không phân biệt hoa thường, bỏ khoảng trắng), cùng chuẩn với CodeLanguageID.
 func normalizeSubmissionLanguage(language string) string {
 	return strings.ToLower(strings.TrimSpace(language))
