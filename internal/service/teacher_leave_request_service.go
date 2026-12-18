@@ -188,8 +188,11 @@ func (s *TeacherLeaveRequestService) load(ctx context.Context, teacherID, id uui
 	if row == nil {
 		return nil, errLeaveRequestNotFound
 	}
-	out := toTeacherLeaveRequestDTO(row)
-	return &out, nil
+	items := []dto.TeacherLeaveRequestDTO{toTeacherLeaveRequestDTO(row)}
+	if err := s.fillMakeupDates(ctx, []model.TeacherLeaveRequest{*row}, items); err != nil {
+		return nil, err
+	}
+	return &items[0], nil
 }
 
 func (s *TeacherLeaveRequestService) Get(ctx context.Context, teacherID, requestID uuid.UUID) (*dto.TeacherLeaveRequestDTO, error) {
@@ -208,6 +211,9 @@ func (s *TeacherLeaveRequestService) List(ctx context.Context, teacherID uuid.UU
 	items := make([]dto.TeacherLeaveRequestDTO, len(rows))
 	for i := range rows {
 		items[i] = toTeacherLeaveRequestDTO(&rows[i])
+	}
+	if err := s.fillMakeupDates(ctx, rows, items); err != nil {
+		return nil, err
 	}
 	return &dto.TeacherLeaveRequestListDTO{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }
@@ -256,5 +262,6 @@ func toTeacherLeaveRequestDTO(r *model.TeacherLeaveRequest) dto.TeacherLeaveRequ
 		name := absenceUserName(*r.Substitute)
 		out.SubstituteTeacherName = &name
 	}
+	out.SessionOutcome = deriveLeaveSessionOutcome(r)
 	return out
 }

@@ -67,3 +67,21 @@ func (r *TeacherLeaveRequestRepository) CancelPending(ctx context.Context, id, t
 		Updates(map[string]interface{}{"status": model.TeacherLeaveCancelled, "updated_at": at})
 	return res.RowsAffected == 1, res.Error
 }
+
+// MakeupDates: ngày buổi bù (còn hiệu lực) của từng buổi đã huỷ, key là id buổi đã huỷ. Buổi huỷ không có bài để bù thì không có mục.
+func (r *TeacherLeaveRequestRepository) MakeupDates(ctx context.Context, cancelledSessionIDs []uuid.UUID) (map[uuid.UUID]time.Time, error) {
+	var rows []model.ClassSession
+	err := r.db.WithContext(ctx).Select("makeup_for_session_id", "date").
+		Where("makeup_for_session_id IN ? AND status <> ?", cancelledSessionIDs, model.SessionCancelled).
+		Order("date DESC").Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]time.Time, len(rows))
+	for i := range rows {
+		if rows[i].MakeupForSessionID != nil {
+			out[*rows[i].MakeupForSessionID] = rows[i].Date // sắp giảm dần: ngày sớm nhất ghi sau cùng
+		}
+	}
+	return out, nil
+}

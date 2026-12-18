@@ -42,10 +42,14 @@ type TeacherLeaveRequestDTO struct {
 	// CancelsSessionWithoutSubstitute: chỉ có ở luồng duyệt, với đơn pending — duyệt mà KHÔNG chọn người dạy thay thì buổi sẽ bị huỷ
 	// (người xin nghỉ là người đang dạy buổi). false = buổi giữ nguyên (trợ giảng, đã có người khác dạy thay, lớp có nhiều giảng viên chính).
 	CancelsSessionWithoutSubstitute bool `json:"cancels_session_without_substitute,omitempty"`
-	// SessionOutcome: điều đã xảy ra với buổi học khi đơn được duyệt (chỉ có ở phản hồi duyệt / tự duyệt), một trong
-	// LeaveOutcome*. SessionCancel kèm kết quả huỷ (buổi bù, số buổi dồn bài) khi SessionOutcome = session_cancelled.
+	// SessionOutcome: điều đã xảy ra với buổi học khi đơn được duyệt, một trong LeaveOutcome*. Có ở mọi đơn approved (suy ra từ
+	// trạng thái hiện tại của buổi và người dạy thay của đơn, không lưu cột riêng); rỗng với đơn chưa duyệt.
+	// SessionCancel (buổi bù, số buổi dồn bài) chỉ có ở phản hồi duyệt / tự duyệt lúc buổi vừa bị huỷ.
 	SessionOutcome string                  `json:"session_outcome,omitempty"`
 	SessionCancel  *SessionCancelResultDTO `json:"session_cancel,omitempty"`
+	// MakeupSessionDate (YYYY-MM-DD): ngày buổi bù được thêm khi buổi của đơn bị huỷ (SessionOutcome = session_cancelled). Chỉ có ở
+	// danh sách/chi tiết đơn của chính giảng viên (/me/leave-requests); không có khi buổi huỷ không có bài để bù.
+	MakeupSessionDate *string `json:"makeup_session_date,omitempty"`
 }
 
 // SessionOutcome của một đơn xin nghỉ đã duyệt.

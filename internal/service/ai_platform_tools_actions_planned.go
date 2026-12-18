@@ -90,6 +90,16 @@ func (s *AIPlatformToolService) validateExtendDeadline(ctx context.Context, acto
 		Payload: map[string]interface{}{"assignment_id": id.String(), "end_time": due.Format(time.RFC3339), "previous_end_time": current.In(vnZone).Format(time.RFC3339)}}, true
 }
 
+// leaveRequestConsequence: câu hệ quả hiển thị trong bản xem trước, để người dùng không xác nhận mà tưởng đơn chỉ "chờ duyệt".
+// Lớp tổ chức: đơn chờ tổ chức duyệt. Lớp cá nhân không có ai duyệt nên đơn được duyệt ngay; nếu người xin nghỉ là người đang dạy
+// buổi và không có người dạy thay thì buổi bị huỷ ngay (bài dồn sang buổi sau, học viên và phụ huynh được báo).
+func leaveRequestConsequence(personalClass bool) string {
+	if !personalClass {
+		return "Đơn sẽ chờ tổ chức duyệt."
+	}
+	return "Lớp cá nhân nên đơn được duyệt ngay, không cần ai duyệt; buổi có thể bị huỷ ngay (bài dồn sang buổi sau, học viên và phụ huynh được báo)."
+}
+
 // create_leave_request: đơn xin nghỉ theo từng buổi (POST /me/leave-requests {session_id, reason}); giảng viên của lớp hoặc người dạy
 // thay buổi đó, buổi chưa kết thúc và chưa huỷ. Trùng đơn và người dạy thay do TeacherLeaveRequestService kiểm lúc xác nhận.
 func (s *AIPlatformToolService) validateLeaveRequest(ctx context.Context, actor AIActor, sessionID uuid.UUID, args aiToolArgs) (dto.AIChatAction, bool) {
@@ -113,6 +123,6 @@ func (s *AIPlatformToolService) validateLeaveRequest(ctx context.Context, actor 
 		return dto.AIChatAction{}, false
 	}
 	return dto.AIChatAction{Kind: aiActionCreateLeave, TargetID: sessionID.String(), Href: "/teacher/classes/" + sess.ClassID.String(),
-		Label:   "Xin nghỉ buổi " + aiClockLabel(start, end) + " " + aiClassLabel(s.className(ctx, sess.ClassID)),
+		Label:   "Xin nghỉ buổi " + aiClockLabel(start, end) + " " + aiClassLabel(s.className(ctx, sess.ClassID)) + ". " + leaveRequestConsequence(sess.Class.OrganizationID == nil),
 		Payload: map[string]interface{}{"session_id": sessionID.String(), "class_id": sess.ClassID.String(), "reason": reason}}, true
 }
