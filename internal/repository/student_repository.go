@@ -55,6 +55,11 @@ func (r *StudentRepository) SearchEnrollable(ctx context.Context, classID uuid.U
 		Where("users.is_active = ?", true).
 		Where("users.id NOT IN (SELECT student_id FROM student_classes WHERE class_id = ? AND "+StudentClassActiveCondition+")", classID)
 	if courseID != nil {
+		// Một học viên một lớp mỗi khoá (cùng điều kiện với memberClassesInCourse): đang học lớp khác của khoá này thì
+		// không gợi ý, vì bấm vào sẽ bị từ chối.
+		query = query.Where(`NOT EXISTS (SELECT 1 FROM student_classes osc JOIN classes oc ON oc.id = osc.class_id AND oc.deleted_at IS NULL
+			WHERE osc.student_id = users.id AND osc.class_id <> ? AND oc.course_id = ?
+			AND (osc.status = 'active' OR osc.status = '' OR osc.status IS NULL))`, classID, *courseID)
 		query = query.Where("EXISTS (SELECT 1 FROM enrollments e WHERE e.user_id = users.id AND e.course_id = ? AND e.deleted_at IS NULL AND "+
 			enrollmentNotExpiredCondition("e")+")", *courseID)
 	}
