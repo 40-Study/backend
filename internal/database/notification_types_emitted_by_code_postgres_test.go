@@ -55,6 +55,7 @@ var notificationTypesEmittedByCode = map[string]string{
 	model.NotificationTypeChildGradePublished:          "grade_publish_notifier.go",
 	model.NotificationTypeAssignmentPublished:          "assignment_manage_publish_notify.go",
 	model.NotificationTypeAssignmentExtensionRequested: "assignment_manage_extension.go",
+	model.NotificationTypeOrgMemberAdded:               "user_organization_role_notify.go",
 }
 
 func TestNotificationCheck_ChapNhanMoiLoaiCodeDangGui_Postgres(t *testing.T) {

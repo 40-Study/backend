@@ -603,6 +603,8 @@ func InitServices(resources *Resources, repos *Repositories, notifier *socket.No
 	s.Discussion.SetAuthorDisplayReader(repos.UserPreference)
 	s.Review.SetAuthorDisplayReader(repos.UserPreference)
 	s.Group.SetNotifier(s.Notification)
+	// Người được tổ chức thêm / cấp vai nhận thông báo org_member_added.
+	s.UserOrganizationRole.SetNotifier(s.Notification)
 	wireCourseReviewNotifications(s)
 	wireClassSelection(s)
 	// Lane S2: moi vao nhom dung chung guard nhan tin cua Conversation (Lane G).
