@@ -96,6 +96,17 @@ type EnrollmentService struct {
 	cartRepo repository.CartItemRepositoryInterface
 	// points: điểm thưởng hoàn thành bài/khoá, nối bằng SetPointAwards. nil = không cộng.
 	points *PointAwardService
+	// clock: nguồn thời gian của đường ghi tiến độ (nil = time.Now). Chỉ test đặt, để mô phỏng
+	// thời gian thực trôi qua giữa hai request mà không phải ngủ.
+	clock func() time.Time
+}
+
+// nowTime trả thời điểm hiện tại của server cho đường ghi tiến độ (xem clock).
+func (s *EnrollmentService) nowTime() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
 
 // SetOpenNotifier nối bộ báo khai giảng cho Unenroll (học viên rời lớp nhả chỗ cho người đang chờ).
@@ -433,7 +444,7 @@ func (s *EnrollmentService) UpdateLessonProgress(ctx context.Context, userID, le
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
+	now := s.nowTime()
 
 	// F2 (review 260917): doc -> hop nhat -> ghi chay trong transaction, dong lesson_progress bi khoa
 	// FOR UPDATE, nen heartbeat + beacon + nhieu tab tuan tu hoa thay vi ghi de khoang cua nhau.
@@ -604,8 +615,21 @@ func (s *EnrollmentService) writeLessonProgressLocked(
 	hasRangePayload := len(req.PlayedRanges) > 0 && durationSeconds > 0
 	var mergedRanges model.PlayedRanges
 	var mergedSeconds int
+	var creditLeft float64
 	if hasRangePayload {
-		mergedRanges, mergedSeconds = MergePlayedRanges(storedRanges, toModelPlayedRanges(req.PlayedRanges), durationSeconds)
+		// Chỉ tính thêm số giây MỚI mà thời gian thực của server cho phép (played_ranges_credit.go):
+		// client khai [[0,D]] trong một request thì chỉ được phần ngân sách hiện có, không phải cả
+		// bài. Đoạn đã tính từ trước (xem lại) không tốn ngân sách.
+		var prevCredit float64
+		var prevCreditAt *time.Time
+		if progress != nil {
+			prevCredit = progress.ProgressCreditSeconds
+			prevCreditAt = progress.ProgressCreditedAt
+		}
+		budget := AccrueProgressCredit(prevCredit, prevCreditAt, now)
+		var credited int
+		mergedRanges, mergedSeconds, credited = CreditNewPlayedRanges(storedRanges, toModelPlayedRanges(req.PlayedRanges), durationSeconds, budget)
+		creditLeft = budget - float64(credited)
 	}
 
 	// Duong INSERT: ban ghi chua ton tai thi tao moi bang Save() nhu cu (khong co UPDATE de
@@ -630,6 +654,8 @@ func (s *EnrollmentService) writeLessonProgressLocked(
 		if hasRangePayload {
 			progress.PlayedRanges = mergedRanges
 			progress.VideoWatchedSecs = mergedSeconds
+			progress.ProgressCreditSeconds = creditLeft
+			progress.ProgressCreditedAt = &now
 			if pct, ok := WatchedPercent(mergedSeconds, durationSeconds); ok {
 				progress.WatchedPct = pct
 			}
@@ -709,6 +735,8 @@ func (s *EnrollmentService) writeLessonProgressLocked(
 		// played_ranges duoc GHI DE (khong phai GREATEST): no la hop nhat cua khoang cu + khoang
 		// moi, nen gia tri moi DA bao gom gia tri cu. Dung GREATEST o day la vo nghia.
 		updates["played_ranges"] = mergedRanges
+		updates["progress_credit_seconds"] = creditLeft
+		updates["progress_credited_at"] = now
 	}
 	if req.PositionSeconds != nil {
 		updates["last_position_seconds"] = *req.PositionSeconds

@@ -972,6 +972,20 @@ CẢ HAI nguồn trên đều bằng 0 (bài chưa gắn content video nào, d�
 dùng sẽ được lưu **sticky-max** (không bao giờ giảm) trên bản ghi tiến độ — một request sau đó
 khai một `duration_seconds` nhỏ hơn không được phép hạ mẫu số xuống.
 
+**Giới hạn theo thời gian thực (chống gửi tay `played_ranges`):** server không thấy video được
+phát nên không tin `played_ranges` là đã xem; nó chỉ cho tính thêm số giây MỚI mà thời gian thực
+cho phép. Mỗi bản ghi `lesson_progress` có một ngân sách (`progress_credit_seconds`, mốc
+`progress_credited_at`, không xuất ra JSON) tăng `2 × 1.1` giây mỗi giây thực (tốc độ phát tối đa
+2x + 10% sai số), trần 1800 giây. Ngân sách ban đầu — lần ghi `played_ranges` đầu tiên của bài, hoặc
+bản ghi cũ chưa có mốc — là 30 giây (đủ một nhịp heartbeat 10 giây ở 2x), KHÔNG tính từ `created_at`.
+Mỗi request chỉ tiêu ngân sách cho phần `played_ranges` chưa có trong dữ liệu đã lưu; xem lại đoạn
+đã tính không tốn gì. Phần vượt ngân sách bị cắt từ cuối (giữ đoạn đầu theo thời gian video), các
+khoảng đã lưu giữ nguyên, request vẫn trả `200`. Hệ quả: `{"played_ranges":[[0,D]]}` gửi tay trên
+bài chưa xem chỉ được ~30 giây; xem thật ở 2x, gửi dồn sau mất mạng, beacon đóng tab và nhiều tab
+của cùng một người đều nằm trong ngân sách. Lưu ý còn lại: chờ đủ thời gian thực rồi mới gửi tay vẫn
+được tính (tối đa 2.2 giây video mỗi giây chờ) — không thể phân biệt với xem thật nếu không có tín
+hiệu từ trình phát.
+
 **Đơn vị:** `duration_seconds` (request) là **giây**, do client đọc trực tiếp từ media player;
 `lesson_contents.duration` (đã có từ trước) cũng lưu **giây**, cùng đơn vị. `lessons.duration_minutes`
 là **phút** — không dùng trường này để tính `watched_pct`, chỉ hiển thị tổng thời lượng bài học.
