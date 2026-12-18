@@ -75,6 +75,7 @@ type UserOrganizationRoleService struct {
 	roleRepo    repository.RoleRepositoryInterface
 	orgRepo     repository.OrganizationRepositoryInterface
 	redisClient *redis.Client
+	notifier    OrgMemberNotifier
 }
 
 func NewUserOrganizationRoleService(
@@ -228,6 +229,7 @@ func (s *UserOrganizationRoleService) AssignOrgRolesToUser(ctx context.Context, 
 	var rolesToAssign []model.UserOrganizationRole
 	var rolesToReactivate []*model.UserOrganizationRole
 	var alreadyActiveRoles []string
+	var grantedRoleNames []string
 	now := time.Now()
 
 	for _, role := range validRoles {
@@ -242,6 +244,7 @@ func (s *UserOrganizationRoleService) AssignOrgRolesToUser(ctx context.Context, 
 				existing.RevokedAt = nil
 				existing.RevokedBy = nil
 				rolesToReactivate = append(rolesToReactivate, existing)
+				grantedRoleNames = append(grantedRoleNames, role.Name)
 			} else {
 				alreadyActiveRoles = append(alreadyActiveRoles, role.Name)
 			}
@@ -257,6 +260,7 @@ func (s *UserOrganizationRoleService) AssignOrgRolesToUser(ctx context.Context, 
 			Notes:          req.Notes,
 			Status:         model.UserOrgRoleStatusActive,
 		})
+		grantedRoleNames = append(grantedRoleNames, role.Name)
 	}
 
 	// Tra loi neu co role da active
@@ -266,6 +270,7 @@ func (s *UserOrganizationRoleService) AssignOrgRolesToUser(ctx context.Context, 
 
 	// Thuc hien trong transaction
 	if len(rolesToReactivate) > 0 || len(rolesToAssign) > 0 {
+		wasMember := s.wasActiveOrgMember(ctx, userID, grantedBy, req.OrganizationID)
 		if err := s.repo.AssignRolesWithTx(ctx, rolesToReactivate, rolesToAssign); err != nil {
 			// Hai yêu cầu gán cùng lúc: yêu cầu thua đụng unique idx_uor_user_role_org, cùng ý nghĩa "đã được gán".
 			if isUniqueViolation(err) {
@@ -273,6 +278,7 @@ func (s *UserOrganizationRoleService) AssignOrgRolesToUser(ctx context.Context, 
 			}
 			return nil, err
 		}
+		s.notifyOrgRolesGranted(org, userID, grantedBy, grantedRoleNames, wasMember)
 	}
 
 	// Tra ve danh sach moi
