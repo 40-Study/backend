@@ -6,7 +6,7 @@ package service
 // Quy ước:
 //   - Người tự gán vai cho chính mình (grantedBy == userID) không nhận thông báo.
 //   - Chưa là thành viên đang hoạt động của tổ chức: "Bạn đã được thêm vào tổ chức ... với vai ...".
-//   - Đã là thành viên mà được cấp THÊM vai (hoặc kích hoạt lại vai đã gỡ): "Bạn được cấp thêm vai ...". Cùng loại
+//   - Đã là thành viên mà được cấp THÊM vai (hoặc kích hoạt lại vai đã gỡ): "Bạn được giao vai ..." (đổi vai trên web = cấp vai mới rồi gỡ vai cũ, nên lời văn không nói "thêm"). Cùng loại
 //     org_member_added, data.is_new_member = false.
 //   - Thu hồi vai không gửi thông báo.
 
@@ -76,8 +76,8 @@ func (s *UserOrganizationRoleService) notifyOrgRolesGranted(org *model.Organizat
 	title := "Bạn đã được thêm vào tổ chức"
 	content := fmt.Sprintf("Bạn đã được thêm vào tổ chức \"%s\" với vai %s.", org.Name, roles)
 	if wasMember {
-		title = "Vai trò mới trong tổ chức"
-		content = fmt.Sprintf("Bạn được cấp thêm vai %s trong tổ chức \"%s\".", roles, org.Name)
+		title = "Vai trò trong tổ chức đã thay đổi"
+		content = fmt.Sprintf("Bạn được giao vai %s trong tổ chức \"%s\".", roles, org.Name)
 	}
 	refType, refID := "organization", org.ID
 	err := s.notifier.SendNotification(dto.CreateNotificationDTO{

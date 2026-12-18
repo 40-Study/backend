@@ -159,7 +159,7 @@ func TestAssignOrgRoles_NotifiesNewMemberThenExtraRole(t *testing.T) {
 		t.Fatalf("cấp thêm vai: %d thông báo, muốn 2", len(f.notifier.sent))
 	}
 	extra := f.notifier.sent[1]
-	if want := `Bạn được cấp thêm vai Cố vấn trong tổ chức "Trường Thông báo".`; extra.Content != want || strings.Contains(extra.Title, "thêm vào tổ chức") {
+	if want := `Bạn được giao vai Cố vấn trong tổ chức "Trường Thông báo".`; extra.Content != want || strings.Contains(extra.Title, "thêm vào tổ chức") {
 		t.Errorf("cấp thêm vai: title %q, content %q", extra.Title, extra.Content)
 	}
 	if err := json.Unmarshal(extra.Data, &data); err != nil || data["is_new_member"] != false {
