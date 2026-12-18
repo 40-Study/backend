@@ -14,7 +14,8 @@ import (
 )
 
 // TeacherLeaveRequestService — giảng viên xin nghỉ một buổi của lớp mình dạy (GET/POST /me/leave-requests, chi tiết, rút đơn).
-// Đơn mới luôn ở trạng thái pending; duyệt/từ chối thuộc luồng quản lý lớp (TeacherLeaveReviewService, /leave-requests).
+// Đơn của lớp tổ chức ở trạng thái pending; duyệt/từ chối thuộc luồng quản lý lớp (TeacherLeaveReviewService, /leave-requests).
+// Đơn của lớp cá nhân không có ai khác để duyệt nên được tự duyệt ngay khi gửi (leaveAutoApprover).
 type TeacherLeaveRequestServiceInterface interface {
 	Create(ctx context.Context, teacherID uuid.UUID, req dto.CreateTeacherLeaveRequestDTO) (*dto.TeacherLeaveRequestDTO, error)
 	List(ctx context.Context, teacherID uuid.UUID, status string, page, pageSize int) (*dto.TeacherLeaveRequestListDTO, error)
@@ -27,11 +28,23 @@ type leaveTeacherExistence interface {
 	Exists(ctx context.Context, id uuid.UUID) (bool, error)
 }
 
+// leaveAutoApprover: duyệt ngay đơn vừa tạo của lớp cá nhân (TeacherLeaveReviewService.AutoApprovePersonal).
+type leaveAutoApprover interface {
+	AutoApprovePersonal(ctx context.Context, requestID uuid.UUID) (*dto.TeacherLeaveRequestDTO, error)
+}
+
 type TeacherLeaveRequestService struct {
 	repo         *repository.TeacherLeaveRequestRepository
 	scheduleRepo repository.ScheduleRepositoryInterface
 	classRepo    repository.ClassRepositoryInterface
 	teachers     leaveTeacherExistence
+	autoApprover leaveAutoApprover // nil = đơn lớp cá nhân cũng chờ duyệt (test)
+}
+
+// WithAutoApprover gắn nơi tự duyệt đơn của lớp cá nhân.
+func (s *TeacherLeaveRequestService) WithAutoApprover(a leaveAutoApprover) *TeacherLeaveRequestService {
+	s.autoApprover = a
+	return s
 }
 
 func NewTeacherLeaveRequestService(repo *repository.TeacherLeaveRequestRepository, scheduleRepo repository.ScheduleRepositoryInterface,
@@ -96,6 +109,15 @@ func (s *TeacherLeaveRequestService) Create(ctx context.Context, teacherID uuid.
 			return nil, errLeaveDuplicate
 		}
 		return nil, fmt.Errorf("create leave request: %w", err)
+	}
+	if s.autoApprover != nil {
+		class, err := s.classRepo.GetByID(ctx, session.ClassID)
+		if err != nil {
+			return nil, fmt.Errorf("load class: %w", err)
+		}
+		if class != nil && class.OrganizationID == nil {
+			return s.autoApprover.AutoApprovePersonal(ctx, row.ID)
+		}
 	}
 	return s.load(ctx, teacherID, row.ID)
 }

@@ -39,7 +39,18 @@ type TeacherLeaveRequestDTO struct {
 	// FeeLocked: lớp của tổ chức đang quá hạn phí sàn — người duyệt theo vai tổ chức chỉ xem được, duyệt/từ chối bị 403
 	// PLATFORM_FEE_EXPIRED. Chỉ có ở luồng duyệt (/leave-requests), luôn false với admin hệ thống.
 	FeeLocked bool `json:"fee_locked,omitempty"`
+	// SessionOutcome: điều đã xảy ra với buổi học khi đơn được duyệt (chỉ có ở phản hồi duyệt / tự duyệt), một trong
+	// LeaveOutcome*. SessionCancel kèm kết quả huỷ (buổi bù, số buổi dồn bài) khi SessionOutcome = session_cancelled.
+	SessionOutcome string                  `json:"session_outcome,omitempty"`
+	SessionCancel  *SessionCancelResultDTO `json:"session_cancel,omitempty"`
 }
+
+// SessionOutcome của một đơn xin nghỉ đã duyệt.
+const (
+	LeaveOutcomeSubstituteAssigned = "substitute_assigned" // buổi giao cho người dạy thay
+	LeaveOutcomeSessionCancelled   = "session_cancelled"   // không có người dạy thay: buổi bị huỷ (bài dồn, học viên/phụ huynh được báo)
+	LeaveOutcomeSessionUnchanged   = "session_unchanged"   // người xin nghỉ không phải người đang dạy buổi này: buổi giữ nguyên
+)
 
 // TeacherLeaveRequestListDTO — danh sách đơn có phân trang.
 type TeacherLeaveRequestListDTO struct {

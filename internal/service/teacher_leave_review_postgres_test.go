@@ -69,7 +69,7 @@ func newLeaveReviewEnv(t *testing.T, authz ClassAuthorizer) *leaveReviewEnv {
 	teachers := leaveTeacherSet{e.coTeacher.ID: true, e.assistant.ID: true, e.substitute.ID: true, e.newTeacher.ID: true, e.stranger.ID: true}
 	grantLeaveTeachers(t, e.f.db, e.coTeacher, e.assistant, e.substitute, e.newTeacher)
 	e.review = NewTeacherLeaveReviewService(repository.NewTeacherLeaveRequestRepository(e.f.db), repository.NewClassRepository(e.f.db),
-		repository.NewCourseRepository(e.f.db), teachers, authz, e.notifier)
+		repository.NewCourseRepository(e.f.db), teachers, authz, e.notifier).WithSessionCanceller(e.svc.WithSessionNotifier(e.notifier))
 	return e
 }
 
@@ -95,6 +95,15 @@ func (e *leaveReviewEnv) sessionSubstitute(t *testing.T, id uuid.UUID) *uuid.UUI
 		t.Fatal(err)
 	}
 	return s.SubstituteTeacherID
+}
+
+func (e *leaveReviewEnv) sessionStatus(t *testing.T, id uuid.UUID) model.ClassSessionStatus {
+	t.Helper()
+	var s model.ClassSession
+	if err := e.f.db.Unscoped().First(&s, "id = ?", id).Error; err != nil {
+		t.Fatal(err)
+	}
+	return s.Status
 }
 
 func (e *leaveReviewEnv) leaveRow(t *testing.T, id uuid.UUID) model.TeacherLeaveRequest {
@@ -365,15 +374,17 @@ func TestTeacherLeaveReview_BuoiDaCoNguoiKhacDayThayThiKhongDe(t *testing.T) {
 	}
 }
 
-func TestTeacherLeaveReview_NguoiDayThayXinNghiKhongAiThayThiGoKhoiBuoi(t *testing.T) {
+func TestTeacherLeaveReview_NguoiDayThayXinNghiKhongAiThayThiHuyBuoi(t *testing.T) {
 	e := newLeaveReviewEnv(t, nil)
 	sess := e.session(t, ictDateOffset(2), "08:00", "09:00", &e.substitute)
 	created := e.request(t, e.substitute, sess, nil)
-	if _, err := e.review.Approve(context.Background(), e.coTeacher.ID, false, created.ID, dto.ReviewTeacherLeaveRequestDTO{}); err != nil {
-		t.Fatal(err)
+	out, err := e.review.Approve(context.Background(), e.coTeacher.ID, false, created.ID, dto.ReviewTeacherLeaveRequestDTO{})
+	if err != nil || out.SessionOutcome != dto.LeaveOutcomeSessionCancelled {
+		t.Fatalf("người dạy thay xin nghỉ, không ai thay: %+v err=%v", out, err)
 	}
-	if sub := e.sessionSubstitute(t, sess.ID); sub != nil {
-		t.Fatalf("người dạy thay xin nghỉ được duyệt mà buổi vẫn giao cho %v", sub)
+	// Không còn ai dạy buổi (giảng viên chính đã được thay bằng người này): buổi bị huỷ thay vì quay về giảng viên chính.
+	if st := e.sessionStatus(t, sess.ID); st != model.SessionCancelled {
+		t.Fatalf("buổi không ai dạy có status %q, muốn cancelled", st)
 	}
 
 	// Người dạy thay xin nghỉ và người duyệt chọn người khác: buổi chuyển sang người mới.

@@ -25,14 +25,16 @@ func registerParentTuitionAbsenceRoutes(fiberApp *fiber.App, res *Resources, rep
 		services.MCPActions.Absences = absence
 	}
 
-	// Đơn xin nghỉ của giảng viên (GET/POST /me/leave-requests).
+	// Đơn xin nghỉ của giảng viên (GET/POST /me/leave-requests). Lớp cá nhân tự duyệt ngay khi gửi; buổi không có người dạy thay bị huỷ
+	// qua đường huỷ-dồn-bài của lịch.
 	leaveRepo := repository.NewTeacherLeaveRequestRepository(res.DB)
-	leave := service.NewTeacherLeaveRequestService(leaveRepo, repos.Schedule, repos.Class, repos.Teacher)
+	leaveReview := service.NewTeacherLeaveReviewService(leaveRepo, repos.Class, repos.Course, repos.Teacher, permChecker, services.Notification).
+		WithSessionCanceller(services.Schedule)
+	leave := service.NewTeacherLeaveRequestService(leaveRepo, repos.Schedule, repos.Class, repos.Teacher).WithAutoApprover(leaveReview)
 	router.SetupTeacherLeaveRequestRoutes(fiberApp.Group("/api"), res.Config, handler.NewTeacherLeaveRequestHandler(leave), res.Redis)
 	if services.MCPActions != nil {
 		services.MCPActions.Leaves = leave
 	}
 	// Duyệt/từ chối đơn xin nghỉ (GET /leave-requests, POST /leave-requests/:requestId/approve|reject).
-	leaveReview := service.NewTeacherLeaveReviewService(leaveRepo, repos.Class, repos.Course, repos.Teacher, permChecker, services.Notification)
 	router.SetupTeacherLeaveReviewRoutes(fiberApp.Group("/api"), res.Config, handler.NewTeacherLeaveReviewHandler(leaveReview, permChecker), res.Redis, services.AuditLog)
 }
