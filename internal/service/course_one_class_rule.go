@@ -22,7 +22,7 @@ func alreadyInCourseClassErr(courseID, classID uuid.UUID, className string, extr
 		fields[k] = v
 	}
 	return apperr.ConflictCode(ErrStudentAlreadyInCourseClassCode,
-		"Học viên đã học lớp "+className+" của khoá này, mỗi khoá chỉ học một lớp. Hãy chuyển học viên ra khỏi lớp đó trước.").WithFields(fields)
+		"Học viên đang học lớp "+className+" của khoá này, mà mỗi khoá chỉ học một lớp.").WithFields(fields)
 }
 
 // mapCourseClassConflict đổi lỗi của repository (*ErrStudentInOtherCourseClass) thành lỗi 409 có mã; lỗi khác giữ nguyên.
