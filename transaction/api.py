@@ -1,6 +1,6 @@
 import hmac
 import mbbank
-import mbbank_compat  # noqa: F401 - vá tải main.wasm (thiếu header trình duyệt -> MB treo kết nối)
+import mbbank_compat  # noqa: F401 - gửi request MB bằng TLS Chrome (tường lửa MB treo python-requests)
 import datetime
 import os
 from contextlib import asynccontextmanager

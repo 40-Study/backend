@@ -7,7 +7,7 @@ from concurrent import futures
 import logging
 import os
 import mbbank
-import mbbank_compat  # noqa: F401 - vá tải main.wasm (thiếu header trình duyệt -> MB treo kết nối)
+import mbbank_compat  # noqa: F401 - gửi request MB bằng TLS Chrome (tường lửa MB treo python-requests)
 import service_token
 import statement_cache
 

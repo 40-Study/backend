@@ -48,7 +48,7 @@ def _fake_lib():
 
     return types.SimpleNamespace(
         MBBank=MBBank,
-        headers_default={"User-Agent": "Mozilla/5.0 test"},
+        headers_default={"User-Agent": "Mozilla/5.0 test", "Origin": "https://online.mbbank.com.vn"},
         requests=types.SimpleNamespace(get=None, post=None),
     )
 
@@ -95,14 +95,15 @@ def test_explicit_timeout_and_fallback(monkeypatch):
     assert cffi.calls[1]["timeout"] == mbbank_compat.FALLBACK_TIMEOUT_SECONDS
 
 
-def test_wasm_download_sends_browser_headers_and_caches(monkeypatch):
+def test_wasm_download_sends_library_headers_and_caches(monkeypatch):
     lib, cffi = _patched(monkeypatch)
 
     client = lib.MBBank()
     assert client._get_wasm_file() == b"wasm-bytes"
     assert client._get_wasm_file() == b"wasm-bytes"
     assert len(cffi.calls) == 1
-    assert cffi.calls[0]["headers"]["User-Agent"].startswith("Mozilla")
+    # Header của thư viện vẫn gửi, riêng User-Agent để curl_cffi điền theo bản Chrome đang giả lập.
+    assert cffi.calls[0]["headers"] == {"Origin": "https://online.mbbank.com.vn"}
     assert cffi.calls[0]["impersonate"] == mbbank_compat.IMPERSONATE
     assert cffi.calls[0]["timeout"] == mbbank_compat.WASM_TIMEOUT_SECONDS
 
@@ -122,3 +123,31 @@ def test_unexpected_library_shape_is_left_alone(monkeypatch):
     mbbank_compat.apply()
     assert not hasattr(lib.MBBank, "_get_wasm_file")
     assert not hasattr(lib, "requests")
+
+
+def test_real_mbbank_lib_is_patched():
+    """Với mbbank-lib thật (conftest thay bằng bản giả nên phải chạy tiến trình riêng): bump bản thư viện mà mất bản vá
+    thì test này đỏ, không chỉ còn một dòng cảnh báo trong log."""
+    import subprocess
+    import sys
+
+    code = (
+        "import importlib.util, sys\n"
+        "if importlib.util.find_spec('mbbank') is None or importlib.util.find_spec('curl_cffi') is None: sys.exit(3)\n"
+        "import mbbank_compat\n"
+        "from mbbank import main as m\n"
+        "assert isinstance(m.requests, mbbank_compat.BrowserTLSRequests), type(m.requests)\n"
+        "assert m.MBBank._get_wasm_file is mbbank_compat._get_wasm_file\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=__file__.rsplit("/", 1)[0])
+    if result.returncode == 3:
+        import pytest
+
+        pytest.skip("chưa cài mbbank-lib / curl_cffi")
+    assert result.returncode == 0, result.stderr
+
+
+def test_browser_identity_headers_left_to_impersonation(monkeypatch):
+    lib, cffi = _patched(monkeypatch)
+    lib.requests.post("https://mb/api", headers={"User-Agent": "Chrome/134", "Sec-Ch-Ua": "x", "Authorization": "Basic a"})
+    assert cffi.calls[0]["headers"] == {"Authorization": "Basic a"}

@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 IMPERSONATE = "chrome"
 # Thư viện mặc định không timeout cho file này; đủ rộng cho ~2.5 MB trên mạng chậm.
 WASM_TIMEOUT_SECONDS = 60
+# Header nói bản trình duyệt: bỏ của thư viện (Chrome 134 cố định) để curl_cffi điền đúng bản đang giả lập, tránh
+# User-Agent lệch với dấu vân tay TLS (tường lửa có thể coi là bot).
+BROWSER_IDENTITY_HEADERS = frozenset({"user-agent", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"})
 # Timeout khi người gọi không đặt và tiến trình chưa có socket default timeout (statement_cache đặt giá trị này).
 FALLBACK_TIMEOUT_SECONDS = 30
 
@@ -63,12 +66,15 @@ class BrowserTLSRequests:
     def __init__(self, backend):
         self._backend = backend
 
-    def _call(self, method, url, *, proxies=None, timeout=None, **kwargs):
+    def _call(self, method, url, *, headers=None, proxies=None, timeout=None, **kwargs):
+        if headers:
+            headers = {k: v for k, v in headers.items() if k.lower() not in BROWSER_IDENTITY_HEADERS}
         return _Response(
             self._backend.request(
                 method,
                 url,
                 impersonate=IMPERSONATE,
+                headers=headers,
                 proxies=proxies or None,
                 timeout=timeout if timeout is not None else _default_timeout(),
                 **kwargs,
