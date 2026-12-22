@@ -34,7 +34,8 @@ DEFAULT_LOOKBACK_DAYS = 3
 STALE_AFTER_REFRESHES = 3
 # Chờ khoá phiên tối đa chừng này giây; phải dưới timeout tra cứu 10 giây của Go (bankLookupTimeout).
 DEFAULT_LOCK_TIMEOUT_SECONDS = 8
-# Timeout mỗi request HTTP tới MB (mbbank gọi requests không có timeout).
+# Timeout mỗi request HTTP tới MB (mbbank không đặt timeout). Request MB đi qua curl_cffi (mbbank_compat) và lấy giá trị
+# này từ socket.setdefaulttimeout; bọc HTTPAdapter chỉ còn cho request nào vẫn đi qua requests.
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30
 # Lùi sau lỗi: lần lỗi thứ n chờ min(BASE * 2^(n-1), MAX) giây trước khi đăng nhập lại.
 RETRY_BASE_SECONDS = 20
@@ -62,8 +63,9 @@ def vn_datetime(timestamp):
 
 
 def apply_request_timeout(seconds):
-    """Mọi request HTTP của tiến trình (mbbank gọi requests KHÔNG có timeout) có timeout `seconds`, để một request MB
-    treo không giữ khoá phiên mãi.
+    """Mọi request HTTP của tiến trình (mbbank không đặt timeout) có timeout `seconds`, để một request MB treo không giữ
+    khoá phiên mãi. Request MB đi qua curl_cffi (mbbank_compat) đọc giá trị từ socket.getdefaulttimeout(), nên dòng
+    setdefaulttimeout dưới đây là thứ áp timeout cho chúng.
 
     socket.setdefaulttimeout một mình KHÔNG đủ: requests truyền timeout=None xuống urllib3, và urllib3 coi None là
     "chờ mãi" rồi gọi sock.settimeout(None), đè mất mặc định. Nên bọc HTTPAdapter.send: lời gọi không có timeout (hoặc
