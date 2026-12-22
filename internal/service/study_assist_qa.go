@@ -69,6 +69,8 @@ type StudyAskRequest struct {
 	StudyScope
 	ChatSessionID string `json:"chat_session_id"`
 	Question      string `json:"question"`
+	// Teacher: handler đặt sau khi kiểm người hỏi là giảng viên phụ trách phạm vi; client không gửi được trường này.
+	Teacher bool `json:"-"`
 }
 
 func studyContextKey(key string) string {
@@ -604,7 +606,9 @@ func (s *StudyAssistService) OpenAskStream(
 		materials = lec.Materials
 		chapters = lec.Chapters
 	}
-	if len(allSegments) == 0 && strings.TrimSpace(materials) == "" && len(poolSummary) == 0 && len(chapters) == 0 {
+	teacherAgent := s.liveTeacherAgent(role, req)
+	// Giảng viên vẫn dùng được agent (giao bài, hỏi về lớp) khi chưa bật chép lời; học sinh thì cần lời giảng.
+	if !teacherAgent && len(allSegments) == 0 && strings.TrimSpace(materials) == "" && len(poolSummary) == 0 && len(chapters) == 0 {
 		return &staticRichStream{
 			events: []*dto.AIChatStreamEvent{
 				{
@@ -672,11 +676,17 @@ func (s *StudyAssistService) OpenAskStream(
 				"transcript_materials": materials,
 			},
 		}
+		var actions func(map[string]interface{}) []dto.AIChatAction
+		if teacherAgent {
+			body.Message = buildTeacherLivePrompt(question, req.SessionID, len(allSegments))
+			actions = s.teacherLiveRun(ctx, &body, harnessClient.Secret(), userID)
+		}
 		stream := &harnessChatStream{
 			ctx: ctx,
 			run: func(onEvent func(aiharness.Event)) (*aiharness.RunOutcome, error) {
 				return harnessClient.RunStream(ctx, body, onEvent)
 			},
+			actions: actions,
 		}
 		return &liveAskStream{ctx: ctx, preamble: preamble, inner: recordedRich(store, stream, userID, historyKey, question)}, chatSessionID, cancel, nil
 	}

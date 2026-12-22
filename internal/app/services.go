@@ -157,6 +157,8 @@ type Services struct {
 	// MCPActions: service ghi mà tool thao tác MCP gọi. Dựng ở registerAIRoutes; các service dựng muộn hơn (đơn xin nghỉ,
 	// ghi chú đánh giá, luật sửa bài) tự gán vào khi được dựng.
 	MCPActions *service.MCPActionServices
+	// AIPlatformTools: cổng tool nền tảng (dựng ở registerAIRoutes); hỏi AI trong phòng live của giảng viên dùng lại.
+	AIPlatformTools *service.AIPlatformToolService
 
 	// ===== Friends =====
 	Friendship *service.FriendshipService

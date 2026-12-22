@@ -314,6 +314,10 @@ func harnessToolLabel(tool string) string {
 		return "Xem người trong phòng, câu hỏi nhanh và mức tập trung của buổi live"
 	case "get_my_livestream_sessions":
 		return "Xem các buổi live của tôi"
+	case "get_live_session_context":
+		return "Đọc lời giảng gần đây và bài đã giao của buổi live"
+	case "draft_live_assignment":
+		return "Soạn bài tập và chạy thử lời giải mẫu"
 	case "get_absence_requests":
 		return "Xem đơn xin nghỉ"
 	case "get_my_wallet":

@@ -94,3 +94,8 @@ func SetupSubmissionRoutes(api fiber.Router, cfg *config.Config, h *handler.Subm
 	submissions.Get("/my/:assignmentId", h.GetMySubmissions)
 	submissions.Get("/user/:userId", h.GetByUser)
 }
+
+// SetupLiveAssignmentDraftRoutes: giảng viên giao bản nháp bài tập AI soạn trong phòng live (thẻ "Giao ngay").
+func SetupLiveAssignmentDraftRoutes(api fiber.Router, cfg *config.Config, h *handler.LiveAssignmentDraftHandler, redis *redis.Client) {
+	api.Post("/assignments/ai-drafts/:id/publish", middleware.AuthMiddleware(cfg, redis), h.Publish)
+}

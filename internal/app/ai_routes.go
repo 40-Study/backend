@@ -49,6 +49,17 @@ func registerAIRoutes(fiberApp *fiber.App, res *Resources, services *Services, p
 	router.SetupAIRoutes(fiberApp.Group("/api"), res.Config, handler.NewAIHandler(svc, permChecker), res.Redis, permChecker)
 	services.MCPActions = &service.MCPActionServices{Conversations: services.Conversation, Sessions: services.Schedule,
 		Assignments: services.Assignment, Events: services.PersonalEvent}
+	// Bài tập AI soạn trong buổi live: tool soạn bản nháp + thẻ/confirm "Giao ngay" dùng chung một service.
+	var judge service.Judge0Client
+	if services.Submission != nil {
+		judge = services.Submission.JudgeClient()
+	}
+	liveDrafts := service.NewLiveAssignmentDraftService(res.Redis, services.Assignment, judge, services.Livekit,
+		service.NewStudyAssistService(res.Config, res.Redis))
+	tools.SetLiveTeaching(liveDrafts)
+	services.MCPActions.LiveDrafts = liveDrafts
+	services.AIPlatformTools = tools
+	router.SetupLiveAssignmentDraftRoutes(fiberApp.Group("/api"), res.Config, handler.NewLiveAssignmentDraftHandler(liveDrafts), res.Redis)
 	registerMCPRoutes(fiberApp, res, tools, services.MCPActions)
 	return closeAI
 }
