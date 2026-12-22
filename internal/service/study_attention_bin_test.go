@@ -63,7 +63,7 @@ func TestStudyObserve_ExtendedFieldsCallRecorderAndKeepLegacyTimeline(t *testing
 	if len(rec.calls) != 1 || rec.users[0] != user {
 		t.Fatalf("recorder calls: %+v", rec.calls)
 	}
-	want := StudyAttentionBin{BinStartSec: 90, OnTabSeconds: 27, GazeAlignedSeconds: 20, TakingNotesSeconds: 4, LookAwaySeconds: 3, FaceAbsentSeconds: 1, InteractionCount: 3, FocusScore: 81.5, State: "focused", CameraMode: "on", CalibrationQuality: "initial"}
+	want := StudyAttentionBin{BinStartSec: 90, OnTabSeconds: 27, GazeAlignedSeconds: 20, TakingNotesSeconds: 4, LookAwaySeconds: 3, FaceAbsentSeconds: 1, InteractionCount: 3, FocusScore: 81.5, State: "focused", CameraMode: "on", CalibrationQuality: "initial", Shared: true}
 	if rec.calls[0] != want {
 		t.Fatalf("bin = %+v want %+v", rec.calls[0], want)
 	}
@@ -76,6 +76,22 @@ func TestStudyObserve_ExtendedFieldsCallRecorderAndKeepLegacyTimeline(t *testing
 	}
 	if r, _ := svc.Report(context.Background(), key, user, false); r[0].ObservedSeconds != 30 {
 		t.Fatalf("replay double counted legacy timeline: %+v", r[0])
+	}
+}
+
+// shared: client cũ không gửi = true (mặc định ở trên); học sinh tắt chia sẻ gửi false và bin phải mang false.
+func TestStudyObserve_SharedFalseIsRecorded(t *testing.T) {
+	svc, _ := studyTestService(t)
+	rec := &fakeBinRecorder{}
+	svc.WithAttentionRecorder(rec)
+	obs := extendedObservation()
+	off := false
+	obs.Shared = &off
+	if err := svc.Observe(context.Background(), "study:live:"+uuid.NewString(), uuid.NewString(), obs); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.calls) != 1 || rec.calls[0].Shared {
+		t.Fatalf("bin phải ghi shared=false: %+v", rec.calls)
 	}
 }
 

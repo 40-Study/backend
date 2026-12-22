@@ -257,11 +257,12 @@ func (n *ParentActivityNotifier) NotifyParentEvaluationNote(ctx context.Context,
 
 type childNoticeBuilder func(childName string) (notificationType, title, content string, data childNoticeData)
 
-func (n *ParentActivityNotifier) send(ctx context.Context, childID uuid.UUID, allowed func(model.ParentStudentRelation) bool, build childNoticeBuilder) {
+// send trả số phụ huynh đã được gửi (0 khi không có ai hoặc gửi lỗi).
+func (n *ParentActivityNotifier) send(ctx context.Context, childID uuid.UUID, allowed func(model.ParentStudentRelation) bool, build childNoticeBuilder) int {
 	relations, err := n.parents.GetParentsByStudentID(ctx, childID)
 	if err != nil {
 		log.Printf("[WARN] parent activity notice: list parents of %s: %v", childID, err)
-		return
+		return 0
 	}
 	recipients := []uuid.UUID{}
 	for _, r := range relations {
@@ -270,12 +271,12 @@ func (n *ParentActivityNotifier) send(ctx context.Context, childID uuid.UUID, al
 		}
 	}
 	if len(recipients) == 0 {
-		return
+		return 0
 	}
 	child, err := n.users.FindUserByID(ctx, childID)
 	if err != nil {
 		log.Printf("[WARN] parent activity notice: load child %s: %v", childID, err)
-		return
+		return 0
 	}
 	childName := "Con"
 	if child != nil {
@@ -286,11 +287,13 @@ func (n *ParentActivityNotifier) send(ctx context.Context, childID uuid.UUID, al
 	raw, err := json.Marshal(data)
 	if err != nil {
 		log.Printf("[WARN] parent activity notice: marshal: %v", err)
-		return
+		return 0
 	}
 	refType := "user"
 	if err := n.notifier.SendNotification(dto.CreateNotificationDTO{Title: title, Content: content, NotificationType: typ,
 		ReferenceType: &refType, ReferenceID: &childID, UserIDs: recipients, Data: raw}); err != nil {
 		log.Printf("[WARN] parent activity notice %s for child %s: %v", typ, childID, err)
+		return 0
 	}
+	return len(recipients)
 }

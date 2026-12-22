@@ -45,6 +45,10 @@ type SessionAttentionBin struct {
 	State              string    `gorm:"type:varchar(12);not null;default:'focused';check:state IN ('focused','drifting','distracted')" json:"state"`
 	CameraMode         string    `gorm:"type:varchar(3);not null;default:'off';check:camera_mode IN ('on','off')" json:"camera_mode"`
 	CalibrationQuality string    `gorm:"type:varchar(16);not null;default:'none';check:calibration_quality IN ('none','initial','quiz_calibrated')" json:"calibration_quality"`
+	// SharingOff: học sinh đã tắt "Chia sẻ trạng thái" trong phòng live lúc gửi bin, nên không dùng bin này để báo phụ
+	// huynh giữa buổi. Lưu theo nghĩa NGƯỢC (mặc định false) có chủ đích: GORM bỏ qua giá trị zero khi Create, nên một cột
+	// bool `default:true` sẽ âm thầm ghi true cho cả bin gửi false. Client cũ không gửi gì = false (đang chia sẻ).
+	SharingOff bool `gorm:"not null;default:false" json:"sharing_off"`
 }
 
 func (SessionAttentionBin) TableName() string { return "session_attention_bins" }

@@ -320,6 +320,7 @@ func Migrate(db *gorm.DB) error {
 
 		// ===== 34. Study assist analytics: attention bins, intervention quizzes, transcript/chapter archive =====
 		&model.SessionAttentionBin{},
+		&model.LiveFocusParentNotice{},
 		&model.SessionQuizIntervention{},
 		&model.SessionTranscriptChunk{},
 		&model.SessionChapterSummary{},

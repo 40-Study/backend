@@ -22,6 +22,8 @@ type StudyAttentionBin struct {
 	State              string  `json:"state"`               // focused | drifting | distracted
 	CameraMode         string  `json:"camera_mode"`         // on | off
 	CalibrationQuality string  `json:"calibration_quality"` // none | initial | quiz_calibrated
+	// Shared: học sinh còn bật chia sẻ trạng thái (phòng live). Không gửi = true.
+	Shared bool `json:"shared"`
 }
 
 // AttentionBinRecorder lưu bin chú ý mở rộng. Phải idempotent theo (userID, scope, bin.BinStartSec).
@@ -50,6 +52,7 @@ type studyAttentionExt struct {
 	State              string   `json:"state"`
 	CameraMode         string   `json:"camera_mode"`
 	CalibrationQuality string   `json:"calibration_quality"`
+	Shared             *bool    `json:"shared"`
 }
 
 func (e studyAttentionExt) present() bool {
@@ -97,7 +100,7 @@ func (e studyAttentionExt) bin(onTab float64) (StudyAttentionBin, error) {
 		BinStartSec: *e.BinStartSec, OnTabSeconds: onTab,
 		GazeAlignedSeconds: f(e.GazeAlignedSeconds), TakingNotesSeconds: f(e.TakingNotesSeconds), LookAwaySeconds: f(e.LookAwaySeconds),
 		FaceAbsentSeconds: f(e.FaceAbsentSeconds), DrowsySeconds: f(e.DrowsySeconds), FocusScore: f(e.FocusScore),
-		State: e.State, CameraMode: e.CameraMode, CalibrationQuality: e.CalibrationQuality,
+		State: e.State, CameraMode: e.CameraMode, CalibrationQuality: e.CalibrationQuality, Shared: e.Shared == nil || *e.Shared,
 	}
 	if e.InteractionCount != nil {
 		bin.InteractionCount = *e.InteractionCount

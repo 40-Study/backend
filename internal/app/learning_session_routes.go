@@ -59,6 +59,18 @@ func registerLearningSessionRoutes(fiberApp *fiber.App, res *Resources, repos *R
 		}
 	}
 
+	if res.Queue != nil {
+		// Cảnh báo phụ huynh giữa buổi live: mỗi khối 15 phút học sinh kém tập trung thì báo (child_distracted, tối đa 3
+		// lần mỗi buổi; service/live_focus_parent_alert.go). Chạy mỗi phút để bắt kịp mốc khối của từng buổi.
+		liveFocus := service.NewLiveFocusParentAlertService(res.DB, parentNotice)
+		if err := res.Queue.Schedule("live_focus_parent_alert", asynq_queue.EveryInterval(time.Minute), func(ctx context.Context, _ []byte) error {
+			_, err := liveFocus.Sweep(ctx)
+			return err
+		}, "low"); err != nil {
+			log.Printf("Warning: register live focus parent alert job: %v", err)
+		}
+	}
+
 	// Dọn sự kiện thô cũ (fix/learning-sessions-hardening): 03:00 hằng ngày, queue "low" như job đối chiếu thanh toán —
 	// giờ ít người học nên không tranh khoá với lô sự kiện đang ghi. Lỗi đăng ký chỉ log: thiếu job thì bảng lớn dần,
 	// không phải lý do chặn khởi động API.

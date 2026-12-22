@@ -113,12 +113,13 @@ func (s *StudySessionAnalyticsService) RecordAttentionBin(ctx context.Context, u
 		OnTabSeconds: binSeconds(bin.OnTabSeconds), GazeAlignedSeconds: gaze, TakingNotesSeconds: binSeconds(bin.TakingNotesSeconds),
 		LookAwaySeconds: binSeconds(bin.LookAwaySeconds), FaceAbsentSeconds: binSeconds(bin.FaceAbsentSeconds), DrowsySeconds: binSeconds(bin.DrowsySeconds),
 		InteractionCount: bin.InteractionCount, FocusScore: bin.FocusScore, State: state, CameraMode: camera, CalibrationQuality: calibration,
+		SharingOff: !bin.Shared,
 	}
 	row.CreatedAt, row.UpdatedAt = s.now().UTC(), s.now().UTC()
 	err = s.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "user_id"}, {Name: "scope_type"}, {Name: "scope_id"}, {Name: "bin_start_sec"}},
 		DoUpdates: clause.AssignmentColumns([]string{"on_tab_seconds", "gaze_aligned_seconds", "taking_notes_seconds", "look_away_seconds",
-			"face_absent_seconds", "drowsy_seconds", "interaction_count", "focus_score", "state", "camera_mode", "calibration_quality", "updated_at"}),
+			"face_absent_seconds", "drowsy_seconds", "interaction_count", "focus_score", "state", "camera_mode", "calibration_quality", "sharing_off", "updated_at"}),
 	}).Create(&row).Error
 	if err != nil {
 		return fmt.Errorf("save attention bin: %w", err)
