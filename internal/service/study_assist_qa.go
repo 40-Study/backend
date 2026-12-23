@@ -489,8 +489,8 @@ func (s *viettelGroundedStream) start() {
 				{Role: "system", Content: s.system},
 				{Role: "user", Content: s.userMsg},
 			},
-			"stream":     false,
-			"max_tokens": 1800,
+			"stream":                false,
+			s.llm.tokenLimitParam(): 1800,
 		})
 		req, err := http.NewRequestWithContext(s.ctx, http.MethodPost, s.llm.endpoint(), bytes.NewReader(body))
 		if err != nil {

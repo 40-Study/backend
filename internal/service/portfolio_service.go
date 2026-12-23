@@ -573,10 +573,10 @@ QUY TẮC QUAN TRỌNG:
 		return nil, ErrAIUnavailable
 	}
 	body, _ := json.Marshal(map[string]interface{}{
-		"model":      strings.TrimSpace(s.llm.cfg.ViettelAIModel),
-		"messages":   []DesignMessage{{Role: "system", Content: system}, {Role: "user", Content: string(userPayload)}},
-		"stream":     false,
-		"max_tokens": 7000,
+		"model":                 strings.TrimSpace(s.llm.cfg.ViettelAIModel),
+		"messages":              []DesignMessage{{Role: "system", Content: system}, {Role: "user", Content: string(userPayload)}},
+		"stream":                false,
+		s.llm.tokenLimitParam(): 7000,
 	})
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()

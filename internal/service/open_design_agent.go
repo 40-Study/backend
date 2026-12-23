@@ -505,12 +505,12 @@ var designDraftItem = map[string]*regexp.Regexp{
 func (r *designAgentRun) streamTurn(ctx context.Context, messages []map[string]interface{}, tools []map[string]interface{}, first bool) (*designTurn, error) {
 	s := r.s
 	body, _ := json.Marshal(map[string]interface{}{
-		"model":       strings.TrimSpace(s.cfg.ViettelAIModel),
-		"messages":    messages,
-		"tools":       tools,
-		"tool_choice": "auto",
-		"stream":      true,
-		"max_tokens":  12000,
+		"model":             strings.TrimSpace(s.cfg.ViettelAIModel),
+		"messages":          messages,
+		"tools":             tools,
+		"tool_choice":       "auto",
+		"stream":            true,
+		s.tokenLimitParam(): 12000,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint(), bytes.NewReader(body))
 	if err != nil {

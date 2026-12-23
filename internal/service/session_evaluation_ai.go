@@ -109,9 +109,9 @@ func (v *viettelSessionEvalLLM) Evaluate(ctx context.Context, payload sessionEva
 			{Role: "system", Content: sessionEvalSystemPrompt},
 			{Role: "user", Content: string(userJSON)},
 		},
-		"stream":      false,
-		"temperature": 0.35,
-		"max_tokens":  1800,
+		"stream":                   false,
+		"temperature":              0.35,
+		v.design.tokenLimitParam(): 1800,
 	})
 	if err != nil {
 		return nil, err

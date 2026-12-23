@@ -150,7 +150,7 @@ const interventionSystemPrompt = `Bạn là trợ lý ôn tập 40Study. Học s
 func (s *StudySessionAnalyticsService) generateInterventionViettel(ctx context.Context, payload map[string]interface{}, ws, we float64) ([]storedInterventionQuestion, error) {
 	llm := s.study.llm
 	input, _ := json.Marshal(payload)
-	body, _ := json.Marshal(map[string]interface{}{"model": llm.cfg.ViettelAIModel, "stream": false, "max_tokens": 3500,
+	body, _ := json.Marshal(map[string]interface{}{"model": llm.cfg.ViettelAIModel, "stream": false, llm.tokenLimitParam(): 3500,
 		"messages": []DesignMessage{{Role: "system", Content: interventionSystemPrompt}, {Role: "user", Content: string(input)}}})
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()

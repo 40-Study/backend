@@ -82,6 +82,16 @@ func (s *OpenDesignService) endpoint() string {
 	}
 	return strings.TrimRight(u.String(), "/") + "/chat/completions"
 }
+
+// tokenLimitParam: tên tham số giới hạn token đầu ra. Model OpenAI đời mới từ chối max_tokens; các máy chủ tương thích
+// OpenAI khác (Viettel AI, vLLM...) có thể chưa biết max_completion_tokens.
+func (s *OpenDesignService) tokenLimitParam() string {
+	if u, err := url.Parse(strings.TrimSpace(s.cfg.ViettelAIBaseURL)); err == nil && strings.EqualFold(u.Hostname(), "api.openai.com") {
+		return "max_completion_tokens"
+	}
+	return "max_tokens"
+}
+
 func (s *OpenDesignService) Configured() bool {
 	return strings.TrimSpace(s.cfg.ViettelAIAPIKey) != "" && strings.TrimSpace(s.cfg.ViettelAIModel) != "" && s.endpoint() != ""
 }
@@ -139,7 +149,7 @@ For output=quiz return {"kind":"quiz","title":"...","questions":[{"question":"..
 	if err != nil {
 		return nil, ErrDesignInput
 	}
-	body, _ := json.Marshal(map[string]interface{}{"model": strings.TrimSpace(s.cfg.ViettelAIModel), "messages": []DesignMessage{{Role: "system", Content: system}, {Role: "user", Content: string(payload)}}, "stream": false, "max_tokens": 12000})
+	body, _ := json.Marshal(map[string]interface{}{"model": strings.TrimSpace(s.cfg.ViettelAIModel), "messages": []DesignMessage{{Role: "system", Content: system}, {Role: "user", Content: string(payload)}}, "stream": false, s.tokenLimitParam(): 12000})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint(), bytes.NewReader(body))
 	if err != nil {
 		return nil, ErrDesignNotConfigured
