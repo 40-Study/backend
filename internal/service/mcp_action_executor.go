@@ -62,6 +62,12 @@ type MCPActionServices struct {
 	Leaves         mcpLeaves
 	Events         mcpEvents
 	Evaluations    mcpEvaluationNotes
+	LiveDrafts     mcpLiveDrafts
+}
+
+// mcpLiveDrafts: giao bản nháp bài tập AI soạn cho buổi live (LiveAssignmentDraftService).
+type mcpLiveDrafts interface {
+	PublishDraft(ctx context.Context, actorID, draftID uuid.UUID) (*LivePublishedAssignment, error)
 }
 
 var errMCPActionUnavailable = errors.New("mcp action service not wired")
@@ -147,6 +153,15 @@ func (x *MCPActionServices) execute(ctx context.Context, userID uuid.UUID, a dto
 			return nil, err
 		}
 		return map[string]interface{}{"assignment_id": target, "end_time": end}, nil
+	case aiActionCreateLiveAssignment:
+		if x.LiveDrafts == nil {
+			return nil, errMCPActionUnavailable
+		}
+		out, err := x.LiveDrafts.PublishDraft(ctx, userID, target)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{"assignment_id": out.ID, "title": out.Title, "session_id": out.SessionID, "end_time": out.EndTime}, nil
 	case aiActionCreateLeave:
 		if x.Leaves == nil {
 			return nil, errMCPActionUnavailable

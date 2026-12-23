@@ -111,6 +111,9 @@ func (s *AIPlatformToolService) validateAction(ctx context.Context, actor AIActo
 		return dto.AIChatAction{Kind: kind, TargetID: lessonID.String(), Label: "Mở bài học " + title,
 			Href: "/learn/" + slug + "/" + lessonID.String()}, true
 	}
+	if kind == aiActionCreateLiveAssignment { // bản nháp bài tập AI soạn cho buổi live (ai_platform_tools_live_teaching.go)
+		return s.validateLiveAssignmentAction(ctx, actor, target)
+	}
 	if action, ok := s.validateTeacherAction(ctx, actor, kind, target, text); ok { // kind của giảng viên (ai_platform_tools_teacher_actions.go)
 		return action, true
 	}

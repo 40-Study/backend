@@ -43,12 +43,12 @@ var mcpScopeText = map[string]struct {
 	MCPScopeLearning:      {"Việc học của tôi", "Lịch học, bài học gần đây, bài tập, điểm số và nội dung bài học đã ghi danh.", false, false},
 	MCPScopeChildren:      {"Việc học của con", "Danh sách con đã liên kết, lịch học, tiến độ, điểm, chuyên cần, bài tập (theo quyền con đã cho phép).", false, false},
 	MCPScopeTuition:       {"Học phí", "Các khoản học phí chưa thanh toán và đã thanh toán gần đây.", true, false},
-	MCPScopeTeaching:      {"Lớp tôi dạy", "Lịch dạy, lớp phụ trách, học sinh và tiến độ, bài tập, buổi học, đơn xin nghỉ, cuộc thi, số liệu buổi học, tìm buổi live, chat, người trong phòng, câu hỏi nhanh và mức tập trung của buổi live, danh bạ lớp.", false, false},
+	MCPScopeTeaching:      {"Lớp tôi dạy", "Lịch dạy, lớp phụ trách, học sinh và tiến độ, bài tập, buổi học, đơn xin nghỉ, cuộc thi, số liệu buổi học, tìm buổi live, lời giảng gần đây, soạn bản nháp bài tập cho buổi live, chat, người trong phòng, câu hỏi nhanh và mức tập trung của buổi live, danh bạ lớp.", false, false},
 	MCPScopeFinance:       {"Ví và doanh thu", "Số dư ví, giao dịch gần đây, phí sàn và doanh thu theo khoá.", true, false},
 	MCPScopeMessages:      {"Gửi tin nhắn", "Gửi tin nhắn thay bạn cho người bạn được phép nhắn trên web (con, giáo viên của con/của bạn, học sinh và phụ huynh lớp bạn dạy).", true, true},
 	MCPScopeCalendar:      {"Thêm lịch cá nhân", "Thêm sự kiện vào lịch cá nhân của bạn.", false, true},
 	MCPScopeChildrenWrite: {"Nhắn về đánh giá buổi học của con", "Gửi lời nhắn cho giảng viên kèm phiếu đánh giá buổi học của con.", true, true},
-	MCPScopeTeachingWrite: {"Quản lý lớp dạy", "Duyệt hoặc từ chối đơn xin nghỉ của học sinh, dời hạn nộp bài tập.", true, true},
+	MCPScopeTeachingWrite: {"Quản lý lớp dạy", "Duyệt hoặc từ chối đơn xin nghỉ của học sinh, dời hạn nộp bài tập, soạn và giao bài tập trong buổi livestream.", true, true},
 	MCPScopeScheduleWrite: {"Sửa lịch dạy", "Thêm, dời, huỷ buổi học của lớp bạn dạy và gửi đơn xin nghỉ buổi dạy.", true, true},
 }
 

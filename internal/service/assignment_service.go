@@ -782,6 +782,11 @@ func (s *AssignmentService) ensureTestCasesForCode(ctx context.Context, assignme
 
 // CanManage (S2): admin luôn được; còn lại phải là chủ assignment (host phiên / giảng viên lớp /
 // giảng viên chủ khoá) — xem AssignmentRepository.CanManage.
+// CanManageSession: userID quản lý buổi livestream (host, giáo viên lớp, giảng viên khoá) — cùng luật tạo bài theo phiên.
+func (s *AssignmentService) CanManageSession(ctx context.Context, userID, sessionID uuid.UUID) (bool, error) {
+	return s.repo.CanManageTarget(ctx, &sessionID, nil, userID)
+}
+
 func (s *AssignmentService) CanManage(ctx context.Context, assignmentID, userID uuid.UUID, isAdmin bool) (bool, error) {
 	if isAdmin {
 		return true, nil

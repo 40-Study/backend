@@ -257,10 +257,11 @@ func (h *StudyAssistHandler) AskStream(c *fiber.Ctx) error {
 	if c.BodyParser(&in) != nil {
 		return aiBadBody(c)
 	}
-	key, _, _, err := h.authorize(c, in.StudyScope, false)
+	key, _, teacher, err := h.authorize(c, in.StudyScope, false)
 	if err != nil {
 		return studyError(c, err)
 	}
+	in.Teacher = teacher // chỉ giảng viên phụ trách buổi live mới được agent có tool (giao bài, xem lớp)
 	userID, _ := c.Locals("user_id").(uuid.UUID)
 	stream, sessionID, cancel, err := h.svc.OpenAskStream(key, userID, aiActiveRole(c), in)
 	if err != nil {

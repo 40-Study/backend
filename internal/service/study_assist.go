@@ -73,6 +73,8 @@ type StudyAssistService struct {
 	// history (tuỳ chọn): lịch sử hỏi đáp trong phòng live do server giữ, nạp lại khi checkpoint của harness trống.
 	history   repository.AIChatTurnRepositoryInterface
 	attention AttentionBinRecorder // tuỳ chọn: nơi lưu bin chú ý mở rộng của Observe
+	// platform (tuỳ chọn): cổng tool nền tảng cho giảng viên hỏi AI trong phòng live (study_assist_live_teacher_agent.go).
+	platform *AIPlatformToolService
 }
 
 // SetChatHistory nối kho lịch sử chat do server giữ (nil = hỏi đáp live chỉ dùng checkpoint của harness như trước).
