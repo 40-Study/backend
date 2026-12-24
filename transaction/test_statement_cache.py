@@ -10,7 +10,7 @@ import types
 import pytest
 
 import statement_cache
-from statement_cache import BankCoolingDown, BankSessionBusy, MBSession, StatementCache, int_env, redact, vn_datetime
+from statement_cache import BankCoolingDown, BankLoginHalted, BankSessionBusy, MBSession, StatementCache, int_env, redact, vn_datetime
 
 UTC = datetime.timezone.utc
 # 02/12/2026 10:00:00 giờ VN (03:00 UTC), không phụ thuộc múi giờ máy chạy test.
@@ -503,3 +503,76 @@ def test_client_creation_failure_also_backs_off():
     with pytest.raises(RuntimeError):
         session.fetch(_dt(1), _dt(2))
     assert session.retry_delay() == 40
+
+
+
+# ---------- Chặn đăng nhập lặp (MB khoá tài khoản) ----------
+
+class MBLoginRejected(Exception):
+    """Cùng tên với mbbank_compat.MBLoginRejected (statement_cache nhận diện theo tên)."""
+
+
+def test_login_rejection_stops_all_further_logins():
+    bank = FakeBank()
+
+    def reject(**_):
+        raise MBLoginRejected("MB rejected the login (GW18): wrong password")
+
+    bank.getTransactionAccountHistory = reject
+    clock = Clock(0)
+    session = _session(bank, clock=clock)
+    with pytest.raises(MBLoginRejected):
+        session.fetch(_dt(1), _dt(2), background=True)
+    for _ in range(5):
+        clock.now += 3600
+        with pytest.raises(BankLoginHalted):
+            session.fetch(_dt(1), _dt(2))
+    assert bank.logins == 1
+    assert "GW18" in session.halted
+
+
+def test_missing_credentials_halt_without_calling_bank():
+    calls = []
+
+    def factory():
+        calls.append(1)
+        raise BankLoginHalted("MB_USERNAME / MB_PASSWORD are not configured")
+
+    session = MBSession(factory, lambda: "0123", retry_base=0)
+    with pytest.raises(BankLoginHalted):
+        session.fetch(_dt(1), _dt(2))
+    with pytest.raises(BankLoginHalted):
+        session.fetch(_dt(1), _dt(2))
+    assert len(calls) == 1
+
+
+def test_logins_are_capped_per_hour_even_when_each_succeeds():
+    """Phiên bị đá liên tục (nơi khác dùng cùng tài khoản): mỗi lần đăng nhập lại đều thành công rồi lại mất phiên."""
+    bank = FakeBank([_row("A")])
+    clock = Clock(0)
+    session = _session(bank, clock=clock, max_logins_per_hour=3)
+    for _ in range(3):
+        session.fetch(_dt(1), _dt(2))
+        session._client = None  # giống MBSessionLost ở lượt sau: bỏ client, phải đăng nhập lại
+        clock.now += 60
+    with pytest.raises(BankCoolingDown, match="too many logins"):
+        session.fetch(_dt(1), _dt(2))
+    assert bank.logins == 3
+    clock.now = 3600 + 1  # lần đăng nhập đầu đã ra khỏi giờ trượt
+    session.fetch(_dt(1), _dt(2))
+    assert bank.logins == 4
+
+
+def test_background_loop_survives_halt_quietly(caplog):
+    bank = FakeBank()
+
+    def reject(**_):
+        raise MBLoginRejected("MB rejected the login (GW21): account locked")
+
+    bank.getTransactionAccountHistory = reject
+    cache = StatementCache(_session(bank), refresh_seconds=0.01)
+    cache.start()
+    time.sleep(0.2)
+    cache.stop()
+    assert bank.logins == 1
+    assert sum("MB login stopped" in r.getMessage() for r in caplog.records) == 1
