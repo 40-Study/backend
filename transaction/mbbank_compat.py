@@ -9,10 +9,22 @@ mbbank-lib (0.3.0) gọi thẳng requests.get / requests.post ở module mbbank.
 một lớp mỏng gửi qua curl_cffi với impersonate Chrome, giữ cùng chữ ký (headers, json, proxies, timeout) và cho dùng
 được trong `with ... as r` như thư viện đang viết. Đồng thời _get_wasm_file tải main.wasm kèm headers_default và có
 timeout (bản gốc không gửi header, không timeout).
+
+Chặn đăng nhập lặp (MB khoá tài khoản khi bị đăng nhập dồn dập hoặc sai mật khẩu nhiều lần):
+  - Mỗi client chỉ đăng nhập MỘT lần. Thư viện tự đăng nhập lại không giới hạn khi phiên hết hạn hay bị nơi khác đá
+    (GW200), vòng đó thoát khỏi mọi bộ đếm. Ở đây lần đăng nhập thứ hai ném MBSessionLost, để MBSession bỏ client,
+    chờ lùi và đếm lần đăng nhập.
+  - doLogin bị từ chối mà không phải do sai captcha (sai mật khẩu, tài khoản khoá, chưa kích hoạt...) ném
+    MBLoginRejected, để MBSession dừng hẳn thay vì thử lại (mỗi lần thử là thêm một lần sai MB đếm).
+  - Mỗi lần đăng nhập thử captcha tối đa CAPTCHA_RETRIES lần (thư viện mặc định 30 lần doLogin liền nhau).
+  - Mọi client của tiến trình dùng chung một deviceIdCommon (MB_DEVICE_ID hoặc tạo một lần), thay vì mỗi lần đăng
+    nhập lại là một "thiết bị lạ" với MB.
 """
 
 import logging
+import os
 import socket
+import time
 
 try:
     from curl_cffi import requests as _cffi
@@ -33,6 +45,10 @@ WASM_TIMEOUT_SECONDS = 60
 # Header nói bản trình duyệt: bỏ của thư viện (Chrome 134 cố định) để curl_cffi điền đúng bản đang giả lập, tránh
 # User-Agent lệch với dấu vân tay TLS (tường lửa có thể coi là bot).
 BROWSER_IDENTITY_HEADERS = frozenset({"user-agent", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"})
+# Mã lỗi doLogin khi sai captcha: thư viện tự thử lại với captcha mới, không phải đăng nhập bị từ chối.
+CAPTCHA_ERROR_CODE = "GW283"
+# Số lần thử captcha trong một lần đăng nhập (mỗi lần là một request doLogin).
+CAPTCHA_RETRIES = 3
 # Timeout khi người gọi không đặt và tiến trình chưa có socket default timeout (statement_cache đặt giá trị này).
 FALLBACK_TIMEOUT_SECONDS = 30
 
@@ -88,6 +104,62 @@ class BrowserTLSRequests:
         return self._call("POST", url, **kwargs)
 
 
+class MBLoginRejected(Exception):
+    """MB trả lời doLogin nhưng từ chối (không phải do captcha). Thử lại chỉ làm MB đếm thêm một lần sai."""
+
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(f"MB rejected the login ({code}): {message}")
+
+
+class MBSessionLost(Exception):
+    """Client đã đăng nhập mà thư viện cần đăng nhập lại: phiên MB hết hạn hoặc nơi khác đăng nhập cùng tài khoản."""
+
+
+_device_id = None
+
+
+def device_id():
+    """deviceIdCommon dùng chung cho cả tiến trình: MB_DEVICE_ID nếu đặt, không thì tạo một lần theo mẫu của thư viện."""
+    global _device_id
+    if _device_id is None:
+        _device_id = os.getenv("MB_DEVICE_ID", "").strip() or f"abi2jojr-mbib-0000-0000-{time.strftime('%Y%m%d%H%M')}00"
+    return _device_id
+
+
+def _wrap_init(original):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("retry_times", CAPTCHA_RETRIES)
+        original(self, *args, **kwargs)
+        self.deviceIdCommon = device_id()
+
+    return __init__
+
+
+def _wrap_authenticate(original):
+    def _authenticate(self):
+        if getattr(self, "_compat_login_started", False):
+            raise MBSessionLost("MB session ended (expired, or the same account logged in elsewhere); "
+                                "this client will not log in again")
+        self._compat_login_started = True
+        return original(self)
+
+    return _authenticate
+
+
+def _wrap_login(original):
+    def login(self, captcha_text):
+        try:
+            return original(self, captcha_text)
+        except Exception as e:
+            code = getattr(e, "code", None)
+            if type(e).__name__ == "MBBankAPIError" and code != CAPTCHA_ERROR_CODE:
+                raise MBLoginRejected(code, getattr(e, "message", "")) from e
+            raise
+
+    return login
+
+
 def _get_wasm_file(self):
     if self._wasm_cache is not None:
         return self._wasm_cache
@@ -118,6 +190,15 @@ def apply():
         logger.warning("mbbank_compat: mbbank-lib khác cấu trúc mong đợi, không vá _get_wasm_file")
         return
     cls._get_wasm_file = _get_wasm_file
+    if getattr(cls, "_mbbank_compat_login_guard", False):
+        return
+    if not all(hasattr(cls, name) for name in ("__init__", "_authenticate", "login")):
+        logger.warning("mbbank_compat: mbbank-lib khác cấu trúc mong đợi, không chặn được đăng nhập lặp")
+        return
+    cls.__init__ = _wrap_init(cls.__init__)
+    cls._authenticate = _wrap_authenticate(cls._authenticate)
+    cls.login = _wrap_login(cls.login)
+    cls._mbbank_compat_login_guard = True
 
 
 apply()

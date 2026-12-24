@@ -20,7 +20,22 @@ TRANSACTION_SERVICE_TOKEN=chuoi-ngau-nhien-dai
 # MB_STATEMENT_LOOKBACK_DAYS=3
 # Timeout mỗi request tới MB (giây, mặc định 30).
 # MB_REQUEST_TIMEOUT_SECONDS=30
+# Tuỳ chọn: deviceIdCommon cố định gửi cho MB (mặc định tạo một lần mỗi lần khởi động service).
+# MB_DEVICE_ID=abi2jojr-mbib-0000-0000-20261224090000
 ```
+
+> **Chỉ MỘT nơi được chạy service này với một tài khoản MB.** MB web chỉ giữ một phiên: hai nơi (deploy, qa3, máy
+> dev) dùng chung tài khoản sẽ đá phiên nhau và đăng nhập lại liên tục, MB coi là bất thường và khoá tài khoản. Máy
+> dev và qa3 để trống `MB_USERNAME`/`MB_PASSWORD` (service khi đó không đăng nhập MB, kiểm tra thanh toán báo lỗi).
+
+### Chống khoá tài khoản MB
+
+- MB từ chối đăng nhập (sai mật khẩu, tài khoản khoá, chưa kích hoạt lần đầu trên app) thì service **dừng hẳn** đăng
+  nhập tới khi khởi động lại; log có dòng `MB login stopped until the service restarts`. Sửa mật khẩu hoặc mở khoá
+  tài khoản, đăng nhập tay một lần ở online.mbbank.com.vn, rồi mới khởi động lại container.
+- Mỗi giờ đăng nhập tối đa 4 lần; vượt mức thì log `MB logged in N times within an hour`, thường là do nơi khác
+  đang đăng nhập cùng tài khoản.
+- Mỗi lần đăng nhập thử captcha tối đa 3 lần; mọi lần đăng nhập dùng chung một mã thiết bị.
 
 **2. Chạy:**
 ```bash

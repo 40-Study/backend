@@ -14,11 +14,16 @@ An toàn khi nhiều luồng gRPC gọi cùng lúc:
   - MBSession khoá quanh client (client mbbank không thread-safe). Chờ khoá có hạn (lock_timeout): một lời gọi ngân
     hàng treo không giữ được các RPC khác, chúng nhận lỗi (Go coi là ngân hàng chưa trả lời) thay vì treo theo.
   - Sau mỗi lần lỗi, MBSession không đăng nhập lại ngay mà chờ lùi dần (20 giây, gấp đôi mỗi lần, tối đa 15 phút) để
-    mật khẩu sai hay ngân hàng lỗi không biến thành hàng nghìn lần đăng nhập mỗi ngày (MB khoá tài khoản).
+    ngân hàng lỗi không biến thành hàng nghìn lần đăng nhập mỗi ngày (MB khoá tài khoản).
+  - MB từ chối đăng nhập (sai mật khẩu, tài khoản khoá, chưa kích hoạt...) thì dừng hẳn mọi lần đăng nhập tới khi
+    khởi động lại (BankLoginHalted): chờ lùi rồi thử lại vẫn là một lần sai nữa, đủ năm lần là MB khoá tài khoản.
+  - Tối đa max_logins_per_hour lần đăng nhập mỗi giờ, kể cả khi lần nào cũng thành công: phiên bị đá liên tục (thường
+    do nơi khác chạy cùng tài khoản MB) không được biến thành đăng nhập mỗi vài chục giây.
   - StatementCache thay cả danh sách dưới khoá nên người đọc luôn thấy một bản sao kê trọn vẹn.
 
 Không bao giờ ghi tên đăng nhập/mật khẩu ra log: mọi chuỗi lỗi đi qua redact() trước khi log hoặc trả về Go.
 """
+import collections
 import datetime
 import logging
 import socket
@@ -40,6 +45,9 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 30
 # Lùi sau lỗi: lần lỗi thứ n chờ min(BASE * 2^(n-1), MAX) giây trước khi đăng nhập lại.
 RETRY_BASE_SECONDS = 20
 RETRY_MAX_SECONDS = 15 * 60
+# Tối đa chừng này lần đăng nhập (tạo client mới) trong một giờ trượt.
+DEFAULT_MAX_LOGINS_PER_HOUR = 4
+LOGIN_WINDOW_SECONDS = 3600
 # Luồng nền thấy phiên bận liên tiếp chừng này lượt thì log một cảnh báo (rồi mỗi chừng ấy lượt nữa).
 BUSY_LOG_EVERY = 3
 
@@ -55,6 +63,15 @@ class BankSessionBusy(Exception):
 
 class BankCoolingDown(Exception):
     """Lần gọi trước lỗi: chưa tới lúc được đăng nhập lại."""
+
+
+class BankLoginHalted(Exception):
+    """Đăng nhập MB bị từ chối (hoặc chưa cấu hình tài khoản): không đăng nhập nữa tới khi khởi động lại service."""
+
+
+def is_login_rejection(exc):
+    """MB từ chối chính lần đăng nhập (mbbank_compat.MBLoginRejected), hoặc lỗi đã là BankLoginHalted."""
+    return isinstance(exc, BankLoginHalted) or type(exc).__name__ == "MBLoginRejected"
 
 
 def vn_datetime(timestamp):
@@ -149,7 +166,8 @@ class MBSession:
     """
 
     def __init__(self, factory, account_no, lock_timeout=DEFAULT_LOCK_TIMEOUT_SECONDS,
-                 retry_base=RETRY_BASE_SECONDS, retry_max=RETRY_MAX_SECONDS, clock=time.monotonic):
+                 retry_base=RETRY_BASE_SECONDS, retry_max=RETRY_MAX_SECONDS, clock=time.monotonic,
+                 max_logins_per_hour=DEFAULT_MAX_LOGINS_PER_HOUR):
         self._factory = factory
         self._account_no = account_no
         self._lock_timeout = lock_timeout
@@ -161,6 +179,10 @@ class MBSession:
         self._lock = threading.Lock()
         self._failures = 0
         self._retry_at = 0.0
+        self._max_logins = max_logins_per_hour
+        self._logins = collections.deque()  # thời điểm (clock) các lần tạo client trong giờ trượt gần nhất
+        self._login_limit_warned = False
+        self._halted = None  # lý do dừng đăng nhập (chuỗi), None khi chưa dừng
         self.clients_created = 0
 
     def retry_delay(self):
@@ -176,6 +198,31 @@ class MBSession:
         self._failures += 1
         self._retry_at = self._clock() + self.retry_delay()
 
+    @property
+    def halted(self):
+        """Lý do đã dừng đăng nhập, hoặc None."""
+        return self._halted
+
+    def _halt(self, exc):
+        self._client = None
+        self._client_ok = False
+        self._halted = str(exc)
+        logger.error("MB login stopped until the service restarts (fix MB_USERNAME/MB_PASSWORD or unlock the "
+                     "account first): %s", self._halted)
+
+    def _login_limit_wait(self, now):
+        """Số giây phải chờ trước khi được đăng nhập thêm (0 khi còn trong hạn mức giờ trượt)."""
+        while self._logins and now - self._logins[0] >= LOGIN_WINDOW_SECONDS:
+            self._logins.popleft()
+        if len(self._logins) < self._max_logins:
+            self._login_limit_warned = False
+            return 0
+        if not self._login_limit_warned:
+            self._login_limit_warned = True
+            logger.warning("MB logged in %d times within an hour; pausing logins. Repeated session loss usually "
+                           "means another service or person is logged in to the same MB account", len(self._logins))
+        return self._logins[0] + LOGIN_WINDOW_SECONDS - now
+
     def fetch(self, from_dt, to_dt, background=False):
         """Sao kê [from_dt, to_dt]. background=True: lời gọi của luồng làm mới cache (cửa sổ luôn hợp lệ).
 
@@ -186,14 +233,24 @@ class MBSession:
         if not self._lock.acquire(timeout=self._lock_timeout):
             raise BankSessionBusy("bank session busy, try again later")
         try:
+            if self._halted is not None:
+                raise BankLoginHalted(self._halted)
             if self._client is None:
-                wait = self._retry_at - self._clock()
+                now = self._clock()
+                wait = self._retry_at - now
                 if wait > 0:
                     raise BankCoolingDown(f"bank login paused for {int(wait) + 1}s after errors")
+                wait = self._login_limit_wait(now)
+                if wait > 0:
+                    raise BankCoolingDown(f"bank login paused for {int(wait) + 1}s: too many logins this hour")
+                self._logins.append(now)
                 try:
                     self._client = self._factory()
-                except Exception:
-                    self._fail()
+                except Exception as e:
+                    if is_login_rejection(e):
+                        self._halt(e)
+                    else:
+                        self._fail()
                     raise
                 self.clients_created += 1
             try:
@@ -201,7 +258,9 @@ class MBSession:
                     accountNo=self._account_no(), from_date=from_dt, to_date=to_dt,
                 )
             except Exception as e:
-                if background or not self._client_ok or not is_request_rejection(e):
+                if is_login_rejection(e):
+                    self._halt(e)
+                elif background or not self._client_ok or not is_request_rejection(e):
                     self._fail()
                 raise
             self._client_ok = True
@@ -282,8 +341,8 @@ class StatementCache:
                 if busy_streak % BUSY_LOG_EVERY == 0:
                     logger.warning("statement cache refresh: bank session busy for %d refreshes in a row "
                                    "(a bank request may be stuck)", busy_streak)
-            except BankCoolingDown:
-                busy_streak = 0  # đang chờ lùi sau lỗi đã log: lượt sau thử lại
+            except (BankCoolingDown, BankLoginHalted):
+                busy_streak = 0  # đã log lúc bắt đầu chờ hoặc lúc dừng; không log lại mỗi lượt
             except Exception as e:  # luồng nền không được chết; lần sau thử lại (đăng nhập lại khi hết thời gian lùi)
                 busy_streak = 0
                 logger.warning("statement cache refresh failed (retry in %ss): %s: %s",

@@ -57,7 +57,11 @@ def parse_timestamp(ts):
 
 
 def get_mbbank_client():
-    """Create MB Bank client (đăng nhập). Chỉ MBSession gọi: một phiên dùng chung, không tạo mới mỗi lần hỏi."""
+    """Create MB Bank client (đăng nhập). Chỉ MBSession gọi: một phiên dùng chung, không tạo mới mỗi lần hỏi.
+
+    Thiếu tài khoản thì không gọi MB: đăng nhập rỗng cũng là một lần đăng nhập sai MB đếm."""
+    if not USERNAME or not PASSWORD:
+        raise statement_cache.BankLoginHalted("MB_USERNAME / MB_PASSWORD are not configured")
     return mbbank.MBBank(username=USERNAME, password=PASSWORD)
 
 
@@ -303,8 +307,12 @@ if __name__ == '__main__':
             os.environ, "MB_STATEMENT_LOOKBACK_DAYS", statement_cache.DEFAULT_LOOKBACK_DAYS, 1),
         secrets=(USERNAME, PASSWORD),
     )
-    statements.start()
-    logger.info(f"MB statement cache: refresh every {statements.refresh_seconds}s, last {statements.lookback_days} days")
+    if USERNAME and PASSWORD:
+        statements.start()
+        logger.info(f"MB statement cache: refresh every {statements.refresh_seconds}s, "
+                    f"last {statements.lookback_days} days")
+    else:
+        logger.warning("MB_USERNAME / MB_PASSWORD not set: not logging in to MB, payment checks will report an error")
 
     server = serve(token=service_token.load_service_token(), statements=statements)
     try:

@@ -138,6 +138,10 @@ def test_real_mbbank_lib_is_patched():
         "from mbbank import main as m\n"
         "assert isinstance(m.requests, mbbank_compat.BrowserTLSRequests), type(m.requests)\n"
         "assert m.MBBank._get_wasm_file is mbbank_compat._get_wasm_file\n"
+        "assert m.MBBank._mbbank_compat_login_guard\n"
+        "a, b = m.MBBank(username='u', password='p'), m.MBBank(username='u', password='p')\n"
+        "assert a.retry_times == mbbank_compat.CAPTCHA_RETRIES, a.retry_times\n"
+        "assert a.deviceIdCommon == b.deviceIdCommon == mbbank_compat.device_id()\n"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=__file__.rsplit("/", 1)[0])
     if result.returncode == 3:
@@ -151,3 +155,109 @@ def test_browser_identity_headers_left_to_impersonation(monkeypatch):
     lib, cffi = _patched(monkeypatch)
     lib.requests.post("https://mb/api", headers={"User-Agent": "Chrome/134", "Sec-Ch-Ua": "x", "Authorization": "Basic a"})
     assert cffi.calls[0]["headers"] == {"Authorization": "Basic a"}
+
+
+class _APIError(Exception):
+    """Cùng tên và thuộc tính với mbbank.errors.MBBankAPIError (mbbank_compat nhận diện theo tên)."""
+
+    def __init__(self, code):
+        self.code = code
+        self.message = "msg " + code
+        super().__init__(f"{code} | {self.message}")
+
+
+_APIError.__name__ = "MBBankAPIError"
+
+
+def _login_lib(login_codes):
+    """mbbank.main giả có _authenticate giống bản 0.3.0: thử lại khi GW283, lỗi khác ném lên."""
+
+    class MBBank:
+        proxy = {}
+        timeout = None
+
+        def __init__(self, *, username, password, retry_times=30):
+            self.retry_times = retry_times
+            self.deviceIdCommon = "random-per-client"
+            self._wasm_cache = None
+            self.logins = 0
+
+        def _get_wasm_file(self):
+            raise AssertionError
+
+        def login(self, captcha_text):
+            self.logins += 1
+            code = login_codes.pop(0) if login_codes else None
+            if code:
+                raise _APIError(code)
+
+        def _authenticate(self):
+            for _ in range(self.retry_times):
+                try:
+                    return self.login("abc")
+                except _APIError as e:
+                    if e.code == "GW283":
+                        continue
+                    raise
+            raise RuntimeError("captcha retries exceeded")
+
+    return types.SimpleNamespace(MBBank=MBBank, headers_default={}, requests=types.SimpleNamespace())
+
+
+def _guarded(monkeypatch, login_codes):
+    lib = _login_lib(login_codes)
+    monkeypatch.setattr(mbbank_compat, "_mb_main", lib)
+    monkeypatch.setattr(mbbank_compat, "_cffi", _FakeCffi())
+    mbbank_compat.apply()
+    return lib
+
+
+def test_client_logs_in_once_then_reports_session_lost(monkeypatch):
+    lib = _guarded(monkeypatch, [])
+    client = lib.MBBank(username="u", password="p")
+    client._authenticate()
+    try:
+        client._authenticate()  # thư viện muốn đăng nhập lại (GW200): không được, để MBSession đếm và chờ lùi
+    except mbbank_compat.MBSessionLost:
+        pass
+    else:
+        raise AssertionError("second login on the same client must raise MBSessionLost")
+    assert client.logins == 1
+
+
+def test_wrong_password_is_rejected_without_retry(monkeypatch):
+    lib = _guarded(monkeypatch, ["GW18"])
+    client = lib.MBBank(username="u", password="p")
+    try:
+        client._authenticate()
+    except mbbank_compat.MBLoginRejected as e:
+        assert e.code == "GW18"
+    else:
+        raise AssertionError("MB rejecting the login must raise MBLoginRejected")
+    assert client.logins == 1
+
+
+def test_captcha_retries_are_capped(monkeypatch):
+    lib = _guarded(monkeypatch, ["GW283"] * 10)
+    client = lib.MBBank(username="u", password="p")
+    try:
+        client._authenticate()
+    except RuntimeError:
+        pass
+    assert client.logins == mbbank_compat.CAPTCHA_RETRIES
+
+
+def test_all_clients_share_one_device_id(monkeypatch):
+    monkeypatch.setattr(mbbank_compat, "_device_id", None)
+    monkeypatch.setenv("MB_DEVICE_ID", "fixed-device")
+    lib = _guarded(monkeypatch, [])
+    a, b = lib.MBBank(username="u", password="p"), lib.MBBank(username="u", password="p")
+    assert a.deviceIdCommon == b.deviceIdCommon == "fixed-device"
+
+
+def test_login_guard_is_applied_once(monkeypatch):
+    lib = _guarded(monkeypatch, [])
+    mbbank_compat.apply()  # gọi lại không bọc chồng: vẫn chỉ một lần đăng nhập rồi MBSessionLost
+    client = lib.MBBank(username="u", password="p")
+    client._authenticate()
+    assert client.logins == 1
